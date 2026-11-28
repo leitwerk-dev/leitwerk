@@ -502,6 +502,23 @@ describeIfHelm("Kubernetes Helm chart rendering", () => {
 		});
 	});
 
+	it("renders gateway Caddyfile with immutable hashed assets and no-cache SPA fallback", () => {
+		const documents = renderChart({ "gateway.enabled": true });
+		const gatewayConfig = namedDocument(documents, "ConfigMap", "leitwerk-gateway-config");
+		const caddyfile = String((gatewayConfig.data as Record<string, unknown>).Caddyfile);
+
+		expect(caddyfile).toContain("handle /assets/*");
+		expect(caddyfile).toContain(
+			'header @exists Cache-Control "public, max-age=31536000, immutable"',
+		);
+		expect(caddyfile).toContain("handle /fonts/*");
+		expect(caddyfile).toContain(
+			'header @hashed_font Cache-Control "public, max-age=31536000, immutable"',
+		);
+		expect(caddyfile).toContain('header Cache-Control "no-cache"');
+		expect(caddyfile).toContain("try_files {path} /index.html");
+	});
+
 	it("omits optional Pod customizations from default chart output", () => {
 		const documents = defaultRender();
 		const pod = podSpec(namedDocument(documents, "Deployment", "leitwerk-server"));
