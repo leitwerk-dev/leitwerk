@@ -1,17 +1,13 @@
 <script lang="ts">
-import { normalizeChronicleLineEndings, normalizeChronicleText } from "../lib/formatting.js";
+import { normalizeChronicleLineEndings } from "../lib/formatting.js";
 
 interface Props {
 	text: string;
-	trim?: boolean;
 	variant?: "default" | "preview";
 }
 
-let { text, trim = false, variant = "default" }: Props = $props();
-
-const normalizedText = $derived(
-	trim ? normalizeChronicleText(text) : normalizeChronicleLineEndings(text),
-);
+let { text, variant = "default" }: Props = $props();
+const normalizedText = $derived(normalizeChronicleLineEndings(text));
 </script>
 
 <p class="thinking-copy" data-variant={variant}>{normalizedText}</p>

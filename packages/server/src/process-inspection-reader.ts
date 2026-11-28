@@ -11,7 +11,6 @@ import {
 	type ExecutionInspectionSummary,
 	type ExecutionInspectionTrace,
 	type InspectionTargetState,
-	type TurnTraceSnapshot,
 } from "@leitwerk-dev/protocol";
 import { createInspectionLineage } from "./process-inspection.js";
 import { buildInspectionTraceMessages } from "./process-inspection-trace.js";
@@ -223,25 +222,20 @@ export class ProcessInspectionReader {
 		const liveSignature = live
 			? (this.deps.turnSummaries.getSession(instanceId)?.signature ?? null)
 			: null;
-		let events = live
-			? this.deps.events.listByTurnRecord(instanceId, turnRecordId)
-			: this.deps.events.listByTurnRecordExcludingTypes(instanceId, turnRecordId, [
-					"pi.stream.delta",
-				]);
-		if (!live && target.itemId?.startsWith("event:")) {
-			const seq = Number(target.itemId.slice(6));
-			if (Number.isSafeInteger(seq) && !events.some((event) => event.eventSequence === seq)) {
-				const targeted = this.deps.events.getByInstanceSequence(instanceId, seq);
-				if (targeted && targeted.data.turnRecordId === turnRecordId) {
-					events = [...events, targeted].sort(
-						(a, b) => (a.eventSequence ?? 0) - (b.eventSequence ?? 0),
-					);
-				}
-			}
-		}
 		const summaryUsage = !live ? (this.deps.turnSummaries.get(turnRecordId)?.usage ?? null) : null;
 		const session = await this.deps.sessionReader.readSessionTree(instanceId);
 		const lineage = createInspectionLineage({ ...lineageSnapshot, tree: session.piTree });
+		// An earlier message can be uploaded before the execution's recorded result.
+		const result = record.resultPiEntryId && session.piTree.getEntry(record.resultPiEntryId);
+		const retained =
+			!live &&
+			result &&
+			result.type === "message" &&
+			(result.message.role === "assistant" || result.message.role === "toolResult") &&
+			lineage.owner(result.id) === turnRecordId;
+		const events = this.deps.events
+			.listByTurnRecord(instanceId, turnRecordId)
+			.filter((event) => (event.eventSequence ?? 0) <= throughEventSequence);
 		const messages = buildInspectionTraceMessages({
 			tree: session.piTree,
 			record,
@@ -249,28 +243,10 @@ export class ProcessInspectionReader {
 			events,
 			owner: lineage.owner,
 		});
-		let reasoning: TurnTraceSnapshot;
-		if (live) {
-			reasoning = createLiveTurnProjection(events).snapshot();
-		} else if (messages.length === 0) {
-			// Fallback when a committed/failed turn has no session entries uploaded yet.
-			events = this.deps.events
-				.listByTurnRecord(instanceId, turnRecordId)
-				.filter((event) => (event.eventSequence ?? 0) <= throughEventSequence);
-			reasoning = createLiveTurnProjection(events).snapshot();
+		const reasoning = createLiveTurnProjection(retained ? [] : events).snapshot();
+		if (!live)
 			reasoning.usage ??=
 				summaryUsage ?? buildUsageSnapshotsByTurnRecordId(events)[record.id] ?? null;
-		} else {
-			// Committed turns with session messages render from `messages`; avoid duplicating
-			// multi-megabyte reasoning/tool payloads inside `reasoning`.
-			reasoning = {
-				assistant: { text: "", thinking: "", lastUpdatedAt: null },
-				toolCalls: [],
-				traceItems: [],
-				usage: summaryUsage ?? buildUsageSnapshotsByTurnRecordId(events)[record.id] ?? null,
-				piInput: null,
-			};
-		}
 		let targetState: InspectionTargetState | null = null;
 		let inheritedBoundary: ExecutionInspectionTrace["inheritedBoundary"] = null;
 		const unavailable = {
@@ -282,18 +258,16 @@ export class ProcessInspectionReader {
 			itemId =
 				messages.find((message) => message.role === "user" || message.role === "system")?.id ??
 				itemId;
-		if (itemId === "reasoning")
+		if (itemId === "reasoning") {
+			const delta = events.find(
+				(event) => event.eventType === "pi.stream.delta" && event.data.streamType === "thinking",
+			);
 			itemId =
 				messages
 					.flatMap((message) => message.blocks)
 					.find((block) => block.content.type === "thinking")?.id ??
-				events
-					.filter(
-						(event) =>
-							event.eventType === "pi.stream.delta" && event.data.streamType === "thinking",
-					)
-					.map((event) => `event:${event.eventSequence}`)[0] ??
-				itemId;
+				(delta ? `event:${delta.eventSequence}` : itemId);
+		}
 		if (itemId) {
 			const message = messages.find(
 				(message) =>
@@ -324,6 +298,7 @@ export class ProcessInspectionReader {
 						};
 			} else targetState = unavailable;
 		}
+		const aliases = retained ? new Set(messages.flatMap((message) => message.aliases)) : null;
 		return {
 			instanceId,
 			turnRecordId,
@@ -340,7 +315,12 @@ export class ProcessInspectionReader {
 				events: [],
 				owner: lineage.owner,
 			}),
-			events,
+			events: aliases
+				? events.filter(
+						(event) =>
+							event.eventType !== "pi.stream.delta" || !aliases.has(`event:${event.eventSequence}`),
+					)
+				: events,
 			annotations,
 			output: record.turnResultMarkdown,
 			target: targetState,

@@ -1308,15 +1308,7 @@ export class ProcessUiSnapshotAssembler {
 		instanceId: string;
 		turnRecordId: string;
 	}): Promise<TurnReasoningDetailResponseBody | null> {
-		return (await this.readReasoningEvidence(input))?.detail ?? null;
-	}
-
-	/** Capture durable facts before loading the session, once for all detail projections. @internal */
-	async readReasoningEvidence(input: {
-		instanceId: string;
-		turnRecordId: string;
-		includeSession?: boolean;
-	}) {
+		// Capture durable facts before loading the session.
 		if (!this.deps.processes.getById(input.instanceId)) return null;
 		const turnRecord = this.deps.turnRecords.getById(input.turnRecordId);
 		if (!turnRecord || turnRecord.instanceId !== input.instanceId) return null;
@@ -1324,16 +1316,13 @@ export class ProcessUiSnapshotAssembler {
 		const events = this.deps.events.listByTurnRecord(input.instanceId, input.turnRecordId);
 		const live = turnRecord.status === "running";
 		const liveSignature = this.deps.turnSummaries.getSession(input.instanceId)?.signature ?? null;
-		const session =
-			!live || input.includeSession
-				? await this.deps.sessionReader.readSessionTree(input.instanceId)
-				: null;
+		const session = live ? null : await this.deps.sessionReader.readSessionTree(input.instanceId);
 		const trace =
 			!live && session
 				? buildCommittedTurnTrace({ tree: session.piTree, turnRecord, events })
 				: createLiveTurnProjection(events).snapshot();
 		if (!live) trace.usage ??= buildUsageSnapshotsByTurnRecordId(events)[turnRecord.id] ?? null;
-		const detail: TurnReasoningDetailResponseBody = {
+		return {
 			instanceId: input.instanceId,
 			turnRecordId: input.turnRecordId,
 			sessionSignature: live ? liveSignature : (session?.signature ?? null),
@@ -1341,6 +1330,5 @@ export class ProcessUiSnapshotAssembler {
 			throughEventSequence,
 			reasoning: trace,
 		};
-		return { detail, turnRecord, events, session };
 	}
 }

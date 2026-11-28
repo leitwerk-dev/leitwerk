@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecutionInspectionCapture } from "@leitwerk-dev/domain";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ingestExecutionInspection } from "../supervisor/execution-inspection-ingestor.js";
 import { createOwnedDatabaseScope } from "../test-helpers/owned-test-deps.js";
 import { closeDatabase, initializeSchema } from "./database.js";
@@ -220,7 +220,15 @@ describe("execution inspection storage", () => {
 					},
 				}),
 			).toBe(false);
-			expect(repos.executionInspections.list(process.id, "execution")).toHaveLength(2);
+			const prepare = vi.spyOn(db.$client, "prepare");
+			const captures = repos.executionInspections.list(process.id, "execution");
+			const contentReads = prepare.mock.results.filter(
+				(result) =>
+					result.type === "return" && result.value.sourceSQL.includes('from "inspection_contents"'),
+			);
+			prepare.mockRestore();
+			expect(captures.map(({ fact }) => fact)).toEqual([modelInput.fact, modelInput.fact]);
+			expect(contentReads).toHaveLength(1);
 		} finally {
 			closeDatabase(db);
 		}

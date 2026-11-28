@@ -39,7 +39,10 @@ it.each([
 	document.body.append(target);
 	const app = mount(InspectionMessage, {
 		target,
-		props: { message: call, messages: outcome === "unknown" ? [call] : [call, result] },
+		props: {
+			message: call,
+			toolResultsById: new Map(outcome === "unknown" ? [] : [["tool", result]]),
+		},
 	});
 	try {
 		await tick();

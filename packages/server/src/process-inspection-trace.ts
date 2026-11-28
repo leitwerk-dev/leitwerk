@@ -1,10 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-	asUnknownRecord,
-	type ExecutionInspectionRecord,
-	type ProcessEvent,
-	type ProcessTurnRecord,
-} from "@leitwerk-dev/domain";
+import { asUnknownRecord, type ProcessEvent, type ProcessTurnRecord } from "@leitwerk-dev/domain";
 import type {
 	InspectionTraceBlock,
 	InspectionTraceMessage,
@@ -12,29 +7,6 @@ import type {
 } from "@leitwerk-dev/protocol";
 import type { TraceInspectionCapture } from "./db/execution-inspection-repo.js";
 import type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
-
-function fingerprintBlock(safe: PiSessionContentBlock): string {
-	const hash = createHash("sha256");
-	hash.update(safe.type);
-	hash.update("\0");
-	if (safe.type === "text") {
-		hash.update(safe.text);
-	} else if (safe.type === "thinking") {
-		hash.update(safe.thinking);
-		if (safe.redacted) hash.update("\0redacted");
-	} else if (safe.type === "toolCall") {
-		hash.update(safe.id);
-		hash.update("\0");
-		hash.update(safe.name);
-		hash.update("\0");
-		hash.update(JSON.stringify(safe.arguments));
-	} else if (safe.type === "image") {
-		hash.update(safe.mimeType);
-		hash.update("\0");
-		hash.update(safe.data);
-	}
-	return hash.digest("hex");
-}
 
 function blocks(messageId: string, content: unknown): InspectionTraceBlock[] {
 	const raw =
@@ -78,7 +50,7 @@ function blocks(messageId: string, content: unknown): InspectionTraceBlock[] {
 				type: "text",
 				text: `[Unsupported recorded ${String(block.type ?? "content")} block]`,
 			};
-		const fingerprint = fingerprintBlock(safe);
+		const fingerprint = createHash("sha256").update(JSON.stringify(safe)).digest("hex");
 		const occurrence = occurrences.get(fingerprint) ?? 0;
 		occurrences.set(fingerprint, occurrence + 1);
 		const id = createHash("sha256")
@@ -95,7 +67,7 @@ export function buildInspectionTraceMessages(input: {
 	record: ProcessTurnRecord;
 	scope?: "execution" | "unassigned_branch";
 	owner(entryId: string): string | null;
-	captures: readonly (ExecutionInspectionRecord | TraceInspectionCapture)[];
+	captures: readonly TraceInspectionCapture[];
 	events: readonly ProcessEvent[];
 }): InspectionTraceMessage[] {
 	const messages: InspectionTraceMessage[] = [];
@@ -119,18 +91,11 @@ export function buildInspectionTraceMessages(input: {
 			});
 		}
 	}
-	const eventsByLeaseTurn = new Map<string, ProcessEvent[]>();
-	if (entryLinksByEntryId.size > 0 && input.events.length > 0) {
-		for (const event of input.events) {
-			const leaseId = event.data.workerLeaseId;
-			const turnId = event.data.turnId;
-			if (typeof leaseId !== "string" || typeof turnId !== "string") continue;
-			const key = `${leaseId}\0${turnId}`;
-			const bucket = eventsByLeaseTurn.get(key);
-			if (bucket) bucket.push(event);
-			else eventsByLeaseTurn.set(key, [event]);
-		}
-	}
+	const eventsByLeaseTurn = Map.groupBy(entryLinksByEntryId.size ? input.events : [], ({ data }) =>
+		typeof data.workerLeaseId === "string" && typeof data.turnId === "string"
+			? `${data.workerLeaseId}\0${data.turnId}`
+			: null,
+	);
 	for (const entry of entries) {
 		if (unassigned) {
 			if (input.owner(entry.id) !== null || !["message", "custom_message"].includes(entry.type))
@@ -156,45 +121,38 @@ export function buildInspectionTraceMessages(input: {
 		const candidateEvents = link
 			? (eventsByLeaseTurn.get(`${link.workerLeaseId}\0${link.piTurnId}`) ?? [])
 			: [];
+		const messageBlocks = blocks(id, record.content);
 		const toolCallIds =
-			candidateEvents.length > 0 && message.role === "assistant" && Array.isArray(record.content)
+			candidateEvents.length && message.role === "assistant"
 				? new Set(
-						record.content.flatMap((block) =>
-							block &&
-							typeof block === "object" &&
-							block.type === "toolCall" &&
-							typeof block.id === "string"
-								? [block.id]
-								: [],
+						messageBlocks.flatMap(({ content }) =>
+							content.type === "toolCall" ? [content.id] : [],
 						),
 					)
 				: null;
-		const aliases =
-			candidateEvents.length > 0
-				? candidateEvents
-						.filter((event) => {
-							if (message.role === "assistant")
-								return (
-									event.eventType === "pi.stream.delta" ||
-									((event.eventType === "pi.tool.call" || event.eventType === "pi.tool.started") &&
-										typeof event.data.toolCallId === "string" &&
-										(toolCallIds?.has(event.data.toolCallId) ?? false))
-								);
-							return (
-								message.role === "toolResult" &&
-								(event.eventType === "pi.tool.result" || event.eventType === "pi.tool.completed") &&
-								event.data.toolCallId === record.toolCallId
-							);
-						})
-						.map((event) => `event:${event.eventSequence}`)
-				: [];
+		const aliases = candidateEvents
+			.filter(({ eventType, data }) => {
+				if (message.role === "assistant")
+					return (
+						eventType === "pi.stream.delta" ||
+						((eventType === "pi.tool.call" || eventType === "pi.tool.started") &&
+							typeof data.toolCallId === "string" &&
+							toolCallIds?.has(data.toolCallId))
+					);
+				return (
+					message.role === "toolResult" &&
+					(eventType === "pi.tool.result" || eventType === "pi.tool.completed") &&
+					data.toolCallId === record.toolCallId
+				);
+			})
+			.map((event) => `event:${event.eventSequence}`);
 		messages.push({
 			id,
 			entryId: entry.id,
 			aliases,
 			role: message.role,
 			timestamp: entry.timestamp,
-			blocks: blocks(id, record.content),
+			blocks: messageBlocks,
 			toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : null,
 			toolName: typeof record.toolName === "string" ? record.toolName : null,
 			isError: record.isError === true,

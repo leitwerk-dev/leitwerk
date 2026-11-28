@@ -25,9 +25,8 @@ export function createInspectionData(args: {
 }) {
 	const data = new InspectionData();
 	let selected = "";
-	let lastLoadedKey = "";
-	let lastRefreshKey: string | null = null;
-	let lastReconnectCount: number | null = null;
+	let previousKey = "";
+	let previousRefresh: string | null = null;
 	let controller: AbortController | null = null;
 	let history: ReasoningHistory | null = null;
 	const unsubscribe = subscribeReasoningFrames((frame) => {
@@ -96,37 +95,15 @@ export function createInspectionData(args: {
 		}
 	}
 	$effect(() => {
-		const target = args.target;
-		const instanceId = args.instanceId;
-		const refreshKey = args.refreshKey;
-		const reconnectCount = args.reconnectCount;
-		const requestKey = `${instanceId}\0${JSON.stringify(target)}`;
-		untrack(() => {
-			if (requestKey !== lastLoadedKey) {
-				lastLoadedKey = requestKey;
-				lastRefreshKey = refreshKey;
-				lastReconnectCount = reconnectCount;
-				void load();
-				return;
-			}
-			if (lastReconnectCount !== reconnectCount) {
-				lastReconnectCount = reconnectCount;
-				lastRefreshKey = refreshKey;
-				void load();
-				return;
-			}
-			if (refreshKey === null) return;
-			if (lastRefreshKey === null) {
-				// First detail snapshot arrived after initial cold-load fetch started;
-				// record its baseline without aborting and re-fetching the in-flight trace.
-				lastRefreshKey = refreshKey;
-				return;
-			}
-			if (refreshKey !== lastRefreshKey) {
-				lastRefreshKey = refreshKey;
-				void load();
-			}
-		});
+		const key = JSON.stringify([args.instanceId, args.target, args.reconnectCount]);
+		const refresh = args.refreshKey;
+		// The first detail snapshot establishes a baseline without restarting the cold load.
+		const reload =
+			key !== previousKey ||
+			(refresh !== null && previousRefresh !== null && refresh !== previousRefresh);
+		previousRefresh = refresh ?? (key === previousKey ? previousRefresh : null);
+		previousKey = key;
+		if (reload) untrack(() => void load());
 	});
 	onDestroy(() => {
 		controller?.abort();
