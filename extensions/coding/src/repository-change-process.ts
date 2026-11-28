@@ -16,7 +16,7 @@ import {
 	type RepositoryChangeState,
 	repositoryChangeStateCodec,
 } from "./repository-change-state-internal.js";
-import { prepareInitialRepository, reconciliationPrompt } from "./repository-reconciliation.js";
+import { reconcileRepository, reconciliationPrompt } from "./repository-reconciliation.js";
 import { codingPurposes } from "./settings.js";
 import { prepareSubmodules } from "./submodule-staging.js";
 import { prepareRepositoryCommitMessageEvidence } from "./turns/commit-message-evidence.js";
@@ -293,17 +293,20 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 				const identity = asUnknownRecord(
 					ctx.projects.find((p) => p.key === repo.key)?.metadata?.["leitwerk.gitIdentity"],
 				);
-				const result = prepareInitialRepository({
-					projectKey: repo.key,
-					repoPath: repo.fsPath,
-					workBranch: repo.workBranch,
-					baseBranch: refreshTarget ? repo.baseBranch : undefined,
-					protectSubmodules: prepareDependencies,
-					gitIdentity:
-						typeof identity?.name === "string" && typeof identity.email === "string"
-							? { name: identity.name, email: identity.email }
-							: undefined,
-				});
+				const result = reconcileRepository(
+					{
+						projectKey: repo.key,
+						repoPath: repo.fsPath,
+						workBranch: repo.workBranch,
+						baseBranch: refreshTarget ? repo.baseBranch : undefined,
+						protectSubmodules: prepareDependencies,
+						gitIdentity:
+							typeof identity?.name === "string" && typeof identity.email === "string"
+								? { name: identity.name, email: identity.email }
+								: undefined,
+					},
+					"prepare",
+				);
 				if (prepareDependencies && result.status !== "conflicts") {
 					const warning = await prepareSubmodules(repo, ctx);
 					if (warning) submoduleWarnings.push(warning);

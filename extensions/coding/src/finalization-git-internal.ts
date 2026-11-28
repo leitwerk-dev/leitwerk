@@ -140,11 +140,15 @@ function repositoryGit(projectKey: string, repoPath: string) {
 		}
 	}
 
-	function commitIfDirty(commitMessage: string, identity: GitIdentity): string {
+	function commitIfDirty(commitMessage: string, identity: GitIdentity, signoff = false): string {
 		if (!workingTreeStatus()) return git("rev-parse", "HEAD");
 		assertGitIdentity(identity);
 		checkedGit(["add", "--all"], "Failed to stage the completed change");
-		checkedGit(["commit", "--no-gpg-sign", "-m", commitMessage], "Commit failed", identity);
+		checkedGit(
+			["commit", "--no-gpg-sign", ...(signoff ? ["--signoff"] : []), "-m", commitMessage],
+			"Commit failed",
+			identity,
+		);
 		const remaining = workingTreeStatus();
 		if (remaining)
 			throw new DeterministicGitError(`Commit left uncommitted changes:\n${remaining}`);
@@ -249,6 +253,8 @@ export function commitAndPushWorkBranch(input: {
 	commitMessage: string;
 	/** @public */
 	gitIdentity: GitIdentity;
+	/** Append a Git Signed-off-by trailer (`git commit --signoff`). @public */
+	signoff?: boolean;
 	/** Captured remote head; null requires branch creation. @internal */
 	expectedRemoteHead?: string | null;
 	/** Require explicit staging of submodule Git link changes. @internal */
@@ -278,7 +284,7 @@ export function commitAndPushWorkBranch(input: {
 		);
 	}
 	if (input.protectSubmodules) assertSafeSubmoduleStaging((args) => git(...args));
-	const headSha = commitIfDirty(input.commitMessage, input.gitIdentity);
+	const headSha = commitIfDirty(input.commitMessage, input.gitIdentity, input.signoff === true);
 	return {
 		/** @public */
 		headSha,
