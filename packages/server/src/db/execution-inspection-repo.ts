@@ -3,11 +3,25 @@ import type {
 	ExecutionInspectionCapture,
 	ExecutionInspectionRecord,
 	InspectionContextObservation,
+	InspectionModelInput,
 } from "@leitwerk-dev/domain";
 import type { InspectionConfigurationRevision } from "@leitwerk-dev/protocol";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { executionInspections, inspectionContents } from "./schema.js";
+
+/** Trace assembly needs only the messages from model-input captures. @internal */
+export type TraceInspectionCapture = Pick<
+	ExecutionInspectionRecord,
+	"id" | "workerLeaseId" | "timestamp"
+> & {
+	/** @internal */
+	fact:
+		| Exclude<ExecutionInspectionCapture["fact"], InspectionModelInput>
+		| Pick<InspectionModelInput, "kind" | "messages">;
+};
+
+const DIGEST_BATCH_SIZE = 500;
 
 /** Immutable content and incremental observation references. No session ancestry is copied. @internal */
 export function createExecutionInspectionRepo(db: LeitwerkDb) {
@@ -23,21 +37,68 @@ export function createExecutionInspectionRepo(db: LeitwerkDb) {
 		}
 		return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, pack(item)]));
 	}
-	function unpack(value: unknown): unknown {
-		if (Array.isArray(value)) return value.map(unpack);
-		if (!value || typeof value !== "object") return value;
-		const record = value as Record<string, unknown>;
-		if (typeof record.contentDigest === "string") {
-			const row = db
+	function loadContents(digests: Iterable<string>): Map<string, unknown> {
+		const loaded = new Map<string, unknown>();
+		const all = [...digests];
+		for (let i = 0; i < all.length; i += DIGEST_BATCH_SIZE) {
+			const batch = all.slice(i, i + DIGEST_BATCH_SIZE);
+			const rows = db
 				.select()
 				.from(inspectionContents)
-				.where(eq(inspectionContents.digest, record.contentDigest))
-				.get();
-			return row
-				? { state: record.state, value: JSON.parse(row.contentJson) }
-				: { state: "unavailable", reason: "Recorded content is unavailable" };
+				.where(inArray(inspectionContents.digest, batch))
+				.all();
+			for (const row of rows) {
+				loaded.set(row.digest, JSON.parse(row.contentJson));
+			}
 		}
-		return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, unpack(item)]));
+		return loaded;
+	}
+	// Facts are freshly parsed JSON: locate references once, then hydrate their slots in place.
+	function hydrate<T extends { fact: unknown }>(entries: T[]): T[] {
+		const slots = new Map<
+			string,
+			{ parent: Record<string, unknown>; key: string; state: unknown }[]
+		>();
+		function collect(parent: Record<string, unknown>, key: string) {
+			const value = parent[key];
+			if (!value || typeof value !== "object") return;
+			const record = value as Record<string, unknown>;
+			if (typeof record.contentDigest === "string") {
+				const references = slots.get(record.contentDigest) ?? [];
+				references.push({ parent, key, state: record.state });
+				slots.set(record.contentDigest, references);
+			} else for (const child of Object.keys(record)) collect(record, child);
+		}
+		for (const entry of entries) collect(entry, "fact");
+		const contents = loadContents(slots.keys());
+		for (const [digest, references] of slots)
+			for (const { parent, key, state } of references)
+				parent[key] = contents.has(digest)
+					? { state, value: contents.get(digest) }
+					: { state: "unavailable", reason: "Recorded content is unavailable" };
+		return entries;
+	}
+	function listCaptures(instanceId: string, turnRecordId: string, filter?: SQL) {
+		return db
+			.select()
+			.from(executionInspections)
+			.where(
+				and(
+					eq(executionInspections.instanceId, instanceId),
+					eq(executionInspections.turnRecordId, turnRecordId),
+					filter,
+				),
+			)
+			.orderBy(asc(executionInspections.sequence))
+			.all()
+			.map(
+				({ capturedAt, factJson, ...row }): ExecutionInspectionRecord => ({
+					...row,
+					version: 1,
+					timestamp: capturedAt,
+					fact: JSON.parse(factJson) as ExecutionInspectionCapture["fact"],
+				}),
+			);
 	}
 	return {
 		/** Model identities without loading retained prompts or message contents. @internal */
@@ -103,28 +164,25 @@ export function createExecutionInspectionRepo(db: LeitwerkDb) {
 		},
 		/** Expanded evidence is read only on demand. @internal */
 		list(instanceId: string, turnRecordId: string): ExecutionInspectionRecord[] {
-			return db
-				.select()
-				.from(executionInspections)
-				.where(
-					and(
-						eq(executionInspections.instanceId, instanceId),
-						eq(executionInspections.turnRecordId, turnRecordId),
-					),
-				)
-				.orderBy(asc(executionInspections.sequence))
-				.all()
-				.map((row) => ({
-					version: 1,
-					id: row.id,
-					sequence: row.sequence,
-					instanceId: row.instanceId,
-					turnRecordId: row.turnRecordId,
-					startRecordId: row.startRecordId,
-					workerLeaseId: row.workerLeaseId,
-					timestamp: row.capturedAt,
-					fact: unpack(JSON.parse(row.factJson)) as ExecutionInspectionCapture["fact"],
-				}));
+			return hydrate(listCaptures(instanceId, turnRecordId));
+		},
+		/** Trace evidence: entry links and user prompt fallbacks only, without unpacking prompts, tools, or non-user messages. @internal */
+		listForTrace(instanceId: string, turnRecordId: string): TraceInspectionCapture[] {
+			const captures = listCaptures(
+				instanceId,
+				turnRecordId,
+				sql`json_extract(${executionInspections.factJson}, '$.kind') IN ('entry_link', 'model_input')`,
+			);
+			const projected = captures.flatMap<TraceInspectionCapture>((capture) => {
+				const { fact } = capture;
+				if (fact.kind === "entry_link") return [capture];
+				if (fact.kind !== "model_input" || !Array.isArray(fact.messages)) return [];
+				const messages = fact.messages.filter(
+					(message) => message?.role === "user" && typeof message.entryId === "string",
+				);
+				return messages.length ? [{ ...capture, fact: { kind: fact.kind, messages } }] : [];
+			});
+			return hydrate(projected);
 		},
 		/** Small origin/product references for compact lineage without loading prompts. @internal */
 		listContextFacts(instanceId: string, turnRecordIds?: string[]): InspectionContextObservation[] {

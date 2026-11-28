@@ -32,11 +32,11 @@ const delta = (eventSequence: number, streamType: string, text: string): Process
 	createdAt: `2026-01-01T00:00:0${eventSequence}Z`,
 });
 it("keeps live message blocks in their recorded order and links each event to its message", () => {
-	const activity = inspectionActivity(
-		trace,
-		[delta(1, "thinking", "First"), delta(2, "text", "Answer"), delta(3, "thinking", "Reconsider")],
-		null,
-	);
+	const activity = inspectionActivity(trace, [
+		delta(1, "thinking", "First"),
+		delta(2, "text", "Answer"),
+		delta(3, "thinking", "Reconsider"),
+	]);
 	expect(activity).toHaveLength(1);
 	expect(activity[0]).toMatchObject({
 		id: "event:1",
@@ -70,18 +70,17 @@ it("replaces live aliases with the committed message and retains uncorrelated ev
 		],
 		target: null,
 	};
-	const activity = inspectionActivity(
-		committed,
-		[delta(1, "text", "Committed"), delta(2, "thinking", "Uncorrelated")],
-		null,
-	);
+	const activity = inspectionActivity(committed, [
+		delta(1, "text", "Committed"),
+		delta(2, "thinking", "Uncorrelated"),
+	]);
 	expect(activity.map((item) => item.id)).toEqual(["entry:a", "event:2"]);
 });
 
 it("orders durable activity by event sequence when timestamps coincide", () => {
 	const earlier = { ...delta(1, "text", "Before"), eventType: "pi.error" };
 	const later = { ...delta(2, "text", "After"), createdAt: earlier.createdAt };
-	expect(inspectionActivity(trace, [earlier, later], null).map((item) => item.id)).toEqual([
+	expect(inspectionActivity(trace, [earlier, later]).map((item) => item.id)).toEqual([
 		"event:1",
 		"event:2",
 	]);

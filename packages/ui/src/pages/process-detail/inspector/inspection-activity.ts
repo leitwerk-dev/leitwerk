@@ -2,7 +2,7 @@ import type { ProcessEvent } from "@leitwerk-dev/domain";
 import type {
 	ExecutionInspectionTrace,
 	InspectionTraceMessage,
-	TurnTraceSnapshot,
+	TurnTraceToolCallSnapshot,
 } from "@leitwerk-dev/protocol";
 
 export type InspectionActivity =
@@ -12,7 +12,7 @@ export type InspectionActivity =
 export function inspectionActivity(
 	trace: ExecutionInspectionTrace,
 	events: readonly ProcessEvent[],
-	live: TurnTraceSnapshot | null,
+	liveTools?: ReadonlyMap<string, TurnTraceToolCallSnapshot>,
 ): InspectionActivity[] {
 	const messages = [...trace.messages];
 	const aliases = new Set(messages.flatMap((m) => m.aliases));
@@ -57,7 +57,8 @@ export function inspectionActivity(
 		) {
 			assistant = null;
 			if (aliases.has(id)) continue;
-			const tool = live?.toolCalls.find((tool) => tool.toolCallId === data.toolCallId);
+			const tool =
+				typeof data.toolCallId === "string" ? liveTools?.get(data.toolCallId) : undefined;
 			if (!tool) continue;
 			const result = type === "pi.tool.result" || type === "pi.tool.completed";
 			streamed.push({

@@ -827,28 +827,48 @@ it("serves compact inspection before expanded evidence and validates exact sourc
 		tools: { state: "recorded", value: [] },
 		messages: [],
 	});
-	await writeFile(
-		path.join(harness.config.storage.tree_files_dir, `${process.id}.jsonl`),
-		[
-			{ type: "session", version: 3, id: "inspection", timestamp: "0", cwd: "/tmp" },
-			{
-				type: "message",
-				id: "inspect-middle",
-				parentId: null,
-				timestamp: "1",
-				message: { role: "assistant", content: [{ type: "text", text: "Middle" }] },
+	append(first, "result-link", {
+		kind: "entry_link",
+		entryId: "inspect-result",
+		piTurnId: "pi-2",
+		role: "assistant",
+	});
+	const delta = (turnId: string, streamType: string, text: string) =>
+		repos.events.create({
+			instanceId: process.id,
+			eventType: "pi.stream.delta",
+			data: {
+				turnRecordId: first.id,
+				workerLeaseId: first.acceptedWorkerLeaseId,
+				turnId,
+				streamType,
+				text,
 			},
-			{
-				type: "message",
-				id: "inspect-result",
-				parentId: "inspect-middle",
-				timestamp: "2",
-				message: { role: "assistant", content: [{ type: "text", text: "Later" }] },
-			},
-		]
-			.map((e) => JSON.stringify(e))
-			.join("\n"),
-	);
+		});
+	const uncorrelated = delta("unretained", "text", "Unretained activity");
+	const targeted = delta("pi-2", "thinking", "Later");
+	const entries = [
+		{ type: "session", version: 3, id: "inspection", timestamp: "0", cwd: "/tmp" },
+		{
+			type: "message",
+			id: "inspect-middle",
+			parentId: null,
+			timestamp: "1",
+			message: { role: "assistant", content: [{ type: "text", text: "Middle" }] },
+		},
+		{
+			type: "message",
+			id: "inspect-result",
+			parentId: "inspect-middle",
+			timestamp: "2",
+			message: { role: "assistant", content: [{ type: "thinking", thinking: "Later" }] },
+		},
+	].map((entry) => JSON.stringify(entry));
+	const upload = (end?: number) =>
+		writeFile(
+			path.join(harness.config.storage.tree_files_dir, `${process.id}.jsonl`),
+			entries.slice(0, end).join("\n"),
+		);
 	const base = `${harness.address}/api/processes/${process.id}/turn-records`;
 	const get = async (id: string, query = "") =>
 		(await fetch(`${base}/${id}/inspection${query}`)).json();
@@ -859,6 +879,21 @@ it("serves compact inspection before expanded evidence and validates exact sourc
 	});
 	expect(summary.nextTurnRecordId).toBe(automatic.id);
 	expect(summary.modelInputCount).toBe(0);
+	await upload(-1);
+	const partial = await get(first.id, "?section=trace");
+	expect(partial.messages.map((message: { entryId: string }) => message.entryId)).toEqual([
+		"inspect-middle",
+	]);
+	expect(partial.reasoning.assistant.thinking).toBe("Later");
+	await upload();
+	const trace = await get(first.id, "?section=trace&itemId=reasoning");
+	expect(trace.target).toEqual({ state: "available", itemId: trace.messages[1].blocks[0].id });
+	expect(trace.messages[1].blocks[0].content).toEqual({ type: "thinking", thinking: "Later" });
+	expect(trace.events.map(({ id }: { id: string }) => id)).toEqual([uncorrelated.id]);
+	expect(trace.reasoning).toMatchObject({ assistant: { thinking: "" }, traceItems: [] });
+	expect(
+		(await get(first.id, `?section=trace&itemId=event:${targeted.eventSequence}`)).target,
+	).toEqual({ state: "available", itemId: "entry:inspect-result" });
 	const source = await get(
 		first.id,
 		`?section=trace&entryId=inspect-middle&boundaryFor=${child.id}`,

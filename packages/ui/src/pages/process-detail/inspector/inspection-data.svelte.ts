@@ -19,11 +19,14 @@ class InspectionData {
 export function createInspectionData(args: {
 	get instanceId(): string;
 	get target(): NonNullable<InspectorRoute>;
-	get refreshKey(): string;
+	get refreshKey(): string | null;
+	get reconnectCount(): number;
 	ready(): void;
 }) {
 	const data = new InspectionData();
 	let selected = "";
+	let previousKey = "";
+	let previousRefresh: string | null = null;
 	let controller: AbortController | null = null;
 	let history: ReasoningHistory | null = null;
 	const unsubscribe = subscribeReasoningFrames((frame) => {
@@ -92,12 +95,15 @@ export function createInspectionData(args: {
 		}
 	}
 	$effect(() => {
-		args.target;
-		args.instanceId;
-		args.refreshKey;
-		untrack(() => {
-			void load();
-		});
+		const key = JSON.stringify([args.instanceId, args.target, args.reconnectCount]);
+		const refresh = args.refreshKey;
+		// The first detail snapshot establishes a baseline without restarting the cold load.
+		const reload =
+			key !== previousKey ||
+			(refresh !== null && previousRefresh !== null && refresh !== previousRefresh);
+		previousRefresh = refresh ?? (key === previousKey ? previousRefresh : null);
+		previousKey = key;
+		if (reload) untrack(() => void load());
 	});
 	onDestroy(() => {
 		controller?.abort();

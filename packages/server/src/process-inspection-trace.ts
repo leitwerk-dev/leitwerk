@@ -1,15 +1,11 @@
 import { createHash } from "node:crypto";
-import {
-	asUnknownRecord,
-	type ExecutionInspectionRecord,
-	type ProcessEvent,
-	type ProcessTurnRecord,
-} from "@leitwerk-dev/domain";
+import { asUnknownRecord, type ProcessEvent, type ProcessTurnRecord } from "@leitwerk-dev/domain";
 import type {
 	InspectionTraceBlock,
 	InspectionTraceMessage,
 	PiSessionContentBlock,
 } from "@leitwerk-dev/protocol";
+import type { TraceInspectionCapture } from "./db/execution-inspection-repo.js";
 import type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
 
 function blocks(messageId: string, content: unknown): InspectionTraceBlock[] {
@@ -71,7 +67,7 @@ export function buildInspectionTraceMessages(input: {
 	record: ProcessTurnRecord;
 	scope?: "execution" | "unassigned_branch";
 	owner(entryId: string): string | null;
-	captures: readonly ExecutionInspectionRecord[];
+	captures: readonly TraceInspectionCapture[];
 	events: readonly ProcessEvent[];
 }): InspectionTraceMessage[] {
 	const messages: InspectionTraceMessage[] = [];
@@ -82,6 +78,24 @@ export function buildInspectionTraceMessages(input: {
 			? input.tree.getBranch(input.record.resultPiEntryId)
 			: []
 		: input.tree.entries;
+	const entryLinksByEntryId = new Map<string, { workerLeaseId: string; piTurnId: string }>();
+	for (const item of input.captures) {
+		if (
+			item.fact.kind === "entry_link" &&
+			item.fact.piTurnId &&
+			!entryLinksByEntryId.has(item.fact.entryId)
+		) {
+			entryLinksByEntryId.set(item.fact.entryId, {
+				workerLeaseId: item.workerLeaseId,
+				piTurnId: item.fact.piTurnId,
+			});
+		}
+	}
+	const eventsByLeaseTurn = Map.groupBy(entryLinksByEntryId.size ? input.events : [], ({ data }) =>
+		typeof data.workerLeaseId === "string" && typeof data.turnId === "string"
+			? `${data.workerLeaseId}\0${data.turnId}`
+			: null,
+	);
 	for (const entry of entries) {
 		if (unassigned) {
 			if (input.owner(entry.id) !== null || !["message", "custom_message"].includes(entry.type))
@@ -103,40 +117,42 @@ export function buildInspectionTraceMessages(input: {
 						};
 		const record = message as unknown as Record<string, unknown>;
 		const id = `entry:${entry.id}`;
-		const link = input.captures.find(
-			(item) => item.fact.kind === "entry_link" && item.fact.entryId === entry.id,
-		);
-		const piTurnId = link?.fact.kind === "entry_link" ? link.fact.piTurnId : null;
-		const aliases =
-			link && piTurnId
-				? input.events
-						.filter((event) => {
-							if (event.data.workerLeaseId !== link.workerLeaseId || event.data.turnId !== piTurnId)
-								return false;
-							if (message.role === "assistant")
-								return (
-									event.eventType === "pi.stream.delta" ||
-									(["pi.tool.call", "pi.tool.started"].includes(event.eventType) &&
-										Array.isArray(record.content) &&
-										record.content.some(
-											(block) => block.type === "toolCall" && block.id === event.data.toolCallId,
-										))
-								);
-							return (
-								message.role === "toolResult" &&
-								["pi.tool.result", "pi.tool.completed"].includes(event.eventType) &&
-								event.data.toolCallId === record.toolCallId
-							);
-						})
-						.map((event) => `event:${event.eventSequence}`)
-				: [];
+		const link = entryLinksByEntryId.get(entry.id);
+		const candidateEvents = link
+			? (eventsByLeaseTurn.get(`${link.workerLeaseId}\0${link.piTurnId}`) ?? [])
+			: [];
+		const messageBlocks = blocks(id, record.content);
+		const toolCallIds =
+			candidateEvents.length && message.role === "assistant"
+				? new Set(
+						messageBlocks.flatMap(({ content }) =>
+							content.type === "toolCall" ? [content.id] : [],
+						),
+					)
+				: null;
+		const aliases = candidateEvents
+			.filter(({ eventType, data }) => {
+				if (message.role === "assistant")
+					return (
+						eventType === "pi.stream.delta" ||
+						((eventType === "pi.tool.call" || eventType === "pi.tool.started") &&
+							typeof data.toolCallId === "string" &&
+							toolCallIds?.has(data.toolCallId))
+					);
+				return (
+					message.role === "toolResult" &&
+					(eventType === "pi.tool.result" || eventType === "pi.tool.completed") &&
+					data.toolCallId === record.toolCallId
+				);
+			})
+			.map((event) => `event:${event.eventSequence}`);
 		messages.push({
 			id,
 			entryId: entry.id,
 			aliases,
 			role: message.role,
 			timestamp: entry.timestamp,
-			blocks: blocks(id, record.content),
+			blocks: messageBlocks,
 			toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : null,
 			toolName: typeof record.toolName === "string" ? record.toolName : null,
 			isError: record.isError === true,

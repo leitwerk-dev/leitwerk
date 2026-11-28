@@ -66,7 +66,7 @@ On reconnect:
 `GET /api/processes/:instanceId/turn-records/:turnRecordId/inspection?section=summary|trace|context|configuration` serves inspector evidence:
 
 - `summary` avoids session-tree and immutable content reads.
-- `trace` (and `GET /api/processes/:instanceId/turn-records/:turnRecordId/reasoning`) returns all recorded activity (`state: "live" | "committed"`, `throughEventSequence`) without a lookback limit; committed traces reconcile retained JSONL sessions with server operational events so pre-upload failures do not erase recorded activity.
+- `trace` and `GET /api/processes/:instanceId/turn-records/:turnRecordId/reasoning` expose recorded activity without a lookback limit (`state: "live" | "committed"`, `throughEventSequence`). A committed Trace uses retained messages once the result is available and preserves recorded activity that has no retained replacement.
 - `context` and `configuration` load independently; requested entry, item, or boundary targets must belong to the same process and execution.
 
 Process diagnostics capture related SQLite records and presentation fields before reading the retained session tree, so a concurrent mutation cannot mix SQLite states within one response. SQLite and session storage remain separate snapshots, not a single atomic read.
