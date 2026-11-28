@@ -159,6 +159,7 @@ function repositoryGit(projectKey: string, repoPath: string) {
 		branch: string,
 		expectedHeadSha: string,
 		expectedRemoteHead?: string | null,
+		allowHistoryRewrite = false,
 	): string {
 		const ref = `refs/heads/${branch}`;
 		const pushTarget = `origin/${branch}`;
@@ -189,7 +190,11 @@ function repositoryGit(projectKey: string, repoPath: string) {
 		if (previous?.status === "accepted" && previous.candidate === expectedHeadSha)
 			throw new RemoteBranchChangedError();
 		if (observed !== lease) throw new RemoteBranchChangedError();
-		if (lease && !runGit(["merge-base", "--is-ancestor", lease, expectedHeadSha]).ok)
+		if (
+			lease &&
+			!allowHistoryRewrite &&
+			!runGit(["merge-base", "--is-ancestor", lease, expectedHeadSha]).ok
+		)
 			throw new DeterministicGitError(
 				"Ordinary publication must preserve the captured remote head",
 			);
@@ -259,6 +264,8 @@ export function commitAndPushWorkBranch(input: {
 	expectedRemoteHead?: string | null;
 	/** Require explicit staging of submodule Git link changes. @internal */
 	protectSubmodules?: boolean;
+	/** Allow pushing rewritten branch history (guarded by --force-with-lease) during CI repair. @internal */
+	allowHistoryRewrite?: boolean;
 }) {
 	const repoPath = path.resolve(input.repoPath);
 	const { runGit, git, conflictedFiles, mergeInProgress, commitIfDirty, pushAndVerify } =
@@ -289,6 +296,11 @@ export function commitAndPushWorkBranch(input: {
 		/** @public */
 		headSha,
 		/** @internal */
-		pushTarget: pushAndVerify(input.workBranch, headSha, input.expectedRemoteHead),
+		pushTarget: pushAndVerify(
+			input.workBranch,
+			headSha,
+			input.expectedRemoteHead,
+			input.allowHistoryRewrite === true,
+		),
 	};
 }

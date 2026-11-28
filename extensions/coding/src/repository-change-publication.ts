@@ -641,6 +641,7 @@ export function createRepositoryChangePublication<P>(
 		ctx: PublicationContext<P>,
 		commitMessage: string,
 		expectedRemoteHead = remote(ctx.state).headSha,
+		allowHistoryRewrite = false,
 	) {
 		const repo = ctx.repo.get("repo");
 		const commitMessageMetadata = asUnknownRecord(
@@ -660,9 +661,14 @@ export function createRepositoryChangePublication<P>(
 			signoff: commitMessageMetadata?.signoff === true,
 			expectedRemoteHead,
 			protectSubmodules: adapter.prepareSubmodules,
+			allowHistoryRewrite,
 		});
 	}
-	async function reconcile(ctx: PublicationContext<P>, current: PublicationState) {
+	async function reconcile(
+		ctx: PublicationContext<P>,
+		current: PublicationState,
+		allowHistoryRewrite = false,
+	) {
 		const repo = ctx.repo.get("repo");
 		return reconcileRepository({
 			projectKey: repo.key,
@@ -672,6 +678,7 @@ export function createRepositoryChangePublication<P>(
 			baselineSha: current.workBaselineSha ?? current.headSha ?? undefined,
 			gitIdentity: await adapter.identity(ctx),
 			protectSubmodules: adapter.prepareSubmodules,
+			allowHistoryRewrite,
 		});
 	}
 	const runRepository = async (ctx: PublicationContext<P>) => {
@@ -759,7 +766,11 @@ export function createRepositoryChangePublication<P>(
 			(!current.headSha || current.delivery.adjustment) &&
 			current.delivery.adjustment?.origin !== "rebase"
 		) {
-			const synchronized = await reconcile(ctx, current);
+			const synchronized = await reconcile(
+				ctx,
+				current,
+				current.delivery.adjustment?.origin === "ci",
+			);
 			if (synchronized.status !== "unchanged") return reconcileAgain();
 			// Fetch is authoritative even if the watcher has not observed a developer push yet.
 			publicationLease = synchronized.remoteHead;
@@ -815,6 +826,8 @@ export function createRepositoryChangePublication<P>(
 							: await commitWorkBranch(
 									{ ...ctx, state: patchRemote(ctx.state, current) },
 									adapter.commitMessage(adjustment.origin),
+									publicationLease,
+									adjustment.origin === "ci",
 								);
 				} catch (error) {
 					if (error instanceof ConcurrentRebaseSourceError) {

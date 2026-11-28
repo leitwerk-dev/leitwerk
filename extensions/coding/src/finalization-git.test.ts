@@ -131,6 +131,43 @@ describe("commitAndPushWorkBranch", () => {
 		expect(git(remoteDir, "rev-parse", `${result.headSha}:child`)).toBe(childHead);
 	});
 
+	it("allows force-with-lease publication of amended history when allowHistoryRewrite is enabled", () => {
+		const { remoteDir, repoDir } = createWorkspace();
+		writeFileSync(path.join(repoDir, "feature.txt"), "feature change\n");
+		const initial = commitAndPushWorkBranch({
+			repoPath: repoDir,
+			workBranch: "feature/test",
+			commitMessage: "feat: initial unsigned commit",
+			gitIdentity: { name: "Leitwerk Bot", email: "bot@example.test" },
+			expectedRemoteHead: null,
+		});
+		git(repoDir, "commit", "--amend", "--no-edit", "--signoff");
+		const amendedHead = git(repoDir, "rev-parse", "HEAD");
+		expect(amendedHead).not.toBe(initial.headSha);
+
+		expect(() =>
+			commitAndPushWorkBranch({
+				repoPath: repoDir,
+				workBranch: "feature/test",
+				commitMessage: "fix: repair checks",
+				gitIdentity: { name: "Leitwerk Bot", email: "bot@example.test" },
+				expectedRemoteHead: initial.headSha,
+			}),
+		).toThrow("Ordinary publication must preserve the captured remote head");
+
+		const published = commitAndPushWorkBranch({
+			repoPath: repoDir,
+			workBranch: "feature/test",
+			commitMessage: "fix: repair checks",
+			gitIdentity: { name: "Leitwerk Bot", email: "bot@example.test" },
+			expectedRemoteHead: initial.headSha,
+			allowHistoryRewrite: true,
+		});
+		expect(published.headSha).toBe(amendedHead);
+		expect(git(remoteDir, "rev-parse", "feature/test")).toBe(amendedHead);
+		expect(git(remoteDir, "log", "-1", "--format=%B", amendedHead)).toContain("Signed-off-by:");
+	});
+
 	it("rejects an unexpected checked-out branch", () => {
 		const repoDir = mkdtempSync(path.join(tmpdir(), "coding-feature-mismatch-"));
 		onTestFinished(() => rmSync(repoDir, { recursive: true, force: true }));

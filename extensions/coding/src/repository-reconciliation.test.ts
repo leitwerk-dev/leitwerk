@@ -576,6 +576,29 @@ describe("repository reconciliation", { timeout: 30_000 }, () => {
 		expect(existsSync(join(f.local, "target.txt"))).toBe(false);
 	});
 
+	it("allows rewritten local history during CI repair only when remote matches baseline", () => {
+		const f = fixture();
+		const baseline = git(f.local, "rev-parse", "HEAD");
+		git(f.local, "commit", "--amend", "--no-edit", "--signoff");
+		const amended = git(f.local, "rev-parse", "HEAD");
+		expect(amended).not.toBe(baseline);
+
+		expect(() => reconcileRepository(f.input)).toThrow(
+			"Cannot establish unpublished work from the retained baseline",
+		);
+		expect(reconcileRepository({ ...f.input, allowHistoryRewrite: true })).toEqual({
+			status: "unchanged",
+			remoteHead: baseline,
+			headSha: amended,
+		});
+
+		f.commit(f.dev, "concurrent.txt", "developer push\n");
+		git(f.dev, "push", "origin", "work");
+		expect(() => reconcileRepository({ ...f.input, allowHistoryRewrite: true })).toThrow(
+			"Cannot establish unpublished work from the retained baseline",
+		);
+	});
+
 	it("does not recreate a deleted branch and retains local edits", () => {
 		const f = fixture();
 		git(f.dev, "push", "origin", ":work");
