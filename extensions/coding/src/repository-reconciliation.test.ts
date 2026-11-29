@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { resolveGitBinary } from "@leitwerk-dev/process-sdk/git-binary";
 import { describe, expect, it } from "vitest";
 import { commitAndPushWorkBranch } from "./finalization-git.js";
-import { createGitFixture, runGit } from "./git-fixture.test-fixture.js";
+import { createBranchFixture, runGit } from "./git-fixture.test-fixture.js";
 import {
 	readPublicationReceipt,
 	savePublicationReceipt,
@@ -21,7 +21,10 @@ import {
 	retainConcurrentRebase,
 } from "./repository-reconciliation.js";
 
-const copyRepositories = createGitFixture(createTemplate);
+const copyRepositories = createBranchFixture("work", "work", {
+	"file.txt": "original\n",
+	".gitignore": "ignored.txt\n",
+});
 
 function git(cwd: string, ...args: string[]) {
 	return runGit(cwd, ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], {
@@ -29,28 +32,9 @@ function git(cwd: string, ...args: string[]) {
 		GIT_EDITOR: "true",
 	});
 }
-function createTemplate(templateRoot: string) {
-	const bare = join(templateRoot, "remote.git");
-	git(templateRoot, "init", "--bare", bare);
-	const dev = join(templateRoot, "developer");
-	git(templateRoot, "clone", bare, dev);
-	writeFileSync(join(dev, "file.txt"), "original\n");
-	writeFileSync(join(dev, ".gitignore"), "ignored.txt\n");
-	git(dev, "add", ".");
-	git(dev, "commit", "-m", "seed");
-	git(dev, "branch", "-M", "work");
-	git(dev, "push", "origin", "work");
-	const baselineSha = git(dev, "rev-parse", "HEAD");
-	git(templateRoot, "clone", "-b", "work", bare, join(templateRoot, "local"));
-	return baselineSha;
-}
 
 function fixture() {
-	const { root, data: baselineSha } = copyRepositories();
-	const bare = join(root, "remote.git");
-	const dev = join(root, "developer");
-	const local = join(root, "local");
-	for (const checkout of [dev, local]) git(checkout, "remote", "set-url", "origin", bare);
+	const { root, bare, dev, local, baselineSha } = copyRepositories();
 	const input = {
 		projectKey: "repo",
 		repoPath: local,

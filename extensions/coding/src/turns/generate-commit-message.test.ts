@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildRepositoryCommitMessagesPrompt,
-	normalizeGeneratedCommitMessage,
-	normalizeGeneratedPullRequestDescription,
-	normalizeGeneratedPullRequestTitle,
-	parseRepositoryCommitMessages,
 	parseRepositoryFinalizationCopy,
 } from "./generate-commit-message.js";
 
@@ -73,17 +69,19 @@ describe("commit-message generation", () => {
 		["repo_1", "repo_2"],
 	])("requires messages for exactly the project keys: %j", (...keys) => {
 		const messages = Object.fromEntries(keys.map((key) => [key, "feat: ship change"]));
-		expect(parseRepositoryCommitMessages(JSON.stringify(messages), keys)).toEqual(messages);
-		expect(() => parseRepositoryCommitMessages("{}", keys)).toThrow(/plain text/);
-		expect(() => parseRepositoryCommitMessages(JSON.stringify(messages), [])).toThrow(/Unknown/);
+		expect(parseRepositoryFinalizationCopy(JSON.stringify(messages), keys)).toEqual({
+			commitMessages: messages,
+		});
+		expect(() => parseRepositoryFinalizationCopy("{}", keys)).toThrow(/plain text/);
+		expect(() => parseRepositoryFinalizationCopy(JSON.stringify(messages), [])).toThrow(/Unknown/);
 	});
 
 	it("parses structured commit message and pull request copy per repository", () => {
 		const parsed = parseRepositoryFinalizationCopy(
 			JSON.stringify({
 				repo: {
-					commitMessage: "feat(ui): ship change\n\nDetailed commit body.",
-					pullRequestTitle: "feat(ui): ship change",
+					commitMessage: " feat(ui): ship change\r\n\r\nDetailed commit body. \n",
+					pullRequestTitle: "  feat(ui): ship change  ",
 					pullRequestDescription: "## Summary\r\n\r\nShipped the new flow.\n",
 				},
 			}),
@@ -91,28 +89,28 @@ describe("commit-message generation", () => {
 		);
 		expect(parsed).toEqual({
 			commitMessages: { repo: "feat(ui): ship change\n\nDetailed commit body." },
-			pullRequestTitles: { repo: "feat(ui): ship change" },
-			pullRequestDescriptions: { repo: "## Summary\n\nShipped the new flow." },
+			pullRequests: {
+				repo: {
+					title: "feat(ui): ship change",
+					description: "## Summary\n\nShipped the new flow.",
+				},
+			},
 		});
 	});
 
-	it("normalizes line endings and rejects wrapper noise", () => {
-		expect(normalizeGeneratedCommitMessage(" Ship change\r\n\r\nWhy it matters. \n")).toBe(
-			"Ship change\n\nWhy it matters.",
+	it.each([
+		["commitMessage", "```\nShip change\n```", /fences/],
+		["commitMessage", "Commit message: Ship change", /prefix/],
+		["commitMessage", "bad\0message", /NUL/],
+		["pullRequestTitle", "line 1\nline 2", /single line/],
+		["pullRequestTitle", "```feat: add prose```", /fences/],
+		["pullRequestTitle", "   ", /non-empty/],
+		["pullRequestDescription", "   ", /non-empty/],
+		["pullRequestDescription", "bad\0desc", /NUL/],
+	])("rejects invalid %s: %j", (field, value, error) => {
+		const repo = { commitMessage: "Ship change", [field]: value };
+		expect(() => parseRepositoryFinalizationCopy(JSON.stringify({ repo }), ["repo"])).toThrow(
+			error,
 		);
-		expect(() => normalizeGeneratedCommitMessage("```\nShip change\n```")).toThrow(/fences/);
-		expect(() => normalizeGeneratedCommitMessage("Commit message: Ship change")).toThrow(/prefix/);
-		expect(() => normalizeGeneratedCommitMessage("bad\0message")).toThrow(/NUL/);
-
-		expect(normalizeGeneratedPullRequestTitle("  feat: add prose  ")).toBe("feat: add prose");
-		expect(() => normalizeGeneratedPullRequestTitle("line 1\nline 2")).toThrow(/single line/);
-		expect(() => normalizeGeneratedPullRequestTitle("```feat: add prose```")).toThrow(/fences/);
-		expect(() => normalizeGeneratedPullRequestTitle("   ")).toThrow(/non-empty/);
-
-		expect(normalizeGeneratedPullRequestDescription(" Summary\r\n\r\n- Detail \n")).toBe(
-			"Summary\n\n- Detail",
-		);
-		expect(() => normalizeGeneratedPullRequestDescription("   ")).toThrow(/non-empty/);
-		expect(() => normalizeGeneratedPullRequestDescription("bad\0desc")).toThrow(/NUL/);
 	});
 });

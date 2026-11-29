@@ -6,12 +6,7 @@ import type {
 	PublicationState,
 } from "./repository-change-publication.js";
 
-type TestParams = PublicationParams & {
-	issueNumber?: number;
-	issueUrl?: string;
-	triggerLabel?: string;
-	doneLabel?: string;
-};
+type TestParams = PublicationParams & { issueNumber?: number; issueUrl?: string };
 
 function makeDefaults(updatePullRequestTool?: string) {
 	const stubSource = vi.fn() as never;
@@ -30,8 +25,8 @@ function makeDefaults(updatePullRequestTool?: string) {
 						origin: "issue",
 						issueNumber: params.issueNumber,
 						issueUrl: params.issueUrl,
-						triggerLabel: params.triggerLabel ?? "use-leitwerk",
-						doneLabel: params.doneLabel ?? "done",
+						triggerLabel: "use-leitwerk",
+						doneLabel: "done",
 					}
 				: undefined,
 		"name",
@@ -41,82 +36,49 @@ function makeDefaults(updatePullRequestTool?: string) {
 			tools: ["github_get_ci_diagnostics"],
 			prompt: () => "Repair CI",
 		},
-		updatePullRequestTool ? { updatePullRequestTool } : undefined,
+		{ updatePullRequestTool },
 	);
 }
 
 describe("pullRequestPublicationDefaults", () => {
-	it("uses generated PR title and description above the issue/process footer", async () => {
-		const { adapter } = makeDefaults("github_update_pull_request");
+	it.each([
+		{
+			name: "uses generated copy above the issue/process footer",
+			issue: { issueNumber: 1, issueUrl: "https://github.com/acme/repo/issues/1" },
+			pullRequests: {
+				repo: {
+					title: "feat(ui): add one-click approval",
+					description: "## Summary\n\nAdds one-click approval.",
+				},
+			},
+			title: "feat(ui): add one-click approval",
+			body: "## Summary\n\nAdds one-click approval.\n\nImplements https://github.com/acme/repo/issues/1\n\nLeitwerk process: agt_123",
+		},
+		{
+			name: "falls back to the process title and footer without generated copy",
+			title: "Fallback process title",
+			body: "Leitwerk process: agt_123",
+		},
+	])("$name", async ({ issue, pullRequests, title, body }) => {
+		const { adapter } = makeDefaults();
 		const callIntegrationTool = vi.fn().mockResolvedValue({
 			number: 42,
 			html_url: "https://github.com/acme/repo/pull/42",
 			merged: false,
 		});
+		const project = { key: "repo", workBranch: "leitwerk/change", baseBranch: "main" };
 		const ctx = {
 			process: { id: "agt_123", title: "Fallback process title" },
-			params: {
-				owner: "acme",
-				repo: "repo",
-				workBranch: "leitwerk/issue-1",
-				baseBranch: "main",
-				issueNumber: 1,
-				issueUrl: "https://github.com/acme/repo/issues/1",
-			},
-			state: {
-				finalization: {
-					generatedCommitMessage: null,
-					pullRequestTitles: { repo: "feat(ui): add one-click approval" },
-					pullRequestDescriptions: {
-						repo: "## Summary\n\nAdds one-click approval with optional settings.",
-					},
-				},
-			},
-			repo: {
-				get: () => ({ key: "repo", workBranch: "leitwerk/issue-1", baseBranch: "main" }),
-			},
+			params: { owner: "acme", repo: "repo", ...project, ...issue },
+			state: { finalization: { generatedCommitMessage: null, pullRequests } },
+			repo: { get: () => project },
 			callIntegrationTool,
-		} as unknown as PublicationContext<never>;
-
+		} as unknown as PublicationContext<TestParams>;
 		await adapter.ensureRequest(ctx);
-
 		expect(callIntegrationTool).toHaveBeenCalledWith("github_ensure_pull_request", {
 			projectKey: "repo",
-			title: "feat(ui): add one-click approval",
-			body: "## Summary\n\nAdds one-click approval with optional settings.\n\nImplements https://github.com/acme/repo/issues/1\n\nLeitwerk process: agt_123",
-			head: "leitwerk/issue-1",
-			base: "main",
-		});
-	});
-
-	it("falls back to process title and footer when generated PR copy is absent", async () => {
-		const { adapter } = makeDefaults();
-		const callIntegrationTool = vi.fn().mockResolvedValue({
-			number: 43,
-			html_url: "https://github.com/acme/repo/pull/43",
-			merged: false,
-		});
-		const ctx = {
-			process: { id: "agt_456", title: "Fallback process title" },
-			params: {
-				owner: "acme",
-				repo: "repo",
-				workBranch: "leitwerk/change",
-				baseBranch: "main",
-			},
-			state: { finalization: { generatedCommitMessage: null } },
-			repo: {
-				get: () => ({ key: "repo", workBranch: "leitwerk/change", baseBranch: "main" }),
-			},
-			callIntegrationTool,
-		} as unknown as PublicationContext<never>;
-
-		await adapter.ensureRequest(ctx);
-
-		expect(callIntegrationTool).toHaveBeenCalledWith("github_ensure_pull_request", {
-			projectKey: "repo",
-			title: "Fallback process title",
-			body: "Leitwerk process: agt_456",
+			title,
+			body,
 			head: "leitwerk/change",
 			base: "main",
 		});

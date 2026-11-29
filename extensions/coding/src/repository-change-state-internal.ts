@@ -7,10 +7,14 @@ export interface RepositoryChangeFinalizationState {
 	generatedCommitMessage: string | null;
 	/** Messages keyed by process project key. @public */
 	commitMessages?: Record<string, string>;
-	/** Pull or merge request titles keyed by process project key. @public */
-	pullRequestTitles?: Record<string, string>;
-	/** Pull or merge request descriptions keyed by process project key. @public */
-	pullRequestDescriptions?: Record<string, string>;
+	/** Pull or merge request copy keyed by process project key. @public */
+	pullRequests?: Record<
+		string,
+		{
+			/** @public */ title?: string;
+			/** @public */ description?: string;
+		}
+	>;
 }
 
 /** @public */
@@ -56,14 +60,17 @@ function parseStringRecord(value: unknown): Record<string, string> | undefined {
 function parseFinalizationState(value: unknown): RepositoryChangeFinalizationState {
 	const record = toRecord(value);
 	const commitMessages = parseStringRecord(record.commitMessages);
-	const pullRequestTitles = parseStringRecord(record.pullRequestTitles);
-	const pullRequestDescriptions = parseStringRecord(record.pullRequestDescriptions);
+	const pullRequests = Object.fromEntries(
+		Object.entries(toRecord(record.pullRequests)).map(([key, copy]) => {
+			const { title, description } = parseStringRecord(copy) ?? {};
+			return [key, { title, description }];
+		}),
+	);
 	return {
 		generatedCommitMessage:
 			typeof record.generatedCommitMessage === "string" ? record.generatedCommitMessage : null,
 		...(commitMessages ? { commitMessages } : {}),
-		...(pullRequestTitles ? { pullRequestTitles } : {}),
-		...(pullRequestDescriptions ? { pullRequestDescriptions } : {}),
+		...(record.pullRequests ? { pullRequests } : {}),
 	};
 }
 

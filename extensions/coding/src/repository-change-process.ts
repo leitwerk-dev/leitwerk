@@ -400,23 +400,16 @@ ${ctx.input["simplification-plan"]}`,
 		.buildPrompt(buildRepositoryCommitMessagesPrompt)
 		.publish("commit-message")
 		.to(config.publication.entryTurnId)
-		.state(({ ctx }) => {
-			const parsed = parseRepositoryFinalizationCopy(
-				ctx.output?.content,
-				ctx.projects.map((p) => p.key),
-			);
-			return {
-				...ctx.state,
-				finalization: {
-					...ctx.state.finalization,
-					commitMessages: parsed.commitMessages,
-					...(parsed.pullRequestTitles ? { pullRequestTitles: parsed.pullRequestTitles } : {}),
-					...(parsed.pullRequestDescriptions
-						? { pullRequestDescriptions: parsed.pullRequestDescriptions }
-						: {}),
-				},
-			};
-		});
+		.state(({ ctx }) => ({
+			...ctx.state,
+			finalization: {
+				...ctx.state.finalization,
+				...parseRepositoryFinalizationCopy(
+					ctx.output?.content,
+					ctx.projects.map((p) => p.key),
+				),
+			},
+		}));
 	const builder = flow
 		.process<TParams, RepositoryChangeState>(config.processId)
 		.displayName(config.displayName)

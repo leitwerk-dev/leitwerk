@@ -24,6 +24,7 @@ import type {
 import {
 	createRepositoryChangePublication,
 	publicationObject as object,
+	publicationRequestCopy,
 	readPublicationState,
 } from "./repository-change-publication.js";
 import type { RepositoryChangeState } from "./repository-change-state.js";
@@ -288,20 +289,9 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 		/** @internal */ unchanged: (ctx) => finalizeIssue(ctx, null),
 		async ensureRequest(ctx) {
 			const project = ctx.repo.get("repo");
-			const projectKey = project.key ?? "repo";
 			const issue = issueOrigin(ctx.params);
-			const generatedTitle = ctx.state.finalization.pullRequestTitles?.[projectKey]?.trim();
-			const generatedDescription =
-				ctx.state.finalization.pullRequestDescriptions?.[projectKey]?.trim();
-			const footer = issue
-				? `Implements ${issue.issueUrl}\n\nLeitwerk process: ${ctx.process.id}`
-				: `Leitwerk process: ${ctx.process.id}`;
 			const pr = await call(ctx)<PublicationRequest>("ensure_pull_request", {
-				title:
-					generatedTitle ||
-					ctx.process.title ||
-					(issue ? `Issue #${issue.issueNumber}` : "Leitwerk change"),
-				body: generatedDescription ? `${generatedDescription}\n\n${footer}` : footer,
+				...publicationRequestCopy(ctx, issue?.issueUrl, issue && `Issue #${issue.issueNumber}`),
 				head: project.workBranch,
 				base: project.baseBranch,
 			});

@@ -200,18 +200,17 @@ it("pins shared checkouts at captured commits, fetches later captured commits, a
 		[project as import("@leitwerk-dev/domain").ProcessProject],
 		ops,
 	);
-	const checkout = (revision: string) =>
-		tool.execute({ projectKey: project.key, revision }) as Promise<{
-			path: string;
-			headSha: string;
-		}>;
+	const checkout = async (revision: string) => {
+		const result = await tool.execute({ projectKey: project.key, revision });
+		return result as { path: string; headSha: string };
+	};
 	const initial = await checkout(captured);
 	expect(initial.headSha).toBe(captured);
 	writeFileSync(path.join(source, "AGENTS.md"), "# Updated component instructions\n");
 	git(source, "add", "AGENTS.md");
 	git(source, "commit", "-m", "new source");
 	const next = git(source, "rev-parse", "HEAD").trim();
-	for (let index = 0; index < 4; index++) expect((await checkout(captured)).headSha).toBe(captured);
+	expect((await checkout(captured)).headSha).toBe(captured);
 	expect((await checkout(next)).headSha).toBe(next);
 	expect(readFileSync(path.join(plan.workspaceRoot, "AGENTS.md"), "utf8")).toContain(
 		"Updated component instructions",

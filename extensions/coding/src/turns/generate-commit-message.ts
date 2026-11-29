@@ -1,59 +1,35 @@
-import type { ProcessProject } from "@leitwerk-dev/domain";
+import { asUnknownRecord, type ProcessProject } from "@leitwerk-dev/domain";
 import {
 	BUILT_IN_COMMIT_MESSAGE_RULES,
 	COMMIT_MESSAGE_PROJECT_METADATA_KEY,
 	type CommitMessageProjectMetadata,
 	type FlowPromptContext,
 } from "@leitwerk-dev/process-sdk";
+import type { RepositoryChangeFinalizationState } from "../repository-change-state-internal.js";
 import type { RepositoryCommitMessagePreparation } from "./commit-message-evidence.js";
 
-/** @internal */
-export function normalizeGeneratedCommitMessage(value: unknown): string {
-	if (typeof value !== "string" || value.includes("\0")) {
-		throw new Error("Generated commit message must be plain text without NUL characters");
-	}
-	const normalized = value.replace(/\r\n?/g, "\n").trim();
-	if (!normalized) throw new Error("Generated commit message must have a non-empty subject");
-	if (/^```|```$/.test(normalized)) {
-		throw new Error("Generated commit message must not contain Markdown fences");
-	}
+function normalizeGeneratedText(value: unknown, field: string): string {
+	if (typeof value !== "string" || value.includes("\0"))
+		throw new Error(`Generated ${field} must be plain text without NUL characters`);
+	const text = value.replace(/\r\n?/g, "\n").trim();
+	if (!text) throw new Error(`Generated ${field} must be non-empty`);
+	if (field !== "pull request description" && /^```|```$/.test(text))
+		throw new Error(`Generated ${field} must not contain Markdown fences`);
+	return text;
+}
+
+function normalizeGeneratedCommitMessage(value: unknown): string {
+	const normalized = normalizeGeneratedText(value, "commit message");
 	if (/^(commit message|message|subject)\s*:/i.test(normalized)) {
 		throw new Error("Generated commit message must not contain an explanatory prefix");
 	}
 	return normalized;
 }
 
-/** @internal */
-export function normalizeGeneratedPullRequestTitle(value: unknown): string {
-	if (typeof value !== "string" || value.includes("\0")) {
-		throw new Error("Generated pull request title must be plain text without NUL characters");
-	}
-	const normalized = value.replace(/\r\n?/g, "\n").trim();
-	if (!normalized) throw new Error("Generated pull request title must be non-empty");
-	if (normalized.includes("\n")) {
-		throw new Error("Generated pull request title must be a single line");
-	}
-	if (/^```|```$/.test(normalized)) {
-		throw new Error("Generated pull request title must not contain Markdown fences");
-	}
-	return normalized;
-}
-
-/** @internal */
-export function normalizeGeneratedPullRequestDescription(value: unknown): string {
-	if (typeof value !== "string" || value.includes("\0")) {
-		throw new Error("Generated pull request description must be plain text without NUL characters");
-	}
-	const normalized = value.replace(/\r\n?/g, "\n").trim();
-	if (!normalized) throw new Error("Generated pull request description must be non-empty");
-	return normalized;
-}
-
-/** @internal */
-export interface ParsedRepositoryFinalizationCopy {
-	commitMessages: Record<string, string>;
-	pullRequestTitles?: Record<string, string>;
-	pullRequestDescriptions?: Record<string, string>;
+function normalizeGeneratedPullRequestTitle(value: unknown): string {
+	const title = normalizeGeneratedText(value, "pull request title");
+	if (title.includes("\n")) throw new Error("Generated pull request title must be a single line");
+	return title;
 }
 
 /** @internal */
@@ -110,44 +86,34 @@ Do not add outer Markdown fences or commentary.`;
 export function parseRepositoryFinalizationCopy(
 	raw: unknown,
 	keys: string[],
-): ParsedRepositoryFinalizationCopy {
+): Omit<RepositoryChangeFinalizationState, "generatedCommitMessage"> {
 	if (typeof raw !== "string") throw new Error("Repository commit messages are required");
-	const value: unknown = JSON.parse(raw);
-	if (!value || typeof value !== "object" || Array.isArray(value))
-		throw new Error("Commit messages must be a JSON object");
-	const record = value as Record<string, unknown>;
+	const record = asUnknownRecord(JSON.parse(raw));
+	if (!record) throw new Error("Commit messages must be a JSON object");
 	if (Object.keys(record).some((key) => !keys.includes(key)))
 		throw new Error("Unknown repository in commit messages");
-	const commitMessages: Record<string, string> = {};
-	const pullRequestTitles: Record<string, string> = {};
-	const pullRequestDescriptions: Record<string, string> = {};
+	const commitMessages: Record<string, string> = Object.create(null);
+	const pullRequests: NonNullable<RepositoryChangeFinalizationState["pullRequests"]> =
+		Object.create(null);
 	for (const key of keys) {
-		const entry = record[key];
-		if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-			const obj = entry as Record<string, unknown>;
-			commitMessages[key] = normalizeGeneratedCommitMessage(obj.commitMessage);
-			if (obj.pullRequestTitle !== undefined) {
-				pullRequestTitles[key] = normalizeGeneratedPullRequestTitle(obj.pullRequestTitle);
-			}
-			if (obj.pullRequestDescription !== undefined) {
-				pullRequestDescriptions[key] = normalizeGeneratedPullRequestDescription(
-					obj.pullRequestDescription,
-				);
-			}
-		} else {
-			commitMessages[key] = normalizeGeneratedCommitMessage(entry);
+		const entry = asUnknownRecord(record[key]);
+		if (!entry) {
+			commitMessages[key] = normalizeGeneratedCommitMessage(record[key]);
+			continue;
 		}
+		const { commitMessage, pullRequestTitle: title, pullRequestDescription: description } = entry;
+		if (title !== undefined || description !== undefined)
+			pullRequests[key] = {
+				title: title === undefined ? undefined : normalizeGeneratedPullRequestTitle(title),
+				description:
+					description === undefined
+						? undefined
+						: normalizeGeneratedText(description, "pull request description"),
+			};
+		commitMessages[key] = normalizeGeneratedCommitMessage(commitMessage);
 	}
 	return {
-		commitMessages,
-		...(Object.keys(pullRequestTitles).length > 0 ? { pullRequestTitles } : {}),
-		...(Object.keys(pullRequestDescriptions).length > 0 ? { pullRequestDescriptions } : {}),
+		commitMessages: { ...commitMessages },
+		...(Object.keys(pullRequests).length ? { pullRequests } : {}),
 	};
-}
-/** @internal */
-export function parseRepositoryCommitMessages(
-	raw: unknown,
-	keys: string[],
-): Record<string, string> {
-	return parseRepositoryFinalizationCopy(raw, keys).commitMessages;
 }

@@ -148,7 +148,7 @@ export function registerProcessDetailRoutes(app: FastifyInstance, deps: RouteDep
 		Querystring: { sessionSignature?: string };
 	}>("/api/processes/:instanceId/turn-records/:turnRecordId/reasoning", async (req, reply) => {
 		const startedAt = performance.now();
-		const detail = await uiSnapshotAssembler.assembleReasoningDetail(req.params);
+		const detail = await inspection.reasoning(req.params.instanceId, req.params.turnRecordId);
 		reply.header("Server-Timing", `reasoning;dur=${(performance.now() - startedAt).toFixed(1)}`);
 		if (!detail) {
 			return reply.code(404).send({ error: "Reasoning details not found" });

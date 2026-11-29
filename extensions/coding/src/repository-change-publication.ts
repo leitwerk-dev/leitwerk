@@ -39,6 +39,23 @@ export {
 	resolvePullRequestGitIdentity,
 } from "./pull-request-publication-internal.js";
 
+/** Format generated request copy with provider-owned links and fallback. @internal */
+export function publicationRequestCopy(
+	ctx: PublicationContext<unknown>,
+	issueUrl?: string | null,
+	fallbackTitle = "Leitwerk change",
+) {
+	const copy = ctx.state.finalization.pullRequests?.[ctx.repo.get("repo").key ?? "repo"];
+	const issue = issueUrl && `Implements ${issueUrl}`;
+	const footer = `Leitwerk process: ${ctx.process.id}`;
+	return {
+		/** @internal */
+		title: copy?.title?.trim() || ctx.process.title || fallbackTitle,
+		/** @internal */
+		body: [copy?.description?.trim(), issue, footer].filter(Boolean).join("\n\n"),
+	};
+}
+
 /** @public */
 export interface PublicationRequest {
 	/** @public */

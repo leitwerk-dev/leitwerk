@@ -1,7 +1,6 @@
 <script lang="ts">
-import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
+import { normalizeMarkdownLineEndings, type ProcessQuestionRequest } from "@leitwerk-dev/domain";
 import { THINKING_PREVIEW_LINE_COUNT } from "../lib/chronicle-projection.js";
-import { normalizeChronicleLineEndings } from "../lib/formatting.js";
 import ChronicleQuestionRequest from "./ChronicleQuestionRequest.svelte";
 import ChronicleThinkingText from "./ChronicleThinkingText.svelte";
 
@@ -24,7 +23,7 @@ let {
 	questionRequests = [],
 }: Props = $props();
 const previewLines = $derived(
-	normalizeChronicleLineEndings(preview || text)
+	normalizeMarkdownLineEndings(preview || text)
 		.split("\n")
 		.filter((line) => line.trim() !== ""),
 );

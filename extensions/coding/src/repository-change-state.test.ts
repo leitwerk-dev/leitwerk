@@ -20,16 +20,14 @@ describe("repositoryChangeStateCodec", () => {
 			finalization: {
 				generatedCommitMessage: null,
 				commitMessages: { repo: "feat: ship" },
-				pullRequestTitles: { repo: "feat: ship" },
-				pullRequestDescriptions: { repo: "Summary of changes." },
+				pullRequests: { repo: { title: "feat: ship", description: "Summary of changes." } },
 			},
 		});
 
 		expect(state.finalization).toEqual({
 			generatedCommitMessage: null,
 			commitMessages: { repo: "feat: ship" },
-			pullRequestTitles: { repo: "feat: ship" },
-			pullRequestDescriptions: { repo: "Summary of changes." },
+			pullRequests: { repo: { title: "feat: ship", description: "Summary of changes." } },
 		});
 	});
 });

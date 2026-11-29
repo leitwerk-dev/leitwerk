@@ -412,10 +412,8 @@ it("keeps current-turn page reads and bytes bounded with cold and warm readers; 
 	expect(JSON.stringify(long).length - JSON.stringify(short).length).toBeLessThan(1800);
 	expect(long.primaryPath.turnState.activeTurn).not.toHaveProperty("traceItems");
 	expect(long.primaryPath.turnState.activeTurn).not.toHaveProperty("toolCalls");
-	const detail = await new ProcessUiSnapshotAssembler(deps).assembleReasoningDetail({
-		instanceId: process.id,
-		turnRecordId: turn.id,
-	});
+	const inspection = new ProcessInspectionReader(deps);
+	const detail = await inspection.reasoning(process.id, turn.id);
 	expect(detail?.state).toBe("live");
 	expect(detail?.throughEventSequence).toBeGreaterThanOrEqual(last.eventSequence ?? 0);
 	expect(detail?.reasoning.assistant.thinking).toBe(
@@ -431,10 +429,7 @@ it("keeps current-turn page reads and bytes bounded with cold and warm readers; 
 		endedAt: "2026-09-09T00:01:00Z",
 		errorSummary: "Worker exited before uploading its session snapshot",
 	});
-	const finished = await new ProcessUiSnapshotAssembler(deps).assembleReasoningDetail({
-		instanceId: process.id,
-		turnRecordId: turn.id,
-	});
+	const finished = await inspection.reasoning(process.id, turn.id);
 	expect(finished?.state).toBe("committed");
 	expect(finished?.reasoning).toEqual(detail?.reasoning);
 	const failedSnapshot = await new ProcessUiSnapshotAssembler(deps).assemble(process.id);
