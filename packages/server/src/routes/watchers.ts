@@ -9,11 +9,14 @@ import type {
 	ProcessWatcherServiceLike,
 	RegisteredProcessWatcherLike,
 } from "../process-watcher-registry.js";
+import type { createWatcherCheckService } from "../watcher-check-service.js";
 
 /** @internal */
 export interface WatcherRouteDeps {
 	/** @internal */
 	processWatchers?: ProcessWatcherServiceLike;
+	/** @internal */
+	watcherChecks: Pick<ReturnType<typeof createWatcherCheckService>, "view">;
 }
 
 function summarizeLaunchModelConfig(
@@ -42,9 +45,14 @@ function summarizeLaunchModelConfig(
 	};
 }
 
-function buildWatcherSummary(watcher: RegisteredProcessWatcherLike): WatcherSummary {
+function buildWatcherSummary(
+	watcher: RegisteredProcessWatcherLike,
+	deps: WatcherRouteDeps,
+): WatcherSummary {
 	const launchModel = summarizeLaunchModelConfig(watcher.launchModelConfig);
+	const { presentation, ...telemetry } = deps.watcherChecks.view(watcher);
 	return {
+		...telemetry,
 		processId: watcher.processId,
 		processDisplayName: watcher.processDisplayName,
 		watcherId: watcher.watcherId,
@@ -55,17 +63,19 @@ function buildWatcherSummary(watcher: RegisteredProcessWatcherLike): WatcherSumm
 		enabled: watcher.enabled,
 		configPath: watcher.configPath,
 		launchModel,
-		targetSummary: watcher.presentation.targetSummary,
-		details: [...(watcher.presentation.details ?? [])],
+		targetSummary: presentation.targetSummary,
+		pollInterval: presentation.pollInterval ?? null,
+		details: [...(presentation.details ?? [])],
 	};
 }
 
 /** @internal */
 export function registerWatcherRoutes(app: FastifyInstance, deps: WatcherRouteDeps): void {
-	app.get("/api/watchers", async () => {
+	app.get("/api/watchers", async (_request, reply) => {
+		reply.header("Cache-Control", "no-store");
 		const watchers = deps.processWatchers?.listAll() ?? [];
 		const body = {
-			watchers: watchers.map(buildWatcherSummary),
+			watchers: watchers.map((watcher) => buildWatcherSummary(watcher, deps)),
 		} satisfies WatchersResponseBody;
 		return body;
 	});

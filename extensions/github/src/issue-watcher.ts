@@ -6,6 +6,8 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import type { GitHubIssue, GitHubRepository } from "./client.js";
 
+export const githubPollTickMs = 5_000;
+
 /** @public */
 export interface GitHubIssueWatcherConfig extends RepositoryIssueWatcherConfig {}
 
@@ -41,5 +43,8 @@ export const githubIssueWatcherSource = defineProcessWatcherSource<
 	id: "@leitwerk-public/github.issue",
 	label: "GitHub issue",
 	parseConfig: (raw) => parseRepositoryIssueWatcherConfig(raw, "github_issue", true),
-	presentConfig: presentRepositoryIssueWatcherConfig,
+	presentConfig: (config) => ({
+		...presentRepositoryIssueWatcherConfig(config),
+		schedulerTickMs: githubPollTickMs,
+	}),
 });

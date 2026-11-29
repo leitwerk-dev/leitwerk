@@ -931,7 +931,42 @@ export interface WatcherPresentationField {
 }
 
 /** @internal */
-export interface WatcherSummary {
+export type WatcherStatus = "healthy" | "checking" | "failing" | "overdue" | "pending" | "disabled";
+
+/** @internal */
+export interface WatcherCheckSummary {
+	/** @internal */
+	startedAt: string;
+	/** @internal */
+	finishedAt: string;
+	/** @internal */
+	durationMs: number | null;
+	/** @internal */
+	matched: number | null;
+	/** @internal */
+	started: number | null;
+	/** @internal */
+	error: string | null;
+}
+
+/** @internal */
+export interface WatcherTelemetry {
+	/** @internal */
+	status: WatcherStatus;
+	/** @internal */
+	lastCheckAt: string | null;
+	/** @internal */
+	lastSuccessfulCheckAt: string | null;
+	/** @internal */
+	lastProcessStartedAt: string | null;
+	/** @internal */
+	recentChecks: WatcherCheckSummary[];
+}
+
+/** @internal */
+export interface WatcherSummary extends WatcherTelemetry {
+	/** @internal */
+	pollInterval: string | null;
 	/** @internal */
 	processId: string;
 	/** @internal */

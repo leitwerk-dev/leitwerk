@@ -10,6 +10,8 @@ import {
 	parseRepositoryPullRequestConfig as parsePrConfig,
 	type RegisteredProcessWatcherLike,
 	repositoryFeedbackBatch,
+	runDueProcessWatcherChecks,
+	type WatcherCheck,
 } from "@leitwerk-dev/process-sdk";
 import { createPollSchedule, emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import type { ForgejoIntegration } from "./capability.js";
@@ -24,6 +26,7 @@ import {
 	type ForgejoIssueWatcherConfig,
 	type ForgejoIssueWatcherEvent,
 	forgejoIssueWatcherSource,
+	forgejoPollTickMs,
 } from "./issue-watcher.js";
 
 function hasLabel(issue: ForgejoIssue, label: string): boolean {
@@ -47,6 +50,7 @@ export function createForgejoProvider(
 
 	async function discover(
 		watcher: RegisteredProcessWatcherLike<ForgejoIssueWatcherConfig, ForgejoIssueWatcherEvent>,
+		check: WatcherCheck,
 		result: ReturnType<typeof emptyPollResult>,
 	) {
 		const config = watcher.config;
@@ -57,9 +61,10 @@ export function createForgejoProvider(
 				if (!hasLabel(issue, config.labels.trigger) || hasLabel(issue, config.labels.done))
 					continue;
 				const id = externalId(repo, issue);
+				check.matched(id);
 				try {
 					if (!deps.launchRuns) throw new Error("Launch coordinator is unavailable");
-					const launched = await deps.launchRuns.startWatcher(
+					await check.launchAndRecord(
 						watcher,
 						{
 							profile: config.profile,
@@ -67,11 +72,8 @@ export function createForgejoProvider(
 							issue,
 							labels: config.labels,
 						},
-						{ idempotencyKey: id },
+						id,
 					);
-					if (launched.error) result.errors.push(`${id}:${launched.error}`);
-					else if (launched.process) result.created.push(id);
-					else result.skipped.push(id);
 				} catch (error) {
 					result.errors.push(
 						`${id}:${error instanceof Error ? error.message : "discovery_failed"}`,
@@ -154,18 +156,18 @@ export function createForgejoProvider(
 
 	return deps.polling.create({
 		id: "forgejo",
-		pollInterval: () => "5s",
+		pollInterval: () => `${forgejoPollTickMs}ms`,
 		isEnabled: () => true,
-		defaultIntervalMs: 5_000,
+		defaultIntervalMs: forgejoPollTickMs,
 		async pollOnce() {
 			const result = emptyPollResult();
-			for (const watcher of deps.processWatchers?.listBySource(watcherSource) ?? []) {
-				if (
-					watcher.enabled &&
-					due(`${watcher.processId}:${watcher.watcherId}`, watcher.config.pollInterval)
-				)
-					await discover(watcher, result);
-			}
+			await runDueProcessWatcherChecks(
+				deps,
+				deps.processWatchers?.listBySource(watcherSource) ?? [],
+				due,
+				result,
+				discover,
+			);
 			await pollExternal(result);
 			return result;
 		},

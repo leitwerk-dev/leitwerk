@@ -5,6 +5,7 @@ import {
 	defineProcessWatcherSource,
 	parseProcessWatcherLaunchModelConfig,
 	readTriggerFile,
+	runProcessWatcherCheck,
 } from "@leitwerk-dev/process-sdk";
 import { emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 
@@ -68,11 +69,9 @@ export const filesystemWatcherSource = defineProcessWatcherSource<
 	},
 	presentConfig(config) {
 		return {
-			targetSummary: `File ${config.filePath}`,
-			details: [
-				{ label: "File path", value: config.filePath, format: "code" },
-				{ label: "Poll interval", value: config.pollInterval },
-			],
+			targetSummary: `${config.filePath} contains nonblank text; the same text will not start another run`,
+			pollInterval: config.pollInterval,
+			details: [{ label: "File path", value: config.filePath, format: "code" }],
 		};
 	},
 });
@@ -88,28 +87,36 @@ export function createFilesystemWatcherProvider(deps: CoreServerSetupDeps) {
 			defaultIntervalMs: 1_000,
 			async pollOnce() {
 				const result = emptyPollResult();
-				const file = await readTriggerFile(watcher.config.filePath);
-				if (file === null || file.trim() === "") return result;
-				const content = file.trim();
-				const sourceEventKey = createHash("sha256")
-					.update(`${watcher.config.filePath}\0${content}`)
-					.digest("hex");
-				const launched = await deps.launchRuns.startWatcher(
-					watcher,
-					{ filePath: watcher.config.filePath, content },
-					{
-						idempotencyKey: `showcase-filesystem:${watcher.processId}:${watcher.watcherId}:${sourceEventKey}`,
-					},
-				);
-				if (launched.process) {
-					await consumeTriggerFile(watcher.config.filePath);
-					result.created.push(launched.process.id);
-				}
-				if (launched.error) {
-					result.errors.push(`${watcher.processId}:${watcher.watcherId}:${launched.error}`);
-				} else if (!launched.process) {
-					result.skipped.push(`${watcher.processId}:${watcher.watcherId}`);
-				}
+				await runProcessWatcherCheck(deps, watcher, result, async (check, result) => {
+					const file = await readTriggerFile(watcher.config.filePath);
+					if (file === null || file.trim() === "") return;
+					const content = file.trim();
+					const sourceEventKey = createHash("sha256")
+						.update(`${watcher.config.filePath}\0${content}`)
+						.digest("hex");
+					check.matched(sourceEventKey);
+					const launched = await check.launch(
+						watcher,
+						{ filePath: watcher.config.filePath, content },
+						`showcase-filesystem:${watcher.processId}:${watcher.watcherId}:${sourceEventKey}`,
+					);
+					if (launched.process) {
+						try {
+							await consumeTriggerFile(watcher.config.filePath);
+						} catch (error) {
+							check.acknowledgementFailed();
+							result.errors.push(
+								error instanceof Error ? error.message : "File acknowledgement failed",
+							);
+						}
+						if (launched.committedNewProcess !== false) result.created.push(launched.process.id);
+					}
+					if (launched.error) {
+						result.errors.push(`${watcher.processId}:${watcher.watcherId}:${launched.error}`);
+					} else if (!launched.process || launched.committedNewProcess === false) {
+						result.skipped.push(`${watcher.processId}:${watcher.watcherId}`);
+					}
+				});
 				return result;
 			},
 		}),

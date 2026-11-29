@@ -60,6 +60,7 @@ export {
 	type QueuedProcessInputLike,
 	type RegisteredProcessWatcherLike,
 	type WaitingProcessRestart,
+	type WatcherCheckReporter,
 	type WatcherLaunchResultLike,
 } from "./core-capabilities.js";
 export type { OutcomeParameterContext } from "./define-process.js";
@@ -280,6 +281,11 @@ export {
 	buildProcessWatchers,
 	createProcessWatcherBuilder,
 } from "./process-watcher-builder.js";
+export {
+	runDueProcessWatcherChecks,
+	runProcessWatcherCheck,
+	type WatcherCheck,
+} from "./process-watcher-check.js";
 export {
 	defineProcessWatcherSource,
 	parseProcessWatcherLaunchModelConfig,

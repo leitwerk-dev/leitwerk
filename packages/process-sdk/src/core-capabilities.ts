@@ -780,7 +780,10 @@ export interface RegisteredProcessWatcherLike<TConfig = unknown, TEvent = unknow
 }
 
 /** @public */
-export interface WatcherLaunchResultLike extends ProgrammaticLaunchResultLike {}
+export interface WatcherLaunchResultLike extends ProgrammaticLaunchResultLike {
+	/** This call committed a new process, even if its startup subsequently failed. @public */
+	committedNewProcess?: boolean;
+}
 
 /** @internal */
 export interface ProgrammaticLaunchRequestLike {
@@ -841,6 +844,26 @@ export interface ProcessWatcherServiceLike {
 	listBySource<TConfig, TEvent>(
 		source: ProcessWatcherSource<TConfig, TEvent>,
 	): readonly RegisteredProcessWatcherLike<TConfig, TEvent>[];
+}
+
+/** Server-owned telemetry for one due discovery pass. @public */
+export interface WatcherCheckReporter {
+	/** Returns null when a check for this watcher is already active. @public */
+	begin(watcher: Pick<RegisteredProcessWatcherLike, "processId" | "watcherId">): {
+		/** Record the creation time of a newly committed process, not a replay. @public */
+		started(createdAt: string): void;
+		/** Complete this attempt. Errors must be safe to display to operators. @public */
+		finish(result: {
+			/** @public */ matched: number | null;
+			/** @public */ started: number | null;
+			/** @public */ error: string | null;
+		}): void;
+	} | null;
+	/** Publish effective criteria resolved by the source outside the overview request. @public */
+	present(
+		watcher: Pick<RegisteredProcessWatcherLike, "processId" | "watcherId">,
+		presentation: ProcessWatcherPresentation,
+	): void;
 }
 
 /** @public */
@@ -947,6 +970,8 @@ export interface CoreServerSetupDeps {
 	handoffDedupKeys?: HandoffDedupKeyServiceLike;
 	/** @public */
 	processWatchers?: ProcessWatcherServiceLike;
+	/** @public */
+	watcherChecks?: WatcherCheckReporter;
 	/** @public */
 	launchRuns: LaunchRunServiceLike;
 	/** @public */

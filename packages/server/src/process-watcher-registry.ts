@@ -181,12 +181,13 @@ export function buildProcessWatcherRegistry(
 	}
 
 	const registrations = watchers
-		.sort((a, b) => {
-			const processCompare = a.processDisplayName.localeCompare(b.processDisplayName);
-			return processCompare !== 0
-				? processCompare
-				: a.definition.label.localeCompare(b.definition.label);
-		})
+		.sort(
+			(a, b) =>
+				a.processDisplayName.localeCompare(b.processDisplayName) ||
+				a.processId.localeCompare(b.processId) ||
+				a.definition.label.localeCompare(b.definition.label) ||
+				a.definition.id.localeCompare(b.definition.id),
+		)
 		.map((watcher) => {
 			const resolveLaunchAttempt = async (event: unknown, ctx: LauncherContext = {}) => {
 				const watcherContext: LauncherContext = {

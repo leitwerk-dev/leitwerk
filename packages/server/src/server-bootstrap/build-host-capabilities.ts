@@ -13,6 +13,7 @@ import {
 	type ProgrammaticLaunchRequestLike,
 	type ProvidedCapability,
 	type RegisteredProcessWatcherLike,
+	type WatcherCheckReporter,
 } from "@leitwerk-dev/process-sdk";
 import { createWikiIntegration, topicWikiCapability } from "@leitwerk-dev/wiki/integration";
 import type { LeitwerkConfig } from "../config/index.js";
@@ -38,6 +39,7 @@ export function buildHostCapabilities(input: {
 	launcherModelConfigs: unknown;
 	launchPlans: ProcessLaunchPlanServiceLike;
 	processWatcherService: unknown;
+	watcherChecks: WatcherCheckReporter;
 	polling: PollingServiceLike;
 	externalSourceService: ExternalSourceServiceLike;
 	processModelSelection: ProcessModelSelectionServiceLike;
@@ -124,6 +126,7 @@ export function buildHostCapabilities(input: {
 				launchPlans: input.launchPlans,
 				handoffDedupKeys: input.baseDeps.handoffDedupKeys,
 				processWatchers: input.processWatcherService,
+				watcherChecks: input.watcherChecks,
 				launchRuns: {
 					startProgrammatic(
 						request: ProgrammaticLaunchRequestLike,

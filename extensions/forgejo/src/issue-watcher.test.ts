@@ -29,7 +29,9 @@ describe("forgejoIssueWatcherSource", () => {
 			},
 		});
 		expect(forgejoIssueWatcherSource.presentConfig(parsed.config)).toMatchObject({
-			targetSummary: "Profile primary · trigger use-leitwerk",
+			targetSummary:
+				"Open issues in accessible repositories labeled “use-leitwerk”, without “leitwerk-done”",
+			pollInterval: "30s",
 		});
 	});
 
@@ -49,6 +51,9 @@ describe("forgejoIssueWatcherSource", () => {
 			include: ["team/notebook"],
 			exclude: ["leitwerk-dev/leitwerk"],
 		});
+		expect(forgejoIssueWatcherSource.presentConfig(parsed.config).targetSummary).toBe(
+			"Open issues in team/notebook (excluding leitwerk-dev/leitwerk) labeled “use-leitwerk”, without “leitwerk-done”",
+		);
 	});
 
 	it("rejects incomplete and mismatched legacy configuration", () => {

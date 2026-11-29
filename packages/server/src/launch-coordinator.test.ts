@@ -307,6 +307,42 @@ describe("LaunchCoordinator reconciliation", () => {
 		expect(createProcess).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		false,
+		true,
+	])("reports whether post-commit startup failure reused a process (%s)", async (reused) => {
+		const { coordinator, process, launchPlans, processLaunches } = createWatcherHarness();
+		launchPlans.prepare = async (launchPlan: ProcessLaunchPlan) => ({ ok: true, launchPlan });
+		processLaunches.createProcessFromLaunchPlan = async () => ({
+			ok: false,
+			stage: "post_commit",
+			status: 503,
+			body: {},
+			process,
+			projects: [],
+			reused,
+		});
+		const result = await coordinator.startWatcher(
+			{
+				processId: "demo",
+				watcherId: "issues",
+				launchModelConfig: {},
+				resolveLaunchAttempt: async () => ({
+					launchConfig: { params: {} },
+					launchPlan: { processId: "demo", processInput: {}, startTurnId: "start" },
+					preparationChecks: [],
+				}),
+			} as never,
+			{},
+			{ idempotencyKey: "watcher:demo:post-commit", actor: SYSTEM_ACTOR },
+		);
+		expect(result).toMatchObject({
+			process: { id: process.id },
+			committedNewProcess: !reused,
+			error: expect.stringContaining("worker could not be started"),
+		});
+	});
+
 	it("keeps the stable watcher key and cancels deduplicated startup progress", async () => {
 		const { coordinator, process, repos, launchPlans, processLaunches } = createWatcherHarness();
 		const failed = repos.launchRuns.create({

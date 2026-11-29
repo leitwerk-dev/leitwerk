@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ProcessInstance } from "@leitwerk-dev/domain";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
+import type { WatchersResponseBody } from "@leitwerk-dev/protocol/http-contracts";
 import { fixtureModelProviders } from "@leitwerk-dev/test-support";
 import {
 	createIntegrationHarness,
@@ -34,8 +35,16 @@ function listPoemProcesses(harness: IntegrationHarness<Record<string, never>>): 
 		.filter((process) => process.processId === "poem_creator_process");
 }
 
+async function readWatcher(harness: IntegrationHarness<Record<string, never>>) {
+	const response = await harness.ctx.app.inject({ url: "/api/watchers" });
+	expect(response.statusCode).toBe(200);
+	const body = response.json() as WatchersResponseBody;
+	return body.watchers[0];
+}
+
 async function createFilesystemWatcherHarness(args: {
 	filePath: string;
+	pollInterval?: string;
 	inProcessWorkers?: boolean;
 	localWorkerSpawnImpl?: typeof spawn;
 }) {
@@ -53,7 +62,7 @@ async function createFilesystemWatcherHarness(args: {
 					watchers: {
 						create_poem: {
 							enabled: true,
-							poll_interval: "50ms",
+							poll_interval: args.pollInterval ?? "500ms",
 							file_path: args.filePath,
 						},
 					},
@@ -103,6 +112,16 @@ describe("showcase filesystem watcher", () => {
 				() => existsSync(filePath),
 				(exists) => exists === false,
 			);
+			await writeFile(filePath, prompt.trim(), "utf8");
+			const replay = await waitForValue(
+				() => readWatcher(harness),
+				(watcher) =>
+					watcher.recentChecks.some(({ matched, started }) => matched === 1 && started === 0),
+			);
+			expect(replay).toMatchObject({ status: "healthy", lastProcessStartedAt: process.createdAt });
+			expect(replay.targetSummary).toContain("the same text will not start another run");
+			expect(existsSync(filePath)).toBe(false);
+			expect(listPoemProcesses(harness)).toHaveLength(1);
 		} finally {
 			await harness?.close();
 			await rm(dir, { recursive: true, force: true });
@@ -122,6 +141,7 @@ describe("showcase filesystem watcher", () => {
 		try {
 			harness = await createFilesystemWatcherHarness({
 				filePath,
+				pollInterval: "2s",
 				inProcessWorkers: false,
 				localWorkerSpawnImpl: failingSpawn,
 			});
@@ -134,8 +154,11 @@ describe("showcase filesystem watcher", () => {
 				() => existsSync(filePath),
 				(exists) => exists === false,
 			);
-			await new Promise((resolve) => setTimeout(resolve, 250));
-
+			const watcher = await waitForValue(
+				() => readWatcher(harness),
+				(view) => view.recentChecks.some(({ matched, started }) => matched === 1 && started === 1),
+			);
+			expect(watcher.lastProcessStartedAt).toBe(createdProcess.createdAt);
 			expect(listPoemProcesses(harness).map((process) => process.id)).toEqual([createdProcess.id]);
 			expect(JSON.parse(createdProcess.paramsJson ?? "{}")).toEqual({
 				prompt: "Write a short poem about launch retries.",

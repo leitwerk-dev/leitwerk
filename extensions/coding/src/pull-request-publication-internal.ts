@@ -54,7 +54,7 @@ export function createPullRequestChangeProcess<
 	publication.fragment.watcher({
 		...watcher,
 		id: "use_leitwerk",
-		label: `${label} use-leitwerk issues`,
+		label: `${label} issue discovery`,
 		description: `Launch a remote repository change for ${label} issues carrying the trigger label`,
 	});
 	const { process } = createRepositoryChangeProcess({

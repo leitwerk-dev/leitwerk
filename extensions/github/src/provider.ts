@@ -10,6 +10,7 @@ import {
 	type GitHubPullRequestSourceConfig,
 } from "./external.js";
 import { createGitHubIssuePolling } from "./issue-provider.js";
+import { githubPollTickMs } from "./issue-watcher.js";
 import { githubPollReporter } from "./poll-report.js";
 
 function parse(value: unknown): GitHubPullRequestSourceConfig | null {
@@ -55,9 +56,9 @@ export function createGitHubProvider(
 	const reportConflict = createConflictReporter(GITHUB_PR_STATE_KIND);
 	return deps.polling.create({
 		id: "github",
-		pollInterval: () => "5s",
+		pollInterval: () => `${githubPollTickMs}ms`,
 		isEnabled: () => true,
-		defaultIntervalMs: 5_000,
+		defaultIntervalMs: githubPollTickMs,
 		async pollOnce() {
 			const result = emptyPollResult();
 			const report = githubPollReporter(deps.externalSources, result);
