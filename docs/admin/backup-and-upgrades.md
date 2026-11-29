@@ -49,6 +49,12 @@ Never delete or reset configured storage to bypass a migration or schema error.
 3. Validate candidate configuration and extensions; in Kubernetes, run the `pre-upgrade` [preflight Job](deploy-kubernetes.md#safe-singleton-upgrades).
 4. Replace the singleton server, then verify `/api/ready`, authentication, startup recovery, and one test process before reopening traffic.
 
+### Browser UI after an upgrade
+
+Serve the new UI build with `Cache-Control: no-cache` on `index.html`, SPA fallback responses, and `/fonts/fonts.css`. The font stylesheet is not fingerprinted and must revalidate when its hashed font URLs change. Missing `/assets/*` and `/fonts/*` files must return `404`, not the SPA HTML. Apply the current gateway rules to custom proxies. For the Docker example, merge the [current Caddyfile](../examples/docker/Caddyfile) into the deployed copy and recreate the `web` service to load it.
+
+If an open tab can no longer load a UI chunk, Leitwerk can reload it automatically. It attempts a reload only if it can record the cooldown in the tab's session storage. If the page still fails to load, refresh it manually once the rollout is complete.
+
 ### Rollback limits
 
 - Rolling back an image is safe only if the older binary accepts the current SQLite schema.

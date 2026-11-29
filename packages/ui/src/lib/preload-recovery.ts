@@ -6,7 +6,10 @@ type Browser = Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
 	readonly location: Pick<Location, "reload">;
 };
 
-/** Reload once after a deployment replaces the chunks used by the current page. */
+/**
+ * Reload after a chunk load fails only if the cooldown can be checked and persisted.
+ * @internal
+ */
 export function installVitePreloadErrorRecovery(browser: Browser = window): () => void {
 	const listener = (event: Event) => {
 		const timestamp = Date.now();
@@ -16,7 +19,8 @@ export function installVitePreloadErrorRecovery(browser: Browser = window): () =
 			if (Number.isFinite(lastReloadAt) && timestamp - lastReloadAt < COOLDOWN_MS) return;
 			storage.setItem(PRELOAD_RELOAD_STORAGE_KEY, String(timestamp));
 		} catch {
-			// Storage may be unavailable; still attempt recovery.
+			// A reload would start a new page without a reliable cooldown marker.
+			return;
 		}
 		event.preventDefault();
 		browser.location.reload();
