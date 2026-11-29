@@ -17,7 +17,7 @@ export type TraceInspectionCapture = Pick<
 > & {
 	/** @internal */
 	fact:
-		| Exclude<ExecutionInspectionCapture["fact"], InspectionModelInput>
+		| Extract<ExecutionInspectionCapture["fact"], { kind: "entry_link" }>
 		| Pick<InspectionModelInput, "kind" | "messages">;
 };
 
@@ -168,14 +168,12 @@ export function createExecutionInspectionRepo(db: LeitwerkDb) {
 		},
 		/** Trace evidence: entry links and user prompt fallbacks only, without unpacking prompts, tools, or non-user messages. @internal */
 		listForTrace(instanceId: string, turnRecordId: string): TraceInspectionCapture[] {
-			const captures = listCaptures(
+			const projected = listCaptures(
 				instanceId,
 				turnRecordId,
 				sql`json_extract(${executionInspections.factJson}, '$.kind') IN ('entry_link', 'model_input')`,
-			);
-			const projected = captures.flatMap<TraceInspectionCapture>((capture) => {
-				const { fact } = capture;
-				if (fact.kind === "entry_link") return [capture];
+			).flatMap<TraceInspectionCapture>(({ fact, ...capture }) => {
+				if (fact.kind === "entry_link") return [{ ...capture, fact }];
 				if (fact.kind !== "model_input" || !Array.isArray(fact.messages)) return [];
 				const messages = fact.messages.filter(
 					(message) => message?.role === "user" && typeof message.entryId === "string",

@@ -182,62 +182,47 @@ describe("NodeRunRootGitOps", () => {
 	});
 });
 
+function pinnedCheckoutFixture(source: string, submodules = false) {
+	const workspace = createTempDir("pinned-component-checkout");
+	const project = { key: "repo", repoLocator: source, baseBranch: "main", workBranch: "main" };
+	const plan = planRunRoot(workspace, "instance", [project], submodules ? {} : undefined);
+	return { plan, project, ops: new NodeRunRootGitOps() };
+}
+
 it("pins shared checkouts at captured commits, fetches later captured commits, and preserves dirty files", async () => {
 	const source = createSourceRepo();
 	const captured = git(source, "rev-parse", "HEAD").trim();
-	const workspace = createTempDir("pinned-component-checkout");
-	const ops = new NodeRunRootGitOps();
+	const { plan, project, ops } = pinnedCheckoutFixture(source);
 	const { createCheckoutTool } = await import("./checkout-tool.js");
 	const tool = createCheckoutTool(
-		workspace,
-		"instance",
-		[
-			{
-				key: "monitor",
-				repoLocator: source,
-				baseBranch: "main",
-				workBranch: "main",
-			} as import("@leitwerk-dev/domain").ProcessProject,
-		],
+		plan.workspaceRoot,
+		plan.instanceId,
+		[project as import("@leitwerk-dev/domain").ProcessProject],
 		ops,
 	);
-	const initial = (await tool.execute({ projectKey: "monitor", revision: captured })) as {
-		path: string;
-		headSha: string;
-	};
+	const checkout = (revision: string) =>
+		tool.execute({ projectKey: project.key, revision }) as Promise<{
+			path: string;
+			headSha: string;
+		}>;
+	const initial = await checkout(captured);
 	expect(initial.headSha).toBe(captured);
 	writeFileSync(path.join(source, "AGENTS.md"), "# Updated component instructions\n");
 	git(source, "add", "AGENTS.md");
 	git(source, "commit", "-m", "new source");
 	const next = git(source, "rev-parse", "HEAD").trim();
-	for (let index = 0; index < 4; index++)
-		expect(
-			((await tool.execute({ projectKey: "monitor", revision: captured })) as { headSha: string })
-				.headSha,
-		).toBe(captured);
-	expect(
-		((await tool.execute({ projectKey: "monitor", revision: next })) as { headSha: string })
-			.headSha,
-	).toBe(next);
-	expect(readFileSync(path.join(workspace, "AGENTS.md"), "utf8")).toContain(
+	for (let index = 0; index < 4; index++) expect((await checkout(captured)).headSha).toBe(captured);
+	expect((await checkout(next)).headSha).toBe(next);
+	expect(readFileSync(path.join(plan.workspaceRoot, "AGENTS.md"), "utf8")).toContain(
 		"Updated component instructions",
 	);
 	git(initial.path, "checkout", "--detach", captured);
-	await prepareOnDemandRunRoot(
-		planRunRoot(workspace, "instance", [
-			{ key: "monitor", repoLocator: source, baseBranch: "main", workBranch: "main" },
-		]),
-		ops,
-	);
+	await prepareOnDemandRunRoot(plan, ops);
 	expect(git(initial.path, "rev-parse", "HEAD").trim()).toBe(next);
 	writeFileSync(path.join(initial.path, "local-work.txt"), "preserve this");
-	await expect(tool.execute({ projectKey: "monitor", revision: captured })).rejects.toThrow(
-		"local changes",
-	);
+	await expect(checkout(captured)).rejects.toThrow("local changes");
 	expect(readFileSync(path.join(initial.path, "local-work.txt"), "utf8")).toBe("preserve this");
-	await expect(tool.execute({ projectKey: "monitor", revision: "main" })).rejects.toThrow(
-		"full commit",
-	);
+	await expect(checkout("main")).rejects.toThrow("full commit");
 });
 
 function addSubmodule(repo: string, name: string, url: string, sha: string) {
@@ -323,17 +308,11 @@ it("returns a pinned checkout with a safe warning when a submodule transport is 
 	const original = git(source, "rev-parse", "HEAD").trim();
 	addSubmodule(source, "dependency", dependency, git(dependency, "rev-parse", "HEAD").trim());
 	const revision = git(source, "rev-parse", "HEAD").trim();
-	const workspace = createTempDir("submodule-unavailable");
-	const plan = planRunRoot(
-		workspace,
-		"instance",
-		[{ key: "repo", repoLocator: source, baseBranch: "main", workBranch: "main" }],
-		{},
-	);
-	const ops = new NodeRunRootGitOps();
-	const first = await prepareOnDemandRunRoot(plan, ops, "repo", original);
+	const { plan, project, ops } = pinnedCheckoutFixture(source, true);
+	const workspace = plan.workspaceRoot;
+	const first = await prepareOnDemandRunRoot(plan, ops, project.key, original);
 	expect(first.submoduleWarnings).toBeUndefined();
-	const second = await prepareOnDemandRunRoot(plan, ops, "repo", revision);
+	const second = await prepareOnDemandRunRoot(plan, ops, project.key, revision);
 	expect(second.manifest.components[0]?.headSha).toBe(revision);
 	expect(second.submoduleWarnings).toEqual([
 		expect.stringContaining("check repository access or transport"),

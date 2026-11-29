@@ -49,7 +49,18 @@ function createWorkspace() {
 	const remoteDir = path.join(root, "remote.git");
 	const repoDir = path.join(root, "workspace");
 	git(repoDir, "remote", "set-url", "origin", remoteDir);
-	return { remoteDir, repoDir };
+	const publish = (
+		commitMessage: string,
+		overrides: Partial<Parameters<typeof commitAndPushWorkBranch>[0]> = {},
+	) =>
+		commitAndPushWorkBranch({
+			repoPath: repoDir,
+			workBranch: "feature/test",
+			commitMessage,
+			gitIdentity: { name: "Leitwerk Bot", email: "leitwerk-bot@noreply.example.test" },
+			...overrides,
+		});
+	return { remoteDir, repoDir, publish };
 }
 
 describe("commitAndPushWorkBranch", () => {
@@ -67,17 +78,11 @@ describe("commitAndPushWorkBranch", () => {
 		expect(repositoryHasChanges(repoDir, "main")).toBe(true);
 	});
 	it.each([undefined, true])("publishes only the feature branch (signoff: %s)", (signoff) => {
-		const { remoteDir, repoDir } = createWorkspace();
+		const { remoteDir, repoDir, publish } = createWorkspace();
 		const mainSha = git(remoteDir, "rev-parse", "refs/heads/main");
 		writeFileSync(path.join(repoDir, "feature.txt"), "remote change\n");
 
-		const result = commitAndPushWorkBranch({
-			repoPath: repoDir,
-			workBranch: "feature/test",
-			commitMessage: "feat: publish remote change",
-			gitIdentity: { name: "Leitwerk Bot", email: "leitwerk-bot@noreply.example.test" },
-			...(signoff ? { signoff } : {}),
-		});
+		const result = publish("feat: publish remote change", signoff ? { signoff } : {});
 
 		expect(result.pushTarget).toBe("origin/feature/test");
 		expect(git(remoteDir, "rev-parse", "refs/heads/main")).toBe(mainSha);
@@ -97,7 +102,7 @@ describe("commitAndPushWorkBranch", () => {
 	});
 
 	it("requires an explicit Git link update before publishing an out-of-sync submodule", () => {
-		const { remoteDir, repoDir } = createWorkspace();
+		const { remoteDir, repoDir, publish } = createWorkspace();
 		git(
 			repoDir,
 			"-c",
@@ -115,20 +120,36 @@ describe("commitAndPushWorkBranch", () => {
 		commit(child, "New dependency revision", "--allow-empty");
 		const childHead = git(child, "rev-parse", "HEAD");
 		writeFileSync(path.join(repoDir, "feature.txt"), "new change\n");
-		const publish = () =>
-			commitAndPushWorkBranch({
-				repoPath: repoDir,
-				workBranch: "feature/test",
-				commitMessage: "Publish change",
-				gitIdentity: { name: "Leitwerk Bot", email: "bot@example.test" },
-				protectSubmodules: true,
-			});
-		expect(publish).toThrow("Cannot automatically stage an out-of-sync or untracked submodule");
+		const publishProtected = () => publish("Publish change", { protectSubmodules: true });
+		expect(publishProtected).toThrow(
+			"Cannot automatically stage an out-of-sync or untracked submodule",
+		);
 		expect(git(repoDir, "rev-parse", "HEAD")).toBe(before);
 		expect(git(repoDir, "diff", "--cached")).toBe("");
 		git(repoDir, "add", "child");
-		const result = publish();
+		const result = publishProtected();
 		expect(git(remoteDir, "rev-parse", `${result.headSha}:child`)).toBe(childHead);
+	});
+
+	it("allows force-with-lease publication of amended history when allowHistoryRewrite is enabled", () => {
+		const { remoteDir, repoDir, publish } = createWorkspace();
+		writeFileSync(path.join(repoDir, "feature.txt"), "feature change\n");
+		const initial = publish("feat: initial unsigned commit", { expectedRemoteHead: null });
+		git(repoDir, "commit", "--amend", "--no-edit", "--signoff");
+		const amendedHead = git(repoDir, "rev-parse", "HEAD");
+		expect(amendedHead).not.toBe(initial.headSha);
+
+		expect(() => publish("fix: repair checks", { expectedRemoteHead: initial.headSha })).toThrow(
+			"Ordinary publication must preserve the captured remote head",
+		);
+
+		const published = publish("fix: repair checks", {
+			expectedRemoteHead: initial.headSha,
+			allowHistoryRewrite: true,
+		});
+		expect(published.headSha).toBe(amendedHead);
+		expect(git(remoteDir, "rev-parse", "feature/test")).toBe(amendedHead);
+		expect(git(remoteDir, "log", "-1", "--format=%B", amendedHead)).toContain("Signed-off-by:");
 	});
 
 	it("rejects an unexpected checked-out branch", () => {

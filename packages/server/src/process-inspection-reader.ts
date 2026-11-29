@@ -136,30 +136,24 @@ export class ProcessInspectionReader {
 					}))
 				: [],
 		);
-		const modelInputs = captures.flatMap((capture) =>
-			capture.fact.kind === "model_input"
-				? [
-						{
-							id: capture.id,
-							timestamp: capture.timestamp,
-							boundaryEntryId: capture.fact.boundaryEntryId,
-							model: capture.fact.model,
-							messages: capture.fact.messages.map((message) => {
-								const sourceTurnRecordId = message.entryId ? lineage.owner(message.entryId) : null;
-								return {
-									entryId: message.entryId,
-									sourceTurnRecordId,
-									role: message.role,
-									content:
-										sourceTurnRecordId && sourceTurnRecordId !== turnRecordId
-											? null
-											: message.content,
-								};
-							}),
-						},
-					]
-				: [],
+		const modelCaptures = captures.flatMap(({ fact, ...capture }) =>
+			fact.kind === "model_input" ? [{ ...capture, fact }] : [],
 		);
+		const modelInputs = modelCaptures.map(({ id, timestamp, fact }) => ({
+			id,
+			timestamp,
+			boundaryEntryId: fact.boundaryEntryId,
+			model: fact.model,
+			messages: fact.messages.map(({ entryId, role, content }) => {
+				const sourceTurnRecordId = entryId ? lineage.owner(entryId) : null;
+				return {
+					entryId,
+					sourceTurnRecordId,
+					role,
+					content: sourceTurnRecordId && sourceTurnRecordId !== turnRecordId ? null : content,
+				};
+			}),
+		}));
 		const boundaries = new Set(
 			modelInputs
 				.map((revision) => revision.boundaryEntryId)
@@ -179,7 +173,7 @@ export class ProcessInspectionReader {
 		const inputMessages = buildInspectionTraceMessages({
 			tree: session.piTree,
 			record,
-			captures,
+			captures: modelCaptures,
 			events: [],
 			owner: lineage.owner,
 		}).filter((message) => message.role === "user" || message.role === "system");
@@ -218,6 +212,7 @@ export class ProcessInspectionReader {
 				),
 			);
 		const throughEventSequence = this.deps.events.latestSequence(instanceId);
+		const events = this.deps.events.listByTurnRecord(instanceId, turnRecordId);
 		const live = record.status === "running";
 		const liveSignature = live
 			? (this.deps.turnSummaries.getSession(instanceId)?.signature ?? null)
@@ -233,9 +228,6 @@ export class ProcessInspectionReader {
 			result.type === "message" &&
 			(result.message.role === "assistant" || result.message.role === "toolResult") &&
 			lineage.owner(result.id) === turnRecordId;
-		const events = this.deps.events
-			.listByTurnRecord(instanceId, turnRecordId)
-			.filter((event) => (event.eventSequence ?? 0) <= throughEventSequence);
 		const messages = buildInspectionTraceMessages({
 			tree: session.piTree,
 			record,

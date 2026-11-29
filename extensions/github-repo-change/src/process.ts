@@ -31,9 +31,9 @@ export function createGitHubRepoChangeProcess(
 		{
 			id: "repair_github_checks",
 			label: "GitHub checks",
-			tools: ["github_get_ci_diagnostics"],
+			tools: ["github_get_ci_diagnostics", "github_update_pull_request"],
 			prompt: (current) =>
-				`Diagnose failed GitHub checks for request #${current.prNumber}, head ${current.headSha}. Use github_get_ci_diagnostics with pullRequestNumber and headSha to inspect failed check annotations and bounded Actions job logs before changing anything. Fix repository causes. Call changes_ready for repository changes, no_changes only after an explicit provider restart or a justified diagnosis that no repository change is needed, or cannot_repair when operator action is required.`,
+				`Diagnose failed GitHub checks for request #${current.prNumber}, head ${current.headSha}. Use github_get_ci_diagnostics with pullRequestNumber and headSha to inspect failed check annotations and bounded Actions job logs before changing anything. Fix repository causes, commit history policy failures on the work branch (such as missing DCO Signed-off-by trailers, by amending or rebasing commits with --signoff), or pull request metadata (such as updating a non-conventional PR title with github_update_pull_request). Call changes_ready for repository or branch commit changes, no_changes when only PR metadata changed or after an explicit provider restart or a justified diagnosis that no repository change is needed, or cannot_repair when operator action is required.`,
 		},
 	);
 	const { requirePr } = sharedSources;

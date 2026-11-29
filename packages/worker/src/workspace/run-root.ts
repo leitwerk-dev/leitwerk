@@ -10,7 +10,7 @@ import {
 import { aggregateAgentsMd, collectSkills } from "./resource-aggregator.js";
 
 /** @internal */
-export interface GitOps {
+export interface RunRootGitOps {
 	/** @internal */
 	clone(repoLocator: string, targetDir: string): Promise<void>;
 	/** @internal */
@@ -37,10 +37,6 @@ export interface GitOps {
 		repoDir: string,
 		signal?: AbortSignal,
 	): Promise<string | undefined>;
-}
-
-/** @internal */
-export type RunRootGitOps = GitOps & {
 	/** @internal */
 	writeFile(repoDir: string, filePath: string, content: string): Promise<void>;
 	/** @internal */
@@ -49,7 +45,7 @@ export type RunRootGitOps = GitOps & {
 	): void;
 	/** @internal */
 	cleanupRepositoryCredentials?(): void;
-};
+}
 
 export interface RunRootPlan {
 	workspaceRoot: string;
@@ -103,6 +99,8 @@ export function planRunRoot(
 	projectSnapshots: ComponentCheckoutPlan[],
 	submodules?: RunRootPlan["submodules"],
 ): RunRootPlan {
+	if (new Set(projectSnapshots.map(({ key }) => key)).size !== projectSnapshots.length)
+		throw new Error("Workspace component keys must be unique");
 	return {
 		workspaceRoot,
 		instanceId,
@@ -131,37 +129,6 @@ async function materializeComponentEntry(
 		clonedAt: new Date().toISOString(),
 		headSha: await git.getHeadSha(dir),
 	};
-}
-
-async function collectMaterializedEntries(
-	plan: RunRootPlan,
-	git: RunRootGitOps,
-	errors: string[],
-	existing?: ReadonlyMap<string, ComponentManifestEntry>,
-	pin?: { projectKey: string; revision: string },
-): Promise<ComponentManifestEntry[]> {
-	const entries: ComponentManifestEntry[] = [];
-	for (const comp of plan.components) {
-		try {
-			const retained = existing?.get(comp.key);
-			const entry =
-				retained?.repoLocator === comp.repoLocator &&
-				retained.baseBranch === comp.baseBranch &&
-				retained.workBranch === comp.workBranch
-					? retained
-					: await materializeComponentEntry(plan, comp, git);
-			const revision = pin?.projectKey === comp.key ? pin.revision : entry.revision;
-			if (revision) {
-				if (!git.checkoutRevision) throw new Error("Pinned repository checkout is unavailable");
-				const dir = componentDir(plan.workspaceRoot, comp.key);
-				const headSha = await git.checkoutRevision(dir, revision, !!plan.submodules);
-				entries.push({ ...entry, headSha, revision });
-			} else entries.push(entry);
-		} catch (e) {
-			errors.push(`${comp.key}: ${e instanceof Error ? e.message : String(e)}`);
-		}
-	}
-	return entries;
 }
 
 async function gatherAgentsAndSkills(
@@ -253,13 +220,7 @@ async function finalizeRunRoot(
 		errors.push(`write: ${e instanceof Error ? e.message : String(e)}`);
 	}
 
-	const expectedKeys = new Set(plan.components.map((component) => component.key));
-	const hasAllExpectedEntries =
-		entries.length === expectedKeys.size &&
-		[...expectedKeys].every((key) => entries.some((entry) => entry.key === key));
-	if (errors.length > 0 || !hasAllExpectedEntries) {
-		throw new RunRootPreparationError(errors);
-	}
+	if (errors.length) throw new RunRootPreparationError(errors);
 	return {
 		manifest,
 		aggregatedAgentsMdSources,
@@ -293,7 +254,7 @@ export async function prepareOnDemandRunRoot(
 	return materializeSelection(selected, git, existing, pin);
 }
 
-async function readManifestEntries(workspaceRoot: string, git: GitOps) {
+async function readManifestEntries(workspaceRoot: string, git: Pick<RunRootGitOps, "readFile">) {
 	const raw = await git.readFile(workspaceRoot, MANIFEST_REL);
 	const parsed = raw === null ? null : deserializeManifest(raw);
 	return new Map(parsed?.ok ? parsed.manifest.components.map((entry) => [entry.key, entry]) : []);
@@ -314,6 +275,26 @@ async function materializeSelection(
 	pin?: { projectKey: string; revision: string },
 ): Promise<MaterializeResult> {
 	const errors: string[] = [];
-	const entries = await collectMaterializedEntries(plan, git, errors, existing, pin);
+	const entries: ComponentManifestEntry[] = [];
+	for (const comp of plan.components) {
+		try {
+			const retained = existing?.get(comp.key);
+			const entry =
+				retained?.repoLocator === comp.repoLocator &&
+				retained.baseBranch === comp.baseBranch &&
+				retained.workBranch === comp.workBranch
+					? retained
+					: await materializeComponentEntry(plan, comp, git);
+			const revision = pin?.projectKey === comp.key ? pin.revision : entry.revision;
+			if (revision) {
+				if (!git.checkoutRevision) throw new Error("Pinned repository checkout is unavailable");
+				const dir = componentDir(plan.workspaceRoot, comp.key);
+				const headSha = await git.checkoutRevision(dir, revision, !!plan.submodules);
+				entries.push({ ...entry, headSha, revision });
+			} else entries.push(entry);
+		} catch (e) {
+			errors.push(`${comp.key}: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	}
 	return finalizeRunRoot(plan, git, entries, errors);
 }

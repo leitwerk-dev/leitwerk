@@ -39,7 +39,7 @@ Workers upload JSONL snapshots via `PUT /internal/workers/:instanceId/session-sn
 
 ## Repository management
 
-By default, every declared project gets a full Git clone on its assigned work branch; any failure aborts worker bootstrap before turn acceptance.
+Workspace plans require unique project keys. By default, every declared project gets a full Git clone on its assigned work branch; any failure aborts worker bootstrap before turn acceptance.
 
 - **`repositoryCheckout: "on_demand"`:** Startup creates no clones. `checkout_repository({ projectKey, revision? })` materializes a full clone on demand, updates `.leitwerk/components.json` and `AGENTS.md`, and pins an optional 40/64-char commit SHA across recovery (failing if dirty).
 - **`repositoryCheckout: "none"`:** Retains project bindings for server integration-tool authorization without preparing clones or exposing `checkout_repository`. This mode does not remove local worker tools or server mutation tools; processes must authorize only the tools each turn needs.
