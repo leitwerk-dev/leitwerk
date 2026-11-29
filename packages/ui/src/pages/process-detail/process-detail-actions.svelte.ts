@@ -3,9 +3,9 @@ import type {
 	ProcessActionSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
 import {
-	type ApprovalConfirmation,
+	type ActionConfirmation,
+	actionPresentation,
 	findQuickActionField,
-	supportsSplitApproval,
 } from "../../chronicle/lib/action-bindings.js";
 import {
 	buildLauncherScheduleTimeString,
@@ -108,26 +108,26 @@ export function createProcessDetailActions(args: {
 			detail?.timeline.turns.at(-1)?.id,
 		]);
 	});
-	let approvalReceipt = $state<{
+	let actionReceipt = $state<{
 		decisionKey: string;
-		confirmation: ApprovalConfirmation;
+		confirmation: ActionConfirmation;
 		leftDecision: boolean;
 	} | null>(null);
-	const approvalConfirmation = $derived(
-		approvalReceipt &&
+	const actionConfirmation = $derived(
+		actionReceipt &&
 			!scheduledActionDetail &&
 			(liveActions.length === 0 ||
-				(!approvalReceipt.leftDecision && approvalReceipt.decisionKey === decisionKey))
-			? approvalReceipt.confirmation
+				(!actionReceipt.leftDecision && actionReceipt.decisionKey === decisionKey))
+			? actionReceipt.confirmation
 			: null,
 	);
-	const availableActions = $derived(approvalConfirmation ? [] : liveActions);
+	const availableActions = $derived(actionConfirmation ? [] : liveActions);
 	$effect(() => {
-		if (!approvalReceipt) return;
-		if (scheduledActionDetail || (liveActions.length > 0 && !approvalConfirmation)) {
-			approvalReceipt = null;
+		if (!actionReceipt) return;
+		if (scheduledActionDetail || (liveActions.length > 0 && !actionConfirmation)) {
+			actionReceipt = null;
 		} else if (liveActions.length === 0) {
-			approvalReceipt.leftDecision = true;
+			actionReceipt.leftDecision = true;
 		}
 	});
 	const editingScheduledActionId = $derived(actionFormState?.editingScheduledActionId ?? null);
@@ -299,7 +299,7 @@ export function createProcessDetailActions(args: {
 		drafts.reset();
 		mutations.reset();
 		actionFormState = null;
-		approvalReceipt = null;
+		actionReceipt = null;
 		openActionModelPreviewState = null;
 		openActionModelPreviewLoadingKey = null;
 		actionModelPreviewInput = null;
@@ -327,7 +327,7 @@ export function createProcessDetailActions(args: {
 	function collapseActionForm() {
 		if (!actionFormState || mutations.isAnyBusy()) return;
 		const action = openActionForModelPreview;
-		if (action && supportsSplitApproval(action, Boolean(editingScheduledActionId))) {
+		if (action && actionPresentation(action, Boolean(editingScheduledActionId)) === "split") {
 			drafts.discardActionDraft(action.id);
 		}
 		mutations.clearErrors();
@@ -390,8 +390,8 @@ export function createProcessDetailActions(args: {
 		const scheduledAction = scheduledActionDetail;
 		const isEditingScheduledAction =
 			scheduledAction !== null && editingScheduledActionId === scheduledAction.id;
-		const splitApproval = supportsSplitApproval(action, isEditingScheduledAction);
-		if (mode && !splitApproval) return;
+		const isSplitAction = actionPresentation(action, isEditingScheduledAction) === "split";
+		if (mode && !isSplitAction) return;
 		const useDefaults = mode === "defaults";
 		const opts = useDefaults
 			? { schedule: { mode: "now" as const } }
@@ -422,8 +422,8 @@ export function createProcessDetailActions(args: {
 						opts,
 					);
 					if (args.instanceId !== submittedInstanceId) return;
-					if (splitApproval && result.kind === "success") {
-						approvalReceipt = {
+					if (isSplitAction && result.kind === "success") {
+						actionReceipt = {
 							decisionKey: submittedDecisionKey,
 							leftDecision: false,
 							confirmation: {
@@ -549,8 +549,8 @@ export function createProcessDetailActions(args: {
 		get actionSubmissionMode() {
 			return actionSubmissionMode;
 		},
-		get approvalConfirmation() {
-			return approvalConfirmation;
+		get actionConfirmation() {
+			return actionConfirmation;
 		},
 		get editingScheduledActionId() {
 			return editingScheduledActionId;

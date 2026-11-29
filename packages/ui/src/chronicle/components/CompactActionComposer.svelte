@@ -5,11 +5,11 @@ import type {
 } from "@leitwerk-dev/protocol/http-contracts";
 import {
 	type ActionSectionController,
+	actionPresentation,
 	findQuickActionField,
-	supportsSplitApproval,
 } from "../lib/action-bindings.js";
 
-import ApprovalConfirmation from "./ApprovalConfirmation.svelte";
+import ActionConfirmation from "./ActionConfirmation.svelte";
 
 interface Props {
 	actionSectionController: ActionSectionController;
@@ -35,14 +35,16 @@ const actions = $derived(actionBindings.actionSectionActions);
 const selectedAction = $derived(
 	actions.find((action) => action.id === actionBindings.selectedActionId) ?? null,
 );
-const quickField = $derived.by(() => findQuickActionField(selectedAction));
+const quickField = $derived(
+	selectedAction?.destructive ? null : findQuickActionField(selectedAction),
+);
 const currentFieldError = $derived(
 	fieldError && fieldError.actionId === selectedAction?.id && fieldError.fieldId === quickField?.id
 		? fieldError.message
 		: null,
 );
 const needsDetailedForm = $derived(
-	Boolean(selectedAction?.form?.fields.length) && quickField === null,
+	Boolean(selectedAction?.destructive || (selectedAction?.form?.fields.length && !quickField)),
 );
 const hasAdvancedOptions = $derived(
 	Boolean(
@@ -95,7 +97,9 @@ async function submitSelectedAction(event: SubmitEvent) {
 	if (!selectedAction || needsDetailedForm || !validateQuickField(selectedAction)) {
 		return;
 	}
-	if (isSplitApproval(selectedAction)) {
+	if (
+		actionPresentation(selectedAction, Boolean(actionBindings.editingScheduledActionId)) === "split"
+	) {
 		await actionBindings.submitActionDecision(selectedAction, "defaults");
 	} else {
 		await actionBindings.submitActionDecision(selectedAction);
@@ -117,13 +121,9 @@ function openDetails() {
 	onOpenDetails(selectedAction.id);
 }
 
-function isSplitApproval(action: ProcessActionSummary) {
-	return supportsSplitApproval(action, Boolean(actionBindings.editingScheduledActionId));
-}
-
 function submitLabel(action: ProcessActionSummary): string {
 	if (actionBindings.actionBusyId === action.id) {
-		return isSplitApproval(action) ? "Approving…" : quickField ? "Sending…" : "Working…";
+		return quickField ? "Sending…" : "Running action…";
 	}
 	return quickField ? "Send" : (action.form?.submitLabel ?? action.label);
 }
@@ -133,9 +133,9 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 }
 </script>
 
-{#if actionBindings.approvalConfirmation}
+{#if actionBindings.actionConfirmation}
 	<div class="compact-confirmation">
-		<ApprovalConfirmation confirmation={actionBindings.approvalConfirmation} />
+		<ActionConfirmation confirmation={actionBindings.actionConfirmation} />
 		{#if onViewContext}<button type="button" class="view-context" onclick={onViewContext}>View context</button>{/if}
 	</div>
 {:else if selectedAction}
@@ -213,7 +213,7 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 					class="submit-button"
 					data-pressable="true"
 					disabled={actionBindings.actionBusyId !== null}
-					aria-label={actionBindings.actionBusyId === selectedAction.id && isSplitApproval(selectedAction) ? "Approving…" : submitAccessibleLabel(selectedAction)}
+					aria-label={actionBindings.actionBusyId === selectedAction.id ? submitLabel(selectedAction) : submitAccessibleLabel(selectedAction)}
 				>
 					{submitLabel(selectedAction)}
 				</button>

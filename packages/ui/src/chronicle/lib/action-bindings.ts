@@ -18,31 +18,24 @@ export function findQuickActionField(
 	return field && (field.kind === "text" || field.kind === "textarea") ? field : null;
 }
 
-/** Split approval is only available for live, fieldless acceptance actions. */
-export function supportsSplitApproval(action: ProcessActionSummary, editingSchedule = false) {
-	return (
-		!editingSchedule &&
-		action.acceptanceState === "accepted" &&
-		!action.form?.fields.length &&
-		action.supportsNextTurnModelOverride
-	);
+export function actionPresentation(action: ProcessActionSummary, editingSchedule: boolean) {
+	if (editingSchedule || action.destructive || action.form?.fields.length) return "form";
+	return action.supportsScheduling || action.supportsNextTurnModelOverride ? "split" : "immediate";
 }
 
-export interface ApprovalConfirmation {
+export interface ActionConfirmation {
 	usedDefaults: boolean;
 	warning?: string;
 }
 
-export function approvalConfirmationTitle(confirmation: ApprovalConfirmation) {
-	return confirmation.usedDefaults ? "Approved using default settings." : "Approved with settings.";
-}
-
-export function approvalConfirmationDetail(confirmation: ApprovalConfirmation) {
-	return confirmation.warning ?? "The process will continue on the next turn.";
+export function actionConfirmationTitle(confirmation: ActionConfirmation) {
+	return confirmation.usedDefaults
+		? "Action submitted with default settings."
+		: "Action submitted with settings.";
 }
 
 export interface ActionSectionController {
-	readonly approvalConfirmation?: ApprovalConfirmation | null;
+	readonly actionConfirmation?: ActionConfirmation | null;
 	readonly editingScheduledActionId?: string | null;
 	readonly actionSubmissionMode?: "defaults" | "settings" | null;
 	readonly actionSectionActions: readonly ProcessActionSummary[];

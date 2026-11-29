@@ -1086,7 +1086,7 @@ for (const width of [1440, 390]) {
 		});
 		await page.goto(`/processes/${process.id}`);
 		const card = page.getByRole("region", { name: "Process decision" });
-		const caret = card.getByRole("button", { name: "Approval options" });
+		const caret = card.getByRole("button", { name: "Options for Approve plan" });
 		const approval = card.getByRole("button", { name: "Approve plan", exact: true });
 		const revision = card.getByRole("button", { name: "Request revision", exact: true });
 		const model = card.getByLabel("Next-turn model", { exact: true });
@@ -1251,11 +1251,10 @@ test.describe("chronicle scroll behavior", () => {
 		try {
 			const runAutoReviewButton = page.locator('[data-action-id="run_poem_auto_review"]');
 			await expect(runAutoReviewButton).toBeVisible();
+			await expect(
+				page.getByRole("button", { name: "Options for Run automated review" }),
+			).toBeVisible();
 			await runAutoReviewButton.click();
-			await page
-				.locator("form")
-				.getByRole("button", { name: "Run automated review", exact: true })
-				.click();
 
 			const runningTurnId = await waitForRunningTurnId(launched.id, "review_poem_draft");
 

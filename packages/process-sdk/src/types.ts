@@ -549,6 +549,8 @@ export interface HumanTurnActionView {
 	label?: string;
 	/** @internal */
 	description?: string;
+	/** @internal Action can abort the process. */
+	destructive?: boolean;
 	/** @internal */
 	preview?: ProcessActionPreviewDefinition;
 	/** @internal */

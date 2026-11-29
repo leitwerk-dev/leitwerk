@@ -1109,9 +1109,8 @@ function createActionRequiredDetailWithMultipleActions(): ProcessDetailData {
 
 function createSplitApprovalDetail() {
 	const detail = createActionRequiredDetailWithMultipleActions();
-	const [approve, revise] = detail.actions;
-	if (!approve || !revise) throw new Error("Expected two actions");
-	approve.acceptanceState = "accepted";
+	const [, revise] = detail.actions;
+	if (!revise) throw new Error("Expected a revision action");
 	setSingleTextareaActionForm(revise, "Revision notes", { required: true });
 	return detail;
 }
@@ -3759,7 +3758,7 @@ describe("ProcessDetailPage", () => {
 		const { target, viewport } = await mountSubject(createActionRequiredDetail());
 		const metrics = await installActionChronicleLayout(target, viewport, 1_200);
 
-		target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]')?.click();
+		target.querySelector<HTMLButtonElement>('[aria-label="Options for Approve patch"]')?.click();
 		await flushUi();
 
 		const actionForm = target.querySelector<HTMLElement>(
@@ -3882,13 +3881,21 @@ describe("ProcessDetailPage", () => {
 	});
 
 	it.each([
-		["ordinary", createActionRequiredDetail, '[data-action-id="approve_patch"]'],
-		["split approval", createSplitApprovalDetail, '[aria-label="Approval options"]'],
-	] as const)("uses the shared scheduling controls for a %s action", async (_, createDetail, opener) => {
+		["with input", '[data-action-id="approve_patch"]', { message: "" }],
+		["with scheduling only", '[aria-label="Options for Approve patch"]', {}],
+	] as const)("uses the shared scheduling controls for an action %s", async (kind, opener, input) => {
 		vi.setSystemTime(new Date(2026, 3, 24, 18, 45, 0, 0));
 		const pending = Promise.withResolvers<{ kind: "scheduled"; scheduledAction: null }>();
 		mockPostProcessAction.mockReturnValueOnce(pending.promise);
-		const { target } = await mountSubject(createDetail());
+		const detail = createActionRequiredDetail();
+		const action = detail.actions[0];
+		if (!action) throw new Error("Expected an action");
+		if (kind === "with input") {
+			setSingleTextareaActionForm(action, "Notes");
+		} else {
+			action.supportsNextTurnModelOverride = false;
+		}
+		const { target } = await mountSubject(detail);
 		await flushUi();
 
 		target.querySelector<HTMLButtonElement>(opener)?.click();
@@ -3942,7 +3949,7 @@ describe("ProcessDetailPage", () => {
 		expect(mockPostProcessAction).toHaveBeenCalledWith(
 			"agt_1",
 			"approve_patch",
-			{},
+			input,
 			expect.objectContaining({
 				schedule: {
 					mode: "once",
@@ -3952,7 +3959,7 @@ describe("ProcessDetailPage", () => {
 		);
 		pending.resolve({ kind: "scheduled", scheduledAction: null });
 		await flushUi();
-		expect(target.querySelector('[data-section="approval-confirmation"]')).toBeNull();
+		expect(target.querySelector('[data-section="action-confirmation"]')).toBeNull();
 	});
 
 	it("prefills and submits the shared 24-hour picker when editing a scheduled action", async () => {
@@ -4166,6 +4173,86 @@ describe("ProcessDetailPage", () => {
 		);
 	});
 
+	it.each([
+		undefined,
+		{ id: "complete", fields: [] },
+	])("completes a fieldless action immediately, with form %j", async (form) => {
+		const detail = createActionRequiredDetail();
+		detail.actions = [
+			{
+				id: "complete",
+				label: "Complete process",
+				description: null,
+				preview: {
+					kind: "terminal",
+					turnId: null,
+					turnKind: null,
+					description: "Complete process",
+				},
+				supportsScheduling: false,
+				supportsNextTurnModelOverride: false,
+				form,
+			},
+		];
+		mockPostProcessAction.mockResolvedValue({ kind: "success" });
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[data-action-id="complete"]')?.click();
+		await flushUi();
+		expect(mockPostProcessAction.mock.calls).toEqual([["agt_1", "complete", {}, {}]]);
+		expect(target.querySelector('form[data-action-form-id="complete"]')).toBeNull();
+	});
+
+	it("requires confirmation for a fieldless abort action even from the compact composer", async () => {
+		const detail = createActionRequiredDetail();
+		detail.actions = [
+			{
+				id: "abort",
+				label: "Abort process",
+				description: null,
+				preview: { kind: "terminal", turnId: null, turnKind: null, description: "Abort process" },
+				supportsScheduling: false,
+				supportsNextTurnModelOverride: false,
+				destructive: true,
+			},
+		];
+		mockPostProcessAction.mockResolvedValue({ kind: "success" });
+		const { target, viewport } = await mountSubject(detail);
+		const metrics = await installActionChronicleLayout(target, viewport, 500);
+		const composer = await scrollToCompactActionComposer(target, viewport, metrics);
+		expect(composer?.querySelector('button[type="submit"]')).toBeNull();
+		const openDetails = Array.from(composer?.querySelectorAll("button") ?? []).find(
+			(button) => button.textContent?.trim() === "Open details",
+		);
+		openDetails?.click();
+		await flushUi();
+		const form = target.querySelector('form[data-action-form-id="abort"]');
+		expect(form?.textContent).toContain("Can abort this process");
+		expect(mockPostProcessAction).not.toHaveBeenCalled();
+		form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+		await flushUi();
+		expect(mockPostProcessAction.mock.calls).toEqual([["agt_1", "abort", {}, {}]]);
+	});
+
+	it("runs a fieldless action with defaults from the compact composer", async () => {
+		const detail = createActionRequiredDetail();
+		const action = detail.actions[0];
+		if (!action) throw new Error("Expected an action");
+		action.supportsNextTurnModelOverride = false;
+		mockPostProcessAction.mockResolvedValue({ kind: "success" });
+		const { target, viewport } = await mountSubject(detail);
+		const metrics = await installActionChronicleLayout(target, viewport, 500);
+		const composer = await scrollToCompactActionComposer(target, viewport, metrics);
+		composer?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+		await flushUi();
+		expect(mockPostProcessAction.mock.calls).toEqual([
+			["agt_1", "approve_patch", {}, { schedule: { mode: "now" } }],
+		]);
+		expect(target.querySelector('[data-section="action-announcement"]')?.textContent).toContain(
+			"Action submitted with default settings.",
+		);
+	});
+
 	it("approves immediately with defaults, locks conflicting actions, and confirms after refresh", async () => {
 		const detail = createSplitApprovalDetail();
 		const pending = Promise.withResolvers<{ kind: "success"; warning: string }>();
@@ -4174,12 +4261,14 @@ describe("ProcessDetailPage", () => {
 		await flushUi();
 		const approve = target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]');
 		const revise = target.querySelector<HTMLButtonElement>('[data-action-id="request_revision"]');
-		const caret = target.querySelector<HTMLButtonElement>('[aria-label="Approval options"]');
+		const caret = target.querySelector<HTMLButtonElement>(
+			'[aria-label="Options for Approve patch"]',
+		);
 		if (!approve || !revise || !caret) throw new Error("Expected the decision controls");
 		expect(target.querySelector("form[data-action-form-id]")).toBeNull();
 		approve.click();
 		await flushUi();
-		expect(approve.textContent?.trim()).toBe("Approving…");
+		expect(approve.textContent?.trim()).toBe("Running action…");
 		for (const button of [approve, revise, caret]) {
 			expect(button.disabled).toBe(true);
 			button.click();
@@ -4191,8 +4280,8 @@ describe("ProcessDetailPage", () => {
 		await flushUi();
 		expect(mockFetchProcessDetail.mock.calls.length).toBeGreaterThan(1);
 		expect(target.querySelector('[data-action-id="approve_patch"]')).toBeNull();
-		const result = target.querySelector('[data-section="approval-announcement"][role="status"]');
-		expect(result?.textContent).toContain("Approved using default settings.");
+		const result = target.querySelector('[data-section="action-announcement"][role="status"]');
+		expect(result?.textContent).toContain("Action submitted with default settings.");
 		expect(result?.textContent).toContain("The action was saved, but dispatch failed.");
 
 		mockFetchProcessDetail.mockResolvedValue({
@@ -4201,7 +4290,7 @@ describe("ProcessDetailPage", () => {
 		});
 		mockWs.set({ status: "disconnected", serverVersion: null, reconnectCount: 1 });
 		await flushUi();
-		expect(target.querySelector('[data-section="approval-confirmation"]')).toBeNull();
+		expect(target.querySelector('[data-section="action-confirmation"]')).toBeNull();
 		expect(target.querySelector('[data-action-id="approve_patch"]')).not.toBeNull();
 	});
 
@@ -4209,7 +4298,9 @@ describe("ProcessDetailPage", () => {
 		mockPostProcessAction.mockResolvedValue({ kind: "success" });
 		const { target } = await mountSubject(createSplitApprovalDetail());
 		await flushUi();
-		const caret = target.querySelector<HTMLButtonElement>('[aria-label="Approval options"]');
+		const caret = target.querySelector<HTMLButtonElement>(
+			'[aria-label="Options for Approve patch"]',
+		);
 		if (!caret) throw new Error("Expected the options toggle");
 		const panel = document.getElementById(caret.getAttribute("aria-controls") ?? "");
 		const modelSelect = () => panel?.querySelector<HTMLSelectElement>("select");
@@ -4256,16 +4347,21 @@ describe("ProcessDetailPage", () => {
 		mockFetchProcessActionModelPreview.mockReset().mockReturnValue(preview.promise);
 		mockPostProcessAction.mockRejectedValueOnce(new Error("The model is temporarily unavailable"));
 		mockPostProcessAction.mockResolvedValueOnce({ kind: "success" });
-		const { target } = await mountSubject(createSplitApprovalDetail(), {
-			preserveActionModelPreviewMock: true,
-		});
+		const detail = createActionRequiredDetail();
+		const action = detail.actions[0];
+		if (!action) throw new Error("Expected an action");
+		action.id = "retry_repair";
+		action.label = "Retry repair";
+		action.supportsScheduling = false;
+		const { target } = await mountSubject(detail, { preserveActionModelPreviewMock: true });
 		await flushUi();
-		target.querySelector<HTMLButtonElement>('[aria-label="Approval options"]')?.click();
+		target.querySelector<HTMLButtonElement>('[aria-label="Options for Retry repair"]')?.click();
 		await flushUi();
-		const form = target.querySelector<HTMLFormElement>('form[data-action-form-id="approve_patch"]');
+		const form = target.querySelector<HTMLFormElement>('form[data-action-form-id="retry_repair"]');
 		const model = form?.querySelector("select");
 		const submit = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
-		if (!model || !submit || !form) throw new Error("Expected approval options");
+		if (!model || !submit || !form) throw new Error("Expected action options");
+		expect(submit.textContent?.trim()).toBe("Run with settings");
 		model.value = "gpt-5-mini";
 		model.dispatchEvent(new Event("change", { bubbles: true }));
 		await flushUi();
@@ -4286,18 +4382,10 @@ describe("ProcessDetailPage", () => {
 		await flushUi();
 		expect(mockPostProcessAction).toHaveBeenCalledTimes(2);
 		for (const call of mockPostProcessAction.mock.calls) {
-			expect(call).toEqual([
-				"agt_1",
-				"approve_patch",
-				{},
-				{
-					nextTurnModelProfileId: "gpt-5-mini",
-					schedule: { mode: "now" },
-				},
-			]);
+			expect(call).toEqual(["agt_1", "retry_repair", {}, { nextTurnModelProfileId: "gpt-5-mini" }]);
 		}
-		expect(target.querySelector('[data-section="approval-confirmation"]')?.textContent).toContain(
-			"Approved with settings.",
+		expect(target.querySelector('[data-section="action-confirmation"]')?.textContent).toContain(
+			"Action submitted with settings.",
 		);
 	});
 
@@ -4328,7 +4416,9 @@ describe("ProcessDetailPage", () => {
 		const { target } = await mountSubject(createActionRequiredDetail());
 		await flushUi();
 
-		const openButton = target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]');
+		const openButton = target.querySelector<HTMLButtonElement>(
+			'[aria-label="Options for Approve patch"]',
+		);
 		expect(openButton).toBeTruthy();
 
 		openButton?.click();
@@ -4430,7 +4520,7 @@ describe("ProcessDetailPage", () => {
 		});
 		await flushUi();
 
-		target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]')?.click();
+		target.querySelector<HTMLButtonElement>('[aria-label="Options for Approve patch"]')?.click();
 		await flushUi();
 		expect(target.querySelector('[data-section="action-model-loading"]')).toBeNull();
 		expect(
@@ -4438,7 +4528,7 @@ describe("ProcessDetailPage", () => {
 				?.textContent,
 		).toContain("claude-sonnet-4");
 
-		target.querySelector<HTMLButtonElement>('[data-action-id="request_revision"]')?.click();
+		target.querySelector<HTMLButtonElement>('[aria-label="Options for Request revision"]')?.click();
 		await flushUi();
 
 		expect(mockFetchProcessActionModelPreview).toHaveBeenCalledWith(

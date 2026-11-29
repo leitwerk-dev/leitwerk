@@ -34,7 +34,7 @@ For the original request and launch settings, open **Inspect process** and choos
 2. If a form opens, fill in the requested details. When **Next-turn model** is available, you can choose the model for the step this action starts.
 3. Submit the form to run the action. To delay an action that offers **When to run**, choose **Run later**, set **Run at**, and click **Schedule action**. Use **Edit** or **Cancel** on the **Scheduled action** card if plans change.
 
-When **Approve plan** has a separate **Approval options** caret, click the main button to continue immediately with the resolved defaults. Open the caret to review or change the next-turn model, then choose **Approve with settings** to run now. If the action offers **Run later**, follow step 3 to schedule it instead. **Cancel** discards those changes without approving. Choose **Request revision** to send feedback instead.
+Actions that need no input and cannot abort the process run with one click. If an action has an options caret, such as **Options for Approve plan**, the main button runs it immediately with the default settings. Open the caret to change the model or schedule the action, when available. Choose **Run with settings** to run now, or **Cancel** to discard those changes without running the action. Actions that can abort the process open a form for confirmation.
 
 ## Review issue drafts
 

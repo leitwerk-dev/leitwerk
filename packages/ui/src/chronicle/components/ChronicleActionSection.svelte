@@ -11,10 +11,10 @@ import { tick } from "svelte";
 import FormFieldRenderer from "../../components/FormFieldRenderer.svelte";
 import ScheduleDateTimePicker from "../../components/ScheduleDateTimePicker.svelte";
 import { formatLocalDateTime, formatRelativeTime } from "../../lib/format.js";
-import { type ActionSectionController, supportsSplitApproval } from "../lib/action-bindings.js";
+import { type ActionSectionController, actionPresentation } from "../lib/action-bindings.js";
 import { buildActionModelDisplay } from "../lib/action-model-display.js";
 import { describeActionPreview as describeSharedActionPreview } from "../lib/action-preview.js";
-import ApprovalConfirmation from "./ApprovalConfirmation.svelte";
+import ActionConfirmation from "./ActionConfirmation.svelte";
 import ModelPolicyDetails from "./ModelPolicyDetails.svelte";
 import ModelProfileOptions from "./ModelProfileOptions.svelte";
 
@@ -52,10 +52,10 @@ const actions = $derived(actionBindings.actionSectionActions);
 const openAction = $derived(
 	actions.find((action) => action.id === actionBindings.openActionFormId) ?? null,
 );
-const hasSplitApproval = $derived(actions.some(isSplitApproval));
-const approvalOptionsOpen = $derived(Boolean(openAction && isSplitApproval(openAction)));
+const hasSplitAction = $derived(actions.some(isSplitAction));
+const splitOptionsOpen = $derived(Boolean(openAction && isSplitAction(openAction)));
 const sectionTitle = $derived.by(() => {
-	if (openAction && !hasSplitApproval) {
+	if (openAction && !hasSplitAction) {
 		return openAction.label;
 	}
 	if (actions.length > 0) {
@@ -65,7 +65,7 @@ const sectionTitle = $derived.by(() => {
 	return "Waiting for an update";
 });
 const sectionDescription = $derived.by(() => {
-	if (openAction?.description && !hasSplitApproval) {
+	if (openAction?.description && !hasSplitAction) {
 		return openAction.description;
 	}
 	if (selectedTurn?.commentary) {
@@ -95,7 +95,7 @@ $effect(() => {
 $effect(() => {
 	const currentActionId = openAction?.id ?? null;
 	fieldErrors = {};
-	if (!currentActionId || !sectionElement || approvalOptionsOpen) {
+	if (!currentActionId || !sectionElement || splitOptionsOpen) {
 		return;
 	}
 	void tick().then(() => {
@@ -197,15 +197,6 @@ async function focusFirstInvalidField() {
 	}
 }
 
-function shouldRunActionImmediately(action: ProcessActionSummary): boolean {
-	return (
-		action.form !== undefined &&
-		action.form.fields.length === 0 &&
-		!action.supportsScheduling &&
-		!action.supportsNextTurnModelOverride
-	);
-}
-
 async function handleActionFormSubmit(event: SubmitEvent) {
 	event.preventDefault();
 	if (!openAction) {
@@ -215,7 +206,7 @@ async function handleActionFormSubmit(event: SubmitEvent) {
 		await focusFirstInvalidField();
 		return;
 	}
-	if (approvalOptionsOpen) {
+	if (splitOptionsOpen) {
 		await actionBindings.submitActionDecision(openAction, "settings");
 	} else {
 		await actionBindings.submitActionDecision(openAction);
@@ -224,7 +215,7 @@ async function handleActionFormSubmit(event: SubmitEvent) {
 
 async function handleActionClick(action: ProcessActionSummary) {
 	fieldErrors = {};
-	if (shouldRunActionImmediately(action)) {
+	if (presentationFor(action) === "immediate") {
 		await actionBindings.submitActionDecision(action);
 		return;
 	}
@@ -251,18 +242,22 @@ function shouldShowActionModelOverride(action: ProcessActionSummary): boolean {
 	);
 }
 
-function isSplitApproval(action: ProcessActionSummary): boolean {
-	return supportsSplitApproval(action, Boolean(actionBindings.editingScheduledActionId));
+function presentationFor(action: ProcessActionSummary) {
+	return actionPresentation(action, Boolean(actionBindings.editingScheduledActionId));
 }
 
-function approvalPanelId(action: ProcessActionSummary): string {
-	return actionBindings.actionFieldDomId(action.id, "approval-options");
+function isSplitAction(action: ProcessActionSummary): boolean {
+	return presentationFor(action) === "split";
 }
 
-async function cancelApprovalOptions(action: ProcessActionSummary) {
+function optionsPanelId(action: ProcessActionSummary): string {
+	return actionBindings.actionFieldDomId(action.id, "action-options");
+}
+
+async function cancelOptions(action: ProcessActionSummary) {
 	actionBindings.collapseActionForm();
 	await tick();
-	document.getElementById(`${approvalPanelId(action)}-toggle`)?.focus();
+	document.getElementById(`${optionsPanelId(action)}-toggle`)?.focus();
 }
 
 function scheduleRunAtFieldId(actionId: string): string {
@@ -338,31 +333,31 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	class="action-section"
 	class:is-embedded={embedded}
 	class:is-focused={isFocused}
-	class:has-confirmation={Boolean(actionBindings.approvalConfirmation)}
+	class:has-confirmation={Boolean(actionBindings.actionConfirmation)}
 	bind:this={sectionElement}
 	data-anchor-id={anchorId}
 	data-focused={isFocused ? "true" : "false"}
 	data-section="leaf-outcome-actions"
-	data-action-state={actionBindings.approvalConfirmation ? "approved" : actions.length > 0 ? "required" : "external-trigger"}
+	data-action-state={actionBindings.actionConfirmation ? "submitted" : actions.length > 0 ? "required" : "external-trigger"}
 	data-action-shortcut-target="true"
-	aria-label={actionBindings.approvalConfirmation ? "Approval result" : actions.length > 0 ? "Process decision" : "External trigger status"}
+	aria-label={actionBindings.actionConfirmation ? "Action result" : actions.length > 0 ? "Process decision" : "External trigger status"}
 	tabindex="-1"
 >
-	{#if actionBindings.approvalConfirmation}
-		<ApprovalConfirmation confirmation={actionBindings.approvalConfirmation} />
+	{#if actionBindings.actionConfirmation}
+		<ActionConfirmation confirmation={actionBindings.actionConfirmation} />
 	{:else if !embedded}
 	<div class="action-header">
 		<div class="action-header-copy">
 			<h3>{sectionTitle}</h3>
 			<p class="action-description">{sectionDescription}</p>
 		</div>
-		{#if openAction && !hasSplitApproval}
+		{#if openAction && !hasSplitAction}
 			<div class="action-header-controls">{@render hideFormButton()}</div>
 		{/if}
 	</div>
 	{/if}
 
-	{#if selectedTurn?.readiness && !actionBindings.approvalConfirmation}
+	{#if selectedTurn?.readiness && !actionBindings.actionConfirmation}
 		<div data-section="turn-readiness" role="status">
 			<p class="action-description">{selectedTurn.readiness.message ?? "This step will continue when its condition is met."}</p>
 			<p class="action-description">{selectedTurn.readiness.nextCheckAt ? `Next check: ${formatLocalDateTime(selectedTurn.readiness.nextCheckAt)}.` : "Checking readiness…"}</p>
@@ -370,20 +365,22 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	{/if}
 
 	{#if actions.length > 0}
-		<div class="action-row" class:has-split={hasSplitApproval} role="group" aria-label="Available actions">
+		<div class="action-row" class:has-split={hasSplitAction} role="group" aria-label="Available actions">
 			{#each actions as action, actionIndex (action.id)}
-				{@const primary = isSplitApproval(action) || (!hasSplitApproval && actions.length > 1 && actionIndex === 0)}
-				{#if isSplitApproval(action)}
-					<div class="split-approval">
-						<button type="button" class="is-primary-choice approve-defaults" data-action-id={action.id}
-							data-action-priority="primary" data-supports-next-turn-model="true" data-pressable="true"
+				{@const primary = isSplitAction(action) || (!hasSplitAction && actions.length > 1 && actionIndex === 0)}
+				{#if isSplitAction(action)}
+					<div class="split-action">
+						<button type="button" class="is-primary-choice run-defaults" data-action-id={action.id}
+							data-action-priority="primary" data-pressable="true"
+							data-supports-scheduling={action.supportsScheduling ? "true" : undefined}
+							data-supports-next-turn-model={action.supportsNextTurnModelOverride ? "true" : undefined}
 							disabled={actionBindings.actionBusyId !== null}
 							onclick={() => actionBindings.submitActionDecision(action, "defaults")}
-						>{actionBindings.actionBusyId === action.id && actionBindings.actionSubmissionMode === "defaults" ? "Approving…" : action.label}</button>
-						<button type="button" class="is-primary-choice approval-caret"
-							id={`${approvalPanelId(action)}-toggle`}
-							aria-label="Approval options" aria-expanded={openAction?.id === action.id}
-							aria-controls={approvalPanelId(action)} disabled={actionBindings.actionBusyId !== null}
+						>{actionBindings.actionBusyId === action.id && actionBindings.actionSubmissionMode === "defaults" ? "Running action…" : action.label}</button>
+						<button type="button" class="is-primary-choice options-caret"
+							id={`${optionsPanelId(action)}-toggle`}
+							aria-label={`Options for ${action.label}`} aria-expanded={openAction?.id === action.id}
+							aria-controls={optionsPanelId(action)} disabled={actionBindings.actionBusyId !== null}
 							onclick={() => openAction?.id === action.id ? actionBindings.collapseActionForm() : actionBindings.expandActionForm(action.id)}
 						><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></button>
 					</div>
@@ -403,16 +400,16 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 					data-pressable="true"
 					onclick={() => handleActionClick(action)}
 				>
-					{action.label}
+					{actionBindings.actionBusyId === action.id && presentationFor(action) === "immediate" ? "Running action…" : action.label}
 				</button>
 				{/if}
 			{/each}
 		</div>
 	{/if}
 
-	{#if hasSplitApproval}
-		{#each actions.filter(isSplitApproval) as action (action.id)}
-			<div id={approvalPanelId(action)} hidden={openAction?.id !== action.id}>
+	{#if hasSplitAction}
+		{#each actions.filter(isSplitAction) as action (action.id)}
+			<div id={optionsPanelId(action)} hidden={openAction?.id !== action.id}>
 				{#if openAction?.id === action.id}{@render actionForm(openAction, true)}{/if}
 			</div>
 		{/each}
@@ -426,7 +423,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		<details class="external-trigger-card" data-section="external-triggers" bind:open={eventsExpanded}>
 			<summary class="external-trigger-heading">
 				<span class="external-trigger-summary-copy">
-					<span class="external-trigger-title">{actions.length > 0 || actionBindings.approvalConfirmation ? "Events that can continue this process" : "Waiting for an event"}</span>
+					<span class="external-trigger-title">{actions.length > 0 || actionBindings.actionConfirmation ? "Events that can continue this process" : "Waiting for an event"}</span>
 					<span class="external-trigger-count">{externalTriggers.length} {externalTriggers.length === 1 ? "monitored event type" : "monitored event types"}</span>
 					{#if failedListenerCount > 0}<span class="external-trigger-error">{failedListenerCount} {failedListenerCount === 1 ? "listener error" : "listener errors"}</span>{/if}
 				</span>
@@ -459,30 +456,30 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		</details>
 	{/if}
 
-	{#if openAction && !approvalOptionsOpen}{@render actionForm(openAction, false)}{/if}
+	{#if openAction && !splitOptionsOpen}{@render actionForm(openAction, false)}{/if}
 </section>
 
 {#snippet hideFormButton()}
 	<button type="button" class="secondary-button" data-pressable="true" disabled={actionBindings.actionBusyId !== null} onclick={() => actionBindings.collapseActionForm()}>Hide form</button>
 {/snippet}
 
-{#snippet actionForm(openAction: ProcessActionSummary, approval: boolean)}
+{#snippet actionForm(openAction: ProcessActionSummary, split: boolean)}
 	{@const runLater = openAction.supportsScheduling && actionBindings.getActionScheduleMode(openAction.id) === "once"}
 	{@const submitting = actionBindings.actionBusyId === openAction.id && actionBindings.actionSubmissionMode !== "defaults"}
 	{@const submitLabel = runLater
 		? (submitting ? "Saving schedule…" : "Schedule action")
 		: submitting
-			? (approval ? "Approving…" : "Running action…")
-			: (approval ? "Approve with settings" : openAction.form?.submitLabel ?? openAction.label)}
+			? "Running action…"
+			: (split ? "Run with settings" : openAction.form?.submitLabel ?? openAction.label)}
 		<form
 			class="action-form"
-			class:approval-settings={approval}
+			class:split-settings={split}
 			data-action-form-id={openAction.id}
 			novalidate
 			aria-busy={actionBindings.actionBusyId === openAction.id}
 			onsubmit={handleActionFormSubmit}
 		>
-			{#if !approval}
+			{#if !split}
 			<div class="action-form-header">
 				<div>
 					<h4>{openAction.form?.title ?? openAction.label}</h4>
@@ -628,12 +625,12 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 
 			</fieldset>
 			<div class="action-form-footer">
-				{#if approval}
-					<button type="button" class="secondary-button" data-pressable="true" disabled={actionBindings.actionBusyId !== null} onclick={() => cancelApprovalOptions(openAction)}>Cancel</button>
-				{:else if hasSplitApproval}
+				{#if split}
+					<button type="button" class="secondary-button" data-pressable="true" disabled={actionBindings.actionBusyId !== null} onclick={() => cancelOptions(openAction)}>Cancel</button>
+				{:else if hasSplitAction}
 					{@render hideFormButton()}
 				{/if}
-				<button type="submit" class="primary-button" data-pressable="true" disabled={actionBindings.actionBusyId !== null || Boolean(approval && actionBindings.getActionModelOverrideValue(openAction.id) && actionBindings.openActionModelPreview?.kind !== "llm_turn")}>
+				<button type="submit" class="primary-button" data-pressable="true" disabled={actionBindings.actionBusyId !== null || Boolean(split && actionBindings.getActionModelOverrideValue(openAction.id) && actionBindings.openActionModelPreview?.kind !== "llm_turn")}>
 					{submitLabel}
 				</button>
 			</div>
@@ -722,16 +719,16 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		flex-wrap: wrap;
 	}
 
-	.split-approval { display: inline-flex; }
-	.action-row .approve-defaults { border-start-end-radius: 0; border-end-end-radius: 0; }
-	.action-row .approval-caret {
+	.split-action { display: inline-flex; }
+	.action-row .run-defaults { border-start-end-radius: 0; border-end-end-radius: 0; }
+	.action-row .options-caret {
 		width: 44px;
 		padding: 0;
 		border-start-start-radius: 0;
 		border-end-start-radius: 0;
 		border-inline-start-color: color-mix(in srgb, currentColor 35%, transparent);
 	}
-	.approval-caret[aria-expanded="true"] svg { transform: rotate(180deg); }
+	.options-caret[aria-expanded="true"] svg { transform: rotate(180deg); }
 
 	.action-section.is-embedded { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; gap: 0; }
 	.action-section.has-confirmation { padding: 0; border: 0; background: transparent; }
@@ -834,9 +831,9 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	}
 
 	.action-form-fields { display: grid; gap: var(--space-md); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
-	.approval-settings { padding: 0; border: 0; background: transparent; }
-	.approval-settings .action-form-footer { gap: var(--space-xs); padding: 0; border: 0; flex-wrap: wrap; }
-	.approval-settings .model-override-list { margin: 0; }
+	.split-settings { padding: 0; border: 0; background: transparent; }
+	.split-settings .action-form-footer { gap: var(--space-xs); padding: 0; border: 0; flex-wrap: wrap; }
+	.split-settings .model-override-list { margin: 0; }
 
 	.action-form-header {
 		display: flex;
