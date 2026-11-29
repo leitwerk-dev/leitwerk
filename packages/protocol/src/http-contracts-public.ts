@@ -85,9 +85,12 @@ export type {
 	TurnReasoningDetailResponseBody,
 	UiLauncherSummary,
 	UserInformationResponseBody,
+	WatcherCheckSummary,
 	WatcherLaunchModelSummary,
+	WatcherStatus,
 	WatcherSummary,
 	WatchersResponseBody,
+	WatcherTelemetry,
 } from "./http-contracts.js";
 export { parseScheduleRequestInput, resolvePromptCacheSwitch } from "./http-contracts.js";
 

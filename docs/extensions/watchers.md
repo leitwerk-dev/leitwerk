@@ -18,6 +18,7 @@ Share one typed `ProcessWatcherSource` between provider adapters and process def
 interface QueueConfig {
   enabled: boolean;
   queue: string;
+  pollInterval: string;
 }
 
 interface QueueEvent {
@@ -38,7 +39,8 @@ const queueSource = defineProcessWatcherSource<QueueConfig, QueueEvent>({
   },
   presentConfig(config) {
     return {
-      targetSummary: `Queue ${config.queue}`,
+      targetSummary: `Ready work items in the ${config.queue} queue`,
+      pollInterval: config.pollInterval,
       details: [{ label: "Queue", value: config.queue }],
     };
   },
@@ -46,6 +48,8 @@ const queueSource = defineProcessWatcherSource<QueueConfig, QueueEvent>({
 ```
 
 Core keeps watcher YAML opaque until catalog load, then invokes `parseConfig`. Validation errors preserve the `process_configs.<processId>.watchers.<watcherId>` path.
+
+`presentConfig` describes the effective trigger in plain language: source objects, scope, inclusion and exclusion predicates, and replay rules where relevant. Use `details` for read-only settings such as filters or batch limits. For a multiplexed poller, include `schedulerTickMs` as well as `pollInterval`. If friendly scope names need provider I/O, resolve them outside the overview request and publish the enriched presentation with `deps.watcherChecks?.present(watcher, presentation)`.
 
 ## Bind to a process
 
@@ -80,6 +84,7 @@ process_configs:
       incoming_work:
         enabled: true
         queue: READY
+        poll_interval: 30s
 ```
 
 Sources using `parseProcessWatcherLaunchModelConfig` accept `launch.skills` and model overrides inside the watcher block. Before commit, the server resolves each skill ID to its active revision and pins it; unknown or inactive skills reject launch.
@@ -100,33 +105,37 @@ for (const watcher of watchers) {
   deps.polling.create({
     id,
     isEnabled: () => watcher.enabled,
-    pollInterval: () => "30s",
+    pollInterval: () => watcher.config.pollInterval,
     async pollOnce() {
-      const result: { errors: string[] } = { errors: [] };
-      for (const event of await fetchEligibleEvents(watcher.config)) {
-        try {
-          const admission = await deps.launchRuns.startWatcher(watcher, event, {
-            idempotencyKey: JSON.stringify([id, watcher.config.queue, event.itemId]),
-          });
-          if (admission.error) {
-            result.errors.push(`${event.itemId}: ${admission.error}`);
-          }
-          if (admission.process) {
+      const result = emptyPollResult();
+      await runProcessWatcherCheck(deps, watcher, result, async (check, pass) => {
+        for (const event of await fetchEligibleEvents(watcher.config)) {
+          check.matched(event.itemId);
+          const key = JSON.stringify([id, watcher.config.queue, event.itemId]);
+          const admission = await check.launch(watcher, event, key);
+          if (admission.error) pass.errors.push(admission.error);
+          if (!admission.process) continue;
+          try {
             await acknowledgeSourceEvent(event);
+          } catch (error) {
+            check.acknowledgementFailed();
+            pass.errors.push(String(error));
           }
-        } catch (error) {
-          result.errors.push(`${event.itemId}: ${String(error)}`);
         }
-      }
+      });
       return result;
     },
   });
 }
 ```
 
-Use unique poller IDs. The server starts enabled pollers after extension setup, prevents overlapping passes, logs thrown errors and entries in `result.errors`, and stops pollers on shutdown. Tests can call `poll()` on the registration returned by `deps.polling.create(...)` to run a pass without timers.
+Import `runProcessWatcherCheck` from `@leitwerk-dev/process-sdk` and `emptyPollResult` from `@leitwerk-dev/watcher-utils`. Use unique poller IDs. The server starts enabled pollers after extension setup and coalesces overlapping calls. Tests can run a pass with `poll()` on the registration. For a shared timer, use `runDueProcessWatcherChecks` from the SDK with the bindings, schedule and discovery callback. It runs one reported pass per enabled, due binding using its configured `pollInterval`. Keep external-action polling outside it.
 
-Acknowledge or consume an external event once `admission.process` is present. Leave uncommitted events retryable. Route remote acknowledgements through [Typed external writes](external-writes-and-adapters.md#typed-external-writes).
+Report each eligible item before deduplication. `check.launch` tracks new commits separately from matches and replays, including commits followed by startup errors, and returns the result for acknowledgement. If the poller only needs to record the launch in its poll diagnostics, use `check.launchAndRecord` instead. Report caught source failures with `check.sourceFailed(error)` so incomplete match counts are unavailable. Thrown errors and reported pass errors fail only that watcher's check; operator-facing errors must not expose provider payloads or credentials.
+
+Acknowledge or consume an event only once `admission.process` is present, including on replay or after a post-commit startup error. Leave uncommitted events retryable. Route remote acknowledgements through [Typed external writes](external-writes-and-adapters.md#typed-external-writes).
+
+Health precedence is Disabled, Checking, latest completion failed, Overdue, Pending, then Healthy. The overdue threshold is two effective intervals from the latest attempt or polling startup, whichever is later. On a shared timer the effective interval rounds up to a whole scheduler tick. Lack of telemetry is not success.
 
 A watcher may set `defaultModelProfileId` from trusted event data. This preference overrides the watcher default; per-turn overrides retain precedence. Invalid choices that can be represented are retained with diagnostics, not silently omitted. Malformed configuration still fails parsing.
 

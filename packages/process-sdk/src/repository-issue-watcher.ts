@@ -103,23 +103,27 @@ export function parseRepositoryIssueWatcherConfig(
 /** @public */
 export function presentRepositoryIssueWatcherConfig(
 	config: RepositoryIssueWatcherConfig,
+	organization?: string,
 ): RepositoryIssueWatcherPresentation {
+	const { include, exclude } = config.repositories;
+	const scope = [
+		include.length ? include.join(", ") : "accessible repositories",
+		organization ? `within ${organization}` : "",
+		exclude.length ? `(excluding ${exclude.join(", ")})` : "",
+	]
+		.filter(Boolean)
+		.join(" ");
+	const actor = organization ? ` by a member of ${organization}` : "";
 	return {
-		/** @public */
-		targetSummary: `Profile ${config.profile} · trigger ${config.labels.trigger}`,
-		/** @public */
+		targetSummary: `Open issues in ${scope} labeled “${config.labels.trigger}”${actor}, without “${config.labels.done}”`,
+		pollInterval: config.pollInterval,
 		details: [
-			{
-				/** @public */
-				label: "Profile",
-				/** @public */
-				value: config.profile,
-			},
-			{ label: "Included repositories", value: config.repositories.include.join(", ") || "all" },
-			{ label: "Excluded repositories", value: config.repositories.exclude.join(", ") || "none" },
+			{ label: "Profile", value: config.profile },
+			{ label: "Repositories", value: include.join(", ") || "All accessible repositories" },
+			...(exclude.length ? [{ label: "Excluded repositories", value: exclude.join(", ") }] : []),
+			...(organization ? [{ label: "Required organization", value: organization }] : []),
 			{ label: "Trigger label", value: config.labels.trigger },
-			{ label: "Done label", value: config.labels.done },
-			{ label: "Poll interval", value: config.pollInterval },
+			{ label: "Excluded label", value: config.labels.done },
 		],
 	};
 }
@@ -139,6 +143,8 @@ export interface ParsedRepositoryIssueWatcherConfig {
 export interface RepositoryIssueWatcherPresentation {
 	/** @public */
 	targetSummary: string;
+	/** @public */
+	pollInterval: string;
 	/** @public */
 	details: {
 		/** @public */

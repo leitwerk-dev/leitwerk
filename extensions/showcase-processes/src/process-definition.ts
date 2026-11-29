@@ -428,7 +428,7 @@ export const poemCreatorProcess = flow
 	})
 	.watcher({
 		id: "create_poem",
-		label: "Create Poem from File",
+		label: "Prompt file",
 		description:
 			"Launch Poem Creator whenever the configured filesystem watcher finds a prompt file",
 		source: filesystemWatcherSource,

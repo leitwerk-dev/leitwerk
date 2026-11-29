@@ -3,11 +3,18 @@ import {
 	type CoreServerSetupDeps,
 	defineProcessWatcherSource,
 	parseProcessWatcherLaunchModelConfig,
+	runDueProcessWatcherChecks,
 } from "@leitwerk-dev/process-sdk";
-import { type emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import {
+	createPollSchedule,
+	type emptyPollResult,
+	parseDurationMs,
+} from "@leitwerk-dev/watcher-utils";
 import type { GitLabIntegration } from "./capability.js";
 import type { GitLabIssue, GitLabProject } from "./client.js";
 import { type GitLabSelection, parseGitLabSelection, selectGitLabProjects } from "./selection.js";
+export const gitlabPollTickMs = 5_000;
+
 /** @public */
 export interface GitLabIssueWatcherConfig extends GitLabSelection {
 	/** @public */
@@ -76,11 +83,28 @@ export const gitlabIssueWatcherSource = defineProcessWatcherSource<
 		};
 	},
 	presentConfig(c) {
+		const included = [
+			c.allAccessible ? "accessible projects" : "",
+			c.projects.include.join(", "),
+			c.groups.include.length ? `groups ${c.groups.include.join(", ")} and their subgroups` : "",
+		]
+			.filter(Boolean)
+			.join(", ");
+		const excluded = [
+			...c.projects.exclude,
+			...c.groups.exclude.map((group) => `group ${group} and its subgroups`),
+		];
+		const scope = excluded.length ? `${included} (excluding ${excluded.join(", ")})` : included;
 		return {
-			targetSummary: `Profile ${c.profile} · trigger ${c.labels.trigger}`,
+			targetSummary: `Open issues in non-archived ${scope} labeled “${c.labels.trigger}”, without “${c.labels.done}”`,
+			pollInterval: c.pollInterval,
+			schedulerTickMs: gitlabPollTickMs,
 			details: [
-				{ label: "Projects", value: c.projects.include.join(", ") || "selected groups" },
-				{ label: "Groups", value: c.groups.include.join(", ") || "none" },
+				{ label: "Profile", value: c.profile },
+				{ label: "Scope", value: `${scope}; non-archived projects only` },
+				{ label: "Trigger label", value: c.labels.trigger },
+				{ label: "Excluded label", value: c.labels.done },
+				...(c.gitSshProfile ? [{ label: "Git SSH profile", value: c.gitSshProfile }] : []),
 			],
 		};
 	},
@@ -91,64 +115,65 @@ export function createGitLabIssueDiscovery(
 	integration: GitLabIntegration,
 	now: () => number,
 ) {
-	const due = new Map<string, number>();
+	const due = createPollSchedule(now);
 	return async (result: ReturnType<typeof emptyPollResult>) => {
-		for (const watcher of deps.processWatchers?.listBySource(gitlabIssueWatcherSource) ?? []) {
-			if (!watcher.enabled) continue;
-			const key = `${watcher.processId}:${watcher.watcherId}`;
-			const c = watcher.config;
-			const eligible = (issue: GitLabIssue) =>
-				issue.state === "opened" &&
-				issue.labels.includes(c.labels.trigger) &&
-				!issue.labels.includes(c.labels.done);
-			if ((due.get(key) ?? 0) > now()) continue;
-			due.set(key, now() + parseDurationMs(c.pollInterval, 30000));
-			const client = integration.client(c.profile);
-			for (const repository of await selectGitLabProjects(client, c))
-				for (const issue of await client.listIssues(repository.id)) {
-					if (!eligible(issue)) continue;
-					const id = gitlabIssueExternalId(client.baseUrl, repository.id, issue.iid);
-					if (deps.processes.listAll().some((p) => p.externalId === id)) {
-						result.skipped.push(id);
-						continue;
-					}
-					const guarded = {
-						...watcher,
-						async resolveLaunchAttempt(...args: Parameters<typeof watcher.resolveLaunchAttempt>) {
-							const attempt = await watcher.resolveLaunchAttempt(...args);
-							if (!attempt) return null;
-							return {
-								...attempt,
-								preparationChecks: [
-									...attempt.preparationChecks,
-									{
-										id: "gitlab-issue-eligibility",
-										label: "Recheck GitLab source issue",
-										async run() {
-											const fresh = await client.getIssue(repository.id, issue.iid);
-											if (!eligible(fresh))
-												throw new Error("GitLab source issue eligibility changed before launch");
+		await runDueProcessWatcherChecks(
+			deps,
+			deps.processWatchers?.listBySource(gitlabIssueWatcherSource) ?? [],
+			due,
+			result,
+			async (watcher, check, result) => {
+				const c = watcher.config;
+				const eligible = (issue: GitLabIssue) =>
+					issue.state === "opened" &&
+					issue.labels.includes(c.labels.trigger) &&
+					!issue.labels.includes(c.labels.done);
+				const client = integration.client(c.profile);
+				for (const repository of await selectGitLabProjects(client, c))
+					for (const issue of await client.listIssues(repository.id)) {
+						if (!eligible(issue)) continue;
+						const id = gitlabIssueExternalId(client.baseUrl, repository.id, issue.iid);
+						check.matched(id);
+						if (deps.processes.listAll().some((p) => p.externalId === id)) {
+							result.skipped.push(id);
+							continue;
+						}
+						const guarded = {
+							...watcher,
+							async resolveLaunchAttempt(...args: Parameters<typeof watcher.resolveLaunchAttempt>) {
+								const attempt = await watcher.resolveLaunchAttempt(...args);
+								if (!attempt) return null;
+								return {
+									...attempt,
+									preparationChecks: [
+										...attempt.preparationChecks,
+										{
+											id: "gitlab-issue-eligibility",
+											label: "Recheck GitLab source issue",
+											async run() {
+												const fresh = await client.getIssue(repository.id, issue.iid);
+												if (!eligible(fresh))
+													throw new Error("GitLab source issue eligibility changed before launch");
+											},
 										},
-									},
-								],
-							};
-						},
-					};
-					const launched = await deps.launchRuns.startWatcher(
-						guarded,
-						{
-							profile: c.profile,
-							gitSshProfile: c.gitSshProfile,
-							repository,
-							issue,
-							labels: c.labels,
-						},
-						{ idempotencyKey: id },
-					);
-					if (launched.error) result.errors.push(`${id}:launch_failed`);
-					else if (launched.process) result.created.push(id);
-					else result.skipped.push(id);
-				}
-		}
+									],
+								};
+							},
+						};
+						await check.launchAndRecord(
+							guarded,
+							{
+								profile: c.profile,
+								gitSshProfile: c.gitSshProfile,
+								repository,
+								issue,
+								labels: c.labels,
+							},
+							id,
+							() => `${id}:launch_failed`,
+						);
+					}
+			},
+		);
 	};
 }

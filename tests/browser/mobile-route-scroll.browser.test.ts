@@ -100,11 +100,15 @@ test("scrolls launcher setup on a mobile viewport", async ({ page, leitwerk }) =
 	await expectGestureToScrollPage(page, launcherForm);
 });
 
-test("scrolls the watcher registry on a mobile viewport", async ({ page, leitwerk }) => {
+test("scrolls expanded watcher details on a mobile viewport", async ({ page, leitwerk }) => {
 	void leitwerk;
 	await page.goto("/watchers");
-	const watcherList = page.locator(".watcher-list");
-	await expect(watcherList.locator("article")).toHaveCount(1);
+	const overview = page.getByRole("region", { name: "Watchers" });
+	const watcher = overview.getByRole("button", { name: /^Prompt file/ });
+	await expect(watcher).toHaveAttribute("aria-expanded", "false");
+	await watcher.press("Enter");
+	await expect(watcher).toHaveAttribute("aria-expanded", "true");
+	await expect(overview.getByRole("heading", { name: "Recent checks" })).toBeVisible();
 
-	await expectGestureToScrollPage(page, watcherList);
+	await expectGestureToScrollPage(page, overview);
 });

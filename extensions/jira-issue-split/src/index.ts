@@ -3,16 +3,22 @@ import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
 import { gitlabIntegration } from "@leitwerk-dev/gitlab";
 import {
 	type JiraIssue,
+	type JiraProject,
 	jiraIntegration,
 	jiraIssueExternalId,
 	jiraSplitEligible,
+	jiraSplitLabels,
+	jiraWatcherProjects,
+	jiraWatcherTickMs,
 	jiraWikiSource,
+	presentJiraWatcherScope,
 } from "@leitwerk-dev/jira";
 import {
 	coreHostCapabilities,
 	defineProcessWatcherSource,
 	type LeitwerkExtensionModule,
 	type ProcessLauncherDefinition,
+	runDueProcessWatcherChecks,
 	scopedSettingsCapability,
 	stringArg,
 } from "@leitwerk-dev/process-sdk";
@@ -34,8 +40,31 @@ function configured(): SplitServices {
 }
 
 /** @internal */
+type SplitWatcherConfig = Record<string, unknown> & {
+	/** @internal */
+	pollInterval: string;
+};
+
+function presentSplitWatcher(config: SplitWatcherConfig, projects?: readonly JiraProject[]) {
+	const scope = presentJiraWatcherScope(config.jiraProjects as string[], projects);
+	const labels = jiraSplitLabels.map((label) => `“${label}”`).join(" or ");
+	return {
+		targetSummary: `Non-subtask issues outside Done in ${scope.summary}, labeled ${labels}`,
+		pollInterval: config.pollInterval,
+		schedulerTickMs: jiraWatcherTickMs,
+		details: [
+			{ label: "Jira profile", value: String(config.jiraProfile) },
+			{ label: "Projects", value: scope.value },
+			{ label: "Trigger labels", value: labels },
+			{ label: "Issue type", value: "Subtasks excluded" },
+			{ label: "Status", value: "Outside the Done category" },
+		],
+	};
+}
+
+/** @internal */
 export const issueSplitSource = defineProcessWatcherSource<
-	Record<string, unknown>,
+	SplitWatcherConfig,
 	Record<string, unknown>
 >({
 	// Retain the source identity used by existing watcher configurations.
@@ -58,10 +87,7 @@ export const issueSplitSource = defineProcessWatcherSource<
 		parseSplitOptions(config);
 		return { enabled: config.enabled, config: { ...config, pollInterval } };
 	},
-	presentConfig: (config) => ({
-		targetSummary: `Jira ${config.jiraProfile} · ${(config.jiraProjects as string[]).join(", ")}`,
-		details: [{ label: "Trigger", value: "leitwerk-issue-split (or leitwerk-epic-split)" }],
-	}),
+	presentConfig: presentSplitWatcher,
 });
 
 const launcher: ProcessLauncherDefinition<SplitParams> = {
@@ -214,37 +240,39 @@ const extension: LeitwerkExtensionModule = {
 		const shouldPoll = createPollSchedule();
 		host.polling.create({
 			id: "jira-issue-split",
-			pollInterval: () => "5s",
-			defaultIntervalMs: 5000,
+			pollInterval: () => `${jiraWatcherTickMs}ms`,
+			defaultIntervalMs: jiraWatcherTickMs,
 			isEnabled: () => true,
 			async pollOnce() {
 				const result = emptyPollResult();
-				for (const watcher of host.processWatchers?.listBySource(issueSplitSource) ?? []) {
-					const key = `${watcher.processId}:${watcher.watcherId}`;
-					if (!watcher.enabled || !shouldPoll(key, String(watcher.config.pollInterval))) continue;
-					try {
+				await runDueProcessWatcherChecks(
+					host,
+					host.processWatchers?.listBySource(issueSplitSource) ?? [],
+					shouldPoll,
+					result,
+					async (watcher, check) => {
 						const client = jira.client(String(watcher.config.jiraProfile));
 						if (!client.searchSplitIssues)
 							throw new Error("Jira issue split discovery unavailable");
-						for (const issue of await client.searchSplitIssues(
-							watcher.config.jiraProjects as string[],
-						)) {
+						const ids = watcher.config.jiraProjects as string[];
+						const issues = await client.searchSplitIssues(ids);
+						for (const issue of issues) {
+							if (!jiraSplitEligible(issue) || !ids.includes(issue.fields.project.id)) continue;
 							const id = `epic-split:${jiraIssueExternalId(client.baseUrl, issue.id)}`;
-							const launched = await host.launchRuns.startWatcher(
+							check.matched(id);
+							await check.launchAndRecord(
 								watcher,
 								{ ...watcher.config, issue },
-								{ idempotencyKey: id },
+								id,
+								() => `${issue.key}: issue split admission failed`,
 							);
-							if (launched.error) result.errors.push(`${issue.key}: issue split admission failed`);
-							else if (launched.process) result.created.push(id);
-							else result.skipped.push(id);
 						}
-					} catch (error) {
-						result.errors.push(
-							error instanceof Error ? error.message : "Issue split discovery unavailable",
-						);
-					}
-				}
+						if (host.watcherChecks) {
+							const projects = await jiraWatcherProjects(client, issues);
+							host.watcherChecks.present(watcher, presentSplitWatcher(watcher.config, projects));
+						}
+					},
+				);
 				return result;
 			},
 		});

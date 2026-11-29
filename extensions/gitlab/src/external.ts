@@ -8,7 +8,7 @@ import {
 import { emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import type { GitLabIntegration } from "./capability.js";
 import { type GitLabFeedback, type GitLabObservation, observeMergeRequest } from "./client.js";
-import { createGitLabIssueDiscovery } from "./issue-watcher.js";
+import { createGitLabIssueDiscovery, gitlabPollTickMs } from "./issue-watcher.js";
 
 /** @public */
 export interface GitLabDeliveryObservation extends GitLabObservation {
@@ -235,16 +235,12 @@ export function createGitLabProvider(
 	const discover = createGitLabIssueDiscovery(deps, integration, now);
 	return deps.polling.create({
 		id: "gitlab",
-		pollInterval: () => "5s",
+		pollInterval: () => `${gitlabPollTickMs}ms`,
 		isEnabled: () => true,
-		defaultIntervalMs: 5000,
+		defaultIntervalMs: gitlabPollTickMs,
 		async pollOnce() {
 			const result = emptyPollResult();
-			try {
-				await discover(result);
-			} catch (error) {
-				result.errors.push(error instanceof Error ? error.message : "GitLab discovery failed");
-			}
+			await discover(result);
 			const report = createExternalSourcePollReporter(deps.externalSources, result, {
 				forwardGeneration: true,
 				currentKinds: [GITLAB_MR_KIND, GITLAB_ISSUE_CANCELLED_KIND],
