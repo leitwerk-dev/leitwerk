@@ -637,23 +637,30 @@ export function createRepositoryChangePublication<P>(
 		state: RepositoryChangeState,
 		patch: Partial<Omit<PublicationState, "delivery">> & { delivery?: Partial<DeliveryState> },
 	) => patchPublicationState(state, namespace(state), patch);
+	const repositoryTarget = (repo: ReturnType<PublicationContext<P>["repo"]["get"]>) => {
+		const { key, fsPath, workBranch, baseBranch } = repo;
+		return { projectKey: key, repoPath: fsPath, workBranch, baseBranch };
+	};
+	type Target = ReturnType<typeof repositoryTarget>;
 	async function commitWorkBranch(
 		ctx: PublicationContext<P>,
+		target: Target,
 		commitMessage: string,
 		expectedRemoteHead: string | null,
 		allowHistoryRewrite = false,
 	) {
-		const repo = ctx.repo.get("repo");
-		const metadata = ctx.projects.find((candidate) => candidate.key === repo.key)?.metadata;
+		const metadata = ctx.projects.find(
+			(candidate) => candidate.key === target.projectKey,
+		)?.metadata;
 		const signoff =
 			asUnknownRecord(metadata?.[COMMIT_MESSAGE_PROJECT_METADATA_KEY])?.signoff === true;
 		const gitIdentity = await adapter.identity(ctx);
 		if (adapter.maintenance)
-			await ctx.callIntegrationTool(adapter.maintenance.ownershipTool, { projectKey: repo.key });
+			await ctx.callIntegrationTool(adapter.maintenance.ownershipTool, {
+				projectKey: target.projectKey,
+			});
 		return commitAndPushWorkBranch({
-			repoPath: repo.fsPath,
-			projectKey: repo.key,
-			workBranch: repo.workBranch,
+			...target,
 			commitMessage,
 			gitIdentity,
 			signoff,
@@ -665,14 +672,11 @@ export function createRepositoryChangePublication<P>(
 	async function reconcile(
 		ctx: PublicationContext<P>,
 		current: PublicationState,
+		target: Target,
 		allowHistoryRewrite = false,
 	) {
-		const repo = ctx.repo.get("repo");
 		return reconcileRepository({
-			projectKey: repo.key,
-			repoPath: repo.fsPath,
-			workBranch: repo.workBranch,
-			baseBranch: repo.baseBranch,
+			...target,
 			baselineSha: current.workBaselineSha ?? current.headSha ?? undefined,
 			gitIdentity: await adapter.identity(ctx),
 			protectSubmodules: adapter.prepareSubmodules,
@@ -681,6 +685,7 @@ export function createRepositoryChangePublication<P>(
 	}
 	const runRepository = async (ctx: PublicationContext<P>) => {
 		const repo = ctx.repo.get("repo");
+		const target = repositoryTarget(repo);
 		let current = remote(ctx.state);
 		const update = (patch: Parameters<typeof patchRemote>[1]) => {
 			current = { ...current, ...patch, delivery: { ...current.delivery, ...patch.delivery } };
@@ -694,14 +699,7 @@ export function createRepositoryChangePublication<P>(
 				reconciliationCycles: 0,
 				pipeline: changed ? null : current.pipeline,
 			});
-			recordRepositoryPublication(
-				{
-					projectKey: repo.key,
-					repoPath: repo.fsPath,
-					workBranch: repo.workBranch,
-				},
-				headSha,
-			);
+			recordRepositoryPublication(target, headSha);
 		};
 		const result = (
 			outcome:
@@ -767,6 +765,7 @@ export function createRepositoryChangePublication<P>(
 			const synchronized = await reconcile(
 				ctx,
 				current,
+				target,
 				current.delivery.adjustment?.origin === "ci",
 			);
 			if (synchronized.status !== "unchanged") return reconcileAgain();
@@ -781,6 +780,7 @@ export function createRepositoryChangePublication<P>(
 			try {
 				published = await commitWorkBranch(
 					ctx,
+					target,
 					ctx.state.finalization.commitMessages?.[repo.key] ??
 						ctx.state.finalization.generatedCommitMessage ??
 						"",
@@ -823,6 +823,7 @@ export function createRepositoryChangePublication<P>(
 							? publishRebase(rebaseInput(ctx))
 							: await commitWorkBranch(
 									{ ...ctx, state: patchRemote(ctx.state, current) },
+									target,
 									adapter.commitMessage(adjustment.origin),
 									publicationLease,
 									adjustment.origin === "ci",
@@ -831,9 +832,7 @@ export function createRepositoryChangePublication<P>(
 					if (error instanceof ConcurrentRebaseSourceError) {
 						if (error.published) return reconcileAgain();
 						retainConcurrentRebase({
-							projectKey: repo.key,
-							repoPath: repo.fsPath,
-							workBranch: repo.workBranch,
+							...target,
 							baselineSha: error.repair.originalHead,
 							rebasedHead: error.repair.headSha,
 							targetBase: error.repair.baseSha,
@@ -1099,33 +1098,35 @@ export function createRepositoryChangePublication<P>(
 			)
 			.prepare(async (ctx) => {
 				const project = ctx.repo.get(activeKey(ctx.state) ?? "repo");
+				const target = repositoryTarget(project);
 				const current = remote(ctx.state);
 				const targetRebase =
-					repairReason(ctx.state, kind) === "rebase" && !current.reconciliationRequired;
-				// Resume Git's existing target repair without source synchronization.
-				let startTargetRebase = targetRebase && hasPreparedRebase(rebaseInput(ctx));
-				if (!startTargetRebase) {
+					!current.reconciliationRequired && repairReason(ctx.state, kind) === "rebase";
+				const repair = targetRebase ? rebaseInput(ctx) : null;
+				let deferredRebase = false;
+				// An already-prepared target repair must not be mistaken for source synchronization.
+				if (!repair || !hasPreparedRebase(repair)) {
 					const report = (label: string, status: "in_progress" | "completed") =>
 						ctx.reportProgress({
 							title: "Repository reconciliation",
 							steps: [{ id: "reconcile_source", label, status }],
 						});
 					report("Reconcile remote changes and retained local work", "in_progress");
-					const reconciliation = await reconcile(repositoryContext(ctx), current);
-					if (reconciliation.status === "conflicts") {
+					const { status, headSha } = await reconcile(repositoryContext(ctx), current, target);
+					if (status === "conflicts") {
 						report("Resolve reconciliation conflicts", "in_progress");
-						return { deferredRebase: targetRebase };
+						return { deferredRebase: !!repair };
 					}
 					report("Repository reconciled", "completed");
-					startTargetRebase =
-						targetRebase &&
-						reconciliation.status === "unchanged" &&
-						reconciliation.headSha === current.conflict?.headSha &&
-						!repositoryWorktreeIsDirty({ projectKey: project.key, repoPath: project.fsPath });
+					deferredRebase =
+						!!repair &&
+						(status !== "unchanged" ||
+							headSha !== repair.conflict.headSha ||
+							repositoryWorktreeIsDirty(target));
 				}
-				if (startTargetRebase) startRebase(rebaseInput(ctx));
+				if (repair && !deferredRebase) startRebase(repair);
 				return {
-					deferredRebase: targetRebase && !startTargetRebase,
+					deferredRebase,
 					submoduleWarning: adapter.prepareSubmodules
 						? await prepareSubmodules(project, ctx)
 						: undefined,

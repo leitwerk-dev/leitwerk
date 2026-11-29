@@ -5,8 +5,7 @@ import type {
 	InspectionContextObservation,
 	InspectionModelInput,
 } from "@leitwerk-dev/domain";
-import type { InspectionConfigurationRevision } from "@leitwerk-dev/protocol";
-import { and, asc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { executionInspections, inspectionContents } from "./schema.js";
 
@@ -55,40 +54,43 @@ export function createExecutionInspectionRepo(db: LeitwerkDb) {
 	}
 	// Facts are freshly parsed JSON: locate references once, then hydrate their slots in place.
 	function hydrate<T extends { fact: unknown }>(entries: T[]): T[] {
-		const slots = new Map<
-			string,
-			{ parent: Record<string, unknown>; key: string; state: unknown }[]
-		>();
+		const slots: {
+			parent: Record<string, unknown>;
+			key: string;
+			digest: string;
+			state: unknown;
+		}[] = [];
 		function collect(parent: Record<string, unknown>, key: string) {
 			const value = parent[key];
 			if (!value || typeof value !== "object") return;
 			const record = value as Record<string, unknown>;
 			if (typeof record.contentDigest === "string") {
-				const references = slots.get(record.contentDigest) ?? [];
-				references.push({ parent, key, state: record.state });
-				slots.set(record.contentDigest, references);
+				slots.push({ parent, key, digest: record.contentDigest, state: record.state });
 			} else for (const child of Object.keys(record)) collect(record, child);
 		}
 		for (const entry of entries) collect(entry, "fact");
-		const contents = loadContents(slots.keys());
-		for (const [digest, references] of slots)
-			for (const { parent, key, state } of references)
-				parent[key] = contents.has(digest)
-					? { state, value: contents.get(digest) }
-					: { state: "unavailable", reason: "Recorded content is unavailable" };
+		const contents = loadContents(new Set(slots.map(({ digest }) => digest)));
+		for (const { parent, key, digest, state } of slots)
+			parent[key] = contents.has(digest)
+				? { state, value: contents.get(digest) }
+				: { state: "unavailable", reason: "Recorded content is unavailable" };
 		return entries;
 	}
-	function listCaptures(instanceId: string, turnRecordId: string, filter?: SQL) {
+	const factKind = sql`json_extract(${executionInspections.factJson}, '$.kind')`;
+	function captureScope(instanceId: string, turnIds: string | string[] | undefined, filter?: SQL) {
+		return and(
+			eq(executionInspections.instanceId, instanceId),
+			typeof turnIds === "string"
+				? eq(executionInspections.turnRecordId, turnIds)
+				: turnIds && inArray(executionInspections.turnRecordId, turnIds),
+			filter,
+		);
+	}
+	function listCaptures(instanceId: string, turnIds: string | string[] | undefined, filter?: SQL) {
 		return db
 			.select()
 			.from(executionInspections)
-			.where(
-				and(
-					eq(executionInspections.instanceId, instanceId),
-					eq(executionInspections.turnRecordId, turnRecordId),
-					filter,
-				),
-			)
+			.where(captureScope(instanceId, turnIds, filter))
 			.orderBy(asc(executionInspections.sequence))
 			.all()
 			.map(
@@ -102,33 +104,21 @@ export function createExecutionInspectionRepo(db: LeitwerkDb) {
 	}
 	return {
 		/** Model identities without loading retained prompts or message contents. @internal */
-		modelInputs(
+		modelInputSummary(
 			instanceId: string,
 			turnRecordId: string,
-		): Pick<InspectionConfigurationRevision, "id" | "timestamp" | "boundaryEntryId" | "model">[] {
-			return db
+		): [number, InspectionModelInput["model"] | null] {
+			const latest = db
 				.select({
-					id: executionInspections.id,
-					timestamp: executionInspections.capturedAt,
-					boundaryEntryId: sql<
-						string | null
-					>`json_extract(${executionInspections.factJson}, '$.boundaryEntryId')`,
+					count: sql<number>`count(*) over ()`,
 					model: sql<string>`json_extract(${executionInspections.factJson}, '$.model')`,
 				})
 				.from(executionInspections)
-				.where(
-					and(
-						eq(executionInspections.instanceId, instanceId),
-						eq(executionInspections.turnRecordId, turnRecordId),
-						sql`json_extract(${executionInspections.factJson}, '$.kind') = 'model_input'`,
-					),
-				)
-				.orderBy(asc(executionInspections.sequence))
-				.all()
-				.map((row) => ({
-					...row,
-					model: JSON.parse(row.model) as InspectionConfigurationRevision["model"],
-				}));
+				.where(captureScope(instanceId, turnRecordId, sql`${factKind} = 'model_input'`))
+				.orderBy(desc(executionInspections.sequence))
+				.limit(1)
+				.get();
+			return latest ? [latest.count, JSON.parse(latest.model)] : [0, null];
 		},
 		/** @internal */
 		append(input: Omit<ExecutionInspectionRecord, "sequence">): "stored" | "replay" {
@@ -171,7 +161,7 @@ export function createExecutionInspectionRepo(db: LeitwerkDb) {
 			const projected = listCaptures(
 				instanceId,
 				turnRecordId,
-				sql`json_extract(${executionInspections.factJson}, '$.kind') IN ('entry_link', 'model_input')`,
+				sql`${factKind} IN ('entry_link', 'model_input')`,
 			).flatMap<TraceInspectionCapture>(({ fact, ...capture }) => {
 				if (fact.kind === "entry_link") return [{ ...capture, fact }];
 				if (fact.kind !== "model_input" || !Array.isArray(fact.messages)) return [];
@@ -185,35 +175,17 @@ export function createExecutionInspectionRepo(db: LeitwerkDb) {
 		/** Small origin/product references for compact lineage without loading prompts. @internal */
 		listContextFacts(instanceId: string, turnRecordIds?: string[]): InspectionContextObservation[] {
 			if (turnRecordIds?.length === 0) return [];
-			return db
-				.select()
-				.from(executionInspections)
-				.where(
-					and(
-						eq(executionInspections.instanceId, instanceId),
-						turnRecordIds ? inArray(executionInspections.turnRecordId, turnRecordIds) : undefined,
-						sql`json_extract(${executionInspections.factJson}, '$.kind') IN ('supplied_context', 'product_consumed', 'entry_link')`,
-					),
-				)
-				.orderBy(asc(executionInspections.sequence))
-				.all()
-				.map((row) => {
-					const fact = JSON.parse(row.factJson) as Extract<
-						ExecutionInspectionCapture["fact"],
-						{ kind: "supplied_context" | "product_consumed" | "entry_link" }
-					>;
-					return {
-						id: row.id,
-						turnRecordId: row.turnRecordId,
-						fact:
-							fact.kind === "supplied_context"
-								? {
-										...fact,
-										products: fact.products.map(({ content: _content, ...source }) => source),
-									}
-								: fact,
-					};
-				});
+			return listCaptures(
+				instanceId,
+				turnRecordIds,
+				sql`${factKind} IN ('supplied_context', 'product_consumed', 'entry_link')`,
+			).flatMap<InspectionContextObservation>(({ id, turnRecordId, fact }) => {
+				if (fact.kind === "entry_link" || fact.kind === "product_consumed")
+					return [{ id, turnRecordId, fact }];
+				if (fact.kind !== "supplied_context") return [];
+				const products = fact.products.map(({ content: _content, ...source }) => source);
+				return [{ id, turnRecordId, fact: { ...fact, products } }];
+			});
 		},
 	};
 }

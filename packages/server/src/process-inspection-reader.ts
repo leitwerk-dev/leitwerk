@@ -42,7 +42,10 @@ export class ProcessInspectionReader {
 		const start = record.turnStartRecordId
 			? this.deps.turnStarts.getById(record.turnStartRecordId)
 			: null;
-		const inputs = this.deps.executionInspections.modelInputs(instanceId, turnRecordId);
+		const [modelInputCount, effective] = this.deps.executionInspections.modelInputSummary(
+			instanceId,
+			turnRecordId,
+		);
 		const accepted =
 			start && "start" in start.state && start.state.start?.kind === "llm"
 				? start.state.start.model
@@ -54,7 +57,6 @@ export class ProcessInspectionReader {
 						state: "not_applicable",
 						reason: `This ${record.turnType} execution does not invoke a model`,
 					};
-		const effective = inputs.at(-1)?.model;
 		if (effective) model = { state: "recorded", value: effective };
 		else if (accepted)
 			model = {
@@ -74,7 +76,7 @@ export class ProcessInspectionReader {
 				? { state: "recorded", value: start.startKind }
 				: { state: "not_recorded", reason: "Execution start kind was not recorded" },
 			model,
-			modelInputCount: inputs.length,
+			modelInputCount,
 			usage: this.deps.turnSummaries.get(turnRecordId)?.usage ?? null,
 			previousTurnRecordId: records[index - 1]?.id ?? null,
 			nextTurnRecordId: records[index + 1]?.id ?? null,

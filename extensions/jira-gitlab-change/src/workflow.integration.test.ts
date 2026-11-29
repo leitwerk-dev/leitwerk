@@ -39,7 +39,6 @@ async function fixture(
 	changes = [true, true],
 	{ checkout = true, published = false, templates = false } = {},
 ) {
-	checkout = checkout && !published;
 	const root = mkdtempSync(join(tmpdir(), "jira-workflow-"));
 	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 	const workspaceRoot = join(root, "workspace");
@@ -84,7 +83,7 @@ async function fixture(
 		const key = `repo_${index + 1}`;
 		const repository = gitlab.addProject(
 			`team/${key}`,
-			checkout
+			checkout && !published
 				? gitSeeds.copy(git, {
 						owner: "team",
 						name: key,
@@ -108,7 +107,7 @@ async function fixture(
 				},
 			}),
 		);
-		if (checkout) {
+		if (checkout && !published) {
 			git.run(workspaceRoot, ["clone", repository.http_url_to_repo, key]);
 			git.run(join(workspaceRoot, key), ["checkout", "-b", "feature"]);
 			if (changed) writeFileSync(join(workspaceRoot, key, "README.md"), "# Changed\n");
@@ -265,12 +264,12 @@ async function fixture(
 		},
 		llmTurn,
 		prepare,
-		async prompt(turnId: string) {
-			return llmTurn(turnId).prompt({
+		prompt: (turnId: string, prepared?: unknown) =>
+			llmTurn(turnId).prompt({
 				...context(turnId),
+				prepared,
 				turnResultMarkdownByProduct: { plan: "Approved plan" },
-			});
-		},
+			}),
 		resumeLegacyLinks() {
 			jira.remoteLinks.clear();
 			const issue = required(jira.issues.get("501"));
@@ -316,10 +315,11 @@ async function fixture(
 			} as never);
 			state = process.stateCodec.parse(effect?.state);
 		},
-		async validateAndDeliver() {
-			await prepare(revision);
+		async validateAndDeliver(expectedPrompt?: string) {
+			const prepared = await prepare(revision);
+			if (expectedPrompt) expect(await this.prompt(revision, prepared)).toContain(expectedPrompt);
 			await this.finishRevision("no_changes");
-			return this.deliver();
+			expect((await this.deliver()).outcome).toBe("awaiting");
 		},
 		plan: () => prepare("generate_plan"),
 		async deliver() {
@@ -348,7 +348,7 @@ describe("Jira-backed change workflow", { timeout: 60_000 }, () => {
 		expect(f.git.run(local, ["ls-remote", "origin", "refs/heads/feature"])).toBe("");
 		expect(f.git.run(local, ["rev-parse", "HEAD"])).toBe(deliveryTarget);
 		expect(readFileSync(join(local, "local.txt"), "utf8")).toBe("implementation\n");
-		expect((await f.validateAndDeliver()).outcome).toBe("awaiting");
+		await f.validateAndDeliver();
 		expect(f.gitlab.state.mrs).toHaveLength(1);
 		expect(f.git.run(repoLocator, ["merge-base", baseBranch, "feature"])).toBe(deliveryTarget);
 		expect(f.git.run(repoLocator, ["show", "feature:local.txt"])).toBe("implementation");
@@ -374,7 +374,7 @@ describe("Jira-backed change workflow", { timeout: 60_000 }, () => {
 		await f.finishRevision("changes_ready");
 		expect((await f.deliver()).outcome).toBe("conflict_ready");
 		expect(f.git.run(local, ["ls-remote", "origin", "refs/heads/feature"])).toBe("");
-		expect((await f.validateAndDeliver()).outcome).toBe("awaiting");
+		await f.validateAndDeliver();
 		expect(f.git.run(repoLocator, ["merge-base", baseBranch, "feature"])).toBe(target);
 		expect(f.git.run(repoLocator, ["show", "feature:README.md"])).toBe(
 			"# Upstream and implementation",
@@ -391,8 +391,7 @@ describe("Jira-backed change workflow", { timeout: 60_000 }, () => {
 		expect(f.publication().reconciliationRequired).toBe(true);
 		expect(readFileSync(join(local, "developer.txt"), "utf8")).toBe("developer change\n");
 		expect(readFileSync(join(local, "local.txt"), "utf8")).toBe("retained local change\n");
-		expect(await f.prompt(revision)).toContain("Validate the reconciled repository");
-		expect((await f.validateAndDeliver()).outcome).toBe("awaiting");
+		await f.validateAndDeliver("Validate the reconciled repository");
 		const bare = f.params.repositories[0].repoLocator;
 		expect(f.git.run(bare, ["show", "feature:local.txt"])).toBe("retained local change");
 		expect(f.git.run(bare, ["show", "feature:developer.txt"])).toBe("developer change");

@@ -131,6 +131,37 @@ async function materializeComponentEntry(
 	};
 }
 
+async function materializeSelection(
+	plan: RunRootPlan,
+	git: RunRootGitOps,
+	existing?: ReadonlyMap<string, ComponentManifestEntry>,
+	pin?: { projectKey: string; revision: string },
+): Promise<MaterializeResult> {
+	const errors: string[] = [];
+	const entries: ComponentManifestEntry[] = [];
+	for (const comp of plan.components) {
+		try {
+			const retained = existing?.get(comp.key);
+			const entry =
+				retained?.repoLocator === comp.repoLocator &&
+				retained.baseBranch === comp.baseBranch &&
+				retained.workBranch === comp.workBranch
+					? retained
+					: await materializeComponentEntry(plan, comp, git);
+			const revision = pin?.projectKey === comp.key ? pin.revision : entry.revision;
+			if (revision) {
+				if (!git.checkoutRevision) throw new Error("Pinned repository checkout is unavailable");
+				const dir = componentDir(plan.workspaceRoot, comp.key);
+				const headSha = await git.checkoutRevision(dir, revision, !!plan.submodules);
+				entries.push({ ...entry, headSha, revision });
+			} else entries.push(entry);
+		} catch (e) {
+			errors.push(`${comp.key}: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	}
+	return finalizeRunRoot(plan, git, entries, errors);
+}
+
 async function gatherAgentsAndSkills(
 	plan: RunRootPlan,
 	git: RunRootGitOps,
@@ -220,6 +251,9 @@ async function finalizeRunRoot(
 		errors.push(`write: ${e instanceof Error ? e.message : String(e)}`);
 	}
 
+	if (new Set(entries.map(({ key }) => key)).size !== entries.length) {
+		errors.push("Duplicate component keys");
+	}
 	if (errors.length) throw new RunRootPreparationError(errors);
 	return {
 		manifest,
@@ -266,35 +300,4 @@ export async function materializeRunRoot(plan: RunRootPlan, git: RunRootGitOps, 
 		git,
 		resume ? await readManifestEntries(plan.workspaceRoot, git) : undefined,
 	);
-}
-
-async function materializeSelection(
-	plan: RunRootPlan,
-	git: RunRootGitOps,
-	existing?: ReadonlyMap<string, ComponentManifestEntry>,
-	pin?: { projectKey: string; revision: string },
-): Promise<MaterializeResult> {
-	const errors: string[] = [];
-	const entries: ComponentManifestEntry[] = [];
-	for (const comp of plan.components) {
-		try {
-			const retained = existing?.get(comp.key);
-			const entry =
-				retained?.repoLocator === comp.repoLocator &&
-				retained.baseBranch === comp.baseBranch &&
-				retained.workBranch === comp.workBranch
-					? retained
-					: await materializeComponentEntry(plan, comp, git);
-			const revision = pin?.projectKey === comp.key ? pin.revision : entry.revision;
-			if (revision) {
-				if (!git.checkoutRevision) throw new Error("Pinned repository checkout is unavailable");
-				const dir = componentDir(plan.workspaceRoot, comp.key);
-				const headSha = await git.checkoutRevision(dir, revision, !!plan.submodules);
-				entries.push({ ...entry, headSha, revision });
-			} else entries.push(entry);
-		} catch (e) {
-			errors.push(`${comp.key}: ${e instanceof Error ? e.message : String(e)}`);
-		}
-	}
-	return finalizeRunRoot(plan, git, entries, errors);
 }

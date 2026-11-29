@@ -817,7 +817,7 @@ it("serves compact inspection before expanded evidence and validates exact sourc
 		],
 	});
 	append(child, "consume", { kind: "product_consumed", supplyId: "supply", name: "plan" });
-	append(first, "input", {
+	const modelInput = {
 		kind: "model_input",
 		boundaryEntryId: null,
 		model: { provider: "recorded-provider", id: "old-model", thinkingLevel: "off" },
@@ -826,6 +826,11 @@ it("serves compact inspection before expanded evidence and validates exact sourc
 		contextFiles: { state: "recorded", value: [] },
 		tools: { state: "recorded", value: [] },
 		messages: [],
+	} satisfies import("@leitwerk-dev/domain").ExecutionInspectionCapture["fact"];
+	append(first, "input", modelInput);
+	append(first, "later-input", {
+		...modelInput,
+		model: { ...modelInput.model, id: "new-model" },
 	});
 	append(first, "result-link", {
 		kind: "entry_link",
@@ -879,6 +884,10 @@ it("serves compact inspection before expanded evidence and validates exact sourc
 	});
 	expect(summary.nextTurnRecordId).toBe(automatic.id);
 	expect(summary.modelInputCount).toBe(0);
+	expect(await get(first.id)).toMatchObject({
+		modelInputCount: 2,
+		model: { state: "recorded", value: { id: "new-model" } },
+	});
 	await upload(-1);
 	const partial = await get(first.id, "?section=trace");
 	expect(partial.messages.map((message: { entryId: string }) => message.entryId)).toEqual([
