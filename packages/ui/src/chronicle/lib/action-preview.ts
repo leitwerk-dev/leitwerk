@@ -4,6 +4,9 @@ export function describeActionPreview(
 	action: ProcessActionSummary,
 	options: { includeTurnKindPrefix?: boolean } = {},
 ): string | null {
+	if (action.destructive) {
+		return "Can abort this process";
+	}
 	if (!action.preview) {
 		return null;
 	}

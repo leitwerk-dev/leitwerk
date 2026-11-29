@@ -137,6 +137,17 @@ const planReviewTurn = humanTurn({
 			preview: { kind: "trigger", trigger: "revision_requested" },
 			schedulable: true,
 		},
+		finish_review: {
+			label: "Finish review",
+			acceptanceState: "accepted",
+			complete: true,
+		},
+		close_review: {
+			label: "Close review",
+			acceptanceState: "neutral",
+			branches: { finish: { complete: true }, abort: { lifecycleStatus: "aborted" } },
+			choose: () => "abort" as const,
+		},
 	},
 });
 
@@ -717,8 +728,18 @@ describe("generic review integration", () => {
 						turnKind: "llm",
 					}),
 				}),
+				expect.objectContaining({
+					id: "request_revision",
+					form: expect.objectContaining({
+						fields: expect.arrayContaining([expect.objectContaining({ required: true })]),
+					}),
+				}),
+				expect.objectContaining({ id: "close_review", destructive: true, preview: null }),
 			]),
 		);
+		expect(
+			body.actions.find((action: { id: string }) => action.id === "finish_review"),
+		).not.toHaveProperty("destructive");
 	});
 
 	it("hides scheduling and model-override capabilities for side-effect side-effect execute-only actions", async () => {

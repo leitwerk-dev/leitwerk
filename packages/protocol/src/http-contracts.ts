@@ -247,6 +247,8 @@ export interface ProcessActionSummary {
 	supportsScheduling: boolean;
 	/** @internal */
 	supportsNextTurnModelOverride: boolean;
+	/** @internal Action can abort the process. */
+	destructive?: boolean;
 	/** @internal */
 	form?: ProcessActionFormDefinition;
 }

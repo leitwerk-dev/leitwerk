@@ -18,7 +18,26 @@ export function findQuickActionField(
 	return field && (field.kind === "text" || field.kind === "textarea") ? field : null;
 }
 
+export function actionPresentation(action: ProcessActionSummary, editingSchedule: boolean) {
+	if (editingSchedule || action.destructive || action.form?.fields.length) return "form";
+	return action.supportsScheduling || action.supportsNextTurnModelOverride ? "split" : "immediate";
+}
+
+export interface ActionConfirmation {
+	usedDefaults: boolean;
+	warning?: string;
+}
+
+export function actionConfirmationTitle(confirmation: ActionConfirmation) {
+	return confirmation.usedDefaults
+		? "Action submitted with default settings."
+		: "Action submitted with settings.";
+}
+
 export interface ActionSectionController {
+	readonly actionConfirmation?: ActionConfirmation | null;
+	readonly editingScheduledActionId?: string | null;
+	readonly actionSubmissionMode?: "defaults" | "settings" | null;
 	readonly actionSectionActions: readonly ProcessActionSummary[];
 	readonly openActionModelPreview: ProcessActionModelPreview | null;
 	readonly openActionModelPreviewLoading: boolean;
@@ -49,7 +68,10 @@ export interface ActionSectionController {
 	selectAction: (actionId: string) => void;
 	expandActionForm: (actionId: string) => void;
 	collapseActionForm: () => void;
-	submitActionDecision: (action: ProcessActionSummary) => Promise<void> | void;
+	submitActionDecision: (
+		action: ProcessActionSummary,
+		mode?: "defaults" | "settings",
+	) => Promise<void> | void;
 }
 
 export interface ScheduledActionController {

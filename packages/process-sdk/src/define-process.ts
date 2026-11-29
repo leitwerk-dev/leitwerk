@@ -1204,6 +1204,9 @@ function deriveHumanTurnActions<TParams, TState>(input: {
 				label: actionSpec.label,
 				description: actionSpec.description,
 				acceptanceState: actionSpec.acceptanceState,
+				...(resolved.transitions.some((transition) => transition.lifecycleStatus === "aborted")
+					? { destructive: true }
+					: {}),
 				...previewAndScheduling,
 			},
 			externalTriggers:
