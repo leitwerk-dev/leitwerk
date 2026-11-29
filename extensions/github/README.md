@@ -44,6 +44,10 @@ The token needs repository contents and pull-request read/write access, issue
 read/write access when issue tools are used, and Actions/checks read access. Git
 checkout credentials are configured separately through `git-ssh`.
 
+Set `reviewer_only: true` on a profile dedicated to `github-pr-reviewer`. It must
+use a separate API token and a distinct `bot_login` for the same GitHub API host.
+`github-repo-change` does not use reviewer-only profiles.
+
 ## Explicit integration composition
 
 `GitHubClientLike` and `setupGitHubIntegration` let local compositions supply a

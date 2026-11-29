@@ -52,6 +52,20 @@ export const ApplyProcessObservation = defineOperation<
 				JSON.stringify(definition.stateCodec.serialize(state)),
 			);
 		}
+		if (input.project) {
+			const { id, ...coordinates } = input.project;
+			if (
+				input.projectsJson === undefined ||
+				!deps.projects.listByInstance(process.id).some((project) => project.id === id)
+			)
+				return reject(
+					"observation_superseded",
+					"The process repository changed during the integration read",
+				);
+			writes.projectWrite = { id, input: coordinates };
+		}
+		if (input.externalUrl !== undefined)
+			applyProcessPatchField(writes, process, "externalUrl", input.externalUrl);
 		if (input.metadata)
 			applyMetadataPatch(writes, process, { ...process.metadata, ...input.metadata });
 		if (input.lifecycleStatus || input.interrupt) {

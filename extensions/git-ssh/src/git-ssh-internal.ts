@@ -91,13 +91,13 @@ export async function preflightGitSshAccess(
 }
 
 /** @internal */
-export function parseProfiles(raw: unknown): Map<string, GitSshCredentialMaterial> {
+export function parseProfiles(raw: unknown) {
 	const root = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
 	const credentials =
 		root.credentials && typeof root.credentials === "object"
 			? (root.credentials as Record<string, unknown>)
 			: {};
-	const profiles = new Map<string, GitSshCredentialMaterial>();
+	const profiles = new Map<string, GitSshCredentialMaterial & { readOnly?: true }>();
 	for (const [ref, value] of Object.entries(credentials)) {
 		const profile = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 		const privateKey = typeof profile.private_key === "string" ? profile.private_key.trim() : "";
@@ -121,7 +121,13 @@ export function parseProfiles(raw: unknown): Map<string, GitSshCredentialMateria
 			throw new Error(
 				`Invalid git_ssh credential '${ref}': pinned known_hosts entries are required`,
 			);
-		profiles.set(ref, { privateKey, knownHosts });
+		if (profile.read_only !== undefined && typeof profile.read_only !== "boolean")
+			throw new Error(`Invalid git_ssh credential '${ref}': read_only must be boolean`);
+		profiles.set(ref, {
+			privateKey,
+			knownHosts,
+			...(profile.read_only === true ? { readOnly: true } : {}),
+		});
 	}
 	return profiles;
 }

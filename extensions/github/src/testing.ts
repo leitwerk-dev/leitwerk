@@ -1,3 +1,4 @@
+import { IntegrationHttpError } from "@leitwerk-dev/process-sdk";
 import { LocalForgeStore, type LocalRepositorySeed } from "@leitwerk-dev/test-support/local-git";
 import { actionableFeedback, authorizedTrigger } from "./authorization.js";
 import type { GitHubClientLike } from "./capability.js";
@@ -10,7 +11,8 @@ import type {
 	GitHubPullRequest,
 	GitHubRelease,
 } from "./client.js";
-import { assertGitHubRepository } from "./client.js";
+import { assertGitHubRepository, GitHubThreadResolutionForbidden } from "./client.js";
+import type { GitHubPullRequestCommit, GitHubReview, GitHubReviewComment } from "./review-api.js";
 
 /** @public */
 interface LocalGitHubRepository {
@@ -56,6 +58,9 @@ interface LocalGitHubRepository {
 	>;
 	/** @public */
 	feedbackEditors: Record<string, string | null>;
+	/** @internal */ reviews?: Record<string, GitHubReview[]>;
+	/** @internal */ reviewComments?: Record<string, GitHubReviewComment[]>;
+	/** @internal */ resolvedThreads?: string[];
 }
 /** @public */
 export interface LocalGitHubState {
@@ -86,6 +91,9 @@ interface LocalGitHubOptions {
 	seeds?: LocalRepositorySeed[];
 	/** @public */
 	allowedOrganization?: string;
+	/** @internal */ botLogin?: string;
+	/** @internal */ reviewerOnly?: boolean;
+	/** @internal */ forbidThreadResolution?: boolean;
 }
 
 /** Persistent local GitHub with actual commit ancestry and configurable release assets. @public */
@@ -112,7 +120,9 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 	}
 	/** @public */
 	repo(owner: string, name: string) {
-		const repo = this.state.repositories.find((r) => r.repository.full_name === `${owner}/${name}`);
+		const repo = this.state.repositories.find(
+			(r) => r.repository.full_name.toLowerCase() === `${owner}/${name}`.toLowerCase(),
+		);
 		if (!repo) throw new Error("Unknown local GitHub repository");
 		return repo;
 	}
@@ -203,7 +213,16 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 	}
 	/** @public */
 	failNextResponse(
-		operation: "comment" | "reply" | "reaction" | "issue" | "label" | "create-issue",
+		operation:
+			| "comment"
+			| "reply"
+			| "reaction"
+			| "issue"
+			| "label"
+			| "create-issue"
+			| "review"
+			| "review-reply"
+			| "resolve-thread",
 	) {
 		this.state.failAfterWrite = operation;
 		this.save();
@@ -287,7 +306,8 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 		const profile: GitHubProfile = {
 			apiBaseUrl: this.options.baseUrl,
 			token: "",
-			botLogin: "leitwerk-bot",
+			botLogin: this.options.botLogin ?? "leitwerk-bot",
+			reviewerOnly: this.options.reviewerOnly === true,
 			...(this.options.allowedOrganization
 				? { allowedOrganization: this.options.allowedOrganization }
 				: {}),
@@ -296,16 +316,175 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			assertGitHubRepository(profile, owner, name);
 			return this.repo(owner, name);
 		};
+		const pull = this.pullRequestClient(repo, "Unknown local GitHub pull request");
+		const commits = (
+			r: LocalGitHubRepository,
+			pr: GitHubPullRequest,
+		): GitHubPullRequestCommit[] => {
+			const list = this.git.run(r.repository.ssh_url, [
+				"rev-list",
+				"--reverse",
+				`${pr.base.sha}..${pr.head.sha}`,
+			]);
+			return list
+				.trim()
+				.split("\n")
+				.filter(Boolean)
+				.map((sha) => {
+					const [parents, email, date, ...body] = this.git
+						.run(r.repository.ssh_url, ["show", "-s", "--format=%P%x00%ae%x00%aI%x00%B", sha])
+						.split("\0");
+					return {
+						sha,
+						parents: parents
+							.split(" ")
+							.filter(Boolean)
+							.map((sha) => ({ sha })),
+						commit: { author: { email, date }, message: body.join("\0") },
+					};
+				});
+		};
+		const allowedRepos = () =>
+			this.state.repositories
+				.map(({ repository }) => repository)
+				.filter(
+					(r) =>
+						!r.archived &&
+						(!profile.allowedOrganization ||
+							r.owner.login.toLowerCase() === profile.allowedOrganization.toLowerCase()),
+				);
 		const client: GitHubClientLike = {
+			getRepository: async (owner, name) => structuredClone(repo(owner, name).repository),
+			listPullRequestRepositories: async () => structuredClone(allowedRepos()),
+			searchPullRequests: async (label) =>
+				allowedRepos().flatMap((r) =>
+					repo(r.owner.login, r.name)
+						.pulls.filter(
+							(pr) =>
+								pr.state === "open" &&
+								!pr.draft &&
+								pr.labels?.some(({ name }) => name.toLowerCase() === label.toLowerCase()),
+						)
+						.map(({ number }) => ({
+							number,
+							repository_url: `${profile.apiBaseUrl}/repos/${r.full_name}`,
+						})),
+				),
+			isRepositoryCollaborator: async (owner, name, login) => {
+				repo(owner, name);
+				return [owner, ...this.state.members].some(
+					(member) => member.toLowerCase() === login.toLowerCase(),
+				);
+			},
+			pullRequestMergeBase: async (owner, name, base, head) =>
+				this.git.run(repo(owner, name).repository.ssh_url, ["merge-base", base, head]).trim(),
+			listPullRequestCommits: async (owner, name, number) =>
+				commits(repo(owner, name), await pull.getPullRequest(owner, name, number)),
+			listPullRequestReviews: async (owner, name, number) =>
+				structuredClone(repo(owner, name).reviews?.[number] ?? []),
+			listReviewComments: async (owner, name, number) =>
+				structuredClone(repo(owner, name).reviewComments?.[number] ?? []),
+			createPullRequestReview: async (owner, name, number, input) => {
+				const r = repo(owner, name);
+				const pr = await client.getPullRequest(owner, name, number);
+				if (pr.state !== "open") throw new IntegrationHttpError(422, "Pull request is closed");
+				const state =
+					input.event === "APPROVE"
+						? "APPROVED"
+						: input.event === "REQUEST_CHANGES"
+							? "CHANGES_REQUESTED"
+							: "COMMENTED";
+				const review = {
+					id: this.id(),
+					body: input.body,
+					state,
+					user: { login: profile.botLogin },
+				};
+				r.reviews ??= {};
+				r.reviews[number] ??= [];
+				r.reviews[number].push(review);
+				this.addFeedback(r, number, {
+					kind: "review",
+					body: review.body,
+					author: profile.botLogin,
+				});
+				for (const comment of input.comments ?? []) {
+					const feedback = this.addFeedback(r, number, {
+						kind: "inline",
+						body: comment.body,
+						author: profile.botLogin,
+						path: comment.path,
+						line: comment.line,
+					});
+					r.reviewComments ??= {};
+					r.reviewComments[number] ??= [];
+					r.reviewComments[number].push({
+						...comment,
+						id: feedback.id,
+						node_id: `comment-${feedback.id}`,
+						user: review.user,
+					});
+				}
+				this.save();
+				this.lostResponse("review");
+				return structuredClone(review);
+			},
+			addReviewReply: async (owner, name, number, rootId, body) => {
+				const r = repo(owner, name);
+				const root = r.reviewComments?.[number]?.find(({ id }) => id === rootId);
+				if (!root) throw new IntegrationHttpError(404, "Review comment not found");
+				const feedback = this.addFeedback(r, number, {
+					kind: "inline",
+					body,
+					author: profile.botLogin,
+					path: root.path,
+					line: root.line,
+				});
+				const reply = {
+					...root,
+					body,
+					id: feedback.id,
+					node_id: `comment-${feedback.id}`,
+					in_reply_to_id: rootId,
+				};
+				r.reviewComments?.[number].push(reply);
+				this.save();
+				this.lostResponse("review-reply");
+				return structuredClone(reply);
+			},
+			findReviewThread: async (owner, name, number, nodeId) => {
+				const r = repo(owner, name);
+				if (
+					!r.reviewComments?.[number]?.some(
+						(comment) => comment.node_id === nodeId && !comment.in_reply_to_id,
+					)
+				)
+					return null;
+				const id = `thread-${nodeId}`;
+				return { id, isResolved: r.resolvedThreads?.includes(id) ?? false };
+			},
+			resolveReviewThread: async (id) => {
+				if (this.options.forbidThreadResolution)
+					throw new GitHubThreadResolutionForbidden("Thread resolution is forbidden");
+				const r = this.state.repositories.find((r) =>
+					Object.values(r.reviewComments ?? {})
+						.flat()
+						.some((comment) => `thread-${comment.node_id}` === id),
+				);
+				if (!r) throw new IntegrationHttpError(404, "Review thread not found");
+				r.resolvedThreads ??= [];
+				if (!r.resolvedThreads.includes(id)) r.resolvedThreads.push(id);
+				this.save();
+				this.lostResponse("resolve-thread");
+				return { id, isResolved: true };
+			},
 			profile,
 			getRepositoryById: async (id) => {
 				const found = this.state.repositories.find((entry) => entry.repository.id === id);
-				if (!found) throw new Error("Unknown local GitHub repository");
-				return {
-					...repo(found.repository.owner.login, found.repository.name).repository,
-					archived: false,
-					has_issues: true,
-				};
+				if (!found) throw new IntegrationHttpError(404, "Unknown local GitHub repository");
+				return structuredClone(
+					repo(found.repository.owner.login, found.repository.name).repository,
+				);
 			},
 			listIssues: async (owner, name) => structuredClone(repo(owner, name).issues),
 			createIssue: async (owner, name, input) => {
@@ -315,14 +494,7 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 				this.lostResponse("create-issue");
 				return structuredClone(issue);
 			},
-			listRepositories: async () =>
-				this.state.repositories
-					.map((r) => ({ ...r.repository, archived: false, has_issues: true }))
-					.filter(
-						(r) =>
-							!profile.allowedOrganization ||
-							r.owner.login.toLowerCase() === profile.allowedOrganization.toLowerCase(),
-					),
+			listRepositories: async () => structuredClone(allowedRepos().filter((r) => r.has_issues)),
 			listOpenIssues: async (owner, name) =>
 				structuredClone(repo(owner, name).issues.filter((i) => i.state === "open")),
 			listIssueEvents: async (owner, name, number) =>
@@ -436,7 +608,17 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			},
 			createPullRequest: async (owner, name, input) => {
 				const r = repo(owner, name);
-				const pr = this.newPullRequest(r, input);
+				const pr = {
+					...this.newPullRequest(r, input),
+					draft: false,
+					user: { login: profile.botLogin },
+					labels: [],
+				};
+				this.git.run(r.repository.ssh_url, [
+					"update-ref",
+					`refs/pull/${pr.number}/head`,
+					pr.head.sha,
+				]);
 				r.pulls.push(pr);
 				const fail = this.state.failAfterPullRequestWrite;
 				this.state.failAfterPullRequestWrite = false;
@@ -444,7 +626,43 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 				if (fail) throw new Error("Local GitHub: response lost after PR creation");
 				return this.refresh(r, pr);
 			},
-			...this.pullRequestClient(repo, "Unknown local GitHub pull request"),
+			...pull,
+			getPullRequest: async (owner, name, number) => {
+				const pr = await pull.getPullRequest(owner, name, number);
+				const r = repo(owner, name);
+				if (pr.state === "open")
+					this.git.run(r.repository.ssh_url, [
+						"update-ref",
+						`refs/pull/${pr.number}/head`,
+						pr.head.sha,
+					]);
+				return { ...pr, draft: pr.draft ?? false, commits: pr.commits ?? commits(r, pr).length };
+			},
+			updatePullRequest: async (owner, name, number, patch) => {
+				const r = repo(owner, name);
+				const stored = r.pulls.find((pr) => pr.number === number);
+				if (!stored) throw new IntegrationHttpError(404, "Pull request not found");
+				const event = (name: string, label?: string) => {
+					r.labelEvents[number] ??= [];
+					r.labelEvents[number].push({
+						id: this.id(),
+						event: name,
+						actor: { login: profile.botLogin },
+						...(label ? { label: { name: label } } : {}),
+					});
+				};
+				if (patch.state === "open" && stored.state === "closed") event("reopened");
+				if (typeof patch.draft === "boolean") stored.draft = patch.draft;
+				if (Array.isArray(patch.labels)) {
+					const labels = patch.labels.map(String);
+					for (const { name } of stored.labels ?? [])
+						if (!labels.includes(name)) event("unlabeled", name);
+					for (const label of labels)
+						if (!stored.labels?.some(({ name }) => name === label)) event("labeled", label);
+					stored.labels = labels.map((name) => ({ name }));
+				}
+				return pull.updatePullRequest(owner, name, number, patch);
+			},
 			listPullRequestFeedback: async (owner, name, number) =>
 				structuredClone([
 					...(repo(owner, name).feedback[number] ?? []).filter((item) => {

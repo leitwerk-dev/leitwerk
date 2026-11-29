@@ -76,7 +76,9 @@ export function createGitHubRepoChangeLauncher() {
 		profile: (params: GitHubRepoChangeParams) => params.githubProfile,
 		params: githubRepoChangeParams,
 		launchConfig: githubRepoChangeLaunchConfig,
-		resolveProfiles(profile, { gitSsh, profileBindings = {} }) {
+		resolveProfiles(profile, { github, gitSsh, profileBindings = {} }) {
+			if (github.client(profile).profile.reviewerOnly)
+				throw new Error(`GitHub profile '${profile}' is reserved for PR reviews`);
 			const binding = resolveProfileBinding(profileBindings, profile);
 			if (!gitSsh.profiles().includes(binding.sshCredentialRef))
 				throw new Error(`Git SSH profile '${binding.sshCredentialRef}' is not available`);

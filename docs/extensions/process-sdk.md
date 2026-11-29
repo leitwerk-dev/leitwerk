@@ -275,6 +275,13 @@ Configure worker runtime requirements with `.runtime(...)`:
 | `developmentTools` | `boolean` (`false`) | Runs `mise install` at each repository root before readiness. Repository config selects tool versions. |
 | `docker` | `boolean` (`false`) | Requires Docker support from the runner (`local_worker.allow_host_docker`, `docker.private_daemon.isolation`, or `kubernetes.docker`). Launch rejects unavailable runners before creation. |
 
+For read-only pull request inspection, a trusted process can supply an internal
+`.pinnedRepositoryCheckout(({ params, state }) => ...)` resolver for one repository.
+It must return the captured PR ref, head SHA, and merge-base SHA. The worker
+checks out the captured head detached and tears down repository credentials before
+running any turn. Pinned preparation does not load repository instructions or
+skills, initialize submodules, or install development tools.
+
 For Kubernetes process-volume sizing, supply synchronous, side-effect-free `.resolveStorageSize(({ params, projects }) => string | undefined)` returning a positive Kubernetes quantity (such as `128Mi` or `1Gi`) or `undefined` for the global default. Explicit `process_configs.<id>.storage_size` bypasses the resolver; local and Docker runners ignore it; existing PVCs are never resized. See [Configuration](../admin/configuration.md).
 
 ## Mapped LLM turns

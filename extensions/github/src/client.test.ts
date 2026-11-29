@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GitHubClient, type GitHubProfile, parseGitHubProfiles } from "./client.js";
+import {
+	GitHubClient,
+	type GitHubProfile,
+	GitHubSearchThrottle,
+	parseGitHubProfiles,
+} from "./client.js";
 
 const testClient = (profile: Partial<GitHubProfile> = {}) =>
 	new GitHubClient({
@@ -12,6 +17,33 @@ const testClient = (profile: Partial<GitHubProfile> = {}) =>
 afterEach(() => vi.unstubAllGlobals());
 
 describe("GitHubClient", () => {
+	it("preserves Search permission failures and backs off actual rate limits", async () => {
+		vi.stubGlobal("fetch", async () =>
+			Response.json({ message: "Resource protected by SSO" }, { status: 403 }),
+		);
+		await expect(testClient().searchPullRequests("triage")).rejects.toMatchObject({ status: 403 });
+		vi.stubGlobal(
+			"fetch",
+			async () => new Response(null, { status: 403, headers: { "retry-after": "90" } }),
+		);
+		const failure = await testClient()
+			.searchPullRequests("triage")
+			.catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(GitHubSearchThrottle);
+		expect(failure).toMatchObject({ retryAfterMs: 90_000 });
+	});
+
+	it("recognizes GraphQL thread rate limits without exposing provider error text", async () => {
+		vi.stubGlobal("fetch", async () =>
+			Response.json({
+				errors: [{ type: "RATE_LIMITED", message: "untrusted provider diagnostic" }],
+			}),
+		);
+		await expect(testClient().resolveReviewThread("thread")).rejects.toMatchObject({
+			status: 429,
+			message: "GitHub review thread GraphQL rate limit (RATE_LIMITED)",
+		});
+	});
 	it("cancels an in-flight label creation request with the caller's signal", async () => {
 		const controller = new AbortController();
 		const signals: Array<AbortSignal | null | undefined> = [];

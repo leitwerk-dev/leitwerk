@@ -987,6 +987,14 @@ export interface ProcessRuntimeCapabilities {
 	readonly docker?: boolean;
 }
 
+/** A read-only checkout pinned to a captured remote ref and comparison base. @internal */
+export interface PinnedRepositoryCheckout {
+	/** @internal */ projectKey: string;
+	/** @internal */ ref: string;
+	/** @internal */ headSha: string;
+	/** @internal */ mergeBaseSha: string;
+}
+
 /** @public */
 export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown> {
 	/** Static model restrictions for all managed calls belonging to this process. @public */
@@ -1037,6 +1045,11 @@ export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown>
 		/** @public */
 		projects: readonly RepositoryCredentialProject[];
 	}): readonly RepositoryCredentialRequirement[];
+	/** @internal */
+	pinnedRepositoryCheckout?(input: {
+		/** @internal */ params: TParams;
+		/** @internal */ state: TState;
+	}): PinnedRepositoryCheckout;
 	/** @public */
 	piConfig?: ProcessPiConfig;
 	/** @internal */

@@ -12,6 +12,7 @@ import path from "node:path";
 import {
 	clearRepositoryGitHttpsHelpers,
 	clearRepositoryGitSshWrappers,
+	type PinnedRepositoryCheckout,
 	prepareRepositorySubmodules,
 	repositoryGitArgs,
 	repositoryGitSubprocessEnv,
@@ -116,6 +117,55 @@ export class NodeRunRootGitOps implements RunRootGitOps {
 			["clone", repoLocator, absoluteTargetDir],
 			undefined,
 			path.basename(absoluteTargetDir),
+		);
+	}
+
+	async preparePinnedCheckout(
+		dir: string,
+		remote: string,
+		pin: PinnedRepositoryCheckout,
+		retained: boolean,
+	) {
+		const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+		if (
+			!sha.test(pin.headSha) ||
+			!sha.test(pin.mergeBaseSha) ||
+			!/^refs\/pull\/[1-9][0-9]*\/head$/.test(pin.ref)
+		)
+			throw new Error("Invalid pinned pull request checkout");
+		const key = pin.projectKey;
+		const hasClone = retained && existsSync(path.join(dir, ".git"));
+		if (!hasClone) {
+			rmSync(dir, { recursive: true, force: true });
+			mkdirSync(path.dirname(dir), { recursive: true });
+			await this.runGit(["clone", "--no-checkout", "--", remote, dir], undefined, key);
+		}
+		if (!hasClone || (await this.getHeadSha(dir)) !== pin.headSha) {
+			await this.runGit(
+				["fetch", "--no-tags", "--no-recurse-submodules", "origin", pin.ref],
+				dir,
+				key,
+			);
+		}
+		for (const revision of new Set([pin.headSha, pin.mergeBaseSha])) {
+			try {
+				await this.runGit(["cat-file", "-e", `${revision}^{commit}`], dir);
+			} catch {
+				await this.runGit(
+					["fetch", "--no-tags", "--no-recurse-submodules", "origin", revision],
+					dir,
+					key,
+				);
+			}
+		}
+		if (
+			(await this.runGit(["merge-base", pin.headSha, pin.mergeBaseSha], dir)).trim() !==
+			pin.mergeBaseSha
+		)
+			throw new Error("Captured merge base is not an ancestor of the pinned head");
+		await this.runGit(
+			["checkout", "--force", "--detach", "--no-recurse-submodules", pin.headSha],
+			dir,
 		);
 	}
 
