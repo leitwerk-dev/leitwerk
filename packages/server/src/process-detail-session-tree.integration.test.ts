@@ -879,6 +879,10 @@ it("serves compact inspection before expanded evidence and validates exact sourc
 	});
 	expect(summary.nextTurnRecordId).toBe(automatic.id);
 	expect(summary.modelInputCount).toBe(0);
+	expect(await get(first.id)).toMatchObject({
+		modelInputCount: 1,
+		model: { state: "recorded", value: { id: "old-model" } },
+	});
 	await upload(-1);
 	const partial = await get(first.id, "?section=trace");
 	expect(partial.messages.map((message: { entryId: string }) => message.entryId)).toEqual([
