@@ -4,9 +4,9 @@ import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { commitAndPushWorkBranch, repositoryHasChanges } from "./finalization-git.js";
 
-import { createGitFixture, runGit } from "./git-fixture.test-fixture.js";
+import { createBranchFixture, runGit } from "./git-fixture.test-fixture.js";
 
-const copyWorkspace = createGitFixture(createTemplate);
+const copyWorkspace = createBranchFixture("main", "feature/test", { "README.md": "# Example\n" });
 
 function git(cwd: string, ...args: string[]): string {
 	return runGit(cwd, args);
@@ -26,29 +26,8 @@ function commit(repo: string, message: string, ...options: string[]) {
 	);
 }
 
-function createTemplate(templateRoot: string) {
-	const remoteDir = path.join(templateRoot, "remote.git");
-	git(templateRoot, "init", "--bare", remoteDir);
-	const seedDir = path.join(templateRoot, "seed");
-	git(templateRoot, "clone", remoteDir, seedDir);
-	git(seedDir, "config", "user.name", "Test User");
-	git(seedDir, "config", "user.email", "test@example.com");
-	writeFileSync(path.join(seedDir, "README.md"), "# Example\n");
-	git(seedDir, "add", ".");
-	git(seedDir, "commit", "-m", "seed");
-	git(seedDir, "branch", "-M", "main");
-	git(seedDir, "push", "origin", "main");
-	const repoDir = path.join(templateRoot, "workspace");
-	git(templateRoot, "clone", remoteDir, repoDir);
-	git(repoDir, "checkout", "-b", "feature/test", "origin/main");
-	rmSync(seedDir, { recursive: true, force: true });
-}
-
 function createWorkspace() {
-	const { root } = copyWorkspace();
-	const remoteDir = path.join(root, "remote.git");
-	const repoDir = path.join(root, "workspace");
-	git(repoDir, "remote", "set-url", "origin", remoteDir);
+	const { bare: remoteDir, local: repoDir } = copyWorkspace();
 	const publish = (
 		commitMessage: string,
 		overrides: Partial<Parameters<typeof commitAndPushWorkBranch>[0]> = {},

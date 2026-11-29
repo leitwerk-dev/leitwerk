@@ -11,9 +11,11 @@ import {
 	type ExecutionInspectionSummary,
 	type ExecutionInspectionTrace,
 	type InspectionTargetState,
+	type TurnReasoningDetailResponseBody,
 } from "@leitwerk-dev/protocol";
 import { createInspectionLineage } from "./process-inspection.js";
 import { buildInspectionTraceMessages } from "./process-inspection-trace.js";
+import { buildCommittedTurnTrace } from "./process-turn-trace.js";
 import type { ProcessUiSnapshotAssembler } from "./process-ui-snapshot-presenter.js";
 
 /** One server-owned adapter for compact facts and on-demand inspection evidence. @internal */
@@ -35,9 +37,10 @@ export class ProcessInspectionReader {
 	summary(instanceId: string, turnRecordId: string): ExecutionInspectionSummary | null {
 		const record = this.selected(instanceId, turnRecordId);
 		if (!record) return null;
-		const records = this.deps.turnRecords
-			.listByInstance(instanceId)
-			.sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
+		const snapshot = this.lineageSnapshot(instanceId);
+		const records = snapshot.records.toSorted(
+			(a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id),
+		);
 		const index = records.findIndex((candidate) => candidate.id === turnRecordId);
 		const start = record.turnStartRecordId
 			? this.deps.turnStarts.getById(record.turnStartRecordId)
@@ -50,13 +53,10 @@ export class ProcessInspectionReader {
 			start && "start" in start.state && start.state.start?.kind === "llm"
 				? start.state.start.model
 				: null;
-		let model: InspectionEvidence<InspectionModelInput["model"]> =
-			record.turnType === "llm"
-				? { state: "not_recorded", reason: "The historical model was not recorded" }
-				: {
-						state: "not_applicable",
-						reason: `This ${record.turnType} execution does not invoke a model`,
-					};
+		let model = this.missingModelEvidence<InspectionModelInput["model"]>(
+			record,
+			"The historical model was not recorded",
+		);
 		if (effective) model = { state: "recorded", value: effective };
 		else if (accepted)
 			model = {
@@ -71,7 +71,7 @@ export class ProcessInspectionReader {
 		return {
 			instanceId,
 			execution,
-			origin: createInspectionLineage(this.lineageSnapshot(instanceId)).origin(record),
+			origin: createInspectionLineage(snapshot).origin(record),
 			startKind: start
 				? { state: "recorded", value: start.startKind }
 				: { state: "not_recorded", reason: "Execution start kind was not recorded" },
@@ -82,13 +82,12 @@ export class ProcessInspectionReader {
 			nextTurnRecordId: records[index + 1]?.id ?? null,
 		};
 	}
-	private missingModelEvidence<T>(record: ProcessTurnRecord): InspectionEvidence<T> {
+	private missingModelEvidence<T>(
+		record: ProcessTurnRecord,
+		reason = "No model input was recorded for this execution. Historical instructions cannot be reconstructed from current settings.",
+	): InspectionEvidence<T> {
 		return record.turnType === "llm"
-			? {
-					state: "not_recorded",
-					reason:
-						"No model input was recorded for this execution. Historical instructions cannot be reconstructed from current settings.",
-				}
+			? { state: "not_recorded", reason }
 			: {
 					state: "not_applicable",
 					reason: `This ${record.turnType} execution does not invoke a model`,
@@ -194,15 +193,49 @@ export class ProcessInspectionReader {
 			inputMessages,
 		};
 	}
+	// Read durable facts before loading the asynchronously stored session.
+	private reasoningSnapshot(instanceId: string, turnRecordId: string) {
+		const record = this.selected(instanceId, turnRecordId);
+		if (!record) return null;
+		const live = record.status === "running";
+		const header = {
+			instanceId,
+			turnRecordId,
+			state: live ? ("live" as const) : ("committed" as const),
+			throughEventSequence: this.deps.events.latestSequence(instanceId),
+		};
+		const events = this.deps.events.listByTurnRecord(instanceId, turnRecordId);
+		const liveSignature = live
+			? (this.deps.turnSummaries.getSession(instanceId)?.signature ?? null)
+			: null;
+		return { record, events, header, live, liveSignature };
+	}
+	async reasoning(
+		instanceId: string,
+		turnRecordId: string,
+	): Promise<TurnReasoningDetailResponseBody | null> {
+		const snapshot = this.reasoningSnapshot(instanceId, turnRecordId);
+		if (!snapshot) return null;
+		const { record, events, header, live, liveSignature } = snapshot;
+		const session = live ? null : await this.deps.sessionReader.readSessionTree(instanceId);
+		const reasoning = session
+			? buildCommittedTurnTrace({ tree: session.piTree, turnRecord: record, events })
+			: createLiveTurnProjection(events).snapshot();
+		if (!live) reasoning.usage ??= buildUsageSnapshotsByTurnRecordId(events)[record.id] ?? null;
+		return {
+			...header,
+			sessionSignature: live ? liveSignature : (session?.signature ?? null),
+			reasoning,
+		};
+	}
 	async trace(
 		instanceId: string,
 		turnRecordId: string,
 		target: { entryId?: string; itemId?: string; boundaryFor?: string } = {},
 	): Promise<ExecutionInspectionTrace | null> {
-		// Keep every durable fact at the same boundary as the reasoning history.
-		// Session storage is asynchronous and can advance independently.
-		const record = this.selected(instanceId, turnRecordId);
-		if (!record) return null;
+		const snapshot = this.reasoningSnapshot(instanceId, turnRecordId);
+		if (!snapshot) return null;
+		const { record, events, header, live, liveSignature } = snapshot;
 		const lineageSnapshot = this.lineageSnapshot(instanceId);
 		const captures = this.deps.executionInspections.listForTrace(instanceId, turnRecordId);
 		const annotations = this.deps.turnAnnotations
@@ -213,12 +246,6 @@ export class ProcessInspectionReader {
 						reference.kind === "turn_record" && reference.turnRecordId === turnRecordId,
 				),
 			);
-		const throughEventSequence = this.deps.events.latestSequence(instanceId);
-		const events = this.deps.events.listByTurnRecord(instanceId, turnRecordId);
-		const live = record.status === "running";
-		const liveSignature = live
-			? (this.deps.turnSummaries.getSession(instanceId)?.signature ?? null)
-			: null;
 		const summaryUsage = !live ? (this.deps.turnSummaries.get(turnRecordId)?.usage ?? null) : null;
 		const session = await this.deps.sessionReader.readSessionTree(instanceId);
 		const lineage = createInspectionLineage({ ...lineageSnapshot, tree: session.piTree });
@@ -294,11 +321,8 @@ export class ProcessInspectionReader {
 		}
 		const aliases = retained ? new Set(messages.flatMap((message) => message.aliases)) : null;
 		return {
-			instanceId,
-			turnRecordId,
+			...header,
 			sessionSignature: live ? liveSignature : (session.signature ?? null),
-			state: live ? "live" : "committed",
-			throughEventSequence,
 			reasoning,
 			messages,
 			unassignedMessages: buildInspectionTraceMessages({

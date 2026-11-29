@@ -5,6 +5,7 @@ import {
 	type PublicationRequest,
 	type PublicationSource,
 	type PublicationState,
+	publicationRequestCopy,
 	type PublicationReconciliationContext as RemoteContext,
 	type RepositoryChangePublicationAdapter,
 	resolvePullRequestGitIdentity,
@@ -131,12 +132,8 @@ export function gitlabPublicationEvidenceForRequest(
 export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicationParams>>(
 	sources: PublicationSource<P>[],
 	namespace = "gitlabRepoChange",
-	describeRequest = (ctx: PublicationContext<P>) => ({
-		/** @internal */
-		title: ctx.process.title ?? "Leitwerk change",
-		/** @internal */
-		body: `${ctx.params.origin === "issue" ? `Implements ${ctx.params.issueUrl}\n\n` : ""}Leitwerk process: ${ctx.process.id}`,
-	}),
+	describeRequest = (ctx: PublicationContext<P>) =>
+		publicationRequestCopy(ctx, ctx.params.origin === "issue" ? String(ctx.params.issueUrl) : null),
 ): RepositoryChangePublicationAdapter<P> {
 	async function finalizeIssue(ctx: RemoteContext<P>, pr: PublicationRequest | null) {
 		if (ctx.params.origin !== "issue") return;

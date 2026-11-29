@@ -12,9 +12,9 @@ fields. The model can inspect relevant files with Pi's read-only `read`, `grep`,
 `find`, and `ls` tools; it cannot run shell commands or modify files. Messages describe
 the implemented change, using the plan for intent and the launch-pinned formatting
 rules. The turn uses the `coding.implementation` model purpose and persists normalized
-plain-text messages by project in `finalization.commitMessages`. Deliver then commits,
-pushes, and publishes. Publication fragments also accept the legacy
-`generatedCommitMessage` for resumed processes.
+commit messages in `finalization.commitMessages` and request copy in
+`finalization.pullRequests`, both keyed by project. Deliver commits, pushes, and publishes.
+Resumed processes can still use the legacy `generatedCommitMessage`.
 
 Each Git inspection command has a 60-second deadline by default. Configure
 `coding.commit_message_git_timeout_ms` in Settings at the Instance or Repository

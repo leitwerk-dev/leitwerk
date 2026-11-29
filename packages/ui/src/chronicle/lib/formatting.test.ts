@@ -3,14 +3,9 @@ import {
 	formatChronicleCost,
 	formatChronicleDuration,
 	formatCompactTokenCount,
-	normalizeChronicleLineEndings,
 } from "./formatting.js";
 
 describe("chronicle formatting helpers", () => {
-	it("normalizes mixed line endings", () => {
-		expect(normalizeChronicleLineEndings("a\r\nb\rc")).toBe("a\nb\nc");
-	});
-
 	it("formats compact token counts", () => {
 		expect(formatCompactTokenCount(999)).toBe("999");
 		expect(formatCompactTokenCount(1500)).toBe("1.5k");

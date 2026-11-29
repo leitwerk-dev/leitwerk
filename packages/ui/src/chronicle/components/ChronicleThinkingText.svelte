@@ -1,5 +1,5 @@
 <script lang="ts">
-import { normalizeChronicleLineEndings } from "../lib/formatting.js";
+import { normalizeMarkdownLineEndings } from "@leitwerk-dev/domain";
 
 interface Props {
 	text: string;
@@ -7,7 +7,7 @@ interface Props {
 }
 
 let { text, variant = "default" }: Props = $props();
-const normalizedText = $derived(normalizeChronicleLineEndings(text));
+const normalizedText = $derived(normalizeMarkdownLineEndings(text));
 </script>
 
 <p class="thinking-copy" data-variant={variant}>{normalizedText}</p>

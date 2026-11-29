@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveGitBinary } from "@leitwerk-dev/process-sdk/git-binary";
@@ -32,5 +32,33 @@ export function createGitFixture<T, K>(build: (root: string, key?: K) => T) {
 		// Copy checkouts and remotes, never sharing mutable Git state between tests.
 		cpSync(template.root, root, { recursive: true });
 		return { root, data: template.data };
+	};
+}
+
+/** Seed a bare remote and give each test private developer and worker clones. @internal */
+export function createBranchFixture(base: string, work: string, files: Record<string, string>) {
+	const paths = (root: string) => ({
+		bare: join(root, "remote.git"),
+		dev: join(root, "developer"),
+		local: join(root, "workspace"),
+	});
+	const copy = createGitFixture((root) => {
+		const { bare, dev, local } = paths(root);
+		runGit(root, ["init", "--bare", bare]);
+		runGit(root, ["clone", bare, dev]);
+		for (const [file, content] of Object.entries(files)) writeFileSync(join(dev, file), content);
+		runGit(dev, ["add", "."]);
+		runGit(dev, ["-c", "user.name=Test", "-c", "user.email=test@test", "commit", "-m", "seed"]);
+		runGit(dev, ["branch", "-M", base]);
+		runGit(dev, ["push", "origin", base]);
+		runGit(root, ["clone", "-b", base, bare, local]);
+		if (work !== base) runGit(local, ["switch", "-c", work, `origin/${base}`]);
+		return runGit(dev, ["rev-parse", "HEAD"]);
+	});
+	return () => {
+		const { root, data: baselineSha } = copy();
+		const { bare, dev, local } = paths(root);
+		for (const dir of [dev, local]) runGit(dir, ["remote", "set-url", "origin", bare]);
+		return { root, bare, dev, local, baselineSha };
 	};
 }

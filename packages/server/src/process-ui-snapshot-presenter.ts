@@ -25,7 +25,6 @@ import {
 	type CompactTurnSummary,
 	type CurrentProcessErrorSummary,
 	type CurrentTurnRecoverySummary,
-	createLiveTurnProjection,
 	emptyCompactTurnSummary,
 	extractFirstUserPromptOnBranch,
 	extractInitialPromptFromParamsJson,
@@ -47,7 +46,6 @@ import {
 	type ReadonlyEntryTree,
 	reasoningPreviewTail,
 	resolveTurnContinuationUserPrompt,
-	type TurnReasoningDetailResponseBody,
 	type TurnTracePreview,
 	type TurnTraceSnapshot,
 	timelinePresentationForTurnType,
@@ -65,10 +63,7 @@ import { presentProcessInstanceTree } from "./process-instance-tree-presenter.js
 import { presentProcessModelConfiguration } from "./process-model-policy-presenter.js";
 import { getProcessDisplayName } from "./process-operator-attention.js";
 import { presentProcessTurnNavigation } from "./process-turn-navigation.js";
-import {
-	buildCommittedTurnTrace,
-	buildTurnTracePreviewsFromSession,
-} from "./process-turn-trace.js";
+import { buildTurnTracePreviewsFromSession } from "./process-turn-trace.js";
 import {
 	buildProcessLaunchConfigurationView,
 	buildProcessRunDetailsView,
@@ -1301,34 +1296,6 @@ export class ProcessUiSnapshotAssembler {
 			sessionTransfer: presentSessionTransferOperation(
 				this.deps.sessionTransferService?.activeForProcess(process.id) ?? null,
 			),
-		};
-	}
-
-	async assembleReasoningDetail(input: {
-		instanceId: string;
-		turnRecordId: string;
-	}): Promise<TurnReasoningDetailResponseBody | null> {
-		// Capture durable facts before loading the session.
-		if (!this.deps.processes.getById(input.instanceId)) return null;
-		const turnRecord = this.deps.turnRecords.getById(input.turnRecordId);
-		if (!turnRecord || turnRecord.instanceId !== input.instanceId) return null;
-		const throughEventSequence = this.deps.events.latestSequence(input.instanceId);
-		const events = this.deps.events.listByTurnRecord(input.instanceId, input.turnRecordId);
-		const live = turnRecord.status === "running";
-		const liveSignature = this.deps.turnSummaries.getSession(input.instanceId)?.signature ?? null;
-		const session = live ? null : await this.deps.sessionReader.readSessionTree(input.instanceId);
-		const trace =
-			!live && session
-				? buildCommittedTurnTrace({ tree: session.piTree, turnRecord, events })
-				: createLiveTurnProjection(events).snapshot();
-		if (!live) trace.usage ??= buildUsageSnapshotsByTurnRecordId(events)[turnRecord.id] ?? null;
-		return {
-			instanceId: input.instanceId,
-			turnRecordId: input.turnRecordId,
-			sessionSignature: live ? liveSignature : (session?.signature ?? null),
-			state: live ? "live" : "committed",
-			throughEventSequence,
-			reasoning: trace,
 		};
 	}
 }

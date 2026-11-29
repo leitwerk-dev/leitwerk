@@ -1,7 +1,3 @@
-export function normalizeChronicleLineEndings(value: string): string {
-	return value.replace(/\r\n?/g, "\n");
-}
-
 export function formatCompactTokenCount(count: number): string {
 	return count >= 1000 ? `${(count / 1000).toFixed(1)}k` : count.toString();
 }

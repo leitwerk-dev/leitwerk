@@ -60,10 +60,13 @@ export function createJiraGitLabChange(options: {
 			projectKey: "repo",
 			kind: "process",
 		})) as { url: string };
+		const key = ctx.repo.get("repo").key ?? "repo";
+		const description = ctx.state.finalization.pullRequests?.[key]?.description?.trim();
+		const footer = `Implements [${ctx.params.issueKey}](${ctx.params.issueUrl})\n\n[Leitwerk process](${url})`;
 		const mr = (await ctx.callIntegrationTool("gitlab_ensure_merge_request", {
 			projectKey: "repo",
 			title: `${ctx.params.issueKey}: ${ctx.params.issue.fields.summary}`,
-			body: `Implements [${ctx.params.issueKey}](${ctx.params.issueUrl})\n\n[Leitwerk process](${url})`,
+			body: description ? `${description}\n\n${footer}` : footer,
 		})) as GitLabMergeRequest;
 		return gitlabPublicationRequest(mr);
 	};
