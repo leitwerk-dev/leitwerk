@@ -78,22 +78,22 @@ export function buildInspectionTraceMessages(input: {
 			? input.tree.getBranch(input.record.resultPiEntryId)
 			: []
 		: input.tree.entries;
-	const entryLinksByEntryId = new Map<string, { workerLeaseId: string; piTurnId: string }>();
+	const leaseTurnKey = (lease: string, turn: string) => `${lease}\0${turn}`;
+	const leaseTurnByEntryId = new Map<string, string>();
 	for (const item of input.captures) {
 		if (
 			item.fact.kind === "entry_link" &&
 			item.fact.piTurnId &&
-			!entryLinksByEntryId.has(item.fact.entryId)
-		) {
-			entryLinksByEntryId.set(item.fact.entryId, {
-				workerLeaseId: item.workerLeaseId,
-				piTurnId: item.fact.piTurnId,
-			});
-		}
+			!leaseTurnByEntryId.has(item.fact.entryId)
+		)
+			leaseTurnByEntryId.set(
+				item.fact.entryId,
+				leaseTurnKey(item.workerLeaseId, item.fact.piTurnId),
+			);
 	}
-	const eventsByLeaseTurn = Map.groupBy(entryLinksByEntryId.size ? input.events : [], ({ data }) =>
+	const eventsByLeaseTurn = Map.groupBy(leaseTurnByEntryId.size ? input.events : [], ({ data }) =>
 		typeof data.workerLeaseId === "string" && typeof data.turnId === "string"
-			? `${data.workerLeaseId}\0${data.turnId}`
+			? leaseTurnKey(data.workerLeaseId, data.turnId)
 			: null,
 	);
 	for (const entry of entries) {
@@ -117,10 +117,7 @@ export function buildInspectionTraceMessages(input: {
 						};
 		const record = message as unknown as Record<string, unknown>;
 		const id = `entry:${entry.id}`;
-		const link = entryLinksByEntryId.get(entry.id);
-		const candidateEvents = link
-			? (eventsByLeaseTurn.get(`${link.workerLeaseId}\0${link.piTurnId}`) ?? [])
-			: [];
+		const candidateEvents = eventsByLeaseTurn.get(leaseTurnByEntryId.get(entry.id) ?? "") ?? [];
 		const messageBlocks = blocks(id, record.content);
 		const toolCallIds =
 			candidateEvents.length && message.role === "assistant"

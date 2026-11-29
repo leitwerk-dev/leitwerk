@@ -640,15 +640,13 @@ export function createRepositoryChangePublication<P>(
 	async function commitWorkBranch(
 		ctx: PublicationContext<P>,
 		commitMessage: string,
-		expectedRemoteHead = remote(ctx.state).headSha,
+		expectedRemoteHead: string | null,
 		allowHistoryRewrite = false,
 	) {
 		const repo = ctx.repo.get("repo");
-		const commitMessageMetadata = asUnknownRecord(
-			ctx.projects.find((candidate) => candidate.key === repo.key)?.metadata?.[
-				COMMIT_MESSAGE_PROJECT_METADATA_KEY
-			],
-		);
+		const metadata = ctx.projects.find((candidate) => candidate.key === repo.key)?.metadata;
+		const signoff =
+			asUnknownRecord(metadata?.[COMMIT_MESSAGE_PROJECT_METADATA_KEY])?.signoff === true;
 		const gitIdentity = await adapter.identity(ctx);
 		if (adapter.maintenance)
 			await ctx.callIntegrationTool(adapter.maintenance.ownershipTool, { projectKey: repo.key });
@@ -658,7 +656,7 @@ export function createRepositoryChangePublication<P>(
 			workBranch: repo.workBranch,
 			commitMessage,
 			gitIdentity,
-			signoff: commitMessageMetadata?.signoff === true,
+			signoff,
 			expectedRemoteHead,
 			protectSubmodules: adapter.prepareSubmodules,
 			allowHistoryRewrite,
@@ -1102,37 +1100,35 @@ export function createRepositoryChangePublication<P>(
 			.prepare(async (ctx) => {
 				const project = ctx.repo.get(activeKey(ctx.state) ?? "repo");
 				const current = remote(ctx.state);
-				const prepareDependencies = () =>
-					adapter.prepareSubmodules ? prepareSubmodules(project, ctx) : undefined;
-				const prepareRebase = async () => {
-					startRebase(rebaseInput(ctx));
-					return { deferredRebase: false, submoduleWarning: await prepareDependencies() };
-				};
 				const targetRebase =
 					repairReason(ctx.state, kind) === "rebase" && !current.reconciliationRequired;
-				// Resume Git's existing target repair; it must not be mistaken for source synchronization.
-				if (targetRebase && hasPreparedRebase(rebaseInput(ctx))) return prepareRebase();
-				const report = (label: string, status: "in_progress" | "completed") =>
-					ctx.reportProgress({
-						title: "Repository reconciliation",
-						steps: [{ id: "reconcile_source", label, status }],
-					});
-				report("Reconcile remote changes and retained local work", "in_progress");
-				const reconciliation = await reconcile(repositoryContext(ctx), current);
-				if (reconciliation.status === "conflicts")
-					report("Resolve reconciliation conflicts", "in_progress");
-				else report("Repository reconciled", "completed");
-				if (
-					targetRebase &&
-					reconciliation.status === "unchanged" &&
-					reconciliation.headSha === current.conflict?.headSha &&
-					!repositoryWorktreeIsDirty({ projectKey: project.key, repoPath: project.fsPath })
-				)
-					return prepareRebase();
+				// Resume Git's existing target repair without source synchronization.
+				let startTargetRebase = targetRebase && hasPreparedRebase(rebaseInput(ctx));
+				if (!startTargetRebase) {
+					const report = (label: string, status: "in_progress" | "completed") =>
+						ctx.reportProgress({
+							title: "Repository reconciliation",
+							steps: [{ id: "reconcile_source", label, status }],
+						});
+					report("Reconcile remote changes and retained local work", "in_progress");
+					const reconciliation = await reconcile(repositoryContext(ctx), current);
+					if (reconciliation.status === "conflicts") {
+						report("Resolve reconciliation conflicts", "in_progress");
+						return { deferredRebase: targetRebase };
+					}
+					report("Repository reconciled", "completed");
+					startTargetRebase =
+						targetRebase &&
+						reconciliation.status === "unchanged" &&
+						reconciliation.headSha === current.conflict?.headSha &&
+						!repositoryWorktreeIsDirty({ projectKey: project.key, repoPath: project.fsPath });
+				}
+				if (startTargetRebase) startRebase(rebaseInput(ctx));
 				return {
-					deferredRebase: targetRebase,
-					submoduleWarning:
-						reconciliation.status !== "conflicts" ? await prepareDependencies() : undefined,
+					deferredRebase: targetRebase && !startTargetRebase,
+					submoduleWarning: adapter.prepareSubmodules
+						? await prepareSubmodules(project, ctx)
+						: undefined,
 				};
 			})
 			.freshPrimary()

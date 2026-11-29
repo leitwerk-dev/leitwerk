@@ -295,13 +295,9 @@ export function reconcileRepository(
 			git(["cat-file", "-e", `${baseline}^{commit}`]);
 			if (target && !ancestor(git, baseline, remote))
 				throw new Error("The target branch was rewritten; local work was retained");
-			const historyRewritten =
-				Boolean(input.allowHistoryRewrite) &&
-				!target &&
-				!record?.joinParent &&
-				remote === baseline &&
-				!ancestor(git, baseline, head);
-			if (!historyRewritten && !ancestor(git, baseline, head))
+			const rewriteAllowed =
+				input.allowHistoryRewrite && !target && !record?.joinParent && remote === baseline;
+			if (!rewriteAllowed && !ancestor(git, baseline, head))
 				throw new Error(
 					"Cannot establish unpublished work from the retained baseline; local work was retained",
 				);

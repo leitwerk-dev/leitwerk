@@ -45,10 +45,8 @@ export function createInspectionLineage(input: LineageInput) {
 			.map((record) => [record.turnStartRecordId, record.id]),
 	);
 	const candidates = new Map<string, Set<string>>();
-	const boundaryFor = (record: ProcessTurnRecord): string | null => {
-		const prepared = preparedStart(record);
-		return prepared?.forkPiEntryId ?? record.forkPiEntryId;
-	};
+	const boundaryFor = (record: ProcessTurnRecord, prepared = preparedStart(record)) =>
+		prepared?.forkPiEntryId ?? record.forkPiEntryId;
 	const claim = (entryId: string, recordId: string) => {
 		if (!records.has(recordId)) return;
 		const owners = candidates.get(entryId) ?? new Set<string>();
@@ -82,7 +80,7 @@ export function createInspectionLineage(input: LineageInput) {
 		if (!record.resultPiEntryId || !input.tree?.getEntry(record.resultPiEntryId)) continue;
 		const branch = input.tree.getBranch(record.resultPiEntryId);
 		const prepared = preparedStart(record);
-		const boundary = prepared?.forkPiEntryId ?? record.forkPiEntryId;
+		const boundary = boundaryFor(record, prepared);
 		const boundaryIndex = boundary ? branch.findIndex((entry) => entry.id === boundary) : -1;
 		const promptIndex = branch.findIndex((entry) => {
 			if (entry.type !== "custom_message") return false;
@@ -124,7 +122,7 @@ export function createInspectionLineage(input: LineageInput) {
 			};
 		}
 		const prepared = preparedStart(record);
-		const boundaryId = boundaryFor(record);
+		const boundaryId = boundaryFor(record, prepared);
 		let conversation: InspectionEvidence<InspectionBoundary | null> = unknown;
 		if (boundaryId)
 			conversation = {
@@ -155,21 +153,16 @@ export function createInspectionLineage(input: LineageInput) {
 		const result: Array<{ turnRecordId: string; turnId: string; boundaryEntryId: string }> = [];
 		const visited = new Set([record.id]);
 		let current = record;
-		while (true) {
-			const context = origin(current).conversation;
-			const source = context.state === "recorded" ? context.value : null;
-			if (!source?.turnRecordId || visited.has(source.turnRecordId)) break;
-			const parent = records.get(source.turnRecordId);
-			if (!parent) break;
+		while (current.turnType === "llm") {
+			const boundaryEntryId = boundaryFor(current);
+			const owner = boundaryEntryId && inheritedOwner(boundaryEntryId);
+			const parent = owner ? records.get(owner) : undefined;
+			if (!boundaryEntryId || !parent || visited.has(parent.id)) break;
 			visited.add(parent.id);
-			result.push({
-				turnRecordId: parent.id,
-				turnId: parent.turnId,
-				boundaryEntryId: source.entryId,
-			});
+			result.push({ turnRecordId: parent.id, turnId: parent.turnId, boundaryEntryId });
 			current = parent;
 		}
 		return result;
 	};
-	return { owner: inheritedOwner, origin, ancestry, boundaryFor };
+	return { owner: inheritedOwner, origin, ancestry };
 }
