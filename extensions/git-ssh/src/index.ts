@@ -46,6 +46,8 @@ type GitSshAuthorizationPreflightResult =
 export interface GitSshIntegration {
 	/** @public */
 	profiles(): readonly string[];
+	/** @internal */
+	isReadOnly?(profile: string): boolean;
 	/** @public */
 	preflight(input: GitSshAuthorizationPreflightInput): Promise<GitSshAuthorizationPreflightResult>;
 }
@@ -83,7 +85,7 @@ export function createGitSshPreparationCheck(
 				logger.warn(`Git SSH ${result.access} preflight failed: ${result.detail}`);
 				throw new SafeLaunchPreparationError(
 					`SSH ${result.access} access failed: ${result.detail}`,
-					`Authorize Git SSH profile '${params.sshCredentialRef}' for '${params.owner}/${params.repo}' with read/write access, then try again.`,
+					`Authorize Git SSH profile '${params.sshCredentialRef}' for '${params.owner}/${params.repo}' with ${access === "read" ? "read" : "read/write"} access, then try again.`,
 				);
 			}
 		},
@@ -108,6 +110,7 @@ const extension: LeitwerkExtensionModule = {
 		});
 		api.provide(gitSshIntegration, {
 			profiles: () => [...profiles.keys()].sort(),
+			isReadOnly: (ref) => profiles.get(ref)?.readOnly === true,
 			async preflight(input) {
 				const material = profiles.get(input.credentialRef);
 				if (!material) {
@@ -117,6 +120,8 @@ const extension: LeitwerkExtensionModule = {
 						detail: `Unknown git_ssh credential '${input.credentialRef}'`,
 					};
 				}
+				if (input.requireWrite && material.readOnly)
+					return { ok: false, access: "write", detail: "The Git SSH profile is read-only" };
 				return preflightGitSshAccess(input, material);
 			},
 		});

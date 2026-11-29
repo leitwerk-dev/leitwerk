@@ -52,6 +52,7 @@ import {
 } from "../worker-payloads.js";
 import { isLlmWorkerStartPayload } from "../worker-start-payload.js";
 import {
+	materializePinnedRunRoot,
 	materializeRunRoot,
 	planRunRoot,
 	prepareOnDemandRunRoot,
@@ -449,7 +450,21 @@ export async function bootstrapWorkerRuntime(
 		projectKeys: new Set(projectSnapshots.map((project) => project.key)),
 		projects: projectSnapshots,
 	});
-	deps.gitOps.configureRepositoryCredentials?.(repositoryCredentials);
+	const pin = resolvedWorkerProcess?.pinnedRepositoryCheckout?.({
+		params: resolvedWorkerProcess.params,
+		state: resolvedWorkerProcess.state,
+	});
+	if (
+		pin &&
+		(!deps.gitOps.cleanupRepositoryCredentials ||
+			!deps.gitOps.configureRepositoryCredentials ||
+			resolvedWorkerProcess?.runtime?.developmentTools ||
+			resolvedWorkerProcess?.runtime?.repositorySubmodules ||
+			resolvedWorkerProcess?.runtime?.repositoryCheckout === "on_demand" ||
+			resolvedWorkerProcess?.runtime?.repositoryCheckout === "none")
+	)
+		throw new Error("Pinned inspection checkout requires isolated eager preparation");
+	if (!pin) deps.gitOps.configureRepositoryCredentials?.(repositoryCredentials);
 	const processSnapshot = buildProcessSnapshotSeed(processId, deps.payload.processSnapshot);
 
 	const workspaceRoot = deps.payload.treePaths.workspaceRoot;
@@ -469,7 +484,7 @@ export async function bootstrapWorkerRuntime(
 			: undefined,
 	);
 
-	const runRootPreparation =
+	const prepareRunRoot = () =>
 		resolvedWorkerProcess?.runtime?.repositoryCheckout === "none"
 			? mkdir(workspaceRoot, { recursive: true }).then(() => ({
 					aggregatedAgentsMdSources: [],
@@ -504,7 +519,16 @@ export async function bootstrapWorkerRuntime(
 	let loadedAgentsFiles: Array<{ path: string; sizeBytes: number }> = [];
 	let loadedSkillFiles: Array<{ name: string; path: string }> = [];
 	let receipt: WorkerBootstrapReceipt;
-	const runRoot = await runRootPreparation;
+	const runRoot = await (pin
+		? (async () => {
+				try {
+					deps.gitOps.configureRepositoryCredentials?.(repositoryCredentials);
+					return await materializePinnedRunRoot(plan, deps.gitOps, pin);
+				} finally {
+					deps.gitOps.cleanupRepositoryCredentials?.();
+				}
+			})()
+		: prepareRunRoot());
 	if ("submoduleWarnings" in runRoot) diagnostics.push(...(runRoot.submoduleWarnings ?? []));
 	let preparedTools: PreparedToolEnvironment | undefined;
 	if (resolvedWorkerProcess?.runtime?.developmentTools) {

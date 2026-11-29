@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isPathInside } from "@leitwerk-dev/process-sdk";
+import { isPathInside, type PinnedRepositoryCheckout } from "@leitwerk-dev/process-sdk";
 import {
 	type ComponentCheckoutPlan,
 	type ComponentManifest,
@@ -23,6 +23,13 @@ export interface RunRootGitOps {
 	): Promise<string>;
 	/** @internal */
 	createBranch(repoDir: string, branchName: string, startPoint: string): Promise<void>;
+	/** @internal */
+	preparePinnedCheckout?(
+		repoDir: string,
+		repoLocator: string,
+		pin: PinnedRepositoryCheckout,
+		retained: boolean,
+	): Promise<void>;
 	/** @internal */
 	branchExists(repoDir: string, branchName: string): Promise<boolean>;
 	/** @internal */
@@ -292,6 +299,47 @@ async function readManifestEntries(workspaceRoot: string, git: Pick<RunRootGitOp
 	const raw = await git.readFile(workspaceRoot, MANIFEST_REL);
 	const parsed = raw === null ? null : deserializeManifest(raw);
 	return new Map(parsed?.ok ? parsed.manifest.components.map((entry) => [entry.key, entry]) : []);
+}
+
+/** Prepare an inspection checkout without loading contributor-owned instructions or submodules. @internal */
+export async function materializePinnedRunRoot(
+	plan: RunRootPlan,
+	git: RunRootGitOps,
+	pin: PinnedRepositoryCheckout,
+) {
+	const [component] = plan.components;
+	if (
+		!component ||
+		plan.components.length !== 1 ||
+		component.key !== pin.projectKey ||
+		!git.preparePinnedCheckout
+	)
+		throw new Error("Pinned checkout requires one authorized repository");
+	const retained = (await readManifestEntries(plan.workspaceRoot, git)).get(pin.projectKey);
+	await git.preparePinnedCheckout(
+		componentDir(plan.workspaceRoot, pin.projectKey),
+		component.repoLocator,
+		pin,
+		retained?.repoLocator === component.repoLocator,
+	);
+	await git.writeFile(
+		plan.workspaceRoot,
+		MANIFEST_REL,
+		serializeManifest({
+			version: 1,
+			instanceId: plan.instanceId,
+			createdAt: new Date().toISOString(),
+			components: [
+				{
+					...component,
+					clonedAt: retained?.clonedAt ?? new Date().toISOString(),
+					headSha: pin.headSha,
+					revision: pin.headSha,
+				},
+			],
+		}),
+	);
+	return { aggregatedAgentsMdSources: [], loadedSkills: [] };
 }
 
 export async function materializeRunRoot(plan: RunRootPlan, git: RunRootGitOps, resume = false) {

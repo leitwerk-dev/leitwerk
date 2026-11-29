@@ -24,7 +24,10 @@ export const StartProcess = defineOperation<"start_process", StartProcessInput, 
 				ctx.process.currentExecution !== null ||
 				ctx.process.selectedTurnId !== restart.expected.turnId ||
 				ctx.process.paramsJson !== restart.expected.paramsJson ||
-				ctx.process.stateJson !== restart.expected.stateJson)
+				ctx.process.stateJson !== restart.expected.stateJson ||
+				Object.entries(restart.expected.metadata ?? {}).some(
+					([key, value]) => JSON.stringify(value) !== JSON.stringify(ctx.process.metadata?.[key]),
+				))
 		) {
 			return reject("restart_superseded", "The captured waiting process has changed");
 		}

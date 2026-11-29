@@ -593,6 +593,8 @@ export interface WaitingProcessRestart {
 		paramsJson: string | null;
 		/** @public */
 		stateJson: string | null;
+		/** Optional metadata snapshots that must still match at restart. @internal */
+		metadata?: Record<string, unknown>;
 	};
 	/** @public */
 	stateJson: string;
@@ -711,6 +713,20 @@ export interface ProcessEngineLike {
 export interface ProcessObservationUpdate {
 	/** @internal */ expected: ProcessInstance;
 	/** @internal */ projectsJson?: string;
+	/** Update coordinates atomically against projectsJson. @internal */
+	project?: {
+		/** @internal */
+		id: string;
+		/** @internal */
+		repoLocator: string;
+		/** @internal */
+		baseBranch: string;
+		/** @internal */
+		externalUrl: string;
+		/** @internal */
+		metadata: Record<string, unknown>;
+	};
+	/** @internal */ externalUrl?: string;
 	/** @internal */ state?: unknown;
 	/** Namespaced metadata merged with current scheduling metadata. @internal */ metadata?: Record<
 		string,

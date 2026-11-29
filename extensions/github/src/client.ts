@@ -2,7 +2,6 @@ import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	type RepositoryFeedbackItem as GitHubFeedbackItem,
 	type RepositoryIssue as GitHubIssue,
-	type RepositoryPullRequest as GitHubPullRequest,
 	IntegrationHttpError,
 	normalizeRepositoryFeedback as normalize,
 	RepositoryHttpClient,
@@ -10,7 +9,31 @@ import {
 
 import { actionableFeedback, authorizedTrigger } from "./authorization.js";
 
+import type {
+	GitHubPullRequest,
+	GitHubPullRequestCommit,
+	GitHubReview,
+	GitHubReviewComment,
+	GitHubReviewInput,
+	GitHubReviewThread,
+	GitHubSearchPullRequest,
+} from "./review-api.js";
+
 export type { GitHubFeedbackItem, GitHubIssue, GitHubPullRequest };
+
+/** @internal */
+export class GitHubRepositoryScopeError extends Error {}
+
+/** @internal */
+export class GitHubSearchThrottle extends Error {
+	/** @internal */
+	constructor(/** @internal */ readonly retryAfterMs: number) {
+		super("GitHub Search rate limited");
+	}
+}
+
+/** @internal */
+export class GitHubThreadResolutionForbidden extends Error {}
 
 /** @internal */
 interface GitHubLabel {
@@ -87,6 +110,8 @@ export interface GitHubProfile {
 	botLogin: string;
 	/** @internal */
 	allowedOrganization?: string;
+	/** @internal */
+	reviewerOnly?: boolean;
 }
 
 /** @public */
@@ -157,7 +182,10 @@ export function parseGitHubProfiles(value: unknown): Map<string, GitHubProfile> 
 		) {
 			throw new Error(`GitHub profile '${name}' requires a valid allowed_organization`);
 		}
+		if (config.reviewer_only !== undefined && typeof config.reviewer_only !== "boolean")
+			throw new Error(`GitHub profile '${name}' requires a boolean reviewer_only`);
 		profiles.set(name, {
+			...(config.reviewer_only === true ? { reviewerOnly: true } : {}),
 			apiBaseUrl,
 			token,
 			botLogin,
@@ -165,6 +193,20 @@ export function parseGitHubProfiles(value: unknown): Map<string, GitHubProfile> 
 				? { allowedOrganization: allowedOrganization.toLowerCase() }
 				: {}),
 		});
+	}
+	for (const [name, profile] of profiles) {
+		if (!profile.reviewerOnly) continue;
+		for (const [otherName, other] of profiles) {
+			if (
+				otherName !== name &&
+				(profile.token === other.token ||
+					(profile.apiBaseUrl === other.apiBaseUrl &&
+						profile.botLogin.toLowerCase() === other.botLogin.toLowerCase()))
+			)
+				throw new Error(
+					`GitHub reviewer profile '${name}' must use a dedicated token and bot login`,
+				);
+		}
 	}
 	return profiles;
 }
@@ -183,7 +225,9 @@ export function assertGitHubRepository(profile: GitHubProfile, owner: string, re
 		profile.allowedOrganization &&
 		owner.toLowerCase() !== profile.allowedOrganization.toLowerCase()
 	) {
-		throw new Error(`GitHub project must belong to ${profile.allowedOrganization}`);
+		throw new GitHubRepositoryScopeError(
+			`GitHub project must belong to ${profile.allowedOrganization}`,
+		);
 	}
 }
 
@@ -215,6 +259,10 @@ export class GitHubClient extends RepositoryHttpClient {
 
 	/** @internal */
 	async listRepositories() {
+		return (await this.listPullRequestRepositories()).filter((repo) => repo.has_issues);
+	}
+	/** @internal */
+	async listPullRequestRepositories() {
 		return (
 			await this.pages<GitHubRepository>(
 				this.profile.allowedOrganization
@@ -225,9 +273,198 @@ export class GitHubClient extends RepositoryHttpClient {
 			(repo) =>
 				(!this.profile.allowedOrganization ||
 					repo.owner.login.toLowerCase() === this.profile.allowedOrganization.toLowerCase()) &&
-				!repo.archived &&
-				repo.has_issues,
+				!repo.archived,
 		);
+	}
+	/** @internal */
+	getRepository(owner: string, repo: string): Promise<GitHubRepository> {
+		return this.request(this.repositoryPath(owner, repo));
+	}
+	/** @internal */
+	async searchPullRequests(label: string): Promise<GitHubSearchPullRequest[]> {
+		const org = this.profile.allowedOrganization;
+		const q = `is:pr is:open draft:false label:${JSON.stringify(label)}${org ? ` org:${org}` : ""}`;
+		const items: GitHubSearchPullRequest[] = [];
+		for (let page = 1; page <= 10; page++) {
+			const path = `/search/issues?${new URLSearchParams({ q, per_page: "100", page: String(page) })}`;
+			// Read headers on rate limits without changing the shared HTTP error contract.
+			const response = await fetch(`${this.profile.apiBaseUrl}${path}`, {
+				headers: {
+					Accept: "application/vnd.github+json",
+					Authorization: `Bearer ${this.profile.token}`,
+					"X-GitHub-Api-Version": "2022-11-28",
+				},
+				redirect: "error",
+				signal: AbortSignal.timeout(30_000),
+			});
+			// A 403 without rate-limit evidence may be a permission or SSO failure.
+			if (
+				response.status === 429 ||
+				(response.status === 403 &&
+					(response.headers.has("retry-after") ||
+						response.headers.get("x-ratelimit-remaining") === "0" ||
+						/\brate[ -]limit\b/i.test(await response.text())))
+			) {
+				const retry = Number(response.headers.get("retry-after")) * 1000;
+				const reset =
+					response.headers.get("x-ratelimit-remaining") === "0"
+						? Number(response.headers.get("x-ratelimit-reset")) * 1000 - Date.now()
+						: 0;
+				throw new GitHubSearchThrottle(Math.max(retry || 0, reset || 0, 60_000));
+			}
+			if (!response.ok)
+				throw new IntegrationHttpError(
+					response.status,
+					`GitHub Search failed with ${response.status}`,
+				);
+			const batch = (await response.json()) as { items: GitHubSearchPullRequest[] };
+			items.push(...batch.items);
+			if (batch.items.length < 100) break;
+		}
+		return items;
+	}
+	/** @internal */
+	async isRepositoryCollaborator(owner: string, repo: string, login: string) {
+		if (owner.toLowerCase() === login.toLowerCase()) return true;
+		if (!/^[a-z0-9-]+$/i.test(login)) return false;
+		try {
+			return (
+				(
+					await this.response(
+						`${this.repositoryPath(owner, repo)}/collaborators/${encodeURIComponent(login)}`,
+					)
+				).status === 204
+			);
+		} catch (error) {
+			if (error instanceof IntegrationHttpError && error.status === 404) return false;
+			throw error;
+		}
+	}
+	/** @public */
+	override getPullRequest(owner: string, repo: string, number: number, signal?: AbortSignal) {
+		return this.request<GitHubPullRequest>(`${this.repositoryPath(owner, repo)}/pulls/${number}`, {
+			signal,
+		});
+	}
+	/** @internal */
+	listPullRequestCommits(owner: string, repo: string, number: number) {
+		return this.pages<GitHubPullRequestCommit>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/commits`,
+		);
+	}
+	/** @internal */
+	async pullRequestMergeBase(owner: string, repo: string, base: string, head: string) {
+		const result = await this.request<{ merge_base_commit: { sha: string } }>(
+			`${this.repositoryPath(owner, repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`,
+		);
+		return result.merge_base_commit.sha;
+	}
+	/** @internal */
+	listPullRequestReviews(owner: string, repo: string, number: number) {
+		return this.pages<GitHubReview>(`${this.repositoryPath(owner, repo)}/pulls/${number}/reviews`);
+	}
+	/** @internal */
+	createPullRequestReview(
+		owner: string,
+		repo: string,
+		number: number,
+		input: GitHubReviewInput,
+		signal?: AbortSignal,
+	) {
+		return this.writeJson<GitHubReview>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/reviews`,
+			"POST",
+			input,
+			signal,
+		);
+	}
+	/** @internal */
+	listReviewComments(owner: string, repo: string, number: number) {
+		return this.pages<GitHubReviewComment>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/comments`,
+		);
+	}
+	/** @internal */
+	addReviewReply(
+		owner: string,
+		repo: string,
+		number: number,
+		commentId: number,
+		body: string,
+		signal?: AbortSignal,
+	) {
+		return this.writeJson<GitHubReviewComment>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/comments/${commentId}/replies`,
+			"POST",
+			{ body },
+			signal,
+		);
+	}
+	/** @internal */
+	async findReviewThread(
+		owner: string,
+		repo: string,
+		number: number,
+		commentNodeId: string,
+	): Promise<GitHubReviewThread | null> {
+		this.repositoryPath(owner, repo);
+		type Page = {
+			nodes: Array<GitHubReviewThread & { comments: { nodes: Array<{ id: string }> } }>;
+			pageInfo: { hasNextPage: boolean; endCursor: string };
+		};
+		let cursor: string | null = null;
+		for (;;) {
+			const data = await this.reviewGraphql<{
+				repository: { pullRequest: { reviewThreads: Page } };
+			}>(
+				`query($owner:String!,$repo:String!,$number:Int!,$cursor:String) { repository(owner:$owner,name:$repo) { pullRequest(number:$number) { reviewThreads(first:100,after:$cursor) { nodes { id isResolved comments(first:1) { nodes { id } } } pageInfo { hasNextPage endCursor } } } } }`,
+				{ owner, repo, number, cursor },
+			);
+			const page: Page = data.repository.pullRequest.reviewThreads;
+			const thread = page.nodes.find((node) => node.comments.nodes[0]?.id === commentNodeId);
+			if (thread) return { id: thread.id, isResolved: thread.isResolved };
+			if (!page.pageInfo.hasNextPage) return null;
+			cursor = page.pageInfo.endCursor;
+		}
+	}
+	/** @internal */
+	async resolveReviewThread(id: string, signal?: AbortSignal): Promise<GitHubReviewThread> {
+		const data = await this.reviewGraphql<{ resolveReviewThread: { thread: GitHubReviewThread } }>(
+			`mutation($id:ID!) { resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } } }`,
+			{ id },
+			signal,
+		);
+		return data.resolveReviewThread.thread;
+	}
+	private async reviewGraphql<T>(
+		query: string,
+		variables: object,
+		signal?: AbortSignal,
+	): Promise<T> {
+		const result = await this.writeJson<{
+			data?: T;
+			errors?: Array<{ type?: string; extensions?: { code?: string } }>;
+		}>("/graphql", "POST", { query, variables }, signal);
+		// GraphQL error messages can contain untrusted data. Retain only machine-readable codes.
+		const codes = [
+			...new Set(
+				(result.errors ?? []).flatMap(({ type, extensions }) =>
+					[type, extensions?.code].filter(
+						(code): code is string => typeof code === "string" && /^[A-Z][A-Z_]{0,63}$/.test(code),
+					),
+				),
+			),
+		].slice(0, 8);
+		const details = codes.length ? ` (${codes.join(", ")})` : "";
+		if (codes.includes("RATE_LIMITED"))
+			throw new IntegrationHttpError(429, `GitHub review thread GraphQL rate limit${details}`);
+		if (codes.includes("FORBIDDEN") || codes.includes("UNAUTHORIZED"))
+			throw new GitHubThreadResolutionForbidden(
+				`GitHub review thread access is forbidden${details}`,
+			);
+		if (result.errors?.length || !result.data)
+			throw new Error(`GitHub review thread GraphQL request failed${details}`);
+		return result.data;
 	}
 	/** @internal */
 	listOpenIssues(owner: string, repo: string) {
@@ -283,7 +520,10 @@ export class GitHubClient extends RepositoryHttpClient {
 		} catch (error) {
 			if (error instanceof IntegrationHttpError) {
 				if (error.status === 404) return false;
-				throw new Error(`GitHub membership check failed with ${error.status}`);
+				throw new IntegrationHttpError(
+					error.status,
+					`GitHub membership check failed with ${error.status}`,
+				);
 			}
 			throw error;
 		}

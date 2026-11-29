@@ -33,6 +33,11 @@ export interface ResolvedWorkerProcess<TParams = unknown, TState = unknown> {
 	/** @internal */
 	repositoryCredentials?: ExtensionProcessDefinition<TParams, TState>["repositoryCredentials"];
 	/** @internal */
+	pinnedRepositoryCheckout?: ExtensionProcessDefinition<
+		TParams,
+		TState
+	>["pinnedRepositoryCheckout"];
+	/** @internal */
 	runtime: {
 		/** @internal */
 		readonly developmentTools: boolean;
@@ -106,6 +111,7 @@ export function buildWorkerRuntimeDefinition<TParams = unknown, TState = unknown
 		turns: extensionProcess.turns,
 		definition: built as BuiltWorkerProcessDefinition,
 		repositoryCredentials: extensionProcess.repositoryCredentials,
+		pinnedRepositoryCheckout: extensionProcess.pinnedRepositoryCheckout,
 		runtime: {
 			developmentTools: extensionProcess.runtime?.developmentTools === true,
 			...(extensionProcess.runtime?.repositoryCheckout

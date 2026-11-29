@@ -104,6 +104,7 @@ export type {
 	LaunchPreparationCheck,
 	LeafOutcomeCaptureResult,
 	LeitwerkExtensionModule,
+	PinnedRepositoryCheckout,
 	ProcessActionDefinition,
 	ProcessLaunchConfig,
 	ProcessLauncherDefinition,
