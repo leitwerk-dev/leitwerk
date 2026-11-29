@@ -14,4 +14,22 @@ describe("repositoryChangeStateCodec", () => {
 
 		expect(state.finalization).toEqual({ generatedCommitMessage: "feat: publish change" });
 	});
+
+	it("preserves per-repository pull request titles and descriptions", () => {
+		const state = repositoryChangeStateCodec.parse({
+			finalization: {
+				generatedCommitMessage: null,
+				commitMessages: { repo: "feat: ship" },
+				pullRequestTitles: { repo: "feat: ship" },
+				pullRequestDescriptions: { repo: "Summary of changes." },
+			},
+		});
+
+		expect(state.finalization).toEqual({
+			generatedCommitMessage: null,
+			commitMessages: { repo: "feat: ship" },
+			pullRequestTitles: { repo: "feat: ship" },
+			pullRequestDescriptions: { repo: "Summary of changes." },
+		});
+	});
 });

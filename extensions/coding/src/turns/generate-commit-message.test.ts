@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
 	buildRepositoryCommitMessagesPrompt,
 	normalizeGeneratedCommitMessage,
+	normalizeGeneratedPullRequestDescription,
+	normalizeGeneratedPullRequestTitle,
 	parseRepositoryCommitMessages,
+	parseRepositoryFinalizationCopy,
 } from "./generate-commit-message.js";
 
 describe("commit-message generation", () => {
@@ -60,6 +63,9 @@ describe("commit-message generation", () => {
 			/<implementation_summary>\s*Implemented the behavior and its compatibility adjustment\.\s*<\/implementation_summary>/,
 		);
 		expect(prompt).toContain("+compatibility adjustment");
+		expect(prompt).toContain('"commitMessage"');
+		expect(prompt).toContain('"pullRequestTitle"');
+		expect(prompt).toContain('"pullRequestDescription"');
 	});
 
 	it.each([
@@ -72,6 +78,24 @@ describe("commit-message generation", () => {
 		expect(() => parseRepositoryCommitMessages(JSON.stringify(messages), [])).toThrow(/Unknown/);
 	});
 
+	it("parses structured commit message and pull request copy per repository", () => {
+		const parsed = parseRepositoryFinalizationCopy(
+			JSON.stringify({
+				repo: {
+					commitMessage: "feat(ui): ship change\n\nDetailed commit body.",
+					pullRequestTitle: "feat(ui): ship change",
+					pullRequestDescription: "## Summary\r\n\r\nShipped the new flow.\n",
+				},
+			}),
+			["repo"],
+		);
+		expect(parsed).toEqual({
+			commitMessages: { repo: "feat(ui): ship change\n\nDetailed commit body." },
+			pullRequestTitles: { repo: "feat(ui): ship change" },
+			pullRequestDescriptions: { repo: "## Summary\n\nShipped the new flow." },
+		});
+	});
+
 	it("normalizes line endings and rejects wrapper noise", () => {
 		expect(normalizeGeneratedCommitMessage(" Ship change\r\n\r\nWhy it matters. \n")).toBe(
 			"Ship change\n\nWhy it matters.",
@@ -79,5 +103,16 @@ describe("commit-message generation", () => {
 		expect(() => normalizeGeneratedCommitMessage("```\nShip change\n```")).toThrow(/fences/);
 		expect(() => normalizeGeneratedCommitMessage("Commit message: Ship change")).toThrow(/prefix/);
 		expect(() => normalizeGeneratedCommitMessage("bad\0message")).toThrow(/NUL/);
+
+		expect(normalizeGeneratedPullRequestTitle("  feat: add prose  ")).toBe("feat: add prose");
+		expect(() => normalizeGeneratedPullRequestTitle("line 1\nline 2")).toThrow(/single line/);
+		expect(() => normalizeGeneratedPullRequestTitle("```feat: add prose```")).toThrow(/fences/);
+		expect(() => normalizeGeneratedPullRequestTitle("   ")).toThrow(/non-empty/);
+
+		expect(normalizeGeneratedPullRequestDescription(" Summary\r\n\r\n- Detail \n")).toBe(
+			"Summary\n\n- Detail",
+		);
+		expect(() => normalizeGeneratedPullRequestDescription("   ")).toThrow(/non-empty/);
+		expect(() => normalizeGeneratedPullRequestDescription("bad\0desc")).toThrow(/NUL/);
 	});
 });

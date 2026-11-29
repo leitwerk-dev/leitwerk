@@ -22,7 +22,7 @@ import { prepareSubmodules } from "./submodule-staging.js";
 import { prepareRepositoryCommitMessageEvidence } from "./turns/commit-message-evidence.js";
 import {
 	buildRepositoryCommitMessagesPrompt,
-	parseRepositoryCommitMessages,
+	parseRepositoryFinalizationCopy,
 } from "./turns/generate-commit-message.js";
 import { buildGeneratePlanPrompt } from "./turns/generate-plan.js";
 import { buildImplementPrompt } from "./turns/implement.js";
@@ -400,16 +400,23 @@ ${ctx.input["simplification-plan"]}`,
 		.buildPrompt(buildRepositoryCommitMessagesPrompt)
 		.publish("commit-message")
 		.to(config.publication.entryTurnId)
-		.state(({ ctx }) => ({
-			...ctx.state,
-			finalization: {
-				...ctx.state.finalization,
-				commitMessages: parseRepositoryCommitMessages(
-					ctx.output?.content,
-					ctx.projects.map((p) => p.key),
-				),
-			},
-		}));
+		.state(({ ctx }) => {
+			const parsed = parseRepositoryFinalizationCopy(
+				ctx.output?.content,
+				ctx.projects.map((p) => p.key),
+			);
+			return {
+				...ctx.state,
+				finalization: {
+					...ctx.state.finalization,
+					commitMessages: parsed.commitMessages,
+					...(parsed.pullRequestTitles ? { pullRequestTitles: parsed.pullRequestTitles } : {}),
+					...(parsed.pullRequestDescriptions
+						? { pullRequestDescriptions: parsed.pullRequestDescriptions }
+						: {}),
+				},
+			};
+		});
 	const builder = flow
 		.process<TParams, RepositoryChangeState>(config.processId)
 		.displayName(config.displayName)

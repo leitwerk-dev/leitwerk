@@ -153,6 +153,9 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 		/** @internal */ tools: readonly string[];
 		/** @internal */ prompt(current: PublicationState): string;
 	},
+	options?: {
+		/** @internal */ updatePullRequestTool?: string;
+	},
 ) {
 	const remote = (state: RepositoryChangeState) =>
 		readPublicationState(state, `${provider}RepoChange`);
@@ -269,6 +272,7 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 			/** @internal */ feedback: [
 				`${provider}_get_pull_request`,
 				`${provider}_list_pull_request_feedback`,
+				...(options?.updatePullRequestTool ? [options.updatePullRequestTool] : []),
 			],
 			/** @internal */ ci: ci.tools,
 		},
@@ -276,7 +280,7 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 			kind === "feedback" ? `fix: address ${label} review feedback` : `fix: repair ${ci.label}`,
 		/** @internal */ prompt: (kind: "feedback" | "ci", current: PublicationState) =>
 			kind === "feedback"
-				? `Address the unseen ${label} pull-request feedback batch for PR #${current.prNumber}. Feedback identifiers: ${JSON.stringify(current.feedbackIds)}. Inspect the current checkout and use ${label} tools to read the full feedback. Do not rely on an earlier plan or conversation. Make only justified repository changes. Call changes_ready if files need publishing, no_changes after an explicit diagnosis that no repository change is needed, or cannot_repair when operator action is required.`
+				? `Address the unseen ${label} pull-request feedback batch for PR #${current.prNumber}. Feedback identifiers: ${JSON.stringify(current.feedbackIds)}. Inspect the current checkout and use ${label} tools to read the full feedback. Do not rely on an earlier plan or conversation. Make only justified repository changes.${options?.updatePullRequestTool ? ` If your changes materially alter the scope or behavior of the pull request, refresh the PR description (and title if needed) with ${options.updatePullRequestTool} while keeping any existing issue link and Leitwerk process footer.` : ""} Call changes_ready if files need publishing, no_changes after an explicit diagnosis that no repository change is needed, or cannot_repair when operator action is required.`
 				: ci.prompt(current),
 		/** @internal */ identity: (ctx: PublicationContext<P>) =>
 			resolvePullRequestGitIdentity(ctx, provider, profile(ctx.params)),
@@ -284,12 +288,20 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 		/** @internal */ unchanged: (ctx) => finalizeIssue(ctx, null),
 		async ensureRequest(ctx) {
 			const project = ctx.repo.get("repo");
+			const projectKey = project.key ?? "repo";
 			const issue = issueOrigin(ctx.params);
+			const generatedTitle = ctx.state.finalization.pullRequestTitles?.[projectKey]?.trim();
+			const generatedDescription =
+				ctx.state.finalization.pullRequestDescriptions?.[projectKey]?.trim();
+			const footer = issue
+				? `Implements ${issue.issueUrl}\n\nLeitwerk process: ${ctx.process.id}`
+				: `Leitwerk process: ${ctx.process.id}`;
 			const pr = await call(ctx)<PublicationRequest>("ensure_pull_request", {
-				title: ctx.process.title ?? (issue ? `Issue #${issue.issueNumber}` : "Leitwerk change"),
-				body: issue
-					? `Implements ${issue.issueUrl}\n\nLeitwerk process: ${ctx.process.id}`
-					: `Leitwerk process: ${ctx.process.id}`,
+				title:
+					generatedTitle ||
+					ctx.process.title ||
+					(issue ? `Issue #${issue.issueNumber}` : "Leitwerk change"),
+				body: generatedDescription ? `${generatedDescription}\n\n${footer}` : footer,
 				head: project.workBranch,
 				base: project.baseBranch,
 			});

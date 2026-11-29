@@ -24,6 +24,39 @@ export function normalizeGeneratedCommitMessage(value: unknown): string {
 }
 
 /** @internal */
+export function normalizeGeneratedPullRequestTitle(value: unknown): string {
+	if (typeof value !== "string" || value.includes("\0")) {
+		throw new Error("Generated pull request title must be plain text without NUL characters");
+	}
+	const normalized = value.replace(/\r\n?/g, "\n").trim();
+	if (!normalized) throw new Error("Generated pull request title must be non-empty");
+	if (normalized.includes("\n")) {
+		throw new Error("Generated pull request title must be a single line");
+	}
+	if (/^```|```$/.test(normalized)) {
+		throw new Error("Generated pull request title must not contain Markdown fences");
+	}
+	return normalized;
+}
+
+/** @internal */
+export function normalizeGeneratedPullRequestDescription(value: unknown): string {
+	if (typeof value !== "string" || value.includes("\0")) {
+		throw new Error("Generated pull request description must be plain text without NUL characters");
+	}
+	const normalized = value.replace(/\r\n?/g, "\n").trim();
+	if (!normalized) throw new Error("Generated pull request description must be non-empty");
+	return normalized;
+}
+
+/** @internal */
+export interface ParsedRepositoryFinalizationCopy {
+	commitMessages: Record<string, string>;
+	pullRequestTitles?: Record<string, string>;
+	pullRequestDescriptions?: Record<string, string>;
+}
+
+/** @internal */
 function commitMessageRules(project?: ProcessProject): string {
 	const pinned = project?.metadata?.[COMMIT_MESSAGE_PROJECT_METADATA_KEY] as
 		| Partial<CommitMessageProjectMetadata>
@@ -46,7 +79,7 @@ export function buildRepositoryCommitMessagesPrompt<TParams, TState>(
 		RepositoryCommitMessagePreparation
 	>,
 ): string {
-	return `Write one repository-specific commit message for each checkout, describing the implemented changes in the prepared Git evidence and the latest implementation summary. Use the accepted plan for intent. Inspect relevant files with read, grep, find, or ls when needed. Leave files uncommitted.
+	return `Write one repository-specific commit message, pull/merge request title, and pull/merge request description for each checkout, describing the implemented changes in the prepared Git evidence and the latest implementation summary. Use the accepted plan for intent. Inspect relevant files with read, grep, find, or ls when needed. Leave files uncommitted.
 
 The Git snapshot includes staged and unstaged diffs, porcelain status, and untracked filenames. Untracked contents are not included; use read when relevant. Filenames use Git's quoting where needed. Fields marked truncated are incomplete: use the changed-file list, implementation summary, and read-only tools to investigate relevant files. Shell, edit, and write tools are unavailable. This is message generation, not another implementation or validation pass.
 
@@ -67,13 +100,17 @@ ${ctx.input["implementation-summary"]}
 ${JSON.stringify(ctx.prepared.repositories, null, 2)}
 </repository_changes>
 
-Return only a JSON object keyed by these exact project keys: ${ctx.projects.map((project) => project.key).join(", ")}. Values must be plain-text commit messages, with a subject and optional body. Do not add Markdown fences or commentary.`;
+Return only a JSON object keyed by these exact project keys: ${ctx.projects.map((project) => project.key).join(", ")}. Each value must be an object with:
+- "commitMessage": plain-text commit message following the repository's formatting rules (subject and optional body, no Markdown fences).
+- "pullRequestTitle": concise single-line pull/merge request title following the repository's subject/formatting conventions.
+- "pullRequestDescription": reviewer-oriented Markdown prose summarizing what changed and why, the key changes, and the verification performed. Do not include issue links or Leitwerk process footers; those are added automatically.
+Do not add outer Markdown fences or commentary.`;
 }
 /** @internal */
-export function parseRepositoryCommitMessages(
+export function parseRepositoryFinalizationCopy(
 	raw: unknown,
 	keys: string[],
-): Record<string, string> {
+): ParsedRepositoryFinalizationCopy {
 	if (typeof raw !== "string") throw new Error("Repository commit messages are required");
 	const value: unknown = JSON.parse(raw);
 	if (!value || typeof value !== "object" || Array.isArray(value))
@@ -81,5 +118,36 @@ export function parseRepositoryCommitMessages(
 	const record = value as Record<string, unknown>;
 	if (Object.keys(record).some((key) => !keys.includes(key)))
 		throw new Error("Unknown repository in commit messages");
-	return Object.fromEntries(keys.map((key) => [key, normalizeGeneratedCommitMessage(record[key])]));
+	const commitMessages: Record<string, string> = {};
+	const pullRequestTitles: Record<string, string> = {};
+	const pullRequestDescriptions: Record<string, string> = {};
+	for (const key of keys) {
+		const entry = record[key];
+		if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+			const obj = entry as Record<string, unknown>;
+			commitMessages[key] = normalizeGeneratedCommitMessage(obj.commitMessage);
+			if (obj.pullRequestTitle !== undefined) {
+				pullRequestTitles[key] = normalizeGeneratedPullRequestTitle(obj.pullRequestTitle);
+			}
+			if (obj.pullRequestDescription !== undefined) {
+				pullRequestDescriptions[key] = normalizeGeneratedPullRequestDescription(
+					obj.pullRequestDescription,
+				);
+			}
+		} else {
+			commitMessages[key] = normalizeGeneratedCommitMessage(entry);
+		}
+	}
+	return {
+		commitMessages,
+		...(Object.keys(pullRequestTitles).length > 0 ? { pullRequestTitles } : {}),
+		...(Object.keys(pullRequestDescriptions).length > 0 ? { pullRequestDescriptions } : {}),
+	};
+}
+/** @internal */
+export function parseRepositoryCommitMessages(
+	raw: unknown,
+	keys: string[],
+): Record<string, string> {
+	return parseRepositoryFinalizationCopy(raw, keys).commitMessages;
 }

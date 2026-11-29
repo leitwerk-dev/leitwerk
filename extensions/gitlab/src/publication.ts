@@ -131,12 +131,19 @@ export function gitlabPublicationEvidenceForRequest(
 export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicationParams>>(
 	sources: PublicationSource<P>[],
 	namespace = "gitlabRepoChange",
-	describeRequest = (ctx: PublicationContext<P>) => ({
-		/** @internal */
-		title: ctx.process.title ?? "Leitwerk change",
-		/** @internal */
-		body: `${ctx.params.origin === "issue" ? `Implements ${ctx.params.issueUrl}\n\n` : ""}Leitwerk process: ${ctx.process.id}`,
-	}),
+	describeRequest = (ctx: PublicationContext<P>) => {
+		const projectKey = ctx.repo.get("repo").key ?? "repo";
+		const generatedTitle = ctx.state.finalization.pullRequestTitles?.[projectKey]?.trim();
+		const generatedDescription =
+			ctx.state.finalization.pullRequestDescriptions?.[projectKey]?.trim();
+		const footer = `${ctx.params.origin === "issue" ? `Implements ${ctx.params.issueUrl}\n\n` : ""}Leitwerk process: ${ctx.process.id}`;
+		return {
+			/** @internal */
+			title: generatedTitle || ctx.process.title || "Leitwerk change",
+			/** @internal */
+			body: generatedDescription ? `${generatedDescription}\n\n${footer}` : footer,
+		};
+	},
 ): RepositoryChangePublicationAdapter<P> {
 	async function finalizeIssue(ctx: RemoteContext<P>, pr: PublicationRequest | null) {
 		if (ctx.params.origin !== "issue") return;

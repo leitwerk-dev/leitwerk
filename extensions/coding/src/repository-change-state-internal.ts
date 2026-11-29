@@ -7,6 +7,10 @@ export interface RepositoryChangeFinalizationState {
 	generatedCommitMessage: string | null;
 	/** Messages keyed by process project key. @public */
 	commitMessages?: Record<string, string>;
+	/** Pull or merge request titles keyed by process project key. @public */
+	pullRequestTitles?: Record<string, string>;
+	/** Pull or merge request descriptions keyed by process project key. @public */
+	pullRequestDescriptions?: Record<string, string>;
 }
 
 /** @public */
@@ -40,20 +44,26 @@ function toRecord(value: unknown): Record<string, unknown> {
 	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
+function parseStringRecord(value: unknown): Record<string, string> | undefined {
+	if (!value) return undefined;
+	return Object.fromEntries(
+		Object.entries(toRecord(value)).filter(
+			(entry): entry is [string, string] => typeof entry[1] === "string",
+		),
+	);
+}
+
 function parseFinalizationState(value: unknown): RepositoryChangeFinalizationState {
 	const record = toRecord(value);
+	const commitMessages = parseStringRecord(record.commitMessages);
+	const pullRequestTitles = parseStringRecord(record.pullRequestTitles);
+	const pullRequestDescriptions = parseStringRecord(record.pullRequestDescriptions);
 	return {
 		generatedCommitMessage:
 			typeof record.generatedCommitMessage === "string" ? record.generatedCommitMessage : null,
-		...(record.commitMessages
-			? {
-					commitMessages: Object.fromEntries(
-						Object.entries(toRecord(record.commitMessages)).filter(
-							(entry): entry is [string, string] => typeof entry[1] === "string",
-						),
-					),
-				}
-			: {}),
+		...(commitMessages ? { commitMessages } : {}),
+		...(pullRequestTitles ? { pullRequestTitles } : {}),
+		...(pullRequestDescriptions ? { pullRequestDescriptions } : {}),
 	};
 }
 
