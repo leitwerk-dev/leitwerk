@@ -9,6 +9,8 @@ import type {
 	ProcessInstance,
 	ProcessLifecycleStatus,
 	ProcessProject,
+	ProcessTurnType,
+	TurnFailureCode,
 	TurnId,
 	WorkerErrorClass,
 } from "@leitwerk-dev/domain";
@@ -899,6 +901,22 @@ export interface ProcessQuestionServiceLike {
 	>;
 }
 
+/** Server-verified evidence for the current accepted failed turn attempt. @internal */
+export interface CurrentTurnFailureEvidence {
+	/** @internal */ startRecordId: string;
+	/** @internal */ turnRecordId: string;
+	/** @internal */ turnId: TurnId;
+	/** @internal */ turnType: ProcessTurnType;
+	/** @internal */ attempt: number;
+	/** @internal */ errorSummary: string | null;
+	/** @internal */ errorClass: WorkerErrorClass | null;
+	/** @internal */ failureCode: TurnFailureCode | null;
+	/** @internal */ failureDetails: Record<string, unknown> | null;
+	/** @internal */ resultPiEntryId: string | null;
+	/** @internal */ prepared: boolean;
+	/** @internal */ modelStarted: boolean;
+}
+
 /** @public */
 export interface CoreServerSetupDeps {
 	/** Trusted server maintenance may reuse project-bound durable operations without a worker. @internal */
@@ -909,6 +927,8 @@ export interface CoreServerSetupDeps {
 		args: Record<string, unknown>,
 		signal: AbortSignal,
 	): Promise<unknown>;
+	/** Inspect server-owned evidence for the currently parked failed turn attempt, if any. @internal */
+	inspectCurrentTurnFailure?(instanceId: string): CurrentTurnFailureEvidence | null;
 	/** @internal */
 	serverBaseUrl: string;
 	/** @internal */

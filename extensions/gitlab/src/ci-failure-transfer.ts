@@ -15,6 +15,29 @@ export const CI_FAILURE_TOOL = "gitlab_prepare_ci_failure";
 const CHUNK_BYTES = 64 * 1024;
 const IDLE_TIMEOUT_MS = 60_000;
 
+/** @internal */
+export type CiFailureSupersededReason =
+	| "mr_not_open"
+	| "head_changed"
+	| "pipeline_changed"
+	| "pipeline_not_failed";
+
+/** @internal */
+export interface CiFailureSupersededResult {
+	/** @internal */ status: "superseded";
+	/** @internal */ reason: CiFailureSupersededReason;
+	/** @internal */ expected: {
+		/** @internal */ headSha: string;
+		/** @internal */ pipelineId: number;
+	};
+	/** @internal */ actual: {
+		/** @internal */ mrState: string;
+		/** @internal */ headSha: string;
+		/** @internal */ pipelineId: number | null;
+		/** @internal */ pipelineStatus: string | null;
+	};
+}
+
 type TraceChunk = { done: true } | { done: false; base64: string };
 
 async function* readChunks(reader: ReadableStreamDefaultReader<Uint8Array>) {
@@ -127,11 +150,33 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 				binding.iid,
 				ctx.signal,
 			);
-			if (
-				mr.sha !== stringArg(args, "headSha") ||
-				pipeline?.id !== numberArg(args, "pipelineId") ||
-				pipeline.status !== "failed"
-			)
+			const expectedHeadSha = stringArg(args, "headSha");
+			const expectedPipelineId = numberArg(args, "pipelineId");
+			const supersededReason: CiFailureSupersededReason | null =
+				mr.state !== "opened"
+					? "mr_not_open"
+					: mr.sha !== expectedHeadSha
+						? "head_changed"
+						: pipeline?.id !== expectedPipelineId
+							? "pipeline_changed"
+							: pipeline.status !== "failed"
+								? "pipeline_not_failed"
+								: null;
+			if (supersededReason) {
+				const superseded: CiFailureSupersededResult = {
+					status: "superseded",
+					reason: supersededReason,
+					expected: { headSha: expectedHeadSha, pipelineId: expectedPipelineId },
+					actual: {
+						mrState: mr.state,
+						headSha: mr.sha,
+						pipelineId: pipeline?.id ?? null,
+						pipelineStatus: pipeline?.status ?? null,
+					},
+				};
+				return superseded;
+			}
+			if (!pipeline)
 				throw new Error("GitLab CI failure is no longer current for the bound merge request");
 			const jobs = (await client.listFailedJobs(pipeline.project_id, pipeline.id, ctx.signal))
 				.filter((job) => job.status === "failed")
@@ -144,6 +189,7 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 				}));
 			if (operation === "list")
 				return {
+					status: "ready" as const,
 					pipelineId: pipeline.id,
 					pipelineUrl: pipeline.web_url,
 					pipelineSha: pipeline.sha,
@@ -173,7 +219,7 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 				reading: false,
 				position: 0,
 			});
-			return { handle };
+			return { status: "ready" as const, handle };
 		},
 	});
 }

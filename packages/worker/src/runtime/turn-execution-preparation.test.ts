@@ -1,6 +1,10 @@
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
-import { createWorkerProcessBuilder, type LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
+import {
+	createWorkerProcessBuilder,
+	type LlmTurnDefinition,
+	TurnPreparationSupersededError,
+} from "@leitwerk-dev/process-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PreparedLlmSession } from "./bootstrap-session.js";
 
@@ -188,6 +192,37 @@ describe("LLM turn preparation execution", () => {
 				failure: {
 					errorClass: "infrastructure",
 					message: expect.stringContaining("snapshot unavailable"),
+				},
+			},
+		});
+	});
+
+	it("preserves typed preparation_superseded failure code and stops before prompting", async () => {
+		const { result, emissions } = await run({
+			kind: "llm",
+			description: "Fix CI",
+			availableTools: [],
+			branchType: "primary",
+			context: "fresh",
+			prepare: async () => {
+				throw new TurnPreparationSupersededError("CI failure is no longer current", {
+					reason: "pipeline_not_failed",
+					pipelineId: 42,
+				});
+			},
+			prompt: () => "Fix CI",
+			turnEnd: { outcome: "done", complete: true },
+		});
+
+		expect(executeLlmTurn).not.toHaveBeenCalled();
+		expect(emissions.some((e) => (e as { kind?: string }).kind === "prepared")).toBe(false);
+		expect(result).toMatchObject({
+			kind: "failed",
+			failure: {
+				failure: {
+					errorClass: "infrastructure",
+					failureCode: "preparation_superseded",
+					failureDetails: { reason: "pipeline_not_failed", pipelineId: 42 },
 				},
 			},
 		});

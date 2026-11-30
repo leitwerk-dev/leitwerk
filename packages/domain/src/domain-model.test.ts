@@ -27,6 +27,7 @@ describe("domain-model", () => {
 
 	it("recognizes durable turn failure codes", () => {
 		expect(isTurnFailureCode("branch_drift")).toBe(true);
+		expect(isTurnFailureCode("preparation_superseded")).toBe(true);
 		expect(isTurnFailureCode("not_a_failure_code")).toBe(false);
 	});
 
