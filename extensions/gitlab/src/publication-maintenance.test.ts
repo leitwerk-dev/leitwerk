@@ -7,7 +7,10 @@ import {
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
 import { bindExternalWrites } from "@leitwerk-dev/external-writes/internal";
-import { createCapabilityAccessor } from "@leitwerk-dev/process-sdk";
+import {
+	type CurrentTurnFailureEvidence,
+	createCapabilityAccessor,
+} from "@leitwerk-dev/process-sdk";
 import { createInMemoryExternalWriteLog, createToolCollector } from "@leitwerk-dev/test-support";
 import { describe, expect, it } from "vitest";
 import type { GitLabDeliveryObservation } from "./external.js";
@@ -124,6 +127,12 @@ function fixture({
 		pipeline,
 		observation,
 		otherPublication: () => readPublicationState(state, `${namespace}:${otherKey}`),
+		setRepairPending(repairPending: boolean) {
+			state = patchPublicationState(state, selectedNamespace, {
+				repairPending,
+				repairReason: "ci",
+			});
+		},
 		observe(observed: GitLabDeliveryObservation) {
 			const decision = policy.observe({ ...context, state }, binding, observed);
 			state = decision.state;
@@ -132,6 +141,49 @@ function fixture({
 				publication: readPublicationState(state, selectedNamespace),
 				selectedRepository: policy.currentBinding?.({ ...context, state }),
 			};
+		},
+		recoverParked(
+			observed: GitLabDeliveryObservation,
+			failure: Partial<CurrentTurnFailureEvidence> = {},
+		) {
+			const evidence: CurrentTurnFailureEvidence = {
+				startRecordId: "tsr_1",
+				turnRecordId: "trn_1",
+				turnId: "repair_gitlab_pipeline",
+				turnType: "llm",
+				attempt: 1,
+				errorSummary:
+					"Turn 'repair_gitlab_pipeline' preparation failed: GitLab CI failure is no longer current for the bound merge request",
+				errorClass: "infrastructure",
+				failureCode: null,
+				failureDetails: null,
+				resultPiEntryId: null,
+				prepared: false,
+				modelStarted: false,
+				...failure,
+			};
+			const recovery = policy.recoverParked?.(
+				{
+					...context,
+					process: {
+						...context.process,
+						selectedTurnId: "repair_gitlab_pipeline",
+						lifecycleStatus: "error",
+						currentExecution: { kind: "worker_start", id: evidence.startRecordId },
+					},
+					state,
+				},
+				binding,
+				observed,
+				evidence,
+			);
+			if (recovery) state = recovery.state;
+			return recovery
+				? {
+						reason: recovery.reason,
+						publication: readPublicationState(state, selectedNamespace),
+					}
+				: null;
 		},
 	};
 }
@@ -201,5 +253,85 @@ describe.each(["repo_1", "repo_2"] as const)("coordinated CI budget for %s", (pr
 		});
 		// Routing one repository cannot consume another's feedback or repair budget.
 		expect(f.otherPublication()).toEqual(other);
+	});
+});
+
+describe("parked superseded CI repair recovery", () => {
+	it("recovers a legacy pre-model superseded attempt when the latest pipeline is green", () => {
+		const f = fixture({ cycles: 2, projectKey: "repo_1" });
+		f.setRepairPending(true);
+		const other = structuredClone(f.otherPublication());
+
+		const recovery = f.recoverParked({
+			...f.observation,
+			pipeline: { ...f.pipeline, id: 11, status: "success" },
+		});
+		expect(recovery).toMatchObject({
+			publication: {
+				repairPending: false,
+				ciRecoveryCycles: 0,
+				pipeline: { number: 11, status: "success" },
+			},
+		});
+		expect(f.otherPublication()).toEqual(other);
+		// Next observe on the green pipeline must not re-dispatch CI repair.
+		expect(
+			f.observe({ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "success" } })
+				.action,
+		).toBeUndefined();
+	});
+
+	it("recovers a typed preparation_superseded failure without matching error text and evaluates a newer failure once", () => {
+		const f = fixture({ cycles: 1 });
+		f.setRepairPending(true);
+
+		const recovery = f.recoverParked(
+			{ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "failed" } },
+			{
+				failureCode: "preparation_superseded",
+				errorSummary: "arbitrary typed message",
+			},
+		);
+		expect(recovery).toMatchObject({
+			publication: {
+				repairPending: false,
+				ciRecoveryCycles: 0,
+				pipeline: { number: 10, status: "failed" },
+			},
+		});
+
+		// Normal watcher evaluates the replacement failure once under the refunded budget.
+		expect(
+			f.observe({ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "failed" } }),
+		).toMatchObject({
+			action: "maintenance_ci",
+			publication: { ciRecoveryCycles: 1, pipeline: { number: 11, status: "failed" } },
+		});
+	});
+
+	it("leaves the instance parked when the same failure is still current or preparation already completed", () => {
+		const f = fixture({ cycles: 1 });
+		f.setRepairPending(true);
+		expect(f.recoverParked(f.observation)).toBeNull();
+		expect(
+			f.recoverParked(
+				{ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "success" } },
+				{ prepared: true },
+			),
+		).toBeNull();
+		expect(
+			f.recoverParked(
+				{ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "success" } },
+				{ modelStarted: true },
+			),
+		).toBeNull();
+		expect(
+			f.recoverParked(
+				{ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "success" } },
+				{
+					errorSummary: "Turn 'repair_gitlab_pipeline' preparation failed: 503 Service Unavailable",
+				},
+			),
+		).toBeNull();
 	});
 });

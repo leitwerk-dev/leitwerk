@@ -10,6 +10,7 @@ import {
 	type RepositoryChangePublicationAdapter,
 	resolvePullRequestGitIdentity,
 } from "@leitwerk-dev/coding/repository-change-publication";
+import { TurnPreparationSupersededError } from "@leitwerk-dev/process-sdk";
 import { prepareGitLabCiFailure } from "./ci-failure-preparation.js";
 import { CI_FAILURE_TOOL } from "./ci-failure-transfer.js";
 import type { GitLabMergeRequest } from "./client.js";
@@ -173,9 +174,20 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 					steps: [{ id: "ci_traces", label: "Download complete failed-job traces", status }],
 				});
 			report("in_progress");
-			const manifest = await prepareGitLabCiFailure(ctx, current, projectKey);
+			const prepared = await prepareGitLabCiFailure(ctx, current, projectKey);
+			if (prepared.status === "superseded") {
+				throw new TurnPreparationSupersededError(
+					"GitLab CI failure is no longer current for the bound merge request",
+					{
+						projectKey,
+						reason: prepared.reason,
+						expected: prepared.expected,
+						actual: prepared.actual,
+					},
+				);
+			}
 			report("completed");
-			return manifest;
+			return prepared.manifest;
 		},
 		useInitialCommitSubject: true,
 		allowFeedbackHistoryRewrite: true,

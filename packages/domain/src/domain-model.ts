@@ -340,11 +340,11 @@ export function isWorkerErrorClass(value: string): value is WorkerErrorClass {
 }
 
 /** @internal */
-export type TurnFailureCode = "branch_drift";
+export type TurnFailureCode = "branch_drift" | "preparation_superseded";
 
 /** @internal */
 export function isTurnFailureCode(value: string): value is TurnFailureCode {
-	return value === "branch_drift";
+	return value === "branch_drift" || value === "preparation_superseded";
 }
 
 /** Extension-defined stable turn identifier. @public */

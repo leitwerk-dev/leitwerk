@@ -16,6 +16,7 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { createWikiIntegration, topicWikiCapability } from "@leitwerk-dev/wiki/integration";
 import type { LeitwerkConfig } from "../config/index.js";
+import { inspectCurrentTurnFailure } from "../current-turn-failure-evidence.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { IntegrationToolRegistry } from "../integration-tool-registry.js";
 import type { LaunchCoordinator } from "../launch-coordinator.js";
@@ -89,6 +90,8 @@ export function buildHostCapabilities(input: {
 						signal,
 					);
 				},
+				inspectCurrentTurnFailure: (instanceId: string) =>
+					inspectCurrentTurnFailure(input.baseDeps, instanceId),
 				get serverBaseUrl() {
 					return input.config.server.base_url;
 				},
