@@ -289,6 +289,13 @@ async function fixture(
 				delivery: { adjustment: { origin: "feedback", publishRequired: true } },
 			});
 		},
+		stagePolicyFeedback() {
+			state = patchPublicationState(state, "jiraGitLabChange:repo_1", {
+				repairReason: "feedback",
+				repairPending: true,
+				feedbackIds: [{ kind: "conversation", id: 42, discussionId: "policy-feedback" }],
+			});
+		},
 		stageTargetRepair(headSha: string) {
 			const previous = readPublicationState(state, "jiraGitLabChange:repo_1");
 			const p = params.repositories[0];
@@ -400,6 +407,40 @@ describe("Jira-backed change workflow", { timeout: 60_000 }, () => {
 			reconciliationRequired: false,
 			workBaselineSha: f.git.run(bare, ["rev-parse", "feature"]),
 		});
+	});
+
+	it("publishes a commit reword requested in ordinary review feedback", async () => {
+		const f = await fixture([true]);
+		await f.deliver();
+		f.stagePolicyFeedback();
+		const prepared = await f.prepare(revision);
+		expect(await f.prompt(revision, prepared)).toContain("amend or reword");
+		const local = join(f.workspaceRoot, "repo_1");
+		const bare = f.params.repositories[0].repoLocator;
+		const original = f.git.run(bare, ["rev-parse", "feature"]);
+		f.git.run(local, ["commit", "--amend", "-s", "-m", "fix: correct the published subject"]);
+		const rewritten = f.git.run(local, ["rev-parse", "HEAD"]);
+		await f.finishRevision("changes_ready");
+		expect((await f.deliver()).outcome).toBe("awaiting");
+		expect(rewritten).not.toBe(original);
+		expect(f.git.run(bare, ["rev-parse", "feature"])).toBe(rewritten);
+		expect(f.git.run(bare, ["diff", original, rewritten])).toBe("");
+	});
+
+	it("retains a requested local rewrite without overwriting a concurrent developer push", async () => {
+		const f = await fixture([true]);
+		await f.deliver();
+		f.stagePolicyFeedback();
+		await f.prepare(revision);
+		const local = join(f.workspaceRoot, "repo_1");
+		const bare = f.params.repositories[0].repoLocator;
+		f.git.run(local, ["commit", "--amend", "-s", "-m", "fix: reword the commit"]);
+		const rewritten = f.git.run(local, ["rev-parse", "HEAD"]);
+		const developer = f.pushFile("feature", "developer.txt", "concurrent work\n");
+		await f.finishRevision("changes_ready");
+		await expect(f.deliver()).rejects.toThrow("local work was retained");
+		expect(f.git.run(local, ["rev-parse", "HEAD"])).toBe(rewritten);
+		expect(f.git.run(bare, ["rev-parse", "feature"])).toBe(developer);
 	});
 
 	it("rechecks a developer push made after revision preparation", async () => {

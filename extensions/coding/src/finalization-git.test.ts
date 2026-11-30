@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { commitAndPushWorkBranch, repositoryHasChanges } from "./finalization-git.js";
+import { firstPublishedCommitSubject } from "./finalization-git-internal.js";
 
 import { createBranchFixture, runGit } from "./git-fixture.test-fixture.js";
 
@@ -78,6 +79,18 @@ describe("commitAndPushWorkBranch", () => {
 			"Leitwerk Bot\nleitwerk-bot@noreply.example.test\nLeitwerk Bot\nleitwerk-bot@noreply.example.test",
 		);
 		expect(git(repoDir, "status", "--short")).toBe("");
+	});
+
+	it("uses the oldest published change subject even after follow-up commits", () => {
+		const { remoteDir, repoDir, publish } = createWorkspace();
+		writeFileSync(path.join(repoDir, "README.md"), "Updated\n");
+		const initial = publish("Change: Update guide", { expectedRemoteHead: null });
+		writeFileSync(path.join(repoDir, "README.md"), "Clarified\n");
+		const next = publish("Change: Clarify guide", { expectedRemoteHead: initial.headSha });
+		expect(git(remoteDir, "rev-parse", "feature/test")).toBe(next.headSha);
+		expect(firstPublishedCommitSubject("repo", repoDir, "main", next.headSha)).toBe(
+			"Change: Update guide",
+		);
 	});
 
 	it("requires an explicit Git link update before publishing an out-of-sync submodule", () => {

@@ -50,6 +50,11 @@ origin, project ID, and issue IID.
 
 ## Delivery and recovery
 
+The first published change commit supplies the MR title. Later commits keep that
+title unless review explicitly requests a title correction. Leitwerk uses
+repository guidance and recent target-branch subjects to infer how to write
+initial, review, and CI commits. Configured commit-message templates override inference.
+
 The worker opts into [best-effort submodule preparation](../../docs/maintainers/process-workspace.md#repository-management).
 
 The shared coding lifecycle commits and pushes, creates or reconciles one MR, and
@@ -66,9 +71,14 @@ only for initial publication and changed adjustments; maintenance adds no busine
 turns. Removing `leitwerk-active` aborts this single-MR process and leaves the MR open.
 
 After three automatic CI repair cycles the operator chooses retry, resume waiting,
-or abort. CI repair uses failed jobs and bounded traces from the current MR pipeline;
-see [pipeline selection](../gitlab/README.md#public-interface). Confirmed conflicts
-use the shared rebase implementation and original-head push lease.
+or abort. [CI repair preparation](../gitlab/README.md#ci-repair-evidence) retains
+complete failed-job traces from the current MR pipeline before prompting.
+Ordinary review comments and CI repairs can correct the bound MR title.
+Requested commit-message and trailer corrections can rewrite the local work
+branch; Deliver publishes only with an exact-head lease against the unchanged
+remote baseline.
+Confirmed conflicts use the shared rebase implementation and original-head push
+lease.
 
 Deliver executes for initial publication and adjustment verification. Preparing
 MRs, CI, target-head and label updates refresh durable observations without worker

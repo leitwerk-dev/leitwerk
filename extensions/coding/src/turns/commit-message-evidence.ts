@@ -22,6 +22,7 @@ interface RepositoryChanges {
 	path: string;
 	head: string;
 	status: GitOutput;
+	targetSubjects?: string[];
 	stagedDiff: GitOutput;
 	unstagedDiff: GitOutput;
 	untrackedFiles: GitOutput;
@@ -153,23 +154,76 @@ async function readGit(
 	}
 }
 
+function recentSubjects(text: string): string[] {
+	const distinct = [
+		...new Set(
+			text
+				.split("\n")
+				.map((subject) => subject.trim())
+				.filter(Boolean),
+		),
+	];
+	const routine =
+		/^(?:revert\b|(?:chore\s*\(release\)|release)\s*:|(?:bump|update) (?:the )?dependenc(?:y|ies)\b|(?:build|chore|deps|upgrade)(?:\([^)]*\))?: (?:bump|update) (?:the )?dependenc(?:y|ies)\b)/i;
+	const changes = distinct.filter((subject) => !routine.test(subject)).slice(0, 12);
+	const automation = distinct.filter((subject) => routine.test(subject)).slice(0, 2);
+	return [...changes, ...automation].map((subject) => Array.from(subject).slice(0, 180).join(""));
+}
+
+export async function readTargetCommitSubjects(
+	ctx: Pick<GitInspectionContext, "key" | "cwd" | "reportDiagnostic">,
+	baseBranch: string | undefined,
+	scopedSettings?: ScopedSettingsSnapshot,
+): Promise<string[]> {
+	if (!baseBranch) return [];
+	try {
+		const log = await readGit(
+			{ ...ctx, timeoutMs: Math.min(5_000, commitInspectionTimeout(scopedSettings)) },
+			"log.target-subjects",
+			[
+				"log",
+				"--no-color",
+				"--no-merges",
+				"--max-count=80",
+				"--format=%s",
+				`refs/remotes/origin/${baseBranch}`,
+				"--",
+			],
+		);
+		// If the byte limit was reached, the last record can be partial.
+		return recentSubjects(
+			log.truncated ? log.text.slice(0, log.text.lastIndexOf("\n") + 1) : log.text,
+		);
+	} catch {
+		// A missing target ref or incomplete history must not block writing a message.
+		return [];
+	}
+}
+
+function commitInspectionTimeout(settings?: ScopedSettingsSnapshot): number {
+	return commitMessageGitTimeout.schema.parse(
+		settings?.values.find(({ key }) => key === commitMessageGitTimeout.key)?.value ??
+			commitMessageGitTimeout.defaultValue,
+	);
+}
+
 /** @internal */
 export async function prepareRepositoryCommitMessageEvidence(ctx: {
 	projects: readonly { key: string }[];
-	repo: { get(key: string): { fsPath: string } };
+	repo: { get(key: string): { fsPath: string; baseBranch?: string } };
 	scopedSettings?: ScopedSettingsSnapshot;
 	reportDiagnostic?: (report: TurnDiagnosticReport) => void;
 }): Promise<RepositoryCommitMessagePreparation> {
-	const capturedTimeout = ctx.scopedSettings?.values.find(
-		({ key }) => key === commitMessageGitTimeout.key,
-	);
-	const timeoutMs = commitMessageGitTimeout.schema.parse(
-		capturedTimeout ? capturedTimeout.value : commitMessageGitTimeout.defaultValue,
-	);
+	const timeoutMs = commitInspectionTimeout(ctx.scopedSettings);
 	const repositories: RepositoryChanges[] = [];
 	for (const project of ctx.projects) {
-		const cwd = ctx.repo.get(project.key).fsPath;
+		const { fsPath: cwd, baseBranch } = ctx.repo.get(project.key);
 		const inspection = { key: project.key, cwd, timeoutMs, reportDiagnostic: ctx.reportDiagnostic };
+		const targetSubjects = await readTargetCommitSubjects(
+			inspection,
+			baseBranch,
+			ctx.scopedSettings,
+		);
 		const head = await readGit(inspection, "rev-parse.head", ["rev-parse", "HEAD"]);
 		const indexPath = await readGit(inspection, "rev-parse.index", [
 			"rev-parse",
@@ -211,6 +265,7 @@ export async function prepareRepositoryCommitMessageEvidence(ctx: {
 				key: project.key,
 				path: cwd,
 				head: head.text.trim(),
+				...(targetSubjects.length ? { targetSubjects } : {}),
 				status,
 				stagedDiff,
 				unstagedDiff,
@@ -233,7 +288,12 @@ export async function prepareRepositoryCommitMessageEvidence(ctx: {
 				!current || output.text.length > current.text.length ? output : current,
 			undefined,
 		);
-		if (!largest?.text.length) throw new Error("Repository identities exceed the evidence limit");
+		if (!largest?.text.length) {
+			const repo = repositories.find(({ targetSubjects }) => targetSubjects?.length);
+			if (!repo) throw new Error("Repository identities exceed the evidence limit");
+			repo.targetSubjects?.pop();
+			continue;
+		}
 		largest.text = largest.text.slice(0, Math.floor(largest.text.length / 2));
 		largest.truncated = true;
 	}

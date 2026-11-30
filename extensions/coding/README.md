@@ -10,13 +10,19 @@ HEAD, Git status, staged and unstaged diffs, and untracked filenames without cha
 the checkout. Evidence is bounded to fit a preparation checkpoint and marks truncated
 fields. The model can inspect relevant files with Pi's read-only `read`, `grep`,
 `find`, and `ls` tools; it cannot run shell commands or modify files. Messages describe
-the implemented change, using the plan for intent and the launch-pinned formatting
-rules. The turn uses the `coding.implementation` model purpose and persists normalized
+the implemented change, using the plan for intent. An explicit launch-pinned
+template overrides inference. Otherwise the prompt uses repository commit guidance
+and a bounded sample of recent target-branch subjects, keeping merge commits out
+and de-emphasizing common automation, release, and revert subjects. A learned
+style and representative subjects are saved per repository for GitLab follow-ups.
+Mixed or missing evidence falls back to a plain descriptive subject. The turn uses the `coding.implementation` model purpose and persists normalized
 commit messages in `finalization.commitMessages` and request copy in
 `finalization.pullRequests`, both keyed by project. Deliver commits, pushes, and publishes.
 Resumed processes can still use the legacy `generatedCommitMessage`.
 
-Each Git inspection command has a 60-second deadline by default. Configure
+Workspace inspection commands have a 60-second deadline by default. The
+optional target-history read is capped at five seconds and falls back to no
+examples if the local target ref is unavailable or the read fails. Configure
 `coding.commit_message_git_timeout_ms` in Settings at the Instance or Repository
 scope to override it without restarting. The value is a positive integer in
 milliseconds, up to 2147483647. A new turn start or operator retry captures the

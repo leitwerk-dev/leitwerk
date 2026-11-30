@@ -107,6 +107,22 @@ conflict observations remain available.
 
 The extension contains no Renovate selection or repair policy. `./testing` exports a persistent `LocalGitLabAdapter` with real local repository ancestry for integration tests.
 
+## CI repair evidence
+
+Before prompting the repair model, GitLab change workflows verify that the
+failed pipeline belongs to the current MR head and save the complete raw trace of
+each failed job under `ci-failure/project-<key>/<pipeline-id>/` in the process
+workspace, outside the Git checkout. `manifest.json` identifies the MR head, the
+CI-tested revision (which may be a synthetic merge), and the failed jobs. The
+model gets the manifest path and local file tools, not GitLab CI tools or inline
+traces.
+
+An unavailable or interrupted trace fails preparation before the model runs.
+Retry rechecks the pipeline and failed job IDs; earlier complete traces remain
+in the workspace. Raw traces are untrusted and may contain sensitive output.
+They follow normal workspace retention and export, so do not commit them or
+share a workspace export without reviewing its contents.
+
 ## Merge request templates
 
 When creating a new merge request, Leitwerk reads
@@ -185,8 +201,9 @@ The shared publication adapter used by Jira and GitLab repository changes regist
 this policy. Settled feedback and actionable conflicts invoke Address Feedback
 directly; failed current-revision CI invokes Fix CI. Changed work returns to Deliver.
 A no-change outcome returns through Deliver to check concurrent source updates and
-retained local work before acknowledging its batch. An unchanged checkout creates
-no commit or push. Label, target-head and mergeability updates do not replay a
+retained local work before acknowledging its batch. Each discussion gets a reply
+that explains the change or why none was made. Replies link to the new commit
+when Deliver publishes one. An unchanged checkout creates no commit or push. Label, target-head and mergeability updates do not replay a
 handled pipeline failure. A new pipeline or an observed running-to-failed retry
 remains actionable. Maintenance adds no business turns.
 
