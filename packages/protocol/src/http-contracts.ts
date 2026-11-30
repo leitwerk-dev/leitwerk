@@ -1354,15 +1354,6 @@ export interface ProcessTimelineTurnSummary {
 	/** @internal */
 	resources?: import("@leitwerk-dev/domain").TurnProgressLink[];
 	/** @internal */
-	transition?: {
-		/** @internal */
-		selectedTurnId: string;
-		/** @internal */
-		targetTurnRecordId?: string;
-		/** @internal */
-		accepted: boolean;
-	};
-	/** @internal */
 	pathType: ProcessTurnRecord["pathType"];
 	/** @internal */
 	createdAt: string;

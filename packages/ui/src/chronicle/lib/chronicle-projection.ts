@@ -37,6 +37,7 @@ import {
 	type ChronicleTurnPresentation,
 	type ChronicleTurnRailItem,
 	formatChronicleTurnTitle,
+	formatOperatorDecisionLabel,
 	getChronicleTurnKindLabel,
 	getChronicleTurnPresentation,
 	getChronicleTurnPreview,
@@ -114,7 +115,7 @@ export interface ChronicleTurnClusterItem {
 	parentTurnRecordId?: string | null;
 	reviewedTurnRecordId?: string;
 	resources?: TurnRecordView["resources"];
-	transition?: TurnRecordView["transition"];
+	actionLabel?: string | null;
 	chronologyAt: string;
 	anchorId: string;
 	turnRecordId: string;
@@ -471,7 +472,10 @@ function buildTurnClusterItem(input: {
 		parentTurnRecordId: turnRecord.parentTurnRecordId,
 		reviewedTurnRecordId: turnRecord.reviewedTurnRecordId,
 		resources: turnRecord.resources,
-		transition: turnRecord.transition,
+		actionLabel:
+			turnPresentation === "operator_decision"
+				? formatOperatorDecisionLabel(turnRecord.outcome)
+				: null,
 		chronologyAt: turnRecord.createdAt,
 		anchorId: buildTurnAnchorId(turnRecord.id),
 		turnRecordId: turnRecord.id,

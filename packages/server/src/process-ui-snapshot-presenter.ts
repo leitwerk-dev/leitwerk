@@ -469,10 +469,6 @@ export function presentProcessTimelineTurns(input: {
 				createdAt: turnRecord.endedAt ?? turnRecord.startedAt,
 			};
 		}
-		const payload = actionAnnotation?.payload ?? milestoneAnnotation?.payload;
-		const selectedTurnId =
-			stringValue(payload?.selectedTurnIdAfter) || stringValue(payload?.causedSelectedTurnId);
-		const targetTurnRecordId = stringValue(payload?.targetTurnRecordId);
 		turns.push({
 			...common,
 			resources:
@@ -481,18 +477,6 @@ export function presentProcessTimelineTurns(input: {
 				) ?? [],
 			...(stringValue(actionAnnotation?.payload.sourceTurnRecordId)
 				? { reviewedTurnRecordId: stringValue(actionAnnotation?.payload.sourceTurnRecordId) }
-				: {}),
-			...(selectedTurnId
-				? {
-						transition: {
-							selectedTurnId,
-							...(targetTurnRecordId ? { targetTurnRecordId } : {}),
-							accepted: Boolean(
-								targetTurnRecordId &&
-									input.turnRecords.some((record) => record.id === targetTurnRecordId),
-							),
-						},
-					}
 				: {}),
 			...presentation,
 			displayTurn: presentation.displayTurn ?? presentation.turnId,
