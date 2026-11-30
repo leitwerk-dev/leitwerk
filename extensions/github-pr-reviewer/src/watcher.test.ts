@@ -127,6 +127,19 @@ function fixture() {
 	const projects = new Map<string, ProcessProject[]>();
 	const events: ProcessEvent[] = [];
 	const retries: string[] = [];
+	const startupRetries: Array<{ instanceId: string; startRecordId: string }> = [];
+	let startupRecovery: () => Promise<{
+		ok: boolean;
+		code?: string;
+		process: ProcessInstance | null;
+		data?: {
+			starts: number;
+			maxStarts: number;
+			status: "ready" | "waiting" | "waiting_for_model" | "blocked" | "exhausted" | "retried";
+			reason: string;
+			nextRetryAt: string | null;
+		};
+	}> = async () => ({ ok: false, code: "retry_target_missing", process: null });
 	const watcher = { enabled: true, config, watcherId: "review", processId: PROCESS_ID };
 	const definition = buildProcessWatchers(reviewProcess)?.watchers.get(watcher.watcherId);
 	const startWatcher: CoreServerSetupDeps["launchRuns"]["startWatcher"] = async (
@@ -157,7 +170,10 @@ function fixture() {
 	};
 	const deps = createTestServerSetupCapability({
 		processWatchers: { listBySource: () => [watcher] },
-		processes: { listAll: () => processes },
+		processes: {
+			listAll: () => processes,
+			getById: (id: string) => processes.find((candidate) => candidate.id === id) ?? null,
+		},
 		projects: { listByInstance: (id: string) => projects.get(id) ?? [] },
 		events: { listByInstance: () => events },
 		launchRuns: { startWatcher },
@@ -166,15 +182,25 @@ function fixture() {
 				id: string,
 				input: Parameters<CoreServerSetupDeps["commands"]["applyProcessObservation"]>[1],
 			) => {
-				const { expected, lifecycleStatus, metadata, project, state } = input;
-				if (state) expected.stateJson = JSON.stringify(state);
-				if (lifecycleStatus) expected.lifecycleStatus = lifecycleStatus;
-				if (metadata) expected.metadata = { ...expected.metadata, ...metadata };
-				if (project) {
+				const index = processes.findIndex((candidate) => candidate.id === id);
+				const current = processes[index];
+				if (!current || input.expected.externalUrl !== current.externalUrl)
+					return { ok: false, code: "observation_superseded", process: null };
+				const next = { ...current };
+				if (input.state) next.stateJson = JSON.stringify(input.state);
+				if (input.lifecycleStatus) next.lifecycleStatus = input.lifecycleStatus;
+				if (input.externalUrl !== undefined) next.externalUrl = input.externalUrl;
+				if (input.metadata) next.metadata = { ...next.metadata, ...input.metadata };
+				if (input.project) {
 					expect(input.projectsJson).toBe(JSON.stringify(projects.get(id)));
-					Object.assign(projects.get(id)?.[0] ?? {}, project);
+					Object.assign(projects.get(id)?.[0] ?? {}, input.project);
 				}
-				return { ok: true };
+				processes[index] = next;
+				return { ok: true, process: next };
+			},
+			retryStartupAutomatically: async (instanceId: string, startRecordId: string) => {
+				startupRetries.push({ instanceId, startRecordId });
+				return startupRecovery();
 			},
 			retryProcess: async (id: string) => {
 				retries.push(id);
@@ -217,6 +243,10 @@ function fixture() {
 		projects,
 		restarts,
 		retries,
+		startupRetries,
+		setStartupRecovery: (fn: typeof startupRecovery) => {
+			startupRecovery = fn;
+		},
 		events,
 		sha,
 		ssh,
@@ -263,7 +293,7 @@ it("admits only opted-in PRs and starts a new process after a watched label is r
 	list[0].commits = 2;
 	await poll();
 	expect(restarts).toHaveLength(1);
-	expect(JSON.parse(originalDirect.stateJson ?? "{}")).toMatchObject({
+	expect(JSON.parse(processes[0].stateJson ?? "{}")).toMatchObject({
 		cycle: 2,
 		revision: { headSha: sha(3) },
 	});
@@ -286,18 +316,20 @@ it("admits only opted-in PRs and starts a new process after a watched label is r
 	expect(processes[2].lifecycleStatus).toBe("completed");
 	direct.owner.login = "other-org";
 	await poll();
-	expect(originalDirect.lifecycleStatus).toBe("aborted");
+	expect(processes[0].lifecycleStatus).toBe("aborted");
 });
 
 it("filters unrestricted label searches to listed repositories even when external reviews are enabled", async () => {
 	const f = fixture();
 	delete f.client.profile.allowedOrganization;
 	const search = await f.client.searchPullRequests("review");
-	f.client.searchPullRequests = async () => [
-		...search,
-		{ number: 10, repository_url: `${f.apiBaseUrl}/repos/acme/unrelated` },
-	];
+	const searchCalls: Array<readonly string[] | undefined> = [];
+	f.client.searchPullRequests = async (_tag, repositories) => {
+		searchCalls.push(repositories);
+		return [...search, { number: 10, repository_url: `${f.apiBaseUrl}/repos/acme/unrelated` }];
+	};
 	await f.poll();
+	expect(searchCalls).toEqual([["acme/direct", "acme/tagged"]]);
 	expect(f.admissions).toEqual([
 		`github-pr:${f.apiBaseUrl}:11:1:0`,
 		`github-pr:${f.apiBaseUrl}:12:7:100`,
@@ -326,26 +358,45 @@ it("does not relaunch a manually aborted PR at the same admission epoch", async 
 	expect(f.processes).toHaveLength(2);
 });
 
-it("backs off transient startup failures, ignores a superseded error, and resets after success", async () => {
+it("backs off transient turn failures, delegates startup recovery, and resets after success", async () => {
 	const f = fixture();
 	f.config.pollInterval = "1s";
 	await f.poll();
-	const p = f.processes[0];
-	p.selectedTurnId = "announce";
-	p.lifecycleStatus = "error";
+	const current = () => f.processes[0];
+	current().selectedTurnId = "announce";
+	current().lifecycleStatus = "error";
+	current().currentExecution = { kind: "worker_start", id: "tsr_1" };
 	const park = (id: string, errorCode: string, reason: string) =>
 		f.events.unshift({
 			id,
-			instanceId: p.id,
+			instanceId: current().id,
 			eventType: "lifecycle_parked",
 			createdAt: new Date(f.now()).toISOString(),
 			data: { errorCode, reason, errorClass: "infrastructure", selectedTurnId: "announce" },
 		});
+	// Core startup recovery owns transient startup failures and must not be reset by retryProcess.
+	f.setStartupRecovery(async () => ({
+		ok: true,
+		process: current(),
+		data: { starts: 1, maxStarts: 3, status: "waiting", reason: "waiting", nextRetryAt: null },
+	}));
+	park("startup-core", "startup_timeout", "Worker startup timed out");
+	await f.poll(60_000);
+	expect(f.startupRetries).toEqual([{ instanceId: current().id, startRecordId: "tsr_1" }]);
+	expect(f.retries).toEqual([]);
+	expect(current().metadata?.[RETRY]).toBeUndefined();
+
+	// Accepted-turn failures return retry_target_missing from startup recovery and use watcher backoff.
+	f.setStartupRecovery(async () => ({
+		ok: false,
+		code: "retry_target_missing",
+		process: null,
+	}));
 	park("timeout-1", "startup_timeout", "Worker startup timed out");
 	await f.poll(29_000);
 	expect(f.retries).toEqual([]);
 	await f.poll(1_000);
-	expect(f.retries).toEqual([p.id]);
+	expect(f.retries).toEqual([current().id]);
 	park("timeout-2", "startup_timeout", "Worker startup timed out again");
 	await f.poll(59_000);
 	expect(f.retries).toHaveLength(1);
@@ -354,26 +405,40 @@ it("backs off transient startup failures, ignores a superseded error, and resets
 	park("ssh-auth", "bootstrap_failed", "git fetch: Permission denied (publickey)");
 	await f.poll(300_000);
 	expect(f.retries).toHaveLength(2);
-	p.selectedTurnId = AWAIT;
-	p.lifecycleStatus = "waiting";
-	await f.poll();
-	expect(p.metadata?.[RETRY]).toBeNull();
-	p.selectedTurnId = "announce";
-	p.lifecycleStatus = "error";
-	park("restart", "process_exited", "Worker exited before bootstrap completed");
-	await f.poll(30_000);
+	// Transient bootstrap checkout errors blocked by core startup policy still retry with backoff.
+	f.setStartupRecovery(async () => ({
+		ok: true,
+		process: current(),
+		data: { starts: 1, maxStarts: 3, status: "blocked", reason: "blocked", nextRetryAt: null },
+	}));
+	park("git-reset", "bootstrap_failed", "git fetch: Connection reset by peer");
+	await f.poll(120_000);
 	expect(f.retries).toHaveLength(3);
+	current().selectedTurnId = AWAIT;
+	current().lifecycleStatus = "waiting";
+	await f.poll();
+	expect(current().metadata?.[RETRY]).toBeNull();
+	f.setStartupRecovery(async () => ({
+		ok: false,
+		code: "retry_target_missing",
+		process: null,
+	}));
+	current().selectedTurnId = "announce";
+	current().lifecycleStatus = "error";
+	park("restart", "process_exited", "Worker exited during turn");
+	await f.poll(30_000);
+	expect(f.retries).toHaveLength(4);
 	f.list[0].state = "closed";
 	await f.poll(300_000);
-	expect(p.lifecycleStatus).toBe("aborted");
-	expect(f.retries).toHaveLength(3);
+	expect(current().lifecycleStatus).toBe("aborted");
+	expect(f.retries).toHaveLength(4);
 });
 
 it("skips unchanged heads and records a harmless rebase only after the active cycle settles", async () => {
 	const f = fixture();
 	await f.poll();
-	const p = f.processes[0];
-	const state = () => stateCodec.parse(JSON.parse(p.stateJson ?? "null"));
+	const current = () => f.processes[0];
+	const state = () => stateCodec.parse(JSON.parse(current().stateJson ?? "null"));
 	const pr = f.list[0];
 	f.client.pullRequestMergeBase = async () => {
 		throw new Error("Unexpected snapshot read for the unchanged head");
@@ -394,16 +459,72 @@ it("skips unchanged heads and records a harmless rebase only after the active cy
 				];
 	f.client.pullRequestMergeBase = async () => f.sha(4);
 	pr.head.sha = f.sha(5);
-	p.lifecycleStatus = "active";
-	p.selectedTurnId = "publish";
+	current().lifecycleStatus = "active";
+	current().selectedTurnId = "publish";
 	await f.poll();
 	expect(state().baseline).toBeUndefined();
-	p.lifecycleStatus = "waiting";
-	p.selectedTurnId = AWAIT;
+	current().lifecycleStatus = "waiting";
+	current().selectedTurnId = AWAIT;
+	// Also rename the repository in the same poll to verify coordinate refresh + baseline update both pass CAS.
+	f.direct.ssh_url = "git@github.test:acme/renamed-direct.git";
+	pr.html_url = "https://github.test/acme/renamed-direct/pull/1";
 	await f.poll();
+	expect(current().externalUrl).toBe(pr.html_url);
 	expect(state()).toMatchObject({
 		revision: { headSha: f.sha(2) },
 		baseline: { headSha: f.sha(5) },
 	});
 	expect(f.restarts).toHaveLength(0);
+});
+
+it("restarts a superseded review and interrupts an errored process after a pure force-rebase", async () => {
+	const f = fixture();
+	await f.poll();
+	const current = () => f.processes[0];
+	const pr = f.list[0];
+	const original = stateCodec.parse(JSON.parse(current().stateJson ?? "null"));
+	// Simulate publish discarding a force-rebased cycle (superseded -> await_revision with pending=true).
+	current().stateJson = JSON.stringify({ ...original, pending: true });
+	const commits = f.client.listPullRequestCommits;
+	f.client.listPullRequestCommits = async (owner, repo, number) =>
+		number !== pr.number
+			? commits(owner, repo, number)
+			: [
+					{
+						sha: f.sha(5),
+						parents: [{ sha: f.sha(4) }],
+						commit: { author: null, message: "Change" },
+					},
+				];
+	f.client.pullRequestMergeBase = async () => f.sha(4);
+	pr.base.sha = f.sha(4);
+	pr.head.sha = f.sha(5);
+	await f.poll();
+	expect(f.restarts).toEqual([current().id]);
+	expect(stateCodec.parse(JSON.parse(current().stateJson ?? "null"))).toMatchObject({
+		cycle: 2,
+		revision: { headSha: f.sha(5) },
+	});
+	// Now park in error and force-rebase again: watcher should interrupt with the new head, not retry sha(5).
+	current().lifecycleStatus = "error";
+	current().selectedTurnId = "announce";
+	f.client.listPullRequestCommits = async (owner, repo, number) =>
+		number !== pr.number
+			? commits(owner, repo, number)
+			: [
+					{
+						sha: f.sha(7),
+						parents: [{ sha: f.sha(6) }],
+						commit: { author: null, message: "Change" },
+					},
+				];
+	f.client.pullRequestMergeBase = async () => f.sha(6);
+	pr.base.sha = f.sha(6);
+	pr.head.sha = f.sha(7);
+	await f.poll();
+	expect(stateCodec.parse(JSON.parse(current().stateJson ?? "null"))).toMatchObject({
+		cycle: 3,
+		revision: { headSha: f.sha(7) },
+	});
+	expect(f.retries).toEqual([]);
 });

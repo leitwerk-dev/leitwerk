@@ -146,18 +146,25 @@ const publish = flow
 			.to(AWAIT),
 	);
 
+const parkPending = ({ ctx }: { ctx: { state: State } }): State => ({
+	cycle: ctx.state.cycle,
+	revision: ctx.state.revision,
+	...(ctx.state.baseline ? { baseline: ctx.state.baseline } : {}),
+	open: ctx.state.open,
+	pending: true,
+});
+
 for (const turn of [announce, publish])
 	turn
 		.outcome("completed", (o) => o.description("PR merged").complete())
 		.outcome("aborted", (o) =>
 			o.description("PR closed or left the review scope").lifecycleStatus("aborted"),
 		)
-		.outcome("superseded", (o) => o.description("A newer revision needs review").to(AWAIT))
+		.outcome("superseded", (o) =>
+			o.description("A newer revision needs review").state(parkPending).to(AWAIT),
+		)
 		.outcome("paused", (o) =>
-			o
-				.description("PR is not currently eligible")
-				.state(({ ctx }) => ({ ...ctx.state, pending: true }))
-				.to(AWAIT),
+			o.description("PR is not currently eligible").state(parkPending).to(AWAIT),
 		);
 
 /** @internal */
@@ -196,7 +203,7 @@ export const process = flow
 					.effect(({ ctx }) => ({
 						state: {
 							cycle: ctx.state.cycle + 1,
-							revision: ctx.state.revision,
+							revision: ctx.state.baseline ?? ctx.state.revision,
 							open: ctx.state.open,
 						},
 					}))

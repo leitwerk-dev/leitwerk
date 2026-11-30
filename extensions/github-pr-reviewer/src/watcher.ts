@@ -146,8 +146,13 @@ export function registerReviewerWatcher(
 								for (const repo of await client.listPullRequestRepositories())
 									if (repo.id && !repo.archived) repos.set(repo.full_name.toLowerCase(), repo);
 							}
+							if (scoped && !repos.size) {
+								searchBackoff.delete(config.profile);
+								continue;
+							}
+							const repoNames = scoped ? [...repos.keys()] : undefined;
 							for (const tag of config.tags)
-								for (const pr of await client.searchPullRequests(tag)) {
+								for (const pr of await client.searchPullRequests(tag, repoNames)) {
 									const prefix = `${client.profile.apiBaseUrl}/repos/`;
 									if (!pr.repository_url.startsWith(prefix)) continue;
 									const coords = pr.repository_url.slice(prefix.length).toLowerCase();
@@ -252,6 +257,11 @@ async function reconcile(
 			preserveUpdatedAt: true,
 		});
 		if (!refreshed.ok) return false;
+		process = refreshed.process ??
+			deps.processes.getById?.(process.id) ?? {
+				...process,
+				externalUrl: pr.html_url,
+			};
 	}
 	if (current.status !== "eligible") return false;
 	const state = process.stateJson
@@ -259,12 +269,14 @@ async function reconcile(
 		: initialState(target);
 	const previous = state.baseline ?? state.revision;
 	const waiting = process.lifecycleStatus === "waiting" && process.selectedTurnId === AWAIT;
+	const errored = process.lifecycleStatus === "error";
 	const recovered = waiting && process.metadata?.[RETRY] != null;
 	let baseline: typeof state.baseline;
-	if (pr.head.sha !== previous.headSha || (waiting && state.pending)) {
+	if ((waiting || errored) && (pr.head.sha !== previous.headSha || (waiting && state.pending))) {
 		const next = await captureRevision(client, repo, pr);
 		if (!next) return false;
-		if (state.pending || (await requiresReview(client, repo, previous, next))) {
+		const orphanedError = errored && !next.commits.some(({ sha }) => sha === previous.headSha);
+		if (state.pending || orphanedError || (await requiresReview(client, repo, previous, next))) {
 			const nextState = { cycle: state.cycle + 1, revision: next, open: state.open };
 			if (waiting)
 				await deps.commands.startProcess(process.id, "announce", {
@@ -277,7 +289,7 @@ async function reconcile(
 						stateJson: JSON.stringify(nextState),
 					},
 				});
-			else if (process.lifecycleStatus === "error")
+			else if (errored)
 				await deps.commands.applyProcessObservation(process.id, {
 					expected: process,
 					interrupt: {
@@ -318,6 +330,17 @@ async function retry(
 	cycle: number,
 	now: number,
 ) {
+	if (process.currentExecution?.kind === "worker_start") {
+		const startup = await deps.commands.retryStartupAutomatically(
+			process.id,
+			process.currentExecution.id,
+		);
+		if (!startup.ok) {
+			if (startup.code !== "retry_target_missing") return;
+		} else if (startup.data && startup.data.status !== "blocked") {
+			return;
+		}
+	}
 	// Newest-first: never fall through a newer failure or execution boundary to an old episode.
 	const event = deps.events
 		.listByInstance(process.id, 30)
@@ -329,7 +352,7 @@ async function retry(
 	const permanent =
 		/permission denied|authentication failed|host key verification failed|invalid pinned|merge base is not an ancestor|repository not found|couldn.t find remote ref/i;
 	const transient =
-		/Transient GitHub PR reviewer|rate.limit|timeout|timed out|network unreachable|network error|fetch failed|temporarily unavailable|overloaded|ECONNRESET|EAI_AGAIN|HTTP (?:429|50[0234])/i;
+		/Transient GitHub PR reviewer|rate.limit|timeout|timed out|network unreachable|network error|fetch failed|temporarily unavailable|overloaded|could not resolve host|connection reset|connection refused|ECONNRESET|EAI_AGAIN|HTTP (?:429|50[0234])/i;
 	if (
 		permanent.test(details) ||
 		(!isTransientWorkerStartupCode(errorCode) && !transient.test(details))

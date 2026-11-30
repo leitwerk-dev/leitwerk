@@ -68,6 +68,17 @@ export interface GitHubReviewComment extends GitHubReviewCommentInput {
 }
 
 /** @internal */
+export interface GitHubReviewThreadResolution {
+	/** @internal */ id: string;
+	/** @internal */ isResolved: boolean;
+}
+
+/** @internal */
+export interface GitHubReviewThread extends GitHubReviewThreadResolution {
+	/** @internal */ viewerCanResolve: boolean;
+}
+
+/** @internal */
 export interface GitHubSearchPullRequest {
 	/** @internal */ number: number;
 	/** @internal */ repository_url: string;

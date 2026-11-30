@@ -98,7 +98,7 @@ export const source = defineProcessWatcherSource<ReviewerConfig, Admission>({
 					"renovate[bot]",
 					"renovate",
 					"renovate-bot",
-					...list("renovate_logins", /^[a-z\d-]+(?:\[bot\])?$/i),
+					...list("renovate_logins", /^[a-z\d_-]+(?:\[bot\])?$/i),
 				],
 			},
 		};

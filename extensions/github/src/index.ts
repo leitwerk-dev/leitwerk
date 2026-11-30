@@ -90,7 +90,11 @@ export type {
 	GitHubPullRequest,
 	GitHubRepository,
 } from "./client.js";
-export { GitHubRepositoryScopeError, GitHubSearchThrottle } from "./client.js";
+export {
+	GitHubRepositoryScopeError,
+	GitHubSearchThrottle,
+	GitHubThreadResolutionForbidden,
+} from "./client.js";
 export {
 	GITHUB_CHECKS_KIND,
 	GITHUB_ISSUE_CANCELLED_KIND,

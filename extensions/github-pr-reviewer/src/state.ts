@@ -36,6 +36,8 @@ export const paramsCodec: Codec<Params> = {
 	parse(value) {
 		const p = record(value);
 		const config = record(p.config);
+		const stringArray = (value: unknown) =>
+			Array.isArray(value) && value.every((entry) => typeof entry === "string");
 		if (
 			typeof p.apiBaseUrl !== "string" ||
 			!Number.isSafeInteger(p.repositoryId) ||
@@ -44,7 +46,11 @@ export const paramsCodec: Codec<Params> = {
 			Number(p.prNumber) < 1 ||
 			typeof p.tagAdmitted !== "boolean" ||
 			typeof config.profile !== "string" ||
-			typeof config.sshCredentialRef !== "string"
+			typeof config.sshCredentialRef !== "string" ||
+			!stringArray(config.repositories) ||
+			!stringArray(config.tags) ||
+			!stringArray(config.renovateLogins) ||
+			typeof config.reviewExternalContributors !== "boolean"
 		)
 			throw new Error("Invalid GitHub review target");
 		revision(p.initialRevision);
