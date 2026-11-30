@@ -7,6 +7,7 @@ import {
 import {
 	type Codec,
 	type CoreServerSetupDeps,
+	type CurrentTurnFailureEvidence,
 	createCapabilityToken,
 	type ExternalActionSource,
 	type ProcessObservationUpdate,
@@ -89,6 +90,11 @@ export interface GitLabMaintenanceDecision<S> {
 		unknown
 	>;
 }
+/** @internal */
+export interface GitLabMaintenanceRecovery<S> {
+	/** @internal */ state: S;
+	/** @internal */ reason: string;
+}
 /** @public */
 export interface GitLabMaintenanceMessage {
 	/** @public */ writeKey: string;
@@ -135,6 +141,13 @@ export interface GitLabMaintainedProcess<
 		binding: GitLabMaintainedBinding,
 		observation: O & GitLabDeliveryObservation,
 	): GitLabMaintenanceDecision<S>;
+	/** Optional pure recovery for a parked failed turn superseded by newer remote state. @internal */
+	recoverParked?(
+		ctx: GitLabMaintenanceContext<P, S>,
+		binding: GitLabMaintainedBinding,
+		observation: O & GitLabDeliveryObservation,
+		failure: CurrentTurnFailureEvidence,
+	): GitLabMaintenanceRecovery<S> | null;
 	/** Persist a stopped binding in business results. @public */ stopped?(
 		ctx: GitLabMaintenanceContext<P, S>,
 		binding: GitLabMaintainedBinding,
@@ -578,10 +591,39 @@ export function createGitLabMaintenance(
 							observationKey: observationKey(observation),
 							feedback: ready !== null && ready <= now() ? feedback : [],
 						};
-						const decision = policy.observe(ctx, binding, observed);
 						record.observation = observed;
 						record.pendingFeedback = feedback;
 						const observedRecords = { ...maintenanceRecords(fresh), [binding.projectKey]: record };
+						if (
+							eligible &&
+							fresh.lifecycleStatus === "error" &&
+							fresh.currentExecution?.kind === "worker_start" &&
+							(!policy.currentBinding || policy.currentBinding(ctx) === binding.projectKey) &&
+							policy.recoverParked
+						) {
+							const failure = deps.inspectCurrentTurnFailure?.(fresh.id);
+							if (
+								failure &&
+								failure.startRecordId === fresh.currentExecution.id &&
+								failure.turnId === fresh.selectedTurnId
+							) {
+								const recovery = policy.recoverParked(ctx, binding, observed, failure);
+								if (recovery) {
+									const recovered = await observe(fresh, {
+										projectsJson: JSON.stringify(ctx.projects),
+										metadata: { gitlabMaintenance: observedRecords },
+										state: recovery.state,
+										interrupt: {
+											turnId: policy.idleTurnId,
+											reason: recovery.reason,
+										},
+									});
+									if (recovered.ok) due.delete(key);
+									continue;
+								}
+							}
+						}
+						const decision = policy.observe(ctx, binding, observed);
 						const updated = await observe(fresh, {
 							projectsJson: JSON.stringify(ctx.projects),
 							metadata: { gitlabMaintenance: observedRecords },

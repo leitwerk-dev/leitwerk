@@ -494,6 +494,37 @@ export class SafeOutcomePlanningError extends Error {
 	}
 }
 
+const PREPARATION_SUPERSEDED_TAG = Symbol.for(
+	"@leitwerk-dev/process-sdk/turn-preparation-superseded",
+);
+
+/** Typed pre-model preparation signal indicating the scheduled turn's trigger is obsolete. @internal */
+export class TurnPreparationSupersededError extends Error {
+	/** @internal */
+	readonly failureCode = "preparation_superseded" as const;
+	/** @internal */
+	readonly details?: Record<string, unknown>;
+
+	/** @internal */
+	constructor(message: string, details?: Record<string, unknown>) {
+		super(message);
+		this.name = "TurnPreparationSupersededError";
+		this.details = details;
+		Object.defineProperty(this, PREPARATION_SUPERSEDED_TAG, { value: true });
+	}
+}
+
+/** @internal */
+export function isTurnPreparationSupersededError(
+	error: unknown,
+): error is TurnPreparationSupersededError {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		(error as Record<PropertyKey, unknown>)[PREPARATION_SUPERSEDED_TAG] === true
+	);
+}
+
 /** @internal */
 export type ProcessCleanupReason = "abort";
 

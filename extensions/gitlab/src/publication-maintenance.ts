@@ -20,6 +20,9 @@ import {
 	gitlabPublicationRequest,
 } from "./publication.js";
 
+const LEGACY_SUPERSEDED_CI_PREPARATION_ERROR =
+	"Turn 'repair_gitlab_pipeline' preparation failed: GitLab CI failure is no longer current for the bound merge request";
+
 /** The publication adapter retains repair policy and budgets; maintenance owns its delivery edges. @internal */
 export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPublicationParams>>(
 	api: ServerExtensionAPI,
@@ -187,6 +190,77 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 						: null,
 					...(observed.pipeline?.status === "success" ? { ciRecoveryCycles: 0 } : {}),
 				}),
+			};
+		},
+		recoverParked(ctx, binding, observed, failure) {
+			if (
+				failure.turnId !== adapter.ids.ciRepair ||
+				failure.turnType !== "llm" ||
+				failure.prepared ||
+				failure.modelStarted ||
+				failure.resultPiEntryId !== null
+			)
+				return null;
+			const isSupersededFailure =
+				failure.failureCode === "preparation_superseded" ||
+				(failure.failureCode === null &&
+					failure.errorSummary === LEGACY_SUPERSEDED_CI_PREPARATION_ERROR);
+			if (!isSupersededFailure) return null;
+
+			const key = binding.projectKey;
+			const value = current(ctx, key);
+			const p = params(ctx, key);
+			if (publicationFinished(value) || observed.mr.state !== "opened") return null;
+			assertGitLabBranchBinding(observed.mr, p, binding.projectId);
+
+			const stillSameFailure =
+				observed.mr.sha === value.headSha &&
+				observed.pipeline?.status === "failed" &&
+				observed.pipeline.id === value.pipeline?.number &&
+				(observed.pipeline.project_id ?? binding.projectId) ===
+					(value.pipeline?.project_id ?? binding.projectId);
+			if (stillSameFailure) return null;
+
+			const headChanged = observed.mr.sha !== value.headSha;
+			const refundedCycles = value.repairPending
+				? Math.max(0, value.ciRecoveryCycles - 1)
+				: value.ciRecoveryCycles;
+			const nextCycles = observed.pipeline?.status === "success" ? 0 : refundedCycles;
+			const isReplacementFailure =
+				observed.pipeline?.status === "failed" &&
+				(observed.pipeline.sha === observed.mr.sha ||
+					observed.pipelineSourceHead === observed.mr.sha);
+			const nextPipeline = isReplacementFailure
+				? headChanged
+					? null
+					: value.pipeline
+				: observed.pipeline
+					? { ...observed.pipeline, number: observed.pipeline.id }
+					: null;
+			const reason =
+				observed.pipeline?.status === "success"
+					? `Superseded GitLab CI repair recovered: MR !${binding.iid} pipeline ${observed.pipeline.id} succeeded`
+					: isReplacementFailure
+						? `Superseded GitLab CI repair retired before evaluating pipeline ${observed.pipeline?.id}`
+						: `Superseded GitLab CI repair recovered: MR !${binding.iid} returned to watching`;
+			return {
+				state: patch(ctx, key, {
+					...(headChanged
+						? {
+								workBaselineSha: value.workBaselineSha ?? value.headSha,
+								lastPublishedHeadSha: value.lastPublishedHeadSha ?? value.headSha,
+								headSha: observed.mr.sha,
+								conflict: null,
+								lastConflictKey: null,
+								delivery: { ...value.delivery, feedbackResult: null },
+							}
+						: {}),
+					repairPending: false,
+					ciRecoveryCycles: nextCycles,
+					pipeline: nextPipeline,
+					observationKey: observed.observationKey,
+				}),
+				reason,
 			};
 		},
 		stopped: (ctx, binding) => {

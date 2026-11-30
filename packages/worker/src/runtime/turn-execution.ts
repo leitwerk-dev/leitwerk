@@ -10,6 +10,7 @@ import type {
 import {
 	applyOutcomeContract,
 	assertValidLlmTurnDefinition,
+	isTurnPreparationSupersededError,
 	resolveOutcomeContract,
 } from "@leitwerk-dev/process-sdk";
 import { createAutomaticTurnExecutor } from "../automatic-turn-executor.js";
@@ -248,6 +249,7 @@ export async function executeSelectedTurn(
 					input.emit({ kind: "prepared", turnRecordId: input.turnRecordId, data: prepared });
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
+					const superseded = isTurnPreparationSupersededError(error);
 					throw new TurnExecutionFailure({
 						turnRecordId: input.turnRecordId,
 						turnId: currentTurnId,
@@ -256,7 +258,15 @@ export async function executeSelectedTurn(
 						failure: new TurnExecutionError(
 							currentTurnId,
 							"infrastructure",
-							`Turn '${currentTurnId}' preparation failed: ${message}`,
+							superseded
+								? `Turn '${currentTurnId}' preparation superseded: ${message}`
+								: `Turn '${currentTurnId}' preparation failed: ${message}`,
+							superseded
+								? {
+										failureCode: "preparation_superseded",
+										failureDetails: error.details ?? null,
+									}
+								: {},
 						),
 					});
 				}
