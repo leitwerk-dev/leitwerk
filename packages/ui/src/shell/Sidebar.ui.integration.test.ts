@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+	ProcessSidebarInstance,
+	ProcessSidebarInstancesResponseBody,
+} from "@leitwerk-dev/protocol/http-contracts";
+import { get } from "svelte/store";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sidebarInstances } from "../lib/processes.svelte.js";
+import { navigate, type Route } from "../lib/router.svelte";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import { flushUi as flush } from "../test-support/wait.js";
 import Sidebar from "./Sidebar.svelte";
@@ -8,24 +15,24 @@ import Sidebar from "./Sidebar.svelte";
 const mocks = await vi.hoisted(async () => {
 	const { writable } = await import("svelte/store");
 	return {
-		futureExecutionsStore: writable([] as unknown[]),
-		listStateStore: writable({ loading: false, error: null as string | null }),
-		processRowsStore: writable([] as unknown[]),
 		wsStore: writable({
 			status: "connected",
 			serverVersion: "test-server",
 			reconnectCount: 0,
 		}),
 		keyboardShortcutHelpOpenStore: writable(false),
-		loadProcessesList: vi.fn().mockResolvedValue(undefined),
+		fetchProcessSidebar: vi.fn(),
+		fetchProcessSidebarInstances: vi.fn(),
 		logout: vi.fn().mockResolvedValue(undefined),
-		navigate: vi.fn(),
 		onLoggedOut: vi.fn(),
 		openKeyboardShortcutHelp: vi.fn(),
 	};
 });
 
-vi.mock("../lib/api.js", () => ({
+vi.mock("../lib/api.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../lib/api.js")>()),
+	fetchProcessSidebar: mocks.fetchProcessSidebar,
+	fetchProcessSidebarInstances: mocks.fetchProcessSidebarInstances,
 	logout: mocks.logout,
 }));
 
@@ -34,84 +41,44 @@ vi.mock("../lib/keyboard-shortcuts-help.js", () => ({
 	openKeyboardShortcutHelp: mocks.openKeyboardShortcutHelp,
 }));
 
-vi.mock("../lib/processes.svelte", () => ({
-	futureExecutions: mocks.futureExecutionsStore,
-	listState: mocks.listStateStore,
-	loadProcessesList: mocks.loadProcessesList,
-	processRows: mocks.processRowsStore,
-}));
-
-vi.mock("../lib/router.svelte", () => ({
-	buildFutureLaunchPath: vi.fn(
-		(futureExecutionId: string) => `/future-launches/${futureExecutionId}`,
-	),
-	buildHomePath: vi.fn(() => "/"),
-	buildCreateProcessPath: vi.fn(() => "/processes/new"),
-	buildProcessesPath: vi.fn(() => "/processes"),
-	buildProcessPath: vi.fn((instanceId: string) => `/processes/${instanceId}`),
-	buildSkillsPath: vi.fn(() => "/skills"),
-	buildWatchersPath: vi.fn(() => "/watchers"),
-	followLink: (event: MouseEvent, path: string) => {
-		event.preventDefault();
-		mocks.navigate(path);
-	},
-	navigate: mocks.navigate,
-}));
-
 vi.mock("../lib/ws.svelte", () => ({
 	wsStore: mocks.wsStore,
 }));
 
-const HOME_ROUTE = { page: "home", params: {} };
+const HOME_ROUTE: Route = { page: "home", params: {} };
 
-function makeRow(
-	instanceId: string,
-	title: string,
-	statusCategory: "active" | "waiting" | "error" | "terminal",
-	lifecycleStatus: "active" | "waiting" | "error" | "completed",
-	processDisplayName = "Poem Creator",
-) {
-	const statusLabels = {
-		active: "Running",
-		waiting: "Waiting",
-		error: "Error",
-		completed: "Completed",
-	} as const;
-	const statusLabel = statusLabels[lifecycleStatus];
+const processType = {
+	processId: "review",
+	displayName: "Review patches",
+	counts: { error: 1, waiting: 1, running: 230, future: 0 },
+};
+const secondType = { ...processType, processId: "build", displayName: "Build" };
 
+function row(id: string, overrides: Partial<ProcessSidebarInstance> = {}): ProcessSidebarInstance {
 	return {
-		instanceId,
-		title,
-		processDisplayName,
-		subtitle: `${title} subtitle`,
-		statusCategory,
-		lifecycleStatus,
-		selectedTurnId: statusCategory === "terminal" ? null : "run_turn",
-		statusLabel,
-		turnLabel: statusCategory === "terminal" ? null : "Run turn",
-		statusLine: `${statusLabel} · Run turn`,
-		updatedAt: "2026-01-01T00:00:00Z",
-		closedAt: statusCategory === "terminal" ? "2026-01-01T00:00:00Z" : null,
-	} as const;
+		id,
+		targetId: id,
+		kind: "process",
+		title: id,
+		status: "active",
+		bucket: "running",
+		selectedTurnId: "run_turn",
+		at: "2026-01-01T13:05:00Z",
+		...overrides,
+	};
 }
 
-function resetMocks() {
-	mocks.futureExecutionsStore.set([]);
-	mocks.listStateStore.set({ loading: false, error: null });
-	mocks.processRowsStore.set([]);
-	mocks.wsStore.set({
-		status: "connected",
-		serverVersion: "test-server",
-		reconnectCount: 0,
-	});
+beforeEach(() => {
+	navigate("/", { replace: true });
+	mocks.fetchProcessSidebar.mockReset().mockResolvedValue({ types: [processType] });
+	mocks.fetchProcessSidebarInstances.mockReset().mockResolvedValue({ items: [], nextOffset: null });
+	mocks.wsStore.set({ status: "connected", serverVersion: "test-server", reconnectCount: 0 });
 	mocks.keyboardShortcutHelpOpenStore.set(false);
-	vi.clearAllMocks();
-	mocks.loadProcessesList.mockResolvedValue(undefined);
-	mocks.logout.mockResolvedValue(undefined);
-}
+	mocks.logout.mockReset().mockResolvedValue(undefined);
+});
 
 function mountSubject(
-	currentRoute = HOME_ROUTE,
+	currentRoute: Route = HOME_ROUTE,
 	auth: {
 		authEnabled?: boolean;
 		actor?: { id: string; kind: "user"; provider: string | null; displayName?: string };
@@ -131,11 +98,12 @@ function click(element: Element | null) {
 
 afterEach(async () => {
 	await unmountTests();
-	resetMocks();
+	vi.clearAllMocks();
 });
 
 describe("Sidebar", () => {
 	it("marks the dashboard active in the expanded navigation and collapsed rail", async () => {
+		navigate("/processes", { replace: true });
 		const { target } = mountSubject({ page: "dashboard", params: {} });
 		await flush();
 		expect(
@@ -145,7 +113,7 @@ describe("Sidebar", () => {
 			target.querySelector('[data-action="create-process"]')?.getAttribute("aria-current"),
 		).toBeNull();
 		click(target.querySelector('[data-action="view-dashboard"]'));
-		expect(mocks.navigate).toHaveBeenCalledWith("/");
+		expect(window.location.pathname).toBe("/");
 		click(target.querySelector('[data-action="toggle-sidebar"]'));
 		await flush();
 		expect(
@@ -155,33 +123,33 @@ describe("Sidebar", () => {
 			"Dashboard",
 		);
 	});
-	it("renders the Leitwerk header, active work, and the all-processes primary link", async () => {
-		mocks.processRowsStore.set([
-			makeRow("agt_1", "RUN-101", "active", "active"),
-			makeRow("agt_2", "DONE-101", "terminal", "completed"),
-		]);
-
+	it("renders aligned counts by type, sorted by name, without prefetching instances", async () => {
+		mocks.fetchProcessSidebar.mockResolvedValue({ types: [processType, secondType] });
 		const { target } = mountSubject();
 		await flush();
 
 		expect(target.querySelector('[data-sidebar-state="expanded"]')).toBeTruthy();
 		expect(target.textContent).toContain("Leitwerk");
-		expect(target.querySelector('[data-action="toggle-sidebar"]')).toBeTruthy();
-		expect(target.querySelector('[data-action="create-process"]')).toBeTruthy();
-		expect(target.textContent).toContain("Start a process");
-		expect(target.querySelector('[data-action="create-process"]')?.getAttribute("href")).toBe(
-			"/processes/new",
+		expect(target.querySelector('[data-action="view-all-processes"]')?.getAttribute("href")).toBe(
+			"/processes",
 		);
-		expect(target.querySelector('[data-action="view-dashboard"]')?.getAttribute("href")).toBe("/");
-		expect(target.textContent).toContain("Watchers");
-		expect(target.querySelector('[data-action="view-watchers"]')).toBeTruthy();
-		expect(target.textContent).toContain("Future");
-		expect(target.querySelector(".active-group .group-heading")?.textContent).toBe("Active");
-		expect(target.textContent).toContain("All processes");
-		expect(target.textContent).not.toContain("finished process in archive");
-		expect(target.querySelector('[data-action="view-all-processes"]')).toBeTruthy();
-		expect(target.textContent).toContain("RUN-101");
-		expect(target.textContent).not.toContain("DONE-101");
+		const section = target.querySelector('[aria-label="Processes"]');
+		expect(Array.from(section?.querySelectorAll("abbr") ?? [], (el) => el.textContent)).toEqual([
+			"Err",
+			"Wait",
+			"Run",
+			"Fut",
+		]);
+		const buttons = section?.querySelectorAll("button");
+		expect(Array.from(buttons ?? [], (el) => el.dataset.processType)).toEqual(["build", "review"]);
+		expect(buttons?.[1]?.getAttribute("aria-label")).toBe(
+			"Review patches: 1 errors or blocked, 1 waiting, 230 running or queued, 0 future scheduled",
+		);
+		expect(
+			Array.from(buttons?.[1]?.querySelectorAll("[data-bucket]") ?? [], (el) => el.textContent),
+		).toEqual(["1", "1", "230", "—"]);
+		expect(buttons?.[1]?.querySelector("svg")).toBeNull();
+		expect(mocks.fetchProcessSidebarInstances).not.toHaveBeenCalled();
 	});
 
 	it("shows the shared anonymous account with token management and no logout", async () => {
@@ -273,7 +241,6 @@ describe("Sidebar", () => {
 	});
 
 	it("keeps only one popover open in the collapsed sidebar", async () => {
-		mocks.processRowsStore.set([makeRow("agt_1", "RUN-101", "active", "active")]);
 		const { target } = mountSubject(HOME_ROUTE, {
 			authEnabled: true,
 			actor: { id: "identity:alice", kind: "user", provider: "identity" },
@@ -282,13 +249,13 @@ describe("Sidebar", () => {
 
 		click(target.querySelector('[data-action="toggle-sidebar"]'));
 		await flush();
-		click(target.querySelector('[data-action="current-processes"]'));
+		click(target.querySelector('[data-action="sidebar-processes"]'));
 		await flush();
-		expect(target.querySelector('[data-section="current-processes-popover"]')).toBeTruthy();
+		expect(target.querySelector('[data-section="processes-popover"]')).toBeTruthy();
 
 		click(target.querySelector('[data-action="user-menu"]'));
 		await flush();
-		expect(target.querySelector('[data-section="current-processes-popover"]')).toBeNull();
+		expect(target.querySelector('[data-section="processes-popover"]')).toBeNull();
 		expect(target.querySelector('[data-section="user-menu-popover"]')).toBeTruthy();
 	});
 
@@ -309,195 +276,200 @@ describe("Sidebar", () => {
 		expect(document.activeElement).toBe(trigger);
 	});
 
-	it("shows scheduled-action Future rows with 24-hour time", async () => {
-		mocks.futureExecutionsStore.set([
-			{
-				id: "fut_1",
-				kind: "action",
-				scheduleKind: "once",
-				nextRunAt: new Date(2026, 0, 1, 13, 5).toISOString(),
-				title: "Approve patch",
-				instanceId: "agt_1",
-				actionLabel: "Approve patch",
-			},
-		]);
-
-		const { target } = mountSubject();
-		await flush();
-
-		const futureRowSecondary = target.querySelector<HTMLElement>(".future-row .row-meta");
-		expect(futureRowSecondary?.textContent).toContain("13:05");
-	});
-
-	it("opens scheduled launches as selected detail rows without inline actions", async () => {
-		mocks.futureExecutionsStore.set([
-			{
-				id: "fut_launch_1",
-				kind: "launch",
-				scheduleKind: "once",
-				nextRunAt: "2026-01-01T13:05:00Z",
-				title: "Polish MR later",
-				processId: "mr_polish_process",
-				subtitle: "Scheduled start",
-				launcherId: "mr-polish",
-				launcherLabel: "MR polish",
-				launchTitle: "Polish MR later",
-				launcherInput: {},
-				modelConfig: {},
-			},
-		]);
-
+	it("emphasizes attention turns, preserves routes, and closes even when selecting the current schedule", async () => {
+		mocks.fetchProcessSidebarInstances.mockResolvedValue({
+			items: [
+				row("Error report", { status: "error", bucket: "error" }),
+				row("Waiting report", { status: "waiting", bucket: "waiting" }),
+				row("Running report"),
+				row("delay", {
+					title: "Delayed review",
+					kind: "action",
+					targetId: "owner",
+					status: "scheduled",
+					bucket: "future",
+				}),
+				row("fut_cron", {
+					title: "Recurring review",
+					kind: "cron",
+					status: "scheduled",
+					bucket: "future",
+					selectedTurnId: null,
+				}),
+			],
+			nextOffset: null,
+		});
+		navigate("/future-launches/fut_cron", { replace: true });
 		const { target } = mountSubject({
 			page: "future-launch-detail",
-			params: { futureExecutionId: "fut_launch_1" },
+			params: { futureExecutionId: "fut_cron" },
 		});
 		await flush();
-
-		const row = target.querySelector('a[href="/future-launches/fut_launch_1"]');
-		expect(row?.getAttribute("aria-current")).toBe("page");
-		expect(row?.querySelector("button")).toBeNull();
-
-		click(row);
+		const type = target.querySelector('[data-process-type="review"]');
+		click(type);
 		await flush();
-
-		expect(mocks.navigate).toHaveBeenCalledWith("/future-launches/fut_launch_1");
-	});
-
-	it("shows compact process rows with a status dot, age, and current turn", async () => {
-		mocks.processRowsStore.set([
-			makeRow(
-				"agt_1",
-				"Generate Poem: Germany April 2026 or Cloud Software",
-				"active",
-				"active",
-				"Poem Creator",
-			),
-		]);
-
-		const { target } = mountSubject();
-		await flush();
-
-		const row = target.querySelector('a[href="/processes/agt_1"]');
-		expect(row?.querySelector(".row-title")?.textContent).toBe(
-			"Generate Poem: Germany April 2026 or Cloud Software",
+		const panel = target.querySelector("#processes-popover");
+		expect(panel?.querySelector("h2")?.textContent).toBe("Review patches");
+		expect(panel?.querySelector(".turn.failed")?.parentElement?.textContent).toContain(
+			"Error · Run Turn",
 		);
-		expect(row?.querySelector(".row-meta")?.textContent).toBe("Run turn");
-		expect(row?.querySelector(".row-status-dot.running")).toBeTruthy();
-		expect(row?.querySelector("time")?.getAttribute("datetime")).toBe("2026-01-01T00:00:00Z");
-		expect(row?.getAttribute("title")).toContain("Poem Creator");
-		expect(row?.textContent).not.toContain("preview");
-	});
-
-	it("collapses into an icon rail and quick-switches between current processes", async () => {
-		mocks.processRowsStore.set([
-			makeRow("agt_1", "RUN-101", "active", "active"),
-			makeRow("agt_2", "RUN-102", "waiting", "waiting"),
-			makeRow("agt_3", "DONE-101", "terminal", "completed"),
-		]);
-
-		const { target } = mountSubject({
-			page: "process-detail",
-			params: { instanceId: "agt_1" },
-		});
-		await flush();
-
-		click(target.querySelector('[data-action="toggle-sidebar"]'));
-		await flush();
-
-		expect(target.querySelector('[data-sidebar-state="collapsed"]')).toBeTruthy();
-		expect(target.querySelector('[data-action="view-watchers"]')).toBeTruthy();
-		expect(target.querySelector('[data-action="view-all-processes"]')).toBeTruthy();
-		expect(target.querySelector('[data-action="future-executions"]')).toBeTruthy();
-		expect(target.textContent).toContain("Future");
-		expect(target.textContent).not.toContain("Browse");
-
-		const currentProcessesButton = target.querySelector(
-			'[data-action="current-processes"]',
-		) as HTMLButtonElement | null;
-		expect(currentProcessesButton).toBeTruthy();
-		click(currentProcessesButton);
-		await flush();
-
-		expect(currentProcessesButton?.getAttribute("aria-expanded")).toBe("true");
-		const popover = target.querySelector('[data-section="current-processes-popover"]');
-		expect(popover).toBeTruthy();
-		expect(popover?.textContent).toContain("Waiting and running");
-		expect(popover?.textContent).toContain("RUN-101");
-		expect(popover?.textContent).toContain("RUN-102");
-		expect(popover?.textContent).not.toContain("DONE-101");
-
-		const selectedLink = popover?.querySelector('a[href="/processes/agt_1"]');
-		expect(selectedLink?.getAttribute("aria-current")).toBe("page");
-
-		click(popover?.querySelector('a[href="/processes/agt_2"]') ?? null);
-		await flush();
-
-		expect(mocks.navigate).toHaveBeenCalledWith("/processes/agt_2");
-		expect(target.querySelector('[data-section="current-processes-popover"]')).toBeNull();
-	});
-
-	it("closes the current-processes popover on Escape", async () => {
-		mocks.processRowsStore.set([makeRow("agt_1", "RUN-101", "active", "active")]);
-
-		const { target } = mountSubject();
-		await flush();
-
-		click(target.querySelector('[data-action="toggle-sidebar"]'));
-		await flush();
-		click(target.querySelector('[data-action="current-processes"]'));
-		await flush();
-		expect(target.querySelector('[data-section="current-processes-popover"]')).toBeTruthy();
-
-		document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-		await flush();
-
-		expect(target.querySelector('[data-section="current-processes-popover"]')).toBeNull();
+		expect(panel?.querySelector(".turn.waiting")?.parentElement?.textContent).toContain(
+			"Waiting · Run Turn",
+		);
 		expect(
-			(target.querySelector('[data-action="current-processes"]') as HTMLButtonElement).getAttribute(
-				"aria-expanded",
-			),
-		).toBe("false");
-	});
-
-	it("shows the loading state in the current-processes popover", async () => {
-		mocks.listStateStore.set({ loading: true, error: null });
-
-		const { target } = mountSubject();
+			panel?.querySelector(".turn:not(.failed):not(.waiting)")?.parentElement?.textContent,
+		).toContain("Running · Run Turn");
+		const action = panel?.querySelector('[href="/processes/owner"]');
+		expect(action?.textContent).toContain("Scheduled action");
+		let intercepted: boolean | undefined;
+		window.addEventListener(
+			"click",
+			(event) => {
+				intercepted = event.defaultPrevented;
+				event.preventDefault(); // Avoid native navigation in jsdom.
+			},
+			{ once: true },
+		);
+		action?.dispatchEvent(
+			new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }),
+		);
 		await flush();
-
-		click(target.querySelector('[data-action="toggle-sidebar"]'));
+		expect(intercepted).toBe(false);
+		expect(window.location.pathname).toBe("/future-launches/fut_cron");
+		expect(target.querySelector("#processes-popover")).toBe(panel);
+		const schedule = panel?.querySelector('[href="/future-launches/fut_cron"]') ?? null;
+		expect(schedule?.textContent).toContain("Recurring cron");
+		expect(schedule?.getAttribute("aria-current")).toBe("page");
+		click(schedule);
 		await flush();
-		click(target.querySelector('[data-action="current-processes"]'));
+		expect(target.querySelector("#processes-popover")).toBeNull();
+		click(type);
 		await flush();
-
 		expect(
-			target.querySelector('[data-section="current-processes-popover"]')?.textContent,
-		).toContain("Loading active processes…");
+			target.querySelector('#processes-popover a[aria-current="page"]')?.textContent,
+		).toContain("Recurring review");
+		click(target.querySelector('#processes-popover [href="/processes/owner"]'));
+		expect(window.location.pathname).toBe("/processes/owner");
 	});
 
-	it("shows connection errors alongside the empty current-processes state", async () => {
-		mocks.listStateStore.set({ loading: false, error: "Couldn't load the process list" });
-
+	it("refreshes on reconnect, not on connection status or hello updates", async () => {
 		const { target } = mountSubject();
 		await flush();
+		click(target.querySelector('[data-process-type="review"]'));
+		await flush();
+		mocks.wsStore.set({ status: "connecting", serverVersion: null, reconnectCount: 0 });
+		await flush();
+		mocks.wsStore.set({ status: "connected", serverVersion: "test-server", reconnectCount: 0 });
+		await flush();
+		expect(mocks.fetchProcessSidebar).toHaveBeenCalledOnce();
+		expect(mocks.fetchProcessSidebarInstances).toHaveBeenCalledOnce();
+		mocks.wsStore.set({ status: "connected", serverVersion: "test-server", reconnectCount: 1 });
+		await flush();
+		expect(mocks.fetchProcessSidebar).toHaveBeenCalledTimes(2);
+		expect(mocks.fetchProcessSidebarInstances).toHaveBeenCalledTimes(2);
+	});
 
+	it("guards filter and type switches against stale pages and stops loading when closed", async () => {
+		const firstPage = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
+		const firstFilter = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
+		const nextPage = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
+		mocks.fetchProcessSidebar.mockResolvedValue({ types: [processType, secondType] });
+		mocks.fetchProcessSidebarInstances
+			.mockReturnValueOnce(firstPage.promise)
+			.mockReturnValueOnce(firstFilter.promise)
+			.mockResolvedValueOnce({
+				items: [row("Wanted build", { status: "waiting", bucket: "waiting" })],
+				nextOffset: 40,
+			})
+			.mockReturnValueOnce(nextPage.promise)
+			.mockResolvedValueOnce({ items: [row("Different type")], nextOffset: null });
+		const { target } = mountSubject();
+		await flush();
+		click(target.querySelector('[data-process-type="review"]'));
+		await flush();
+		expect(target.querySelector("#processes-popover")?.textContent).toContain(
+			"Loading process instances",
+		);
+		const search = target.querySelector<HTMLInputElement>('[aria-label="Search instances"]');
+		expect(document.activeElement).toBe(search);
+		if (!search) throw new Error("No search input");
+		search.value = "wanted";
+		search.dispatchEvent(new Event("input", { bubbles: true }));
+		await flush();
+		const status = target.querySelector<HTMLSelectElement>('[aria-label="Filter by status"]');
+		if (!status) throw new Error("No status filter");
+		status.value = "waiting";
+		status.dispatchEvent(new Event("change", { bubbles: true }));
+		await flush();
+		expect(mocks.fetchProcessSidebarInstances).toHaveBeenLastCalledWith(
+			{ processId: "review", query: "wanted", bucket: "waiting" },
+			0,
+		);
+		firstPage.resolve({ items: [row("Stale unfiltered")], nextOffset: null });
+		firstFilter.resolve({ items: [row("Stale search")], nextOffset: null });
+		await flush();
+		expect(target.querySelector("#processes-popover")?.textContent).toContain("Wanted build");
+		expect(target.querySelector("#processes-popover")?.textContent).not.toContain("Stale");
+		click(target.querySelector(".load-more"));
+		expect(mocks.fetchProcessSidebarInstances).toHaveBeenLastCalledWith(
+			{ processId: "review", query: "wanted", bucket: "waiting" },
+			40,
+		);
+		click(target.querySelector('[data-process-type="build"]'));
+		await flush();
+		click(document.body);
+		nextPage.resolve({ items: [row("Stale next page")], nextOffset: null });
+		await flush();
+		expect(target.querySelector("#processes-popover")).toBeNull();
+		expect(get(sidebarInstances).items).toEqual([]);
+	});
+
+	it("returns focus on Escape or Back, but leaves click-away focus alone", async () => {
+		const { target } = mountSubject();
+		await flush();
 		click(target.querySelector('[data-action="toggle-sidebar"]'));
 		await flush();
-
-		const currentProcessesButton = target.querySelector(
-			'[data-action="current-processes"]',
-		) as HTMLButtonElement | null;
-		expect(currentProcessesButton?.title).toContain("Couldn't load the process list");
-
-		click(currentProcessesButton);
+		const rail = target.querySelector('[data-action="sidebar-processes"]');
+		click(rail);
 		await flush();
+		const type = target.querySelector('#processes-popover [data-process-type="review"]');
+		click(type);
+		await flush();
+		click(target.querySelector('[aria-label="Back to process types"]'));
+		await flush();
+		expect(document.activeElement).toBe(
+			target.querySelector('#processes-popover [data-process-type="review"]'),
+		);
+		document.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+		);
+		await flush();
+		expect(target.querySelector("#processes-popover")).toBeNull();
+		expect(document.activeElement).toBe(rail);
+		click(rail);
+		await flush();
+		const outside = document.createElement("button");
+		target.append(outside);
+		outside.focus();
+		click(outside);
+		await flush();
+		expect(target.querySelector("#processes-popover")).toBeNull();
+		expect(document.activeElement).toBe(outside);
+	});
 
-		const popoverText = target.querySelector(
-			'[data-section="current-processes-popover"]',
-		)?.textContent;
-		expect(popoverText).toContain("Couldn't load the process list");
-		expect(popoverText).toContain(
-			"No waiting or running processes. Start one above and it will appear here.",
+	it("renders retry and empty states for the active instance query", async () => {
+		mocks.fetchProcessSidebarInstances.mockRejectedValueOnce(new Error("Service unavailable"));
+		const { target } = mountSubject();
+		await flush();
+		click(target.querySelector('[data-process-type="review"]'));
+		await flush();
+		expect(target.querySelector('#processes-popover [role="status"]')?.textContent).toContain(
+			"Service unavailable",
+		);
+		click(target.querySelector('#processes-popover [role="status"] button'));
+		await flush();
+		expect(target.querySelector('#processes-popover [role="status"]')?.textContent).toContain(
+			"No current or scheduled processes of this type",
 		);
 	});
 });

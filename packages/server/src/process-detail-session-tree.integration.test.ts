@@ -11,10 +11,15 @@ import {
 	type StructuralProcessState,
 } from "@leitwerk-dev/process-sdk";
 import { serializeFutureLaunchPayload } from "@leitwerk-dev/protocol";
+import type {
+	ProcessSidebarInstancesResponseBody,
+	ProcessSidebarSummaryResponseBody,
+} from "@leitwerk-dev/protocol/http-contracts";
 import {
 	createIntegrationHarness,
 	type IntegrationHarness,
 } from "@leitwerk-dev/test-support/integration";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAllRepos } from "./db/repositories.js";
 import { createFileBackedProcessSessionSnapshotStore } from "./process-session-store.js";
@@ -71,6 +76,24 @@ const detailExtension: LeitwerkExtensionModule = {
 	manifest: { id: "process-detail-session-tree-test", version: "0.1.0" },
 	setupCatalog(api) {
 		api.registerProcess(detailProcess);
+		for (const id of ["sidebar_detail_process", "alternate_detail_process"]) {
+			api.registerProcess(
+				defineProcess({
+					id,
+					displayName: "Process Detail Session Tree Test",
+					entry: "detail",
+					turns: {
+						detail: humanTurn({
+							description: "Detail",
+							actions: { noop: { label: "No-op", acceptanceState: "accepted", complete: true } },
+						}),
+					},
+					paramsCodec: emptyParamsCodec,
+					stateCodec: structuralProcessStateCodec,
+					initialState: createStructuralProcessState,
+				}),
+			);
+		}
 	},
 };
 
@@ -391,6 +414,187 @@ describe("process detail HTTP route", () => {
 		for (const process of created) {
 			harness.ctx.deps.processes.delete(process.id);
 		}
+	});
+
+	it("counts and pages the complete sidebar by definition, replacing delayed-action owners", async () => {
+		const { processes, futureExecutions } = harness.ctx.deps;
+		const processId = "sidebar_detail_process";
+		const otherType = "alternate_detail_process";
+		const startsAt = "2026-12-02T00:00:00.000Z";
+		const blockedReason = {
+			code: "model_unavailable" as const,
+			selection: null,
+			summary: "Unavailable",
+			detectedAt: "2026-06-01T00:00:00.000Z",
+		};
+		const instanceIds: string[] = [];
+		const launchIds: string[] = [];
+		onTestFinished(() => {
+			for (const id of launchIds) futureExecutions.delete(id);
+			for (const id of instanceIds) processes.delete(id);
+		});
+		function current(
+			status: "active" | "discovered" | "waiting" | "error" | "completed" | "aborted",
+			title: string,
+			type = processId,
+		) {
+			const instance = processes.create({
+				processId: type,
+				lifecycleStatus: status,
+				selectedTurnId: "implement",
+				title,
+			});
+			instanceIds.push(instance.id);
+			return instance.id;
+		}
+		function schedule(
+			id: string,
+			options: { owner?: string; blocked?: boolean; cron?: boolean } = {},
+		) {
+			const { owner, blocked, cron } = options;
+			const execution = futureExecutions.create({
+				id,
+				kind: owner ? "action" : "launch",
+				scheduleKind: cron ? "cron" : "once",
+				processId,
+				instanceId: owner,
+				actionId: owner ? "retry" : null,
+				launcherId: owner ? null : "process_detail_session_tree_test.ui",
+				payloadJson: owner
+					? "{}"
+					: serializeFutureLaunchPayload({
+							launcherInput: { instructions: "do-not-project" },
+							modelConfig: {},
+							launchPlan: {
+								launcherId: "process_detail_session_tree_test.ui",
+								processId,
+								processInput: {
+									processId,
+									selectedTurnId: "detail",
+									lifecycleStatus: "waiting",
+									title: id === "start-205" ? "Late 100% match" : null,
+									externalId: id === "start-206" ? "LATE-SCHEDULE" : null,
+								},
+								projectInputs: [],
+								startTurnId: null,
+							},
+						}),
+				nextRunAt: cron ? "2026-12-01T00:00:00.000Z" : startsAt,
+				blockedReason: blocked ? blockedReason : null,
+			});
+			if (!owner) launchIds.push(id);
+			return execution;
+		}
+
+		const delayedOwner = current("active", "Deferred owner");
+		const blockedOwner = current("waiting", "Blocked owner");
+		for (const id of [delayedOwner, blockedOwner]) {
+			harness.ctx.db.run(
+				sql`update process_instances set updated_at = '2025-01-01T00:00:00.000Z' where id = ${id}`,
+			);
+		}
+		schedule("action-future", { owner: delayedOwner });
+		schedule("action-blocked", { owner: blockedOwner, blocked: true });
+		const oldError = current("error", "Earlier error");
+		const newError = current("error", "Latest error");
+		harness.ctx.db.run(
+			sql`update process_instances set updated_at = '2025-01-01T00:00:00.000Z' where id = ${oldError}`,
+		);
+		current("waiting", "Waiting for review");
+		current("discovered", "Queued review");
+		for (let i = 0; i < 220; i++) current("active", `Active review ${i}`);
+		const terminal = current("completed", "Completed review");
+		schedule("terminal-action", { owner: terminal });
+		current("aborted", "Aborted review");
+		current("active", "Same display name", otherType);
+		current("active", "Unregistered type", "unregistered_type");
+		for (let i = 0; i < 220; i++) schedule(`start-${String(i).padStart(3, "0")}`);
+		schedule("blocked-start", { blocked: true });
+		schedule("cron-review", { cron: true });
+
+		const url = `${harness.address}/api/processes/sidebar`;
+		const summary: ProcessSidebarSummaryResponseBody = await (await fetch(url)).json();
+		expect(summary.types).toEqual(
+			expect.arrayContaining([
+				{
+					processId,
+					displayName: "Process Detail Session Tree Test",
+					counts: { error: 4, waiting: 1, running: 221, future: 222 },
+				},
+				{
+					processId: otherType,
+					displayName: "Process Detail Session Tree Test",
+					counts: { error: 0, waiting: 0, running: 1, future: 0 },
+				},
+				{
+					processId: "unregistered_type",
+					displayName: "unregistered_type",
+					counts: { error: 0, waiting: 0, running: 1, future: 0 },
+				},
+			]),
+		);
+		async function page(query: string): Promise<ProcessSidebarInstancesResponseBody> {
+			const response = await fetch(`${url}/${processId}?${query}`);
+			expect(response.status).toBe(200);
+			return response.json();
+		}
+		const first = await page("limit=5");
+		expect(first.items.map(({ id, bucket }) => [id, bucket])).toEqual([
+			[newError, "error"],
+			[oldError, "error"],
+			["action-blocked", "error"],
+			["blocked-start", "error"],
+			[expect.any(String), "waiting"],
+		]);
+		expect(first.items[2]).toMatchObject({
+			kind: "action",
+			status: "blocked",
+			targetId: blockedOwner,
+			title: "Blocked owner",
+			selectedTurnId: "implement",
+		});
+		expect(first.nextOffset).toBe(5);
+		expect((await page("bucket=waiting")).items.map(({ title }) => title)).toEqual([
+			"Waiting for review",
+		]);
+		expect((await page("bucket=running&query=queued")).items[0]?.status).toBe("discovered");
+		expect((await page("bucket=running&query=deferred")).items).toEqual([]);
+		expect((await page("bucket=future&query=deferred")).items).toEqual([
+			{
+				id: "action-future",
+				kind: "action",
+				status: "scheduled",
+				bucket: "future",
+				targetId: delayedOwner,
+				title: "Deferred owner",
+				selectedTurnId: "implement",
+				at: startsAt,
+			},
+		]);
+		expect((await page("bucket=future&limit=1")).items[0]).toMatchObject({
+			kind: "cron",
+			id: "cron-review",
+			title: "Session Tree Card",
+		});
+		expect((await page("bucket=future&limit=2&offset=100")).items.map(({ id }) => id)).toEqual([
+			"start-098",
+			"start-099",
+		]);
+		expect((await page("bucket=future&limit=2&offset=102")).items.map(({ id }) => id)).toEqual([
+			"start-100",
+			"start-101",
+		]);
+		expect(await page("bucket=future&limit=1&offset=221")).toMatchObject({
+			items: [{ id: "start-219" }],
+			nextOffset: null,
+		});
+		const search = await page("query=lAtE%20100%25%20match&limit=1");
+		expect(search.items.map(({ id }) => id)).toEqual(["start-205"]);
+		expect((await page("query=late-schedule&limit=1")).items[0]).toMatchObject({
+			id: "start-206",
+			title: "LATE-SCHEDULE",
+		});
+		expect(JSON.stringify(search)).not.toContain("do-not-project");
 	});
 
 	it("returns raw Pi session entries without rewriting the JSONL tree file", async () => {
