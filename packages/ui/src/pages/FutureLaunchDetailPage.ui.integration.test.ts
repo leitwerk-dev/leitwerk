@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 	deleteFutureExecution: vi.fn().mockResolvedValue(undefined),
 	fetchFutureExecution: vi.fn(),
 	fetchLaunchers: vi.fn(),
-	loadProcessesList: vi.fn().mockResolvedValue(undefined),
+	refreshProcessSidebar: vi.fn().mockResolvedValue(undefined),
 	navigate: vi.fn(),
 }));
 
@@ -29,7 +29,7 @@ vi.mock("../lib/processes.svelte", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../lib/processes.svelte")>();
 	return {
 		...actual,
-		loadProcessesList: mocks.loadProcessesList,
+		refreshProcessSidebar: mocks.refreshProcessSidebar,
 	};
 });
 
@@ -97,7 +97,7 @@ function resetMocks() {
 	);
 	mocks.fetchLaunchers.mockResolvedValue([createLauncher()]);
 	mocks.deleteFutureExecution.mockResolvedValue(undefined);
-	mocks.loadProcessesList.mockResolvedValue(undefined);
+	mocks.refreshProcessSidebar.mockResolvedValue(undefined);
 	vi.clearAllMocks();
 }
 
@@ -179,7 +179,7 @@ describe("FutureLaunchDetailPage", () => {
 		await flush();
 
 		expect(mocks.deleteFutureExecution).toHaveBeenCalledWith("fut_1");
-		expect(mocks.loadProcessesList).toHaveBeenCalled();
+		expect(mocks.refreshProcessSidebar).toHaveBeenCalled();
 		expect(mocks.navigate).toHaveBeenCalledWith("/processes/new");
 	});
 
@@ -225,7 +225,7 @@ describe("FutureLaunchDetailPage", () => {
 		await flush();
 
 		expect(mocks.fetchFutureExecution).toHaveBeenCalledWith("fut_outside_overview");
-		expect(mocks.loadProcessesList).not.toHaveBeenCalled();
+		expect(mocks.refreshProcessSidebar).not.toHaveBeenCalled();
 		expect(target.querySelector('[data-section="future-launch-detail"]')).toBeTruthy();
 	});
 });

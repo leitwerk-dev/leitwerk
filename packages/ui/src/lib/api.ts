@@ -16,7 +16,6 @@ import type {
 	AuthMeResponseBody,
 	CronPreviewResponseBody,
 	DashboardResponseBody,
-	FutureExecutionSummary as FullFutureExecutionSummary,
 	FutureExecutionDetailResponseBody,
 	FutureExecutionOverviewItem,
 	FutureLaunchMutationResponseBody,
@@ -41,13 +40,14 @@ import type {
 	ProcessDetailUiSnapshotResponseBody,
 	ProcessDiagnosticsData,
 	ProcessDiagnosticsResponseBody,
-	ProcessesOverviewResponseBody,
 	ProcessLaunchRunsResponseBody,
 	ProcessModelConfigPatch,
 	ProcessModelConfigResponseBody,
-	ProcessOverviewItem,
 	ProcessRetryConfig,
 	ProcessRetryConfigResponseBody,
+	ProcessSidebarBucket,
+	ProcessSidebarInstancesResponseBody,
+	ProcessSidebarSummaryResponseBody,
 	QuestionRequestMutationResponseBody,
 	ScheduleConfigInput,
 	ScheduledActionDetail,
@@ -98,9 +98,6 @@ function requestStatusJson<T extends object>(
 
 export type ProcessDetailData = ProcessDetailUiSnapshotResponseBody;
 export type FutureExecutionSummary = FutureExecutionOverviewItem;
-export type FutureActionSummary = Extract<FutureExecutionOverviewItem, { kind: "action" }>;
-export type FutureLaunchOverviewSummary = Extract<FutureExecutionOverviewItem, { kind: "launch" }>;
-export type FullFutureExecution = FullFutureExecutionSummary;
 
 export async function submitQuestionAnswers(input: {
 	instanceId: string;
@@ -291,14 +288,31 @@ function readLauncherValidationErrors(body: unknown): LauncherValidationError[] 
 	return parsedBody.output.errors.filter(isLauncherValidationError);
 }
 
-export async function fetchProcessesList(): Promise<{
-	processes: ProcessOverviewItem[];
-	futureExecutions: FutureExecutionOverviewItem[];
-}> {
-	return requestStatusJson<ProcessesOverviewResponseBody>(
-		"/api/processes/overview",
-		"Couldn't load the process list",
-		"Malformed process overview response",
+export function fetchProcessSidebar(): Promise<ProcessSidebarSummaryResponseBody> {
+	return requestStatusJson(
+		"/api/processes/sidebar",
+		"Couldn't load process types",
+		"Malformed process type response",
+	);
+}
+
+export interface ProcessSidebarQuery {
+	processId: string;
+	query: string;
+	bucket?: ProcessSidebarBucket;
+}
+
+export function fetchProcessSidebarInstances(
+	{ processId, query, bucket }: ProcessSidebarQuery,
+	offset: number,
+): Promise<ProcessSidebarInstancesResponseBody> {
+	const params = new URLSearchParams({ offset: String(offset) });
+	if (query) params.set("query", query);
+	if (bucket) params.set("bucket", bucket);
+	return requestStatusJson(
+		`/api/processes/sidebar/${encodeURIComponent(processId)}?${params}`,
+		"Couldn't load process instances",
+		"Malformed process instance response",
 	);
 }
 

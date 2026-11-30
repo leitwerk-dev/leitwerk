@@ -1,41 +1,39 @@
-import {
-	projectFutureExecutionOverview,
-	WS_PRIMARY_PATH_TYPES,
-	type WsFrame,
-} from "@leitwerk-dev/protocol";
+import { WS_PRIMARY_PATH_TYPES, type WsFrame } from "@leitwerk-dev/protocol";
 import type {
 	ProcessBrowseFacets,
 	ProcessBrowseItem,
 	ProcessBrowsePagination,
-	ProcessOverviewItem,
+	ProcessSidebarInstance,
+	ProcessSidebarType,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { derived, get, writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import {
-	type FullFutureExecution,
-	type FutureExecutionSummary,
 	fetchProcessBrowse,
 	fetchProcessDetail,
-	fetchProcessesList,
+	fetchProcessSidebar,
+	fetchProcessSidebarInstances,
 	type ProcessBrowseRequest,
 	type ProcessDetailData,
+	type ProcessSidebarQuery,
 } from "./api";
-import { upsertFutureExecutionSummary } from "./future-executions-logic.js";
 import { applyPrimaryPathFrame, isFullPrimaryPathDetailFrame } from "./primary-path-detail.js";
 import { replayPrimaryPathFramesAfterSnapshot } from "./primary-path-replay.js";
 import { mergeProcessHistory, mergeUniqueBy } from "./process-history.js";
-import { buildProcessRowView, sortProcessRowViews } from "./process-row-view.js";
 import { classifyWsEvent, createRequestGuard, type WsAction } from "./processes-logic.js";
 
-const listItems = writable<ProcessOverviewItem[]>([]);
-export const futureExecutions = writable<FutureExecutionSummary[]>([]);
-export const processRows = derived(listItems, (items) =>
-	sortProcessRowViews(items.map((item) => buildProcessRowView(item))),
-);
-
-export const listState = writable({
-	loading: false,
+export const sidebarSummary = writable({
+	types: [] as ProcessSidebarType[],
+	loading: true,
 	error: null as string | null,
 });
+
+const emptySidebarPage = {
+	items: [] as ProcessSidebarInstance[],
+	nextOffset: null as number | null,
+	loading: false,
+	error: null as string | null,
+};
+export const sidebarInstances = writable(emptySidebarPage);
 
 export const browseItems = writable<ProcessBrowseItem[]>([]);
 export const browseState = writable({
@@ -73,7 +71,9 @@ function createReloadScheduler() {
 
 let browseActive = false;
 let activeBrowseRequest: ProcessBrowseRequest | null = null;
-const listReload = createReloadScheduler();
+const sidebarReload = createReloadScheduler();
+let activeSidebarQuery: ProcessSidebarQuery | null = null;
+let sidebarPageOffset = 0;
 const browseReload = createReloadScheduler();
 let detailInstanceId: string | null = null;
 const detailReload = createReloadScheduler();
@@ -82,7 +82,8 @@ const pendingPrimaryPathFramesByInstanceId = new Map<
 	Array<Extract<WsAction, { kind: "apply_primary_path_frame" }>["frame"]>
 >();
 
-const listGuard = createRequestGuard();
+const sidebarSummaryGuard = createRequestGuard();
+const sidebarPageGuard = createRequestGuard();
 const browseGuard = createRequestGuard();
 const detailGuard = createRequestGuard();
 const historyGuard = createRequestGuard();
@@ -162,34 +163,70 @@ export function setCurrentDetailInstanceId(instanceId: string | null) {
 	}
 }
 
-export function upsertFutureExecution(item: FutureExecutionSummary | FullFutureExecution) {
-	futureExecutions.update((items) =>
-		upsertFutureExecutionSummary(
-			items,
-			"initialPromptPreview" in item ? item : projectFutureExecutionOverview(item),
-		),
-	);
+export async function loadProcessSidebarSummary() {
+	const gen = sidebarSummaryGuard.next();
+	sidebarSummary.update((state) => ({ ...state, loading: true, error: null }));
+	try {
+		const { types } = await fetchProcessSidebar();
+		if (sidebarSummaryGuard.isStale(gen)) return;
+		types.sort(
+			(a, b) =>
+				a.displayName.localeCompare(b.displayName) || a.processId.localeCompare(b.processId),
+		);
+		sidebarSummary.set({ types, loading: false, error: null });
+	} catch (error) {
+		if (sidebarSummaryGuard.isStale(gen)) return;
+		sidebarSummary.update((state) => ({
+			...state,
+			loading: false,
+			error: error instanceof Error ? error.message : "Couldn't load process types",
+		}));
+	}
 }
 
-export async function loadProcessesList() {
-	const gen = listGuard.next();
-	listState.update((state) => ({ ...state, loading: true, error: null }));
+export function setProcessSidebarQuery(query: ProcessSidebarQuery | null) {
+	activeSidebarQuery = query;
+	sidebarPageGuard.invalidate();
+	sidebarInstances.set(query ? { ...emptySidebarPage, loading: true } : emptySidebarPage);
+	if (query) void loadSidebarPage(0);
+}
+
+async function loadSidebarPage(offset: number) {
+	if (!activeSidebarQuery) return;
+	const gen = sidebarPageGuard.next();
+	sidebarPageOffset = offset;
+	sidebarInstances.update((state) => ({ ...state, loading: true, error: null }));
 	try {
-		const result = await fetchProcessesList();
-		if (listGuard.isStale(gen)) return;
-		listItems.set(result.processes);
-		futureExecutions.set(result.futureExecutions);
-	} catch (err) {
-		if (listGuard.isStale(gen)) return;
-		listState.update((state) => ({
-			...state,
-			error: err instanceof Error ? err.message : "Couldn't load the process list",
+		const page = await fetchProcessSidebarInstances(activeSidebarQuery, offset);
+		if (sidebarPageGuard.isStale(gen)) return;
+		sidebarInstances.update(({ items }) => ({
+			...emptySidebarPage,
+			...page,
+			items:
+				offset > 0
+					? mergeUniqueBy(items, page.items, (item) => `${item.kind}:${item.id}`)
+					: page.items,
 		}));
-	} finally {
-		if (!listGuard.isStale(gen)) {
-			listState.update((state) => ({ ...state, loading: false }));
-		}
+	} catch (error) {
+		if (sidebarPageGuard.isStale(gen)) return;
+		sidebarInstances.update((state) => ({
+			...state,
+			loading: false,
+			error: error instanceof Error ? error.message : "Couldn't load process instances",
+		}));
 	}
+}
+
+export function loadMoreProcessSidebarInstances() {
+	const state = get(sidebarInstances);
+	if (state.loading) return;
+	const offset = state.error ? sidebarPageOffset : state.nextOffset;
+	if (offset !== null) return loadSidebarPage(offset);
+}
+
+export async function refreshProcessSidebar() {
+	sidebarReload.clear();
+	await Promise.all([loadProcessSidebarSummary(), loadSidebarPage(0)]);
 }
 
 export async function loadProcessBrowse(
@@ -331,7 +368,10 @@ export function handleWsEvent(frame: WsFrame) {
 	for (const action of actions) {
 		switch (action.kind) {
 			case "reload_list":
-				listReload.schedule(() => void loadProcessesList(), PROCESS_BROWSE_WS_REFRESH_DELAY_MS);
+				sidebarReload.schedule(
+					() => void refreshProcessSidebar(),
+					PROCESS_BROWSE_WS_REFRESH_DELAY_MS,
+				);
 				break;
 			case "refresh_active_browse":
 				scheduleActiveProcessBrowseReload();

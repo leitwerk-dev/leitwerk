@@ -1,23 +1,30 @@
 <script lang="ts">
 import type { Actor } from "@leitwerk-dev/domain";
-import type { Snippet } from "svelte";
+import type {
+	ProcessSidebarBucket,
+	ProcessSidebarInstance,
+	ProcessSidebarType,
+} from "@leitwerk-dev/protocol/http-contracts";
+import { type Snippet, tick, untrack } from "svelte";
+import { derived } from "svelte/store";
 import UserInformationDialog from "../components/UserInformationDialog.svelte";
-import { type FutureActionSummary, type FutureExecutionSummary, logout } from "../lib/api.js";
-
+import { logout } from "../lib/api.js";
 import {
 	formatLocalDateTime,
 	formatLocalDateTime24Hour,
 	formatRelativeTime,
+	formatStatus,
+	formatTurnId,
 } from "../lib/format.js";
 import { openKeyboardShortcutHelp } from "../lib/keyboard-shortcuts-help.js";
-import type { ProcessRowView } from "../lib/process-row-view.js";
 import {
-	futureExecutions,
-	listState,
-	loadProcessesList,
-	processRows,
+	loadMoreProcessSidebarInstances,
+	loadProcessSidebarSummary,
+	refreshProcessSidebar,
+	setProcessSidebarQuery,
+	sidebarInstances,
+	sidebarSummary,
 } from "../lib/processes.svelte";
-import type { Route } from "../lib/router.svelte";
 import {
 	buildCreateProcessPath,
 	buildFutureLaunchPath,
@@ -27,7 +34,7 @@ import {
 	buildSkillsPath,
 	buildWatchersPath,
 	followLink,
-	navigate,
+	type Route,
 } from "../lib/router.svelte";
 import { wsStore } from "../lib/ws.svelte";
 
@@ -37,6 +44,8 @@ interface Props {
 	userInformationAvailable?: boolean;
 	actor: Actor;
 	onLoggedOut?: () => void;
+	navigationVisible?: boolean;
+	onInstanceNavigation?: () => void;
 }
 
 const collapseBreakpointPx = 960;
@@ -47,6 +56,8 @@ let {
 	userInformationAvailable = false,
 	actor,
 	onLoggedOut = () => window.location.assign("/"),
+	navigationVisible = true,
+	onInstanceNavigation,
 }: Props = $props();
 
 const homePath = buildHomePath();
@@ -54,47 +65,51 @@ const createProcessPath = buildCreateProcessPath();
 const processesPath = buildProcessesPath();
 const watchersPath = buildWatchersPath();
 const skillsPath = buildSkillsPath();
-const futureActionInstanceIds = $derived(
-	new Set(
-		$futureExecutions
-			.filter((execution): execution is FutureActionSummary => execution.kind === "action")
-			.map((execution) => execution.instanceId),
-	),
-);
-const currentRows = $derived(
-	$processRows.filter(
-		(row) => row.statusCategory !== "terminal" && !futureActionInstanceIds.has(row.instanceId),
-	),
-);
-const waitingRows = $derived(
-	currentRows.filter((row) => row.statusCategory === "waiting" || row.statusCategory === "error"),
-);
-const runningRows = $derived(
-	currentRows.filter((row) => row.statusCategory !== "waiting" && row.statusCategory !== "error"),
-);
-const futureRows = $derived($futureExecutions);
-let observedReconnectCount = $state<number | null>(null);
+const buckets = [
+	{ id: "error", short: "Err", label: "Errors or blocked" },
+	{ id: "waiting", short: "Wait", label: "Waiting" },
+	{ id: "running", short: "Run", label: "Running or queued" },
+	{ id: "future", short: "Fut", label: "Future scheduled" },
+] as const;
+const scheduleLabels = {
+	action: "Scheduled action",
+	start: "Scheduled start",
+	cron: "Recurring cron",
+};
+
 let sidebarCollapsed = $state(false);
-type Popover = "current" | "future" | "user";
-let openPopover = $state<Popover | null>(null);
+let collapseSupported = $state(window.innerWidth > collapseBreakpointPx);
+const effectiveSidebarCollapsed = $derived(collapseSupported && sidebarCollapsed);
+let openPopover = $state<"processes" | "user" | null>(null);
+let selectedType = $state.raw<ProcessSidebarType | null>(null);
+let typeSearch = $state("");
+let search = $state("");
+let bucket = $state<ProcessSidebarBucket | "">("");
+let sidebar = $state<HTMLElement>();
+let processTrigger = $state<HTMLButtonElement>();
+let processPanel = $state<HTMLDivElement>();
+let scrollPanel = $state<HTMLDivElement>();
+let searchInput = $state<HTMLInputElement>();
+let userTriggerRef = $state<HTMLButtonElement | null>(null);
+let userPopoverRef = $state<HTMLDivElement | null>(null);
 let userInformationOpen = $state(false);
 let logoutPending = $state(false);
 let logoutError = $state<string | null>(null);
-let collapseSupported = $state(
-	typeof window === "undefined" ? true : window.innerWidth > collapseBreakpointPx,
+const userName = $derived(authEnabled ? (actor.displayName ?? actor.id) : "Anonymous");
+const typeNameCounts = $derived.by(() => {
+	const counts = new Map<string, number>();
+	for (const { displayName } of $sidebarSummary.types)
+		counts.set(displayName, (counts.get(displayName) ?? 0) + 1);
+	return counts;
+});
+const railTypes = $derived(
+	$sidebarSummary.types.filter(({ displayName, processId }) =>
+		`${displayName} ${processId}`
+			.toLocaleLowerCase()
+			.includes(typeSearch.trim().toLocaleLowerCase()),
+	),
 );
-let observedRouteKey = $state<string | null>(null);
-let currentProcessesTriggerRef = $state<HTMLButtonElement | null>(null);
-let currentProcessesPopoverRef = $state<HTMLDivElement | null>(null);
-let futureExecutionsTriggerRef = $state<HTMLButtonElement | null>(null);
-let futureExecutionsPopoverRef = $state<HTMLDivElement | null>(null);
-let userTriggerRef = $state<HTMLButtonElement | null>(null);
-let userPopoverRef = $state<HTMLDivElement | null>(null);
-
 const connectionIssue = $derived.by(() => {
-	if ($listState.error) {
-		return $listState.error;
-	}
 	if ($wsStore.status === "connecting" && $wsStore.reconnectCount > 0) {
 		return "Trying to reconnect to the server…";
 	}
@@ -106,223 +121,200 @@ const connectionIssue = $derived.by(() => {
 	}
 	return null;
 });
-const effectiveSidebarCollapsed = $derived(collapseSupported && sidebarCollapsed);
-const currentProcessesControlActive = $derived(
-	effectiveSidebarCollapsed &&
-		(openPopover === "current" || currentRoute.page === "process-detail"),
-);
-const futureExecutionsControlActive = $derived(
-	effectiveSidebarCollapsed &&
-		(openPopover === "future" || currentRoute.page === "future-launch-detail"),
-);
-const userName = $derived(authEnabled ? (actor.displayName ?? actor.id) : "Anonymous");
 
+const reconnectCount = derived(wsStore, (state) => state.reconnectCount);
 $effect(() => {
-	const reconnectCount = $wsStore.reconnectCount;
-	if (observedReconnectCount === reconnectCount) {
-		return;
-	}
-	observedReconnectCount = reconnectCount;
-	void loadProcessesList();
+	$reconnectCount;
+	void refreshProcessSidebar();
 });
 
 $effect(() => {
-	if (typeof window === "undefined") {
-		return;
-	}
+	// Changing routes, drawer visibility, or rail mode dismisses any open popover.
+	JSON.stringify(currentRoute);
+	navigationVisible;
+	effectiveSidebarCollapsed;
+	untrack(() => closePopover());
+});
 
-	const updateCollapseSupport = () => {
-		collapseSupported = window.innerWidth > collapseBreakpointPx;
+$effect(() => () => setProcessSidebarQuery(null));
+
+$effect(() => {
+	const panel = processPanel;
+	const trigger = processTrigger;
+	const shell = sidebar;
+	if (!panel || !trigger || !shell || !collapseSupported) return;
+	const position = () => {
+		panel.style.setProperty("--panel-left", `${shell.getBoundingClientRect().right + 8}px`);
+		panel.style.setProperty("--panel-anchor-top", `${trigger.getBoundingClientRect().top}px`);
+		panel.style.setProperty("--panel-height", `${panel.getBoundingClientRect().height}px`);
 	};
-
-	updateCollapseSupport();
-	window.addEventListener("resize", updateCollapseSupport);
+	position();
+	const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
+	observer?.observe(panel);
+	window.addEventListener("resize", position);
+	window.addEventListener("scroll", position, true);
 	return () => {
-		window.removeEventListener("resize", updateCollapseSupport);
+		observer?.disconnect();
+		window.removeEventListener("resize", position);
+		window.removeEventListener("scroll", position, true);
 	};
 });
 
 $effect(() => {
-	if (collapseSupported) {
-		return;
-	}
-	sidebarCollapsed = false;
-	openPopover = null;
-});
-
-$effect(() => {
-	if (effectiveSidebarCollapsed) {
-		return;
-	}
-	openPopover = null;
-});
-
-$effect(() => {
-	const routeKey = `${currentRoute.page}:${currentRoute.params.instanceId ?? ""}:${currentRoute.params.futureExecutionId ?? ""}`;
-	if (observedRouteKey === routeKey) {
-		return;
-	}
-	observedRouteKey = routeKey;
-	openPopover = null;
-});
-
-$effect(() => {
-	if (!openPopover) {
-		return;
-	}
-
+	if (!openPopover) return;
 	const handleDocumentClick = (event: MouseEvent) => {
-		const target = event.target as Node | null;
-		if (!target) {
-			openPopover = null;
-			return;
-		}
-		if (
-			currentProcessesPopoverRef?.contains(target) ||
-			futureExecutionsPopoverRef?.contains(target) ||
-			userPopoverRef?.contains(target)
-		) {
-			return;
-		}
-		if (
-			currentProcessesTriggerRef?.contains(target) ||
-			futureExecutionsTriggerRef?.contains(target) ||
-			userTriggerRef?.contains(target)
-		) {
-			return;
-		}
-		openPopover = null;
+		if (!(event.target instanceof Node)) return;
+		const targets =
+			openPopover === "processes"
+				? [processPanel, processTrigger]
+				: [userPopoverRef, userTriggerRef];
+		if (!targets.some((element) => element?.contains(event.target as Node))) closePopover();
 	};
-
-	const handleDocumentKeydown = (event: KeyboardEvent) => {
-		if (event.key !== "Escape") {
+	const handleEscape = (event: KeyboardEvent) => {
+		if (
+			event.key !== "Escape" ||
+			event.defaultPrevented ||
+			(event.target instanceof Element && event.target.closest("dialog[open]"))
+		)
 			return;
-		}
-		const focusTarget =
-			openPopover === "current"
-				? currentProcessesTriggerRef
-				: openPopover === "future"
-					? futureExecutionsTriggerRef
-					: userTriggerRef;
-		openPopover = null;
-		focusTarget?.focus();
+		event.preventDefault();
+		event.stopPropagation();
+		closePopover(true);
 	};
-
 	document.addEventListener("click", handleDocumentClick, true);
-	document.addEventListener("keydown", handleDocumentKeydown);
+	document.addEventListener("keydown", handleEscape, true);
 	return () => {
 		document.removeEventListener("click", handleDocumentClick, true);
-		document.removeEventListener("keydown", handleDocumentKeydown);
+		document.removeEventListener("keydown", handleEscape, true);
 	};
 });
 
-function isSelectedRow(row: ProcessRowView): boolean {
-	return (
-		currentRoute.page === "process-detail" && currentRoute.params.instanceId === row.instanceId
-	);
+function updateCollapseSupport() {
+	collapseSupported = window.innerWidth > collapseBreakpointPx;
+	if (!collapseSupported) sidebarCollapsed = false;
 }
 
-function stateKind(row: ProcessRowView): string {
-	if (row.lifecycleStatus === "error") {
-		return "error";
-	}
-	switch (row.statusCategory) {
-		case "waiting":
-			return "waiting";
-		case "active":
-			return "running";
-		case "terminal":
-			return row.lifecycleStatus === "completed" ? "completed" : "aborted";
-		default:
-			return "discovered";
+function closePopover(restoreFocus = false) {
+	const opener = openPopover === "processes" ? processTrigger : userTriggerRef;
+	if (openPopover === "processes") setProcessSidebarQuery(null);
+	openPopover = null;
+	selectedType = null;
+	processTrigger = undefined;
+	if (restoreFocus) {
+		if (opener?.isConnected) opener.focus();
+		else sidebar?.querySelector<HTMLElement>('[data-action="view-all-processes"]')?.focus();
 	}
 }
 
-function futurePath(item: FutureExecutionSummary): string {
-	if (item.kind === "action") {
-		return buildProcessPath(item.instanceId);
-	}
-	return buildFutureLaunchPath(item.id);
-}
-
-function isSelectedFutureItem(item: FutureExecutionSummary): boolean {
-	if (item.kind === "action") {
-		return (
-			currentRoute.page === "process-detail" && currentRoute.params.instanceId === item.instanceId
-		);
-	}
-	return (
-		currentRoute.page === "future-launch-detail" &&
-		currentRoute.params.futureExecutionId === item.id
-	);
-}
-
-function futureRowStatusLabel(item: FutureExecutionSummary): string {
-	if (item.status === "blocked") return "Blocked";
-	if (item.kind === "action") {
-		return "Scheduled action";
-	}
-	return item.scheduleKind === "cron" ? "Recurring cron" : "Scheduled start";
-}
-
-function futureRowMeta(item: FutureExecutionSummary): string | null {
-	return item.kind === "action" ? item.actionLabel : null;
-}
-
-function futureStatusLine(item: FutureExecutionSummary): string {
-	const meta = futureRowMeta(item);
-	return meta ? `${futureRowStatusLabel(item)} · ${meta}` : futureRowStatusLabel(item);
-}
-
-function futureRowSecondary(item: FutureExecutionSummary): string {
-	if (item.blockedReason?.summary) return item.blockedReason.summary;
-	const timeLabel =
-		item.kind === "action"
-			? formatLocalDateTime24Hour(item.nextRunAt)
-			: formatLocalDateTime(item.nextRunAt);
-	if (item.scheduleKind === "cron" && item.cronExpression) {
-		return `${timeLabel} · ${item.cronExpression}`;
-	}
-	return timeLabel;
-}
-
-function futureStateKind(item: FutureExecutionSummary): string {
-	if (item.kind === "action") {
-		return "future-action";
-	}
-	if (item.scheduleKind === "cron") {
-		return "future-cron";
-	}
-	return "future-once";
-}
-
-function openFutureItem(item: FutureExecutionSummary, event: MouseEvent) {
-	event.preventDefault();
-	if (openPopover === "future") openPopover = null;
-	navigate(futurePath(item));
-}
-
-function toggleSidebar() {
-	if (!collapseSupported) {
+function openTypes(trigger: HTMLButtonElement) {
+	if (openPopover === "processes") {
+		closePopover(true);
 		return;
 	}
+	processTrigger = trigger;
+	openPopover = "processes";
+	typeSearch = "";
+	focusSearch();
+}
+
+function openType(type: ProcessSidebarType, trigger: HTMLButtonElement, inPanel: boolean) {
+	if (!inPanel) {
+		if (openPopover === "processes" && selectedType?.processId === type.processId) {
+			closePopover(true);
+			return;
+		}
+		processTrigger = trigger;
+		openPopover = "processes";
+	}
+	selectedType = type;
+	search = "";
+	bucket = "";
+	updateQuery();
+	focusSearch();
+}
+
+function updateQuery() {
+	if (!selectedType) return;
+	setProcessSidebarQuery({
+		processId: selectedType.processId,
+		query: search.trim(),
+		bucket: bucket || undefined,
+	});
+	if (scrollPanel) scrollPanel.scrollTop = 0;
+}
+
+function focusSearch() {
+	void tick().then(() => searchInput?.focus({ preventScroll: true }));
+}
+
+async function backToTypes() {
+	const processId = selectedType?.processId;
+	selectedType = null;
+	setProcessSidebarQuery(null);
+	await tick();
+	const previous = Array.from(
+		processPanel?.querySelectorAll<HTMLButtonElement>("[data-process-type]") ?? [],
+	).find((button) => button.dataset.processType === processId);
+	(previous ?? searchInput)?.focus();
+}
+
+function instancePath(item: ProcessSidebarInstance) {
+	return item.kind === "process" || item.kind === "action"
+		? buildProcessPath(item.targetId)
+		: buildFutureLaunchPath(item.targetId);
+}
+
+function isSelected(item: ProcessSidebarInstance) {
+	return item.kind === "process" || item.kind === "action"
+		? currentRoute.page === "process-detail" && currentRoute.params.instanceId === item.targetId
+		: currentRoute.page === "future-launch-detail" &&
+				currentRoute.params.futureExecutionId === item.targetId;
+}
+
+function instanceStatus(item: ProcessSidebarInstance) {
+	if (item.kind === "process")
+		return item.status === "blocked" || item.status === "scheduled"
+			? item.status
+			: formatStatus(item.status);
+	const kind = scheduleLabels[item.kind];
+	return item.status === "blocked" ? `Blocked · ${kind}` : kind;
+}
+
+function openInstance(event: MouseEvent, href: string) {
+	if (event.defaultPrevented) return;
+	followLink(event, href);
+	if (!event.defaultPrevented) return; // Keep native modified-click behavior.
+	closePopover(true);
+	onInstanceNavigation?.();
+}
+
+async function nextPage(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+	const trigger = event.currentTarget;
+	const hadFocus = document.activeElement === trigger;
+	const previousCount = $sidebarInstances.items.length;
+	await loadMoreProcessSidebarInstances();
+	await tick();
+	if (!hadFocus || (document.activeElement !== trigger && document.activeElement !== document.body))
+		return;
+	scrollPanel?.querySelectorAll<HTMLAnchorElement>(".instance-row")[previousCount]?.focus();
+}
+
+async function toggleSidebar() {
+	if (!collapseSupported) return;
 	sidebarCollapsed = !sidebarCollapsed;
-	openPopover = null;
+	await tick();
+	sidebar?.querySelector<HTMLElement>('[data-action="toggle-sidebar"]')?.focus();
 }
 
-function openSidebar() {
-	sidebarCollapsed = false;
-	openPopover = null;
-}
-
-function togglePopover(popover: Popover) {
-	if (popover !== "user" && !effectiveSidebarCollapsed) return;
-	openPopover = openPopover === popover ? null : popover;
-	if (popover === "user") logoutError = null;
+function toggleUserMenu() {
+	const wasOpen = openPopover === "user";
+	closePopover();
+	if (!wasOpen) openPopover = "user";
+	logoutError = null;
 }
 
 function showHelp() {
-	openPopover = null;
+	closePopover();
 	openKeyboardShortcutHelp();
 }
 
@@ -339,12 +331,32 @@ async function logOut() {
 		logoutPending = false;
 	}
 }
-
-function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
-	if (openPopover === "current") openPopover = null;
-	followLink(event, buildProcessPath(row.instanceId));
-}
 </script>
+
+{#snippet sidebarToggle()}
+	{@const rail = effectiveSidebarCollapsed}
+	{@const label = rail ? "Open sidebar" : "Collapse sidebar"}
+	<button
+		type="button"
+		class="rail-icon-control"
+		class:sidebar-collapse-button={!rail}
+		data-action="toggle-sidebar"
+		data-pressable="true"
+		aria-label={label}
+		title={label}
+		onclick={toggleSidebar}
+	>
+		<span class="rail-control-icon" aria-hidden="true">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+				<rect x="3.5" y="4.5" width="17" height="15" rx="2"></rect>
+				<path d="M8.5 4.5v15"></path>
+				<path d="M14.5 12h4"></path>
+				<path d={rail ? "M16.5 10l2 2-2 2" : "M16.5 10l-2 2 2 2"}></path>
+			</svg>
+		</span>
+		{#if rail}<span class="rail-control-label">Open</span>{/if}
+	</button>
+{/snippet}
 
 {#snippet primaryLink(page: Route["page"], href: string, label: string, action: string | null, icon: Snippet, railLabel = label, railTitle = label)}
 	{@const rail = effectiveSidebarCollapsed}
@@ -409,83 +421,100 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 	</svg>
 {/snippet}
 
-{#snippet processRowList(rows: readonly ProcessRowView[], extraListClass = "")}
-	<div class="process-list {extraListClass}">
-		{#each rows as row (row.instanceId)}
-			{@const href = buildProcessPath(row.instanceId)}
-			<a
-				href={href}
-				class="process-row"
-				class:is-selected={isSelectedRow(row)}
-				aria-current={isSelectedRow(row) ? "page" : undefined}
-				data-pressable="true"
-				title={`${row.title} — ${row.statusLine} · ${row.processDisplayName}`}
-				aria-label={`${row.title} — ${row.statusLine}`}
-				onclick={(event) => openCurrentProcessRow(row, event)}
-			>
-				<span class={`row-status-dot ${stateKind(row)}`} aria-hidden="true"></span>
-				<span class="row-copy">
-					<span class="row-heading">
-						<span class="row-title">{row.title}</span>
-						<time class="row-age" datetime={row.updatedAt}>{formatRelativeTime(row.updatedAt)}</time>
-					</span>
-					<span class="row-meta">{row.turnLabel ?? row.processDisplayName}</span>
-				</span>
-			</a>
+{#snippet typeTable(types: ProcessSidebarType[], inPanel: boolean)}
+	<div class="matrix-heading type-grid">
+		<span>{inPanel ? "Process type" : "Processes"}</span>
+		{#each buckets as column (column.id)}
+			<abbr title={column.label} aria-label={column.label}>{column.short}</abbr>
 		{/each}
 	</div>
+	{#each types as type (type.processId)}
+		{@const duplicate = (typeNameCounts.get(type.displayName) ?? 0) > 1}
+		{@const expanded = openPopover === "processes" && selectedType?.processId === type.processId}
+		<button
+			type="button"
+			class="type-row type-grid"
+			data-process-type={type.processId}
+			data-pressable="true"
+			aria-expanded={inPanel ? undefined : expanded}
+			aria-haspopup={inPanel ? undefined : "dialog"}
+			aria-controls={!inPanel && expanded ? "processes-popover" : undefined}
+			aria-label={`${type.displayName}${duplicate ? ` (${type.processId})` : ""}: ${buckets.map(({id, label}) => `${type.counts[id]} ${label.toLowerCase()}`).join(", ")}`}
+			title={type.displayName}
+			onclick={(event) => openType(type, event.currentTarget, inPanel)}
+		>
+			<span class="type-name">{type.displayName}{#if duplicate}<small>{type.processId}</small>{/if}</span>
+			{#each buckets as column (column.id)}
+				<span class="matrix-count" class:zero={!type.counts[column.id]} data-bucket={column.id} aria-hidden="true">{type.counts[column.id] || "—"}</span>
+			{/each}
+		</button>
+	{/each}
+	{#if $sidebarSummary.error}
+		<p class="group-error" role="status">{$sidebarSummary.error} <button class="small-action" type="button" onclick={loadProcessSidebarSummary}>Retry</button></p>
+	{:else if $sidebarSummary.loading && types.length === 0}
+		<p class="empty-state" role={inPanel ? "status" : undefined}>Loading process types…</p>
+	{:else if types.length === 0}
+		<p class="empty-state" role={inPanel ? "status" : undefined}>{inPanel && typeSearch.trim() ? "No matching process types." : "No current or scheduled processes."}</p>
+	{/if}
 {/snippet}
 
-{#snippet futureRowList(items: readonly FutureExecutionView[], extraListClass = "")}
-	<div class="process-list {extraListClass}">
-		{#each items as item (item.id)}
-			{@const href = futurePath(item)}
-			<a
-				href={href}
-				class="process-row future-row"
-				class:is-selected={isSelectedFutureItem(item)}
-				aria-current={isSelectedFutureItem(item) ? "page" : undefined}
-				data-pressable="true"
-				title={`${item.title} — ${futureStatusLine(item)} · ${futureRowSecondary(item)}`}
-				aria-label={`${item.title} — ${futureStatusLine(item)} · ${futureRowSecondary(item)}`}
-				onclick={(event) => openFutureItem(item, event)}
-			>
-				<span class={`row-status-dot ${item.status === "blocked" ? "error" : futureStateKind(item)}`} aria-hidden="true"></span>
-				<span class="row-copy">
-					<span class="row-title">{item.title}</span>
-					<span class="row-meta">{futureRowSecondary(item)}</span>
-				</span>
-			</a>
-		{/each}
-	</div>
+{#snippet instanceList()}
+	{#each $sidebarInstances.items as item (`${item.kind}:${item.id}`)}
+		{@const href = instancePath(item)}
+		{@const selected = isSelected(item)}
+		{@const turn = item.selectedTurnId ? formatTurnId(item.selectedTurnId) : null}
+		<a
+			href={href}
+			class="instance-row"
+			class:is-selected={selected}
+			aria-current={selected ? "page" : undefined}
+			data-pressable="true"
+			title={item.title}
+			onclick={(event) => openInstance(event, href)}
+		>
+			<span class="instance-heading">
+				<span class="instance-title">{item.title}</span>
+				{#if item.kind === "process"}
+					<time class="instance-time" datetime={item.at} title={formatLocalDateTime(item.at)}>{formatRelativeTime(item.at)}</time>
+				{/if}
+			</span>
+			<span class="instance-meta">
+				<span>{instanceStatus(item)}</span>
+				{#if turn}
+					<span aria-hidden="true">·</span>
+					<span class="turn" class:failed={item.status === "error"} class:waiting={item.status === "waiting"}>{turn}</span>
+				{/if}
+				{#if item.kind !== "process"}
+					<span aria-hidden="true">·</span>
+					<time class="instance-time" datetime={item.at}>{item.kind === "action" ? formatLocalDateTime24Hour(item.at) : formatLocalDateTime(item.at)}</time>
+				{/if}
+			</span>
+		</a>
+	{/each}
+	{#if $sidebarInstances.error}
+		<p class="group-error" role="status">{$sidebarInstances.error} <button class="small-action" type="button" onclick={loadMoreProcessSidebarInstances}>Retry</button></p>
+	{:else if $sidebarInstances.loading && $sidebarInstances.items.length === 0}
+		<p class="empty-state" role="status">Loading process instances…</p>
+	{:else if $sidebarInstances.items.length === 0}
+		<p class="empty-state" role="status">{search.trim() || bucket ? "No matching processes." : "No current or scheduled processes of this type."}</p>
+	{:else if $sidebarInstances.nextOffset !== null}
+		<button class="small-action load-more" type="button" aria-disabled={$sidebarInstances.loading} onclick={nextPage}>
+			{$sidebarInstances.loading ? "Loading…" : "Load more"}
+		</button>
+	{/if}
 {/snippet}
+
+<svelte:window onresize={updateCollapseSupport} />
 
 <aside
 	class="sidebar"
+	bind:this={sidebar}
 	data-column="sidebar"
 	data-sidebar-state={effectiveSidebarCollapsed ? "collapsed" : "expanded"}
 >
 	{#if effectiveSidebarCollapsed}
 		<div class="collapsed-rail">
-			<button
-				type="button"
-				class="rail-icon-control"
-				data-action="toggle-sidebar"
-				data-pressable="true"
-				aria-label="Open sidebar"
-				title="Open sidebar"
-				onclick={openSidebar}
-			>
-				<span class="rail-control-icon" aria-hidden="true">
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-						<rect x="3.5" y="4.5" width="17" height="15" rx="2"></rect>
-						<path d="M8.5 4.5v15"></path>
-						<path d="M14.5 12h4"></path>
-						<path d="M16.5 10l2 2-2 2"></path>
-					</svg>
-				</span>
-				<span class="rail-control-label">Open</span>
-			</button>
+			{@render sidebarToggle()}
 
 			{@render primaryLink("dashboard", homePath, "Dashboard", "view-dashboard", dashboardIcon)}
 			{@render primaryLink("home", createProcessPath, "Start a process", "create-process", createProcessIcon, "New", "Start process")}
@@ -493,209 +522,105 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 			{@render primaryLink("wiki", "/wiki", "Solution wikis", null, wikiIcon, "Wikis")}
 			{@render primaryLink("processes", processesPath, "All processes", "view-all-processes", processesIcon, "All")}
 
-			<div class="current-processes-anchor">
-				<button
-					type="button"
-					class="rail-icon-control"
-					class:is-active={currentProcessesControlActive}
-					class:has-issue={Boolean(connectionIssue)}
-					data-action="current-processes"
-					data-pressable="true"
-					aria-haspopup="dialog"
-					aria-controls="current-processes-popover"
-					aria-expanded={openPopover === "current"}
-					aria-label="Waiting and running processes"
-					title={connectionIssue ? `Waiting and running processes — ${connectionIssue}` : "Waiting and running processes"}
-					bind:this={currentProcessesTriggerRef}
-					onclick={() => togglePopover("current")}
-				>
-					<span class="rail-control-icon" aria-hidden="true">
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-							<path d="M5 7.5h14"></path>
-							<path d="M5 12h14"></path>
-							<path d="M5 16.5h10"></path>
-							<circle cx="17" cy="16.5" r="1.6" fill="currentColor" stroke="none"></circle>
-						</svg>
-					</span>
-					<span class="rail-control-label">Work</span>
-				</button>
-
-				{#if openPopover === "current"}
-					<div
-						id="current-processes-popover"
-						class="current-processes-popover"
-						data-section="current-processes-popover"
-						role="dialog"
-						aria-modal="false"
-						aria-label="Waiting and running processes"
-						bind:this={currentProcessesPopoverRef}
-					>
-						<div class="popover-header">
-							<p class="popover-eyebrow">Quick switch</p>
-							<h2>Waiting and running</h2>
-						</div>
-
-						{#if connectionIssue}
-							<p class="group-error popover-error" role="status">{connectionIssue}</p>
-						{/if}
-
-						<div class="popover-scroll">
-							{#if $listState.loading && currentRows.length === 0}
-								<div class="empty-state">Loading active processes…</div>
-							{:else if currentRows.length === 0}
-								<div class="empty-state">No waiting or running processes. Start one above and it will appear here.</div>
-							{:else}
-								{#each [{ label: "Waiting", rows: waitingRows }, { label: "Running", rows: runningRows }] as group (group.label)}
-									{@const kind = group.label.toLowerCase()}
-									<div class="popover-section">
-										<div class="group-header compact">
-											<div class="group-heading">{group.label}</div>
-											<span class="group-count" aria-label={`${group.rows.length} ${kind} process${group.rows.length === 1 ? "" : "es"}`}>{group.rows.length}</span>
-										</div>
-										{#if group.rows.length === 0}
-											<div class="empty-state">No {kind} processes.</div>
-										{:else}
-											{@render processRowList(group.rows, "popover-process-list")}
-										{/if}
-									</div>
-								{/each}
-							{/if}
-						</div>
-					</div>
-				{/if}
-			</div>
-
-			<div class="current-processes-anchor">
-				<button
-					type="button"
-					class="rail-icon-control"
-					class:is-active={futureExecutionsControlActive}
-					data-action="future-executions"
-					data-pressable="true"
-					aria-haspopup="dialog"
-					aria-controls="future-executions-popover"
-					aria-expanded={openPopover === "future"}
-					aria-label="Future scheduled work"
-					title="Future scheduled work"
-					bind:this={futureExecutionsTriggerRef}
-					onclick={() => togglePopover("future")}
-				>
-					<span class="rail-control-icon" aria-hidden="true">
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-							<path d="M7 3.5v3"></path>
-							<path d="M17 3.5v3"></path>
-							<rect x="4" y="5.5" width="16" height="15" rx="2.5"></rect>
-							<path d="M4 9.5h16"></path>
-							<path d="M8 14h4"></path>
-						</svg>
-					</span>
-					<span class="rail-control-label">Future</span>
-				</button>
-
-				{#if openPopover === "future"}
-					<div
-						id="future-executions-popover"
-						class="current-processes-popover"
-						data-section="future-executions-popover"
-						role="dialog"
-						aria-modal="false"
-						aria-label="Future scheduled work"
-						bind:this={futureExecutionsPopoverRef}
-					>
-						<div class="popover-header">
-							<p class="popover-eyebrow">Scheduled</p>
-							<h2>Future</h2>
-						</div>
-
-						<div class="popover-scroll">
-							{#if futureRows.length === 0}
-								<div class="empty-state">Scheduled starts, cron jobs, and delayed actions will appear here.</div>
-							{:else}
-								{@render futureRowList(futureRows, "popover-process-list")}
-							{/if}
-						</div>
-					</div>
-				{/if}
-			</div>
+			<button
+				type="button"
+				class="rail-icon-control"
+				class:is-active={currentRoute.page === "process-detail" || currentRoute.page === "future-launch-detail"}
+				class:has-issue={Boolean(connectionIssue || $sidebarSummary.error)}
+				data-action="sidebar-processes"
+				data-pressable="true"
+				aria-haspopup="dialog"
+				aria-controls={openPopover === "processes" ? "processes-popover" : undefined}
+				aria-expanded={openPopover === "processes"}
+				aria-label="Processes"
+				title={connectionIssue ? `Processes — ${connectionIssue}` : "Processes"}
+				onclick={(event) => openTypes(event.currentTarget)}
+			>
+				<span class="rail-control-icon" aria-hidden="true">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+						<rect x="4" y="4" width="16" height="16" rx="2" />
+						<path d="M4 9.5h16M4 14.5h16M13 4v16" />
+					</svg>
+				</span>
+				<span class="rail-control-label">Processes</span>
+			</button>
 		</div>
 	{:else}
-		<div class="sidebar-header">
-			<div class="sidebar-topbar">
-				<a href={homePath} class="sidebar-brand" onclick={(event) => followLink(event, homePath)}>
-					Leitwerk
-				</a>
-				{#if collapseSupported}
-					<button
-						type="button"
-						class="sidebar-collapse-button rail-icon-control"
-						data-action="toggle-sidebar"
-						data-pressable="true"
-						aria-label="Collapse sidebar"
-						title="Collapse sidebar"
-						onclick={toggleSidebar}
-					>
-						<span class="rail-control-icon" aria-hidden="true">
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-								<rect x="3.5" y="4.5" width="17" height="15" rx="2"></rect>
-								<path d="M8.5 4.5v15"></path>
-								<path d="M14.5 12h4"></path>
-								<path d="M16.5 10l-2 2 2 2"></path>
-							</svg>
-						</span>
-					</button>
-				{/if}
+		<div class="expanded-sidebar-content">
+			<div class="sidebar-header">
+				<div class="sidebar-topbar">
+					<a href={homePath} class="sidebar-brand" onclick={(event) => followLink(event, homePath)}>
+						Leitwerk
+					</a>
+					{#if collapseSupported}
+						{@render sidebarToggle()}
+					{/if}
+				</div>
+
+				<nav class="sidebar-primary-nav" aria-label="Primary sidebar">
+					{@render primaryLink("dashboard", homePath, "Dashboard", "view-dashboard", dashboardIcon)}
+					{@render primaryLink("home", createProcessPath, "Start a process", "create-process", createProcessIcon)}
+					{@render primaryLink("processes", processesPath, "All processes", "view-all-processes", processesIcon)}
+					{@render primaryLink("wiki", "/wiki", "Solution wikis", null, wikiIcon)}
+					<a href="/settings" class="sidebar-nav-link" data-action="view-settings" data-pressable="true" class:is-active={currentRoute.page === "settings"} aria-current={currentRoute.page === "settings" ? "page" : undefined} onclick={(event) => followLink(event, "/settings")}>
+						<span class="sidebar-nav-icon" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><path d="M4 5h12M4 10h12M4 15h12M7 3v4M13 8v4M8 13v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg></span><span class="sidebar-nav-label">Settings</span>
+					</a>
+					{@render primaryLink("skills", skillsPath, "Skills", "view-skills", skillsIcon)}
+					{@render primaryLink("watchers", watchersPath, "Watchers", "view-watchers", watchersIcon)}
+				</nav>
 			</div>
 
-			<nav class="sidebar-primary-nav" aria-label="Primary sidebar">
-				{@render primaryLink("dashboard", homePath, "Dashboard", "view-dashboard", dashboardIcon)}
-				{@render primaryLink("home", createProcessPath, "Start a process", "create-process", createProcessIcon)}
-				{@render primaryLink("processes", processesPath, "All processes", "view-all-processes", processesIcon)}
-				{@render primaryLink("wiki", "/wiki", "Solution wikis", null, wikiIcon)}
-				<a href="/settings" class="sidebar-nav-link" data-action="view-settings" data-pressable="true" class:is-active={currentRoute.page === "settings"} aria-current={currentRoute.page === "settings" ? "page" : undefined} onclick={(event) => followLink(event, "/settings")}>
-					<span class="sidebar-nav-icon" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><path d="M4 5h12M4 10h12M4 15h12M7 3v4M13 8v4M8 13v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg></span><span class="sidebar-nav-label">Settings</span>
-				</a>
-				{@render primaryLink("skills", skillsPath, "Skills", "view-skills", skillsIcon)}
-				{@render primaryLink("watchers", watchersPath, "Watchers", "view-watchers", watchersIcon)}
-			</nav>
-		</div>
-
-		<div class="sidebar-scroll">
-			<section class="process-group future-group" class:is-empty={futureRows.length === 0}>
-				<div class="group-header">
-					<div class="group-heading">Future</div>
-					<span class="group-count" aria-label={`${futureRows.length} future scheduled work item${futureRows.length === 1 ? "" : "s"}`}>
-						{futureRows.length}
-					</span>
-				</div>
-				{#if futureRows.length === 0}
-					<div class="empty-state">Scheduled starts, cron jobs, and delayed actions will appear here.</div>
-				{:else}
-					{@render futureRowList(futureRows)}
-				{/if}
-			</section>
-
-			<section class="process-group active-group" class:is-empty={currentRows.length === 0}>
-				<div class="group-header">
-					<div class="group-heading">Active</div>
-					<span class="group-count" aria-label={`${currentRows.length} active process${currentRows.length === 1 ? "" : "es"}`}>
-						{currentRows.length}
-					</span>
-				</div>
-				{#if $listState.loading && currentRows.length === 0}
-					<div class="empty-state">Loading active processes…</div>
-				{:else if currentRows.length === 0}
-					<div class="empty-state">No waiting or running processes. Start one above and it will appear here.</div>
-				{:else}
-					{@render processRowList(currentRows)}
-				{/if}
+			<section class="sidebar-scroll" aria-label="Processes">
+				{@render typeTable($sidebarSummary.types, false)}
 			</section>
 		</div>
+		{#if connectionIssue}
+			<p class="connection-status" role="status">{connectionIssue}</p>
+		{/if}
 	{/if}
 
-	{#if connectionIssue && !effectiveSidebarCollapsed}
-		<div class="connection-overlay" role="status" aria-live="polite">
-			<p class="overlay-title">Connection issue</p>
-			<p class="overlay-copy">{connectionIssue}</p>
+	{#if openPopover === "processes"}
+		<div
+			id="processes-popover"
+			class="processes-popover"
+			class:type-overview={!selectedType}
+			data-section="processes-popover"
+			role="dialog"
+			aria-labelledby="processes-popover-title"
+			bind:this={processPanel}
+		>
+			<div class="popover-header">
+				<div class="popover-title-line">
+					{#if selectedType && effectiveSidebarCollapsed}
+						<button class="small-action icon-action" type="button" aria-label="Back to process types" title="Back to process types" onclick={backToTypes}>←</button>
+					{/if}
+					<h2 id="processes-popover-title" title={selectedType?.displayName}>{selectedType?.displayName ?? "Processes"}</h2>
+					<button class="small-action icon-action" type="button" aria-label="Close process popover" title="Close" onclick={() => closePopover(true)}>×</button>
+				</div>
+				<div class="popover-controls">
+					{#if selectedType}
+						<input type="search" aria-label="Search instances" placeholder="Search instances…" maxlength="200" autocomplete="off" bind:this={searchInput} bind:value={() => search, (value) => { search = value; updateQuery(); }} />
+						<select aria-label="Filter by status" bind:value={() => bucket, (value) => { bucket = value; updateQuery(); }}>
+							<option value="">All statuses</option>
+							{#each buckets as status (status.id)}
+								<option value={status.id}>{status.label}</option>
+							{/each}
+						</select>
+					{:else}
+						<input type="search" aria-label="Search process types" placeholder="Search process types…" autocomplete="off" bind:this={searchInput} bind:value={typeSearch} />
+					{/if}
+				</div>
+				{#if connectionIssue}
+					<p class="connection-status" role="status">{connectionIssue}</p>
+				{/if}
+			</div>
+			<div class="popover-scroll" bind:this={scrollPanel}>
+				{#if selectedType}
+					{@render instanceList()}
+				{:else}
+					{@render typeTable(railTypes, true)}
+				{/if}
+			</div>
 		</div>
 	{/if}
 
@@ -712,7 +637,7 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 				aria-label={`User menu for ${userName}`}
 				title={userName}
 				bind:this={userTriggerRef}
-				onclick={() => togglePopover("user")}
+				onclick={toggleUserMenu}
 			>
 				<span class="footer-icon" aria-hidden="true">
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -735,9 +660,9 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 					bind:this={userPopoverRef}
 				>
 					{#if authEnabled && userInformationAvailable}
-						<button type="button" class="user-popover-action" onclick={() => { openPopover = null; userInformationOpen = true; }}>User information</button>
+						<button type="button" class="user-popover-action" onclick={() => { closePopover(); userInformationOpen = true; }}>User information</button>
 					{/if}
-					<a class="user-popover-action" href="/account/api-tokens" onclick={(event) => { openPopover = null; followLink(event, "/account/api-tokens"); }}>API tokens</a>
+					<a class="user-popover-action" href="/account/api-tokens" onclick={(event) => { closePopover(); followLink(event, "/account/api-tokens"); }}>API tokens</a>
  <button type="button" class="user-popover-action" onclick={showHelp}>Show help</button>
  {#if authEnabled}
 					<button
@@ -761,7 +686,7 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 
 <style>
 	.sidebar {
-		--sidebar-expanded-width: 240px;
+		--sidebar-expanded-width: 260px;
 		--sidebar-collapsed-width: 64px;
 		display: flex;
 		flex: 0 0 var(--sidebar-expanded-width);
@@ -775,8 +700,7 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 		border-right: 1px solid var(--chronicle-border);
 		background: var(--chronicle-sidebar-surface);
 		position: relative;
-		overflow: hidden;
-		transition: background-color var(--duration-fast) var(--ease-out-quart);
+		overflow: visible;
 	}
 
 	.sidebar[data-sidebar-state="collapsed"] {
@@ -787,7 +711,6 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 		padding: 16px 8px;
 		overflow: visible;
 		align-items: center;
-		z-index: 2;
 	}
 
 	.sidebar-header {
@@ -819,6 +742,7 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 
 	.rail-icon-control {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: 20px auto;
 		place-items: center;
 		gap: 2px;
@@ -863,13 +787,10 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 	}
 
 	.rail-control-label {
-		max-width: 44px;
-		overflow: hidden;
 		color: currentColor;
-		font-size: 0.625rem;
+		font-size: 0.5625rem;
 		font-weight: 650;
 		line-height: 1;
-		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 
@@ -936,14 +857,18 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 		white-space: nowrap;
 	}
 
+	.expanded-sidebar-content {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-height: 0;
+	}
+
 	.sidebar-scroll {
 		flex: 1;
 		min-height: 0;
-		overflow: hidden;
+		overflow-y: auto;
 		overscroll-behavior: contain;
-		display: flex;
-		flex-direction: column;
-		gap: 14px;
 	}
 
 	.collapsed-rail {
@@ -954,68 +879,8 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 		flex-direction: column;
 		align-items: center;
 		gap: 6px;
-	}
-
-	.current-processes-anchor {
-		position: relative;
-	}
-
-	.current-processes-popover {
-		position: absolute;
-		top: 0;
-		left: calc(100% + 12px);
-		width: min(360px, calc(100vw - 132px));
-		max-height: min(70vh, 520px);
-		padding: 16px;
-		border-radius: 20px;
-		border: 1px solid color-mix(in srgb, var(--chronicle-border-strong) 82%, white 18%);
-		background: color-mix(in srgb, var(--chronicle-card-surface) 96%, white 4%);
-		box-shadow: var(--chronicle-shadow);
-		z-index: 4;
-	}
-
-	.popover-header {
-		margin-bottom: 12px;
-	}
-
-	.popover-eyebrow,
-	.popover-header h2 {
-		margin: 0;
-	}
-
-	.popover-eyebrow {
-		font-size: 11px;
-		font-weight: 700;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--chronicle-text-muted);
-	}
-
-	.popover-header h2 {
-		margin-top: 4px;
-		font-size: 1rem;
-		line-height: 1.35;
-		color: var(--chronicle-text);
-	}
-
-	.popover-error {
-		margin-bottom: 12px;
-	}
-
-	.popover-scroll {
 		overflow-y: auto;
-		max-height: min(52vh, 400px);
-		padding-right: 2px;
-	}
-
-	.popover-process-list .process-row {
-		padding-block: 12px;
-	}
-
-	.popover-section + .popover-section {
-		margin-top: 16px;
-		padding-top: 14px;
-		border-top: 1px solid color-mix(in srgb, var(--chronicle-border) 72%, transparent 28%);
+		scrollbar-width: thin;
 	}
 
 	.sidebar-footer {
@@ -1131,222 +996,201 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 		line-height: 1.4;
 	}
 
-	.process-group {
-		--process-row-gutter: var(--space-xs);
-		display: flex;
-		min-height: 0;
-		flex: 1 1 0;
-		flex-direction: column;
-		gap: 10px;
-		padding-inline: var(--process-row-gutter);
-	}
-
-	.process-group.is-empty {
-		flex: 0 0 auto;
-	}
-
-	.process-group:not(.is-empty) {
-		min-height: 124px;
-	}
-
-	.future-group:not(.is-empty) {
-		flex-grow: 0.8;
-	}
-
-	.group-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 10px;
-		min-height: 20px;
-	}
-
-	.group-header.compact {
-		margin-top: 2px;
-		margin-bottom: 6px;
-	}
-
-	.group-heading {
-		font-size: 11px;
-		font-weight: 700;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--chronicle-text-muted);
-	}
-
-	.group-count {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		min-width: 22px;
-		height: 20px;
-		padding: 0 7px;
-		border-radius: 999px;
-		border: 1px solid color-mix(in srgb, var(--chronicle-border) 80%, transparent 20%);
-		background: color-mix(in srgb, var(--chronicle-card-surface) 74%, transparent 26%);
-		color: var(--chronicle-text-faint);
-		font-family: var(--font-mono);
-		font-size: 0.72rem;
-		font-weight: 700;
-		font-variant-numeric: tabular-nums;
-		line-height: 1;
-	}
-
-	.sidebar-scroll > .process-group > .process-list {
-		min-height: 0;
-		margin-inline: calc(-1 * var(--process-row-gutter));
-		overflow-y: auto;
-	}
-
-	.process-list {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
-	.process-row {
+	.type-grid {
 		display: grid;
-		grid-template-columns: 12px minmax(0, 1fr);
-		column-gap: 8px;
-		padding: 6px var(--process-row-gutter, var(--space-xs));
-		border-radius: 14px;
-		box-shadow: inset 0 0 0 1px transparent;
-		color: inherit;
+		grid-template-columns: minmax(0, 1fr) repeat(4, 1.7rem);
+		gap: 2px;
+		align-items: center;
+		padding-inline: 6px;
+	}
+
+	.matrix-heading {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		padding-block: 6px;
+		border-inline: 1px solid transparent;
+		background: var(--chronicle-sidebar-surface);
+		color: var(--chronicle-text-muted);
+		font-size: var(--type-caption);
+		font-weight: 650;
+	}
+
+	.matrix-heading abbr,
+	.matrix-count {
+		text-align: right;
 		text-decoration: none;
 	}
 
-	.process-row:hover {
-		background: color-mix(in srgb, var(--chronicle-card-surface) 92%, var(--chronicle-accent) 8%);
-		box-shadow: inset 0 0 0 1px
-			color-mix(in srgb, var(--chronicle-border) 76%, var(--chronicle-accent) 24%);
+	.type-row {
+		width: 100%;
+		min-height: 36px;
+		padding-block: 5px;
+		border: 1px solid transparent;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--chronicle-text);
+		font-size: var(--type-body-sm);
+		text-align: left;
+		cursor: pointer;
 	}
 
-	.process-row.is-selected {
-		background: color-mix(in srgb, var(--chronicle-card-surface) 92%, var(--chronicle-accent) 8%);
-		box-shadow: inset 0 0 0 1px
-			color-mix(in srgb, var(--chronicle-accent) 18%, var(--chronicle-border) 82%);
-	}
-
-	.row-copy {
-		display: grid;
-		gap: 1px;
+	.type-name,
+	.instance-title {
 		min-width: 0;
+		font-weight: 620;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
-	.row-heading {
+	.type-name small {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--chronicle-text-muted);
+	}
+
+	.matrix-count {
+		font-size: var(--type-caption);
+		font-weight: 650;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.matrix-count[data-bucket="error"] { color: var(--chronicle-danger-text); }
+	.matrix-count[data-bucket="waiting"] { color: var(--chronicle-attention); }
+	.matrix-count[data-bucket="running"] { color: var(--chronicle-accent); }
+	.matrix-count[data-bucket="future"] { color: var(--chronicle-success); }
+	.matrix-count.zero { color: var(--chronicle-text-faint); font-weight: 400; }
+
+	.processes-popover {
+		--panel-edge: 8px;
+		--panel-left: calc(var(--sidebar-expanded-width) + var(--panel-edge));
+		position: fixed;
+		z-index: 45;
+		left: var(--panel-left);
+		top: clamp(var(--panel-edge), var(--panel-anchor-top, var(--panel-edge)), calc(100dvh - var(--panel-height, 0px) - var(--panel-edge)));
+		width: min(600px, calc(100vw - var(--panel-left) - var(--panel-edge)));
+		max-height: calc(100dvh - 2 * var(--panel-edge));
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--chronicle-border);
+		background: var(--chronicle-card-surface);
+		box-shadow: var(--chronicle-shadow);
+	}
+
+	.processes-popover.type-overview {
+		width: min(350px, calc(100vw - var(--panel-left) - var(--panel-edge)));
+	}
+
+	.popover-header {
+		display: grid;
+		gap: 6px;
+		padding: 8px 10px;
+		border-bottom: 1px solid var(--chronicle-border);
+	}
+
+	.popover-title-line,
+	.popover-controls,
+	.instance-heading,
+	.instance-meta {
 		display: flex;
 		align-items: baseline;
-		gap: 8px;
-		min-width: 0;
+		gap: 6px;
 	}
 
-	.row-heading .row-title {
+	.popover-title-line { align-items: center; }
+	.popover-controls { align-items: stretch; }
+
+	.popover-title-line h2 {
 		flex: 1;
 		min-width: 0;
-	}
-
-	.row-age {
-		flex: none;
-		color: var(--chronicle-text-muted);
-		font-size: 0.75rem;
-		line-height: 1.32;
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-
-	.row-status-dot {
-		width: 10px;
-		height: 10px;
-		margin-top: 5px;
-		border-radius: 50%;
-		background: var(--chronicle-text-muted);
-	}
-
-	.row-status-dot.running,
-	.row-status-dot.future-action {
-		background: var(--chronicle-accent);
-	}
-
-	.row-status-dot.waiting,
-	.row-status-dot.future-once {
-		background: var(--chronicle-attention);
-	}
-
-	.row-status-dot.error {
-		background: var(--chronicle-danger);
-	}
-
-	.row-status-dot.completed,
-	.row-status-dot.future-cron {
-		background: var(--chronicle-success);
-	}
-
-	.row-title {
-		font-size: 0.95rem;
-		line-height: 1.32;
-		font-weight: 620;
-		color: var(--chronicle-text);
-		display: block;
+		margin: 0;
+		font-size: var(--type-body-lg);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 
-	.row-meta {
-		font-size: 0.8125rem;
+	.popover-controls input,
+	.popover-controls select,
+	.small-action {
+		min-width: 0;
+		min-height: 34px;
+		padding: 4px 8px;
+		border: 1px solid var(--chronicle-border);
+		border-radius: var(--radius-sm);
+		background: var(--chronicle-card-surface);
+		color: var(--chronicle-text);
+		font-size: var(--type-body-sm);
+	}
+
+	.popover-controls input { flex: 1; }
+	.popover-controls select { max-width: 53%; }
+	.small-action { cursor: pointer; font-weight: 600; }
+	.small-action:hover { background: var(--chronicle-panel-muted); }
+	.small-action[aria-disabled="true"] { cursor: wait; }
+	.icon-action { min-width: 32px; min-height: 30px; font-size: 1rem; }
+	.load-more { margin: 4px 6px; }
+
+	.popover-scroll {
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		padding: 4px 6px;
+	}
+
+	.popover-scroll .matrix-heading { background: var(--chronicle-card-surface); }
+
+	.instance-row {
+		display: grid;
+		align-content: center;
+		gap: 2px;
+		min-height: 44px;
+		padding: 5px 8px;
+		border: 1px solid transparent;
+		border-radius: var(--radius-sm);
+		color: var(--chronicle-text);
+		font-size: var(--type-body);
+		text-decoration: none;
+	}
+
+	.instance-row.is-selected,
+	.instance-row:hover,
+	.type-row[aria-expanded="true"],
+	.type-row:hover {
+		border-color: color-mix(in srgb, var(--chronicle-accent) 20%, var(--chronicle-border));
+		background: color-mix(in srgb, var(--chronicle-accent) 7%, var(--chronicle-card-surface));
+	}
+
+	.type-row:focus-visible,
+	.instance-row:focus-visible {
+		outline: 2px solid var(--chronicle-accent);
+		outline-offset: -2px;
+	}
+
+	.instance-title { flex: 1; }
+	.instance-meta, .instance-time { color: var(--chronicle-text-muted); font-size: var(--type-caption); }
+	.instance-meta { flex-wrap: wrap; column-gap: 5px; row-gap: 2px; }
+	.instance-time { flex: none; font-variant-numeric: tabular-nums; }
+	.turn { overflow-wrap: anywhere; }
+	.turn.failed, .turn.waiting { padding-inline: 4px; border-radius: 4px; font-weight: 650; }
+	.turn.failed { color: var(--chronicle-danger-text); background: var(--chronicle-danger-surface-soft); }
+	.turn.waiting {
+		color: color-mix(in srgb, var(--chronicle-attention) 73%, var(--chronicle-text));
+		background: color-mix(in srgb, var(--chronicle-attention) 12%, var(--chronicle-card-surface));
+	}
+
+	.group-error, .empty-state, .connection-status {
+		margin: 0;
+		padding: 6px;
+		font-size: var(--type-body-sm);
 		line-height: 1.4;
-		font-weight: 400;
-		font-variant-numeric: tabular-nums;
-		color: var(--chronicle-text-faint);
-		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-
-	.group-error,
-	.empty-state {
-		font-size: 0.875rem;
-		line-height: 1.55;
-		padding: 2px 0;
-	}
-
-	.group-error {
-		margin: 0;
-		color: var(--chronicle-danger-text);
-	}
-
-	.empty-state {
 		color: var(--chronicle-text-muted);
 	}
-
-	.connection-overlay {
-		position: absolute;
-		left: 18px;
-		right: 18px;
-		bottom: 76px;
-		padding: 14px;
-		border-radius: 16px;
-		border: 1px solid color-mix(in srgb, var(--chronicle-danger) 46%, var(--chronicle-border) 54%);
-		background: color-mix(in srgb, white 92%, var(--chronicle-danger) 8%);
-	}
-
-	.overlay-title {
-		margin: 0 0 4px;
-		font-size: 12px;
-		font-weight: 700;
-		letter-spacing: 0.04em;
-		text-transform: uppercase;
-		color: var(--chronicle-danger-text);
-	}
-
-	.overlay-copy {
-		margin: 0;
-		font-size: 0.875rem;
-		line-height: 1.55;
-		color: var(--chronicle-text);
-	}
+	.group-error, .connection-status { color: var(--chronicle-danger-text); }
 
 	@media (max-width: 960px) {
 		.sidebar,
@@ -1368,38 +1212,26 @@ function openCurrentProcessRow(row: ProcessRowView, event: MouseEvent) {
 			padding-right: 48px;
 		}
 
-		.sidebar-scroll {
-			display: flex;
-			flex: 1 1 auto;
-			flex-direction: column;
-			gap: 16px;
-			min-height: 0;
+		.expanded-sidebar-content {
+			display: block;
 			overflow-y: auto;
 			overscroll-behavior: contain;
-			padding-bottom: 0;
 		}
 
-		.process-group {
-			padding: 14px;
-			border-radius: 18px;
-			background: color-mix(in srgb, var(--chronicle-card-surface) 92%, var(--chronicle-panel-muted) 8%);
-			border: 1px solid color-mix(in srgb, var(--chronicle-border) 88%, white 12%);
+		.sidebar-scroll { overflow: visible; }
+
+		.processes-popover {
+			position: absolute;
+			inset: calc(62px + env(safe-area-inset-top)) 8px auto;
+			width: auto;
+			max-height: calc(100% - 70px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
 		}
 
-		.process-group,
-		.process-group.is-empty,
-		.process-group:not(.is-empty) {
-			min-height: 0;
-			flex: none;
-		}
-
-		.sidebar-scroll > .process-group > .process-list {
-			overflow-y: visible;
-		}
-
-		.connection-overlay {
-			position: static;
-			margin-top: 16px;
-		}
+		.type-row,
+		.popover-controls input,
+		.popover-controls select,
+		.small-action { min-height: 44px; }
+		.popover-controls input, .popover-controls select { font-size: 1rem; }
+		.icon-action { min-width: 44px; }
 	}
 </style>

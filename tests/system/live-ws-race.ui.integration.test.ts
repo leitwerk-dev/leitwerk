@@ -22,6 +22,21 @@ function click(element: Element) {
 	element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 }
 
+async function openSidebarProcess(instanceId: string) {
+	const type = await waitFor(() => {
+		const button = document.querySelector('[data-process-type="single_prompt_process"]');
+		expect(button).not.toBeNull();
+		return button as HTMLButtonElement;
+	});
+	click(type);
+	const row = await waitFor(() => {
+		const link = document.querySelector(`#processes-popover a[href="/processes/${instanceId}"]`);
+		expect(link).not.toBeNull();
+		return link as HTMLAnchorElement;
+	});
+	click(row);
+}
+
 function createDeferred<T>() {
 	let resolve!: (value: T) => void;
 	let reject!: (error?: unknown) => void;
@@ -175,7 +190,7 @@ function createStaleUiSnapshot(
 }
 
 describe("live websocket launch races", () => {
-	it("refreshes the authoritative sidebar overview after a process is created", async () => {
+	it("refreshes the sidebar counts after a process is created", async () => {
 		let harness: MountedUiHarness<Record<string, never>> | null = null;
 
 		try {
@@ -190,7 +205,7 @@ describe("live websocket launch races", () => {
 			// OPEN clients, so wait for the UI socket to connect before broadcasting,
 			// otherwise the frame is dropped before the client registers.
 			await waitFor(() => expect(harness?.socketObserver.hasOpenSocket()).toBe(true));
-			const initialListFetchCount = harness.fetchHarness.count("/api/processes/overview");
+			const initialListFetchCount = harness.fetchHarness.count("/api/processes/sidebar");
 
 			const process = harness.testApp.ctx.deps.processes.create({
 				processId: "single_prompt_process",
@@ -210,11 +225,10 @@ describe("live websocket launch races", () => {
 			);
 
 			await waitFor(() => {
-				const link = document.querySelector(`a[href="/processes/${process.id}"]`);
-				expect(link).not.toBeNull();
-				return link;
+				const row = document.querySelector('[data-process-type="single_prompt_process"]');
+				expect(row?.getAttribute("aria-label")).toContain("1 running or queued");
 			});
-			expect(harness.fetchHarness.count("/api/processes/overview")).toBe(initialListFetchCount + 1);
+			expect(harness.fetchHarness.count("/api/processes/sidebar")).toBe(initialListFetchCount + 1);
 		} finally {
 			await teardownMountedUiHarness(harness);
 		}
@@ -287,12 +301,7 @@ describe("live websocket launch races", () => {
 				deferredUiSnapshot.promise,
 			);
 
-			const rowLink = await waitFor(() => {
-				const link = document.querySelector(`a[href="/processes/${instanceId}"]`);
-				expect(link).not.toBeNull();
-				return link as HTMLAnchorElement;
-			});
-			click(rowLink);
+			await openSidebarProcess(instanceId);
 
 			await waitFor(() => expect(window.location.pathname).toBe(`/processes/${instanceId}`));
 			await waitFor(() =>
@@ -408,12 +417,7 @@ describe("live websocket launch races", () => {
 				`/api/processes/${instanceId}/ui-snapshot`,
 				deferredUiSnapshot.promise,
 			);
-			const rowLink = await waitFor(() => {
-				const link = document.querySelector(`a[href="/processes/${instanceId}"]`);
-				expect(link).not.toBeNull();
-				return link as HTMLAnchorElement;
-			});
-			click(rowLink);
+			await openSidebarProcess(instanceId);
 
 			await waitFor(() =>
 				expect(harness?.fetchHarness.count(`/api/processes/${instanceId}/ui-snapshot`)).toBe(1),

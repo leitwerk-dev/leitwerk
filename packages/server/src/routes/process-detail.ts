@@ -1,6 +1,9 @@
 import type {
 	ProcessesListResponseBody,
 	ProcessListItem,
+	ProcessSidebarBucket,
+	ProcessSidebarSummaryResponseBody,
+	ProcessSidebarType,
 } from "@leitwerk-dev/protocol/http-contracts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { buildFutureExecutionSummaries } from "../future-execution-presenter.js";
@@ -16,6 +19,12 @@ import { ProcessDiagnosticsAssembler } from "./process-diagnostics-assembler.js"
 import { sendEngineFailure } from "./process-engine-http.js";
 import { ProcessPrimaryPathAssembler } from "./process-primary-path-assembler.js";
 import { type RouteDeps, resolveActor } from "./process-route-helpers.js";
+
+function integer(value: string | undefined, fallback: number): number {
+	if (typeof value !== "string" || !value.trim()) return fallback;
+	const parsed = Number(value);
+	return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
 
 export function registerProcessDetailRoutes(app: FastifyInstance, deps: RouteDeps) {
 	const diagnosticsAssembler = new ProcessDiagnosticsAssembler(deps);
@@ -82,6 +91,45 @@ export function registerProcessDetailRoutes(app: FastifyInstance, deps: RouteDep
 		const body = buildProcessesOverview(deps);
 		reply.header("Server-Timing", `overview;dur=${(performance.now() - startedAt).toFixed(1)}`);
 		return body;
+	});
+
+	app.get("/api/processes/sidebar", async (): Promise<ProcessSidebarSummaryResponseBody> => {
+		const types = new Map<string, ProcessSidebarType>();
+		for (const { processId, bucket, value } of deps.futureExecutions.countSidebarByType()) {
+			let type = types.get(processId);
+			if (!type) {
+				type = {
+					processId,
+					displayName: getProcessDisplayName(deps, processId)?.trim() || processId,
+					counts: { error: 0, waiting: 0, running: 0, future: 0 },
+				};
+				types.set(processId, type);
+			}
+			type.counts[bucket] = value;
+		}
+		return { types: [...types.values()] };
+	});
+
+	app.get<{
+		Params: { processId: string };
+		Querystring: { limit?: string; offset?: string; query?: string; bucket?: ProcessSidebarBucket };
+	}>("/api/processes/sidebar/:processId", async (req, reply) => {
+		const { bucket, query } = req.query;
+		if (bucket !== undefined && !["error", "waiting", "running", "future"].includes(bucket)) {
+			return reply.code(400).send({ error: "Unknown sidebar status" });
+		}
+		return deps.futureExecutions.listSidebarInstances({
+			processId: req.params.processId,
+			bucket,
+			query: typeof query === "string" ? query.slice(0, 200) : undefined,
+			limit: Math.min(100, Math.max(1, integer(req.query.limit, 40))),
+			offset: integer(req.query.offset, 0),
+			launcherTitles: Object.fromEntries(
+				deps.launcherService
+					.listUiLaunchers()
+					.map(({ id, label, card }) => [id, card.title ?? label]),
+			),
+		});
 	});
 
 	app.get<{

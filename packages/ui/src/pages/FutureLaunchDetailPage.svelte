@@ -10,7 +10,7 @@ import {
 } from "../lib/api.js";
 import { formatLocalDateTime24Hour, formatUtcDateTime24Hour } from "../lib/format.js";
 import { buildFutureLaunchDetailSections } from "../lib/future-launch-detail.js";
-import { loadProcessesList, upsertFutureExecution } from "../lib/processes.svelte";
+import { refreshProcessSidebar } from "../lib/processes.svelte";
 import {
 	buildCreateProcessPath,
 	buildFutureLaunchPath,
@@ -147,16 +147,15 @@ async function loadLaunchers() {
 }
 
 function handleScheduled(updated: FutureLaunchSummary) {
-	upsertFutureExecution(updated);
 	loadedFutureLaunch = updated;
 	editMode = false;
 	cancelConfirmOpen = false;
-	void loadProcessesList();
+	void refreshProcessSidebar();
 	navigate(buildFutureLaunchPath(updated.id), { replace: true });
 }
 
 function handleLaunched(instanceId: string) {
-	void loadProcessesList();
+	void refreshProcessSidebar();
 	navigate(buildProcessPath(instanceId));
 }
 
@@ -168,7 +167,7 @@ async function confirmCancel() {
 	cancelError = null;
 	try {
 		await deleteFutureExecution(futureLaunch.id);
-		await loadProcessesList();
+		void refreshProcessSidebar();
 		navigate(homePath);
 	} catch (error) {
 		cancelError = error instanceof Error ? error.message : "Couldn't cancel this scheduled launch";
