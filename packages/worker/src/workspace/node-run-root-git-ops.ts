@@ -109,15 +109,16 @@ export class NodeRunRootGitOps implements RunRootGitOps {
 		return readFileSync(absolutePath, "utf8");
 	}
 
-	async clone(repoLocator: string, targetDir: string): Promise<void> {
-		const absoluteTargetDir = path.resolve(targetDir);
-		rmSync(absoluteTargetDir, { recursive: true, force: true });
-		mkdirSync(path.dirname(absoluteTargetDir), { recursive: true });
-		await this.runGit(
-			["clone", repoLocator, absoluteTargetDir],
-			undefined,
-			path.basename(absoluteTargetDir),
-		);
+	async clone(
+		repoLocator: string,
+		targetDir: string,
+		options: string[] = [],
+		key = path.basename(path.resolve(targetDir)),
+	): Promise<void> {
+		const dir = path.resolve(targetDir);
+		rmSync(dir, { recursive: true, force: true });
+		mkdirSync(path.dirname(dir), { recursive: true });
+		await this.runGit(["clone", ...options, "--", repoLocator, dir], undefined, key);
 	}
 
 	async preparePinnedCheckout(
@@ -135,11 +136,7 @@ export class NodeRunRootGitOps implements RunRootGitOps {
 			throw new Error("Invalid pinned pull request checkout");
 		const key = pin.projectKey;
 		const hasClone = retained && existsSync(path.join(dir, ".git"));
-		if (!hasClone) {
-			rmSync(dir, { recursive: true, force: true });
-			mkdirSync(path.dirname(dir), { recursive: true });
-			await this.runGit(["clone", "--no-checkout", "--", remote, dir], undefined, key);
-		}
+		if (!hasClone) await this.clone(remote, dir, ["--no-checkout"], key);
 		if (!hasClone || (await this.getHeadSha(dir)) !== pin.headSha) {
 			await this.runGit(
 				["fetch", "--no-tags", "--no-recurse-submodules", "origin", pin.ref],
@@ -147,17 +144,8 @@ export class NodeRunRootGitOps implements RunRootGitOps {
 				key,
 			);
 		}
-		for (const revision of new Set([pin.headSha, pin.mergeBaseSha])) {
-			try {
-				await this.runGit(["cat-file", "-e", `${revision}^{commit}`], dir);
-			} catch {
-				await this.runGit(
-					["fetch", "--no-tags", "--no-recurse-submodules", "origin", revision],
-					dir,
-					key,
-				);
-			}
-		}
+		for (const revision of new Set([pin.headSha, pin.mergeBaseSha]))
+			await this.fetchCommitIfMissing(dir, revision, key, ["--no-tags", "--no-recurse-submodules"]);
 		if (
 			(await this.runGit(["merge-base", pin.headSha, pin.mergeBaseSha], dir)).trim() !==
 			pin.mergeBaseSha
@@ -167,6 +155,19 @@ export class NodeRunRootGitOps implements RunRootGitOps {
 			["checkout", "--force", "--detach", "--no-recurse-submodules", pin.headSha],
 			dir,
 		);
+	}
+
+	private async fetchCommitIfMissing(
+		dir: string,
+		revision: string,
+		key: string,
+		options: string[] = [],
+	) {
+		try {
+			await this.runGit(["cat-file", "-e", `${revision}^{commit}`], dir);
+		} catch {
+			await this.runGit(["fetch", ...options, "origin", revision], dir, key);
+		}
 	}
 
 	prepareSubmodules = prepareRepositorySubmodules;
@@ -200,11 +201,7 @@ export class NodeRunRootGitOps implements RunRootGitOps {
 			throw new Error(
 				"Repository has local changes; preserve or remove them before retrying inspection",
 			);
-		try {
-			await this.runGit(["cat-file", "-e", `${revision}^{commit}`], repoDir);
-		} catch {
-			await this.runGit(["fetch", "origin", revision], repoDir, path.basename(repoDir));
-		}
+		await this.fetchCommitIfMissing(repoDir, revision, path.basename(repoDir));
 		await this.runGit(["checkout", "--no-recurse-submodules", "--detach", revision], repoDir);
 		const head = await this.getHeadSha(repoDir);
 		if (head.toLowerCase() !== revision.toLowerCase())

@@ -149,6 +149,8 @@ export interface LaunchCoordinator {
 			idempotencyKey: string;
 			/** @internal */
 			actor: Actor;
+			/** @internal */
+			preparationChecks?: readonly LaunchPreparationCheck[];
 		},
 	): Promise<{
 		/** @internal */
@@ -626,7 +628,10 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 						: { kind: "skipped" as const };
 				},
 				preparationChecks(attempt) {
-					return bindLaunchPreparationChecks(attempt.preparationChecks, attempt.launchConfig);
+					return bindLaunchPreparationChecks(
+						[...attempt.preparationChecks, ...(request.preparationChecks ?? [])],
+						attempt.launchConfig,
+					);
 				},
 				async prepare(attempt) {
 					const eventProfile = attempt.launchConfig.defaultModelProfileId;

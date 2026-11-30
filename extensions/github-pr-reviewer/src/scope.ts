@@ -11,8 +11,6 @@ export const PROCESS_ID = "github_pr_reviewer_process";
 /** @internal */
 export const AWAIT = "await_revision";
 /** @internal */
-export const OBSERVED = "githubPrReviewerObservation";
-/** @internal */
 export const RETRY = "githubPrReviewerRetry";
 
 /** @internal */

@@ -1,4 +1,4 @@
-import type { ProcessInstance } from "@leitwerk-dev/domain";
+import { isTransientWorkerStartupCode, type ProcessInstance } from "@leitwerk-dev/domain";
 import { createGitSshPreparationCheck, type GitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
 	type GitHubClientLike,
@@ -8,19 +8,11 @@ import {
 	GitHubSearchThrottle,
 } from "@leitwerk-dev/github";
 import type { CoreServerSetupDeps } from "@leitwerk-dev/process-sdk";
-import { emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { createPollSchedule, emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import { captureRevision, requiresReview } from "./revision.js";
-import {
-	AWAIT,
-	admissionId,
-	OBSERVED,
-	PROCESS_ID,
-	RETRY,
-	type ReviewTarget,
-	source,
-} from "./scope.js";
+import { AWAIT, admissionId, PROCESS_ID, RETRY, type ReviewTarget, source } from "./scope.js";
 import { httpStatus, readTarget } from "./server-tools.js";
-import { initialState, observedRevision, paramsCodec, stateCodec } from "./state.js";
+import { initialState, paramsCodec, stateCodec } from "./state.js";
 
 const live = (process: ProcessInstance) =>
 	!["aborted", "completed"].includes(process.lifecycleStatus);
@@ -35,7 +27,7 @@ export function registerReviewerWatcher(
 	ssh: GitSshIntegration,
 	now = Date.now,
 ) {
-	const due = new Map<string, number>();
+	const due = createPollSchedule(now);
 	const searchBackoff = new Map<string, { until: number; failures: number }>();
 	const verified = new Set<string>();
 	return deps.polling.create({
@@ -50,8 +42,7 @@ export function registerReviewerWatcher(
 				if (!watcher.enabled) continue;
 				const config = watcher.config;
 				const watcherKey = `${watcher.processId}:${watcher.watcherId}`;
-				if ((due.get(watcherKey) ?? 0) > now()) continue;
-				due.set(watcherKey, now() + parseDurationMs(config.pollInterval, 60_000));
+				if (!due(watcherKey, config.pollInterval)) continue;
 				try {
 					if (!ssh.isReadOnly?.(config.sshCredentialRef))
 						throw new Error("GitHub reviewer requires a dedicated read_only git-ssh credential");
@@ -62,9 +53,12 @@ export function registerReviewerWatcher(
 						await client.resolveGitIdentity(config.profile);
 						verified.add(config.profile);
 					}
+					const admitted = new Set<string | null>();
 					const blocked = new Set<string>();
 					for (const process of deps.processes.listAll()) {
-						if (process.processId !== PROCESS_ID || !process.paramsJson || !live(process)) continue;
+						if (process.processId !== PROCESS_ID) continue;
+						admitted.add(process.externalId);
+						if (!process.paramsJson || !live(process)) continue;
 						const target = paramsCodec.parse(JSON.parse(process.paramsJson));
 						if (target.apiBaseUrl !== client.profile.apiBaseUrl) continue;
 						const id = admissionId(target, 0);
@@ -76,7 +70,6 @@ export function registerReviewerWatcher(
 							result.errors.push(`${id}: ${errorText(error)}`);
 						}
 					}
-					const seen = new Set<string>();
 					const admit = async (
 						repository: GitHubRepository,
 						number: number,
@@ -91,55 +84,42 @@ export function registerReviewerWatcher(
 							tagAdmitted,
 						};
 						const key = admissionId(target, 0);
-						if (blocked.has(key) || seen.has(key)) return;
-						seen.add(key);
+						if (blocked.has(key)) return;
+						blocked.add(key);
 						try {
 							const current = await readTarget(github, target);
 							if (current.status !== "eligible") return;
 							const { repo, pr } = current;
 							const epoch = await admissionEpoch(client, repo, target);
 							const id = admissionId(target, epoch);
-							if (
-								deps.processes
-									.listAll()
-									.some((p) => p.processId === PROCESS_ID && p.externalId === id)
-							)
-								return;
+							if (admitted.has(id)) return;
 							const revision = await captureRevision(client, repo, pr);
 							if (!revision) return;
-							const guardedWatcher = {
-								...watcher,
-								async resolveLaunchAttempt(
-									...args: Parameters<typeof watcher.resolveLaunchAttempt>
-								) {
-									const attempt = await watcher.resolveLaunchAttempt(...args);
-									if (!attempt) return null;
-									return {
-										...attempt,
-										preparationChecks: [
-											...attempt.preparationChecks,
-											createGitSshPreparationCheck(
-												"read",
-												{
-													sshCredentialRef: config.sshCredentialRef,
-													repoLocator: repo.ssh_url,
-													baseBranch: pr.base.ref,
-													owner: repo.owner.login,
-													repo: repo.name,
-												},
-												() => ssh,
-											),
-										],
-									};
-								},
-							};
 							const launched = await deps.launchRuns.startWatcher(
-								guardedWatcher,
+								watcher,
 								{ target, id, repository: repo, pr, revision },
-								{ idempotencyKey: id },
+								{
+									idempotencyKey: id,
+									preparationChecks: [
+										createGitSshPreparationCheck(
+											"read",
+											{
+												sshCredentialRef: config.sshCredentialRef,
+												repoLocator: repo.ssh_url,
+												baseBranch: pr.base.ref,
+												owner: repo.owner.login,
+												repo: repo.name,
+											},
+											() => ssh,
+										),
+									],
+								},
 							);
 							if (launched.error) result.errors.push(`${id}: ${launched.error}`);
-							else if (launched.process) result.created.push(id);
+							else if (launched.process) {
+								admitted.add(id);
+								result.created.push(id);
+							}
 						} catch (error) {
 							result.errors.push(`${key}: ${errorText(error)}`);
 						}
@@ -257,14 +237,7 @@ async function reconcile(
 		project &&
 		(project.repoLocator !== repo.ssh_url ||
 			project.externalUrl !== pr.html_url ||
-			project.baseBranch !== pr.base.ref ||
-			JSON.stringify(project.metadata?.githubPrReviewer) !==
-				JSON.stringify({
-					repositoryId: target.repositoryId,
-					owner: repo.owner.login,
-					repo: repo.name,
-					htmlUrl: repo.html_url,
-				}))
+			project.baseBranch !== pr.base.ref)
 	) {
 		const refreshed = await deps.commands.applyProcessObservation(process.id, {
 			expected: process,
@@ -275,15 +248,6 @@ async function reconcile(
 				repoLocator: repo.ssh_url,
 				baseBranch: pr.base.ref,
 				externalUrl: pr.html_url,
-				metadata: {
-					...project.metadata,
-					githubPrReviewer: {
-						repositoryId: target.repositoryId,
-						owner: repo.owner.login,
-						repo: repo.name,
-						htmlUrl: repo.html_url,
-					},
-				},
 			},
 			preserveUpdatedAt: true,
 		});
@@ -293,14 +257,15 @@ async function reconcile(
 	const state = process.stateJson
 		? stateCodec.parse(JSON.parse(process.stateJson))
 		: initialState(target);
-	const observation = process.metadata?.[OBSERVED];
-	const previous = observedRevision(observation, state);
+	const previous = state.baseline ?? state.revision;
 	const waiting = process.lifecycleStatus === "waiting" && process.selectedTurnId === AWAIT;
 	const recovered = waiting && process.metadata?.[RETRY] != null;
+	let baseline: typeof state.baseline;
 	if (pr.head.sha !== previous.headSha || (waiting && state.pending)) {
 		const next = await captureRevision(client, repo, pr);
 		if (!next) return false;
 		if (state.pending || (await requiresReview(client, repo, previous, next))) {
+			const nextState = { cycle: state.cycle + 1, revision: next, open: state.open };
 			if (waiting)
 				await deps.commands.startProcess(process.id, "announce", {
 					restart: {
@@ -308,9 +273,8 @@ async function reconcile(
 							turnId: AWAIT,
 							paramsJson: process.paramsJson,
 							stateJson: process.stateJson,
-							metadata: { [OBSERVED]: observation },
 						},
-						stateJson: JSON.stringify({ cycle: state.cycle + 1, revision: next, open: state.open }),
+						stateJson: JSON.stringify(nextState),
 					},
 				});
 			else if (process.lifecycleStatus === "error")
@@ -320,27 +284,18 @@ async function reconcile(
 						turnId: "announce",
 						reason: "A newer PR revision superseded the failed review",
 					},
-					state: { cycle: state.cycle + 1, revision: next, open: state.open },
+					state: nextState,
 				});
 			return false;
 		}
 		// Leave the captured cycle alone until it has published or explicitly discarded its result.
-		if (waiting) {
-			await deps.commands.applyProcessObservation(process.id, {
-				expected: process,
-				metadata: {
-					[OBSERVED]: { cycle: state.cycle, revision: next },
-					...(recovered ? { [RETRY]: null } : {}),
-				},
-				preserveUpdatedAt: true,
-			});
-			return false;
-		}
+		if (waiting) baseline = next;
 	}
-	if (recovered)
+	if (baseline || recovered)
 		await deps.commands.applyProcessObservation(process.id, {
 			expected: process,
-			metadata: { [RETRY]: null },
+			...(baseline ? { state: { ...state, baseline } } : {}),
+			...(recovered ? { metadata: { [RETRY]: null } } : {}),
 			preserveUpdatedAt: true,
 		});
 	if (process.lifecycleStatus === "error") await retry(deps, process, state.cycle, now());
@@ -354,14 +309,6 @@ const progressEvents = new Set([
 	"turn.prepared",
 	"startup_retry_scheduled",
 	"maintenance_interrupted",
-]);
-// Known infrastructure failures also used by the core startup retry policy.
-const startupFailures = new Set([
-	"startup_timeout",
-	"spawn_error",
-	"worker_spawn_failed",
-	"worker_adoption_failed",
-	"process_exited",
 ]);
 const maxRetries = 5;
 
@@ -385,11 +332,11 @@ async function retry(
 		/Transient GitHub PR reviewer|rate.limit|timeout|timed out|network unreachable|network error|fetch failed|temporarily unavailable|overloaded|ECONNRESET|EAI_AGAIN|HTTP (?:429|50[0234])/i;
 	if (
 		permanent.test(details) ||
-		(!startupFailures.has(String(errorCode)) && !transient.test(details))
+		(!isTransientWorkerStartupCode(errorCode) && !transient.test(details))
 	)
 		return;
 	const saved = process.metadata?.[RETRY] as
-		| { failureId: string; cycle: number; turnId: string; count: number; nextAt: number }
+		| { cycle: number; turnId: string; count: number; nextAt: number }
 		| undefined;
 	const previous =
 		saved?.cycle === cycle && saved.turnId === process.selectedTurnId ? saved : undefined;
@@ -405,7 +352,6 @@ async function retry(
 		expected: process,
 		metadata: {
 			[RETRY]: {
-				failureId: event.id,
 				cycle,
 				turnId: process.selectedTurnId,
 				count: count + 1,

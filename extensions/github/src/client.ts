@@ -15,7 +15,6 @@ import type {
 	GitHubReview,
 	GitHubReviewComment,
 	GitHubReviewInput,
-	GitHubReviewThread,
 	GitHubSearchPullRequest,
 } from "./review-api.js";
 
@@ -31,9 +30,6 @@ export class GitHubSearchThrottle extends Error {
 		super("GitHub Search rate limited");
 	}
 }
-
-/** @internal */
-export class GitHubThreadResolutionForbidden extends Error {}
 
 /** @internal */
 interface GitHubLabel {
@@ -243,8 +239,8 @@ export class GitHubClient extends RepositoryHttpClient {
 	}
 
 	/** @internal */
-	protected override response(path: string, init: RequestInit = {}): Promise<Response> {
-		return super.response(path, {
+	protected override rawResponse(path: string, init: RequestInit = {}): Promise<Response> {
+		return super.rawResponse(path, {
 			...init,
 			redirect: "error",
 			signal: init.signal ?? AbortSignal.timeout(30_000),
@@ -287,16 +283,7 @@ export class GitHubClient extends RepositoryHttpClient {
 		const items: GitHubSearchPullRequest[] = [];
 		for (let page = 1; page <= 10; page++) {
 			const path = `/search/issues?${new URLSearchParams({ q, per_page: "100", page: String(page) })}`;
-			// Read headers on rate limits without changing the shared HTTP error contract.
-			const response = await fetch(`${this.profile.apiBaseUrl}${path}`, {
-				headers: {
-					Accept: "application/vnd.github+json",
-					Authorization: `Bearer ${this.profile.token}`,
-					"X-GitHub-Api-Version": "2022-11-28",
-				},
-				redirect: "error",
-				signal: AbortSignal.timeout(30_000),
-			});
+			const response = await this.rawResponse(path);
 			// A 403 without rate-limit evidence may be a permission or SSO failure.
 			if (
 				response.status === 429 ||
@@ -354,14 +341,14 @@ export class GitHubClient extends RepositoryHttpClient {
 	}
 	/** @internal */
 	async pullRequestMergeBase(owner: string, repo: string, base: string, head: string) {
-		const result = await this.request<{ merge_base_commit: { sha: string } }>(
-			`${this.repositoryPath(owner, repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`,
-		);
-		return result.merge_base_commit.sha;
+		return (await this.compare(owner, repo, base, head)).merge_base_commit.sha;
 	}
 	/** @internal */
-	listPullRequestReviews(owner: string, repo: string, number: number) {
-		return this.pages<GitHubReview>(`${this.repositoryPath(owner, repo)}/pulls/${number}/reviews`);
+	listPullRequestReviews(owner: string, repo: string, number: number, signal?: AbortSignal) {
+		return this.pages<GitHubReview & Record<string, unknown>>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/reviews`,
+			signal,
+		);
 	}
 	/** @internal */
 	createPullRequestReview(
@@ -379,9 +366,10 @@ export class GitHubClient extends RepositoryHttpClient {
 		);
 	}
 	/** @internal */
-	listReviewComments(owner: string, repo: string, number: number) {
-		return this.pages<GitHubReviewComment>(
+	listReviewComments(owner: string, repo: string, number: number, signal?: AbortSignal) {
+		return this.pages<GitHubReviewComment & Record<string, unknown>>(
 			`${this.repositoryPath(owner, repo)}/pulls/${number}/comments`,
+			signal,
 		);
 	}
 	/** @internal */
@@ -399,72 +387,6 @@ export class GitHubClient extends RepositoryHttpClient {
 			{ body },
 			signal,
 		);
-	}
-	/** @internal */
-	async findReviewThread(
-		owner: string,
-		repo: string,
-		number: number,
-		commentNodeId: string,
-	): Promise<GitHubReviewThread | null> {
-		this.repositoryPath(owner, repo);
-		type Page = {
-			nodes: Array<GitHubReviewThread & { comments: { nodes: Array<{ id: string }> } }>;
-			pageInfo: { hasNextPage: boolean; endCursor: string };
-		};
-		let cursor: string | null = null;
-		for (;;) {
-			const data = await this.reviewGraphql<{
-				repository: { pullRequest: { reviewThreads: Page } };
-			}>(
-				`query($owner:String!,$repo:String!,$number:Int!,$cursor:String) { repository(owner:$owner,name:$repo) { pullRequest(number:$number) { reviewThreads(first:100,after:$cursor) { nodes { id isResolved comments(first:1) { nodes { id } } } pageInfo { hasNextPage endCursor } } } } }`,
-				{ owner, repo, number, cursor },
-			);
-			const page: Page = data.repository.pullRequest.reviewThreads;
-			const thread = page.nodes.find((node) => node.comments.nodes[0]?.id === commentNodeId);
-			if (thread) return { id: thread.id, isResolved: thread.isResolved };
-			if (!page.pageInfo.hasNextPage) return null;
-			cursor = page.pageInfo.endCursor;
-		}
-	}
-	/** @internal */
-	async resolveReviewThread(id: string, signal?: AbortSignal): Promise<GitHubReviewThread> {
-		const data = await this.reviewGraphql<{ resolveReviewThread: { thread: GitHubReviewThread } }>(
-			`mutation($id:ID!) { resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } } }`,
-			{ id },
-			signal,
-		);
-		return data.resolveReviewThread.thread;
-	}
-	private async reviewGraphql<T>(
-		query: string,
-		variables: object,
-		signal?: AbortSignal,
-	): Promise<T> {
-		const result = await this.writeJson<{
-			data?: T;
-			errors?: Array<{ type?: string; extensions?: { code?: string } }>;
-		}>("/graphql", "POST", { query, variables }, signal);
-		// GraphQL error messages can contain untrusted data. Retain only machine-readable codes.
-		const codes = [
-			...new Set(
-				(result.errors ?? []).flatMap(({ type, extensions }) =>
-					[type, extensions?.code].filter(
-						(code): code is string => typeof code === "string" && /^[A-Z][A-Z_]{0,63}$/.test(code),
-					),
-				),
-			),
-		].slice(0, 8);
-		const details = codes.length ? ` (${codes.join(", ")})` : "";
-		if (codes.includes("RATE_LIMITED"))
-			throw new IntegrationHttpError(429, `GitHub review thread GraphQL rate limit${details}`);
-		if (codes.includes("FORBIDDEN") || codes.includes("UNAUTHORIZED"))
-			throw new GitHubThreadResolutionForbidden(
-				`GitHub review thread access is forbidden${details}`,
-			);
-		if (result.errors?.length || !result.data)
-			throw new Error(`GitHub review thread GraphQL request failed${details}`);
-		return result.data;
 	}
 	/** @internal */
 	listOpenIssues(owner: string, repo: string) {
@@ -592,12 +514,7 @@ export class GitHubClient extends RepositoryHttpClient {
 		id: number,
 		body: string,
 	) {
-		if (kind === "inline")
-			return this.writeJson(
-				`${this.repositoryPath(owner, repo)}/pulls/${pr}/comments/${id}/replies`,
-				"POST",
-				{ body },
-			);
+		if (kind === "inline") return this.addReviewReply(owner, repo, pr, id, body);
 		return this.addIssueComment(owner, repo, pr, body);
 	}
 
@@ -609,12 +526,16 @@ export class GitHubClient extends RepositoryHttpClient {
 		}>(`${this.repositoryPath(owner, repo)}/commits/${encodeURIComponent(ref)}`);
 	}
 
+	private compare(owner: string, repo: string, base: string, head: string) {
+		return this.request<{ status: string; merge_base_commit: { sha: string } }>(
+			`${this.repositoryPath(owner, repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`,
+		);
+	}
+
 	/** @public */
 	async isAncestor(owner: string, repo: string, ancestor: string, descendant: string) {
-		const comparison = await this.request<{ status: string }>(
-			`${this.repositoryPath(owner, repo)}/compare/${encodeURIComponent(ancestor)}...${encodeURIComponent(descendant)}`,
-		);
-		return comparison.status === "identical" || comparison.status === "ahead";
+		const { status } = await this.compare(owner, repo, ancestor, descendant);
+		return status === "identical" || status === "ahead";
 	}
 
 	/** @public */
@@ -624,11 +545,10 @@ export class GitHubClient extends RepositoryHttpClient {
 		number: number,
 		signal?: AbortSignal,
 	): Promise<GitHubFeedbackItem[]> {
-		const prefix = `${this.repositoryPath(owner, repo)}`;
 		const [conversation, reviews, inline] = await Promise.all([
-			this.pages<Record<string, unknown>>(`${prefix}/issues/${number}/comments`, signal),
-			this.pages<Record<string, unknown>>(`${prefix}/pulls/${number}/reviews`, signal),
-			this.pages<Record<string, unknown>>(`${prefix}/pulls/${number}/comments`, signal),
+			this.listIssueComments(owner, repo, number, signal),
+			this.listPullRequestReviews(owner, repo, number, signal),
+			this.listReviewComments(owner, repo, number, signal),
 		]);
 
 		const candidates = [
@@ -753,9 +673,7 @@ export class GitHubClient extends RepositoryHttpClient {
 	/** @internal */
 	listFeedbackReplies(owner: string, repo: string, pr: number, kind: string) {
 		return kind === "inline"
-			? this.pages<Record<string, unknown>>(
-					`${this.repositoryPath(owner, repo)}/pulls/${pr}/comments`,
-				)
+			? this.listReviewComments(owner, repo, pr)
 			: this.listIssueComments(owner, repo, pr);
 	}
 

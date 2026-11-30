@@ -17,7 +17,6 @@ export interface Finding {
 export interface OpenFinding extends Finding {
 	commentId?: number;
 	commentNodeId?: string;
-	threadNodeId?: string;
 }
 
 /** @internal */

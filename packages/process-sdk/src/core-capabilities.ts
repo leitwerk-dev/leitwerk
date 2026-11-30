@@ -593,8 +593,6 @@ export interface WaitingProcessRestart {
 		paramsJson: string | null;
 		/** @public */
 		stateJson: string | null;
-		/** Optional metadata snapshots that must still match at restart. @internal */
-		metadata?: Record<string, unknown>;
 	};
 	/** @public */
 	stateJson: string;
@@ -723,8 +721,6 @@ export interface ProcessObservationUpdate {
 		baseBranch: string;
 		/** @internal */
 		externalUrl: string;
-		/** @internal */
-		metadata: Record<string, unknown>;
 	};
 	/** @internal */ externalUrl?: string;
 	/** @internal */ state?: unknown;
@@ -845,6 +841,8 @@ export interface LaunchRunServiceLike {
 			idempotencyKey: string;
 			/** @internal */
 			actor?: Actor;
+			/** Server-side checks appended after the watcher's declared checks. @internal */
+			preparationChecks?: readonly LaunchPreparationCheck[];
 		},
 	): Promise<WatcherLaunchResultLike>;
 }

@@ -12,6 +12,7 @@ export interface Params extends ReviewTarget {
 export interface State {
 	cycle: number;
 	revision: Revision;
+	baseline?: Revision;
 	open: OpenFinding[];
 	report?: Report;
 	pending?: boolean;
@@ -59,6 +60,7 @@ export const stateCodec: Codec<State> = {
 		if (!Number.isSafeInteger(s.cycle) || Number(s.cycle) < 1 || !Array.isArray(s.open))
 			throw new Error("Invalid review cycle state");
 		revision(s.revision);
+		if (s.baseline !== undefined) revision(s.baseline);
 		return s as unknown as State;
 	},
 	serialize: (value) => value,
@@ -67,11 +69,4 @@ export const stateCodec: Codec<State> = {
 /** @internal */
 export function initialState(params: Params): State {
 	return { cycle: 1, revision: params.initialRevision, open: [] };
-}
-
-/** @internal */
-export function observedRevision(value: unknown, state: State): Revision {
-	if (!value || typeof value !== "object") return state.revision;
-	const saved = value as { cycle: number; revision: Revision };
-	return saved.cycle === state.cycle ? revision(saved.revision) : state.revision;
 }

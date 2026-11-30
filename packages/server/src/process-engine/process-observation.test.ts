@@ -165,7 +165,6 @@ it("updates repository coordinates and rejects writes based on stale project coo
 		repoLocator: "git@github.test:team/new.git",
 		baseBranch: "trunk",
 		externalUrl: "https://github.test/team/new/pull/1",
-		metadata: { githubPrReviewer: { repositoryId: 1, repo: "new" } },
 	};
 	expect(
 		await f.engine.applyProcessObservation(before.id, {

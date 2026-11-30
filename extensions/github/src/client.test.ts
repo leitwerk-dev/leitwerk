@@ -33,17 +33,6 @@ describe("GitHubClient", () => {
 		expect(failure).toMatchObject({ retryAfterMs: 90_000 });
 	});
 
-	it("recognizes GraphQL thread rate limits without exposing provider error text", async () => {
-		vi.stubGlobal("fetch", async () =>
-			Response.json({
-				errors: [{ type: "RATE_LIMITED", message: "untrusted provider diagnostic" }],
-			}),
-		);
-		await expect(testClient().resolveReviewThread("thread")).rejects.toMatchObject({
-			status: 429,
-			message: "GitHub review thread GraphQL rate limit (RATE_LIMITED)",
-		});
-	});
 	it("cancels an in-flight label creation request with the caller's signal", async () => {
 		const controller = new AbortController();
 		const signals: Array<AbortSignal | null | undefined> = [];

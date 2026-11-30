@@ -2,7 +2,6 @@ import {
 	type GitHubIntegration,
 	GitHubRepositoryScopeError,
 	type GitHubReviewInput,
-	GitHubThreadResolutionForbidden,
 } from "@leitwerk-dev/github";
 import {
 	IntegrationHttpError,
@@ -11,8 +10,8 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { blocking, findingBody, type OpenFinding, parseReport } from "./report.js";
 import { captureRevision, requiresReview } from "./revision.js";
-import { eligibility, OBSERVED, PROCESS_ID, type ReviewTarget, record } from "./scope.js";
-import { initialState, observedRevision, paramsCodec, stateCodec } from "./state.js";
+import { eligibility, PROCESS_ID, type ReviewTarget, record } from "./scope.js";
+import { initialState, paramsCodec, stateCodec } from "./state.js";
 
 /** @internal */
 export const INSPECT = "github_pr_reviewer_inspect";
@@ -114,12 +113,7 @@ async function execute(
 			throw new Error("Transient GitHub PR reviewer failure: PR changed during snapshot");
 		if (
 			!latest.commits.some(({ sha }) => sha === revision.headSha) ||
-			(await requiresReview(
-				client,
-				repo,
-				observedRevision(ctx.process.metadata?.[OBSERVED], state),
-				latest,
-			))
+			(await requiresReview(client, repo, state.baseline ?? revision, latest))
 		)
 			return { outcome: "superseded" };
 	}
@@ -138,8 +132,6 @@ async function execute(
 	const marker = (key: string) => `<!-- leitwerk-review:${ctx.process.id}:${identity(key)} -->`;
 	const owns = (item: Parameters<typeof owned>[0], key: string) =>
 		owned(item, client.profile.botLogin, marker(key));
-	const threadPermission = (e: unknown) =>
-		e instanceof GitHubThreadResolutionForbidden || httpStatus(e, 403, 404);
 	const comments = () => client.listReviewComments(owner, repo.name, number);
 	const ensureWrite = <T extends object>(
 		type: string,
@@ -183,26 +175,6 @@ async function execute(
 		if (!root) {
 			followups.push(text);
 			continue;
-		}
-		if (decision.resolved) {
-			const lookup = () => client.findReviewThread(owner, repo.name, number, root.node_id);
-			try {
-				const thread = await lookup();
-				if (thread) {
-					await ensureWrite(
-						"resolve",
-						`resolve:${finding.id}`,
-						async () => {
-							const current = await lookup();
-							return current?.isResolved ? current : null;
-						},
-						() => client.resolveReviewThread(thread.id, ctx.signal),
-					);
-					continue;
-				}
-			} catch (error) {
-				if (!threadPermission(error)) throw error;
-			}
 		}
 		const key = `reply:${finding.id}`;
 		await ensureWrite(
@@ -274,37 +246,26 @@ async function execute(
 				(review) => review.state !== "PENDING" && owns(review, "review"),
 			) ?? null,
 		async () => {
-			const event = self ? "COMMENT" : verdict;
-			try {
-				return await create(event, inline);
-			} catch (error) {
-				if (inline.length && httpStatus(error, 422)) {
-					try {
-						return await create(event, []);
-					} catch (withoutInline) {
-						if (event === "COMMENT" || !httpStatus(withoutInline, 422)) throw withoutInline;
-					}
-					return create("COMMENT", []);
+			let event: GitHubReviewInput["event"] = self ? "COMMENT" : verdict;
+			let items = inline;
+			for (;;) {
+				try {
+					return await create(event, items);
+				} catch (error) {
+					if (!httpStatus(error, 422)) throw error;
+					if (items.length) items = [];
+					else if (event !== "COMMENT") event = "COMMENT";
+					else throw error;
 				}
-				if (event === "COMMENT" || !httpStatus(error, 422)) throw error;
-				return create("COMMENT", inline);
 			}
 		},
 	);
 	const posted = inline.length ? await comments() : [];
 	for (const finding of newBlocking) {
 		const comment = posted.find((value) => owns(value, `finding:${finding.id}`));
-		if (!comment) {
-			open.push(finding);
-			continue;
-		}
-		let threadNodeId: string | undefined;
-		try {
-			threadNodeId = (await client.findReviewThread(owner, repo.name, number, comment.node_id))?.id;
-		} catch (error) {
-			if (!threadPermission(error)) throw error;
-		}
-		open.push({ ...finding, commentId: comment.id, commentNodeId: comment.node_id, threadNodeId });
+		open.push(
+			comment ? { ...finding, commentId: comment.id, commentNodeId: comment.node_id } : finding,
+		);
 	}
 	return {
 		outcome: "published",

@@ -5,8 +5,8 @@ import { AWAIT, PROCESS_ID, source } from "./scope.js";
 import { INSPECT, PUBLISH } from "./server-tools.js";
 import { initialState, type Params, paramsCodec, type State, stateCodec } from "./state.js";
 
-const terminalOutcomes = <T extends { outcome: string }>(value: T) =>
-	value.outcome as "completed" | "aborted" | "paused" | "superseded";
+const terminalOutcomes = (outcome: string) =>
+	outcome as "completed" | "aborted" | "paused" | "superseded";
 
 const announce = flow
 	.automatic<Params, State>("announce")
@@ -14,38 +14,26 @@ const announce = flow
 	.waitFor(() => true)
 	.integrationTools(INSPECT)
 	.run(async (ctx) => {
-		const reply = (await ctx.callIntegrationTool(INSPECT, { projectKey: "repo" })) as {
+		const { outcome, title, body } = (await ctx.callIntegrationTool(INSPECT, {
+			projectKey: "repo",
+		})) as {
 			outcome: string;
 			title: string;
 			body: string;
 		};
-		if (reply.outcome !== "eligible") return { outcome: terminalOutcomes(reply) };
+		if (outcome !== "eligible") return { outcome: terminalOutcomes(outcome) };
 		verifyCheckout(ctx.repo.get("repo").fsPath, ctx.state.revision);
-		return {
-			outcome: "ready",
-			params: { context: JSON.stringify({ title: reply.title, body: reply.body }) },
-		};
+		return { outcome: "ready", params: { context: { title, body } } };
 	})
 	.outcome("ready", (o) =>
 		o
 			.description("Captured PR ready for review")
-			.requiredString("context", "Untrusted PR context")
+			.object("context", { required: true, description: "Untrusted PR context" })
 			.state(({ ctx, event }) => ({
 				...ctx.state,
-				context: JSON.parse(String(event.params.context)),
+				context: event.params.context as State["context"],
 			}))
 			.to("review"),
-	)
-	.outcome("completed", (o) => o.description("PR merged").complete())
-	.outcome("aborted", (o) =>
-		o.description("PR closed or left the review scope").lifecycleStatus("aborted"),
-	)
-	.outcome("superseded", (o) => o.description("A newer revision needs review").to(AWAIT))
-	.outcome("paused", (o) =>
-		o
-			.description("PR is not currently eligible")
-			.state(({ ctx }) => ({ ...ctx.state, pending: true }))
-			.to(AWAIT),
 	);
 
 const review = flow
@@ -136,42 +124,41 @@ const publish = flow
 	.run(async (ctx) => {
 		const prepared = prepareReviewDiff(ctx.repo.get("repo").fsPath, ctx.state.revision);
 		const report = parseReport(ctx.state.report, ctx.state.open);
-		const result = (await ctx.callIntegrationTool(PUBLISH, {
+		const { outcome, open, markdown } = (await ctx.callIntegrationTool(PUBLISH, {
 			projectKey: "repo",
 			complete: prepared.complete,
 			anchors: report.findings
 				.filter((f) => prepared.anchors.has(anchorKey(f)))
 				.map(({ id }) => id),
 		})) as { outcome: string; open: OpenFinding[]; markdown: string };
-		if (result.outcome !== "published") return { outcome: terminalOutcomes(result) };
-		return {
-			outcome: "published",
-			params: { open: JSON.stringify(result.open) },
-			markdown: result.markdown,
-		};
+		if (outcome !== "published") return { outcome: terminalOutcomes(outcome) };
+		return { outcome, params: { open }, markdown };
 	})
 	.outcome("published", (o) =>
 		o
 			.description("Review published")
-			.requiredString("open", "Open blocking findings")
+			.array("open", { required: true, items: { type: "object" } })
 			.state(({ ctx, event }) => ({
 				cycle: ctx.state.cycle,
 				revision: ctx.state.revision,
-				open: JSON.parse(String(event.params.open)),
+				open: event.params.open as OpenFinding[],
 			}))
 			.to(AWAIT),
-	)
-	.outcome("completed", (o) => o.description("PR merged").complete())
-	.outcome("aborted", (o) =>
-		o.description("PR closed or left the review scope").lifecycleStatus("aborted"),
-	)
-	.outcome("superseded", (o) => o.description("A newer revision needs review").to(AWAIT))
-	.outcome("paused", (o) =>
-		o
-			.description("PR is not currently eligible")
-			.state(({ ctx }) => ({ ...ctx.state, pending: true }))
-			.to(AWAIT),
 	);
+
+for (const turn of [announce, publish])
+	turn
+		.outcome("completed", (o) => o.description("PR merged").complete())
+		.outcome("aborted", (o) =>
+			o.description("PR closed or left the review scope").lifecycleStatus("aborted"),
+		)
+		.outcome("superseded", (o) => o.description("A newer revision needs review").to(AWAIT))
+		.outcome("paused", (o) =>
+			o
+				.description("PR is not currently eligible")
+				.state(({ ctx }) => ({ ...ctx.state, pending: true }))
+				.to(AWAIT),
+		);
 
 /** @internal */
 export const process = flow
@@ -236,14 +223,6 @@ export const process = flow
 						baseBranch: pr.base.ref,
 						externalId: String(pr.number),
 						externalUrl: pr.html_url,
-						metadata: {
-							githubPrReviewer: {
-								repositoryId: target.repositoryId,
-								owner: repository.owner.login,
-								repo: repository.name,
-								htmlUrl: repository.html_url,
-							},
-						},
 					},
 				],
 			};

@@ -85,23 +85,6 @@ it.each([
 	expect(f.deps.projects.getByInstanceAndKey(f.process.id, "repo")?.baseBranch).toBe("old");
 });
 
-it("rejects a restart based on a stale observed revision but ignores unrelated metadata", async () => {
-	const f = fixture();
-	const engine = createProcessEngine(f.deps);
-	f.restart.expected.metadata = { reviewer: { sha: "old" } };
-	f.deps.processes.update(f.process.id, {
-		metadata: { reviewer: { sha: "rebased" }, unrelated: true },
-	});
-	expect(await engine.startProcess(f.process.id, "review", { restart: f.restart })).toMatchObject({
-		ok: false,
-		code: "restart_superseded",
-	});
-	f.restart.expected.metadata = { reviewer: { sha: "rebased" } };
-	expect(await engine.startProcess(f.process.id, "review", { restart: f.restart })).toMatchObject({
-		ok: true,
-	});
-});
-
 it("rejects a changed repository base without changing revision state or position", async () => {
 	const f = fixture();
 	f.deps.projects.update(f.project.id, { baseBranch: "manual" });
