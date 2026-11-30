@@ -18,8 +18,7 @@ const pipeline = {
 	web_url: "https://gitlab.test/pipelines/42",
 };
 
-async function fixture(greenAt = Infinity) {
-	let observeCalls = 0;
+async function fixture() {
 	const workspaceRoot = await mkdtemp(join(tmpdir(), "ci-evidence-"));
 	onTestFinished(() => rm(workspaceRoot, { recursive: true, force: true }));
 	const traces = new Map<number, () => Response>();
@@ -28,21 +27,18 @@ async function fixture(greenAt = Infinity) {
 		{
 			fetch: async (url) => {
 				const path = new URL(String(url)).pathname;
-				if (path.endsWith("/merge_requests/6")) {
-					observeCalls++;
+				if (path.endsWith("/merge_requests/6"))
 					return Response.json({
 						state: "opened",
 						sha: headSha,
 						target_project_id: 7,
 						target_branch: "main",
 					});
-				}
-				const current = observeCalls >= greenAt ? { ...pipeline, status: "success" } : pipeline;
 				if (path.endsWith("/branches/main")) return Response.json({ commit: { id: "main" } });
-				if (path.endsWith("/merge_requests/6/pipelines")) return Response.json([current]);
+				if (path.endsWith("/merge_requests/6/pipelines")) return Response.json([pipeline]);
 				if (path.endsWith(`/commits/${pipeline.sha}`))
 					return Response.json({ parent_ids: [headSha] });
-				if (path.endsWith("/pipelines/42")) return Response.json(current);
+				if (path.endsWith("/pipelines/42")) return Response.json(pipeline);
 				if (path.endsWith("/pipelines/42/jobs"))
 					return Response.json(
 						[...traces.keys()].map((id) => ({ id, name: "test", status: "failed" })),
@@ -97,8 +93,10 @@ it("retains complete raw traces past the former limit and refreshes the manifest
 	f.traces.set(50, () => new Response(new Uint8Array(trace)));
 	f.traces.set(51, () => new Response("other failure"));
 	expect(f.tool.modelVisible).toBe(false);
-	const manifest = await f.prepare();
-	expect(manifest).toBe(join(f.dir, "manifest.json"));
+	const prepared = await f.prepare();
+	expect(prepared).toEqual({ status: "ready", manifest: join(f.dir, "manifest.json") });
+	if (prepared.status !== "ready") throw new Error("Expected ready preparation");
+	const manifest = prepared.manifest;
 	expect(await readFile(join(f.dir, "job-50.log"))).toEqual(trace);
 	expect(await readFile(join(f.dir, "job-51.log"), "utf8")).toBe("other failure");
 	expect(JSON.parse(await readFile(manifest, "utf8"))).toMatchObject({
@@ -109,7 +107,7 @@ it("retains complete raw traces past the former limit and refreshes the manifest
 
 	f.traces.delete(50);
 	f.traces.set(52, () => new Response("retry failure"));
-	await f.prepare();
+	expect(await f.prepare()).toEqual({ status: "ready", manifest });
 	expect(
 		JSON.parse(await readFile(manifest, "utf8")).jobs.map((job: { id: number }) => job.id),
 	).toEqual([51, 52]);
@@ -142,11 +140,16 @@ it("does not publish a partial trace or a manifest after a download fails mid-st
 it("replays a chunk without skipping bytes and binds the stream to the owning turn", async () => {
 	const f = await fixture();
 	f.traces.set(50, () => new Response("failure"));
-	await expect(f.call("open", { headSha: "stale", jobId: 50 })).rejects.toThrow(
-		"no longer current",
-	);
+	await expect(f.call("open", { headSha: "stale", jobId: 50 })).resolves.toMatchObject({
+		status: "superseded",
+		reason: "head_changed",
+		expected: { headSha: "stale", pipelineId: 42 },
+		actual: { mrState: "opened", headSha, pipelineId: 42, pipelineStatus: "failed" },
+	});
 	await expect(f.call("open", { jobId: 51 })).rejects.toThrow("not a failed job");
-	const { handle } = (await f.call("open", { jobId: 50 })) as { handle: string };
+	const opened = (await f.call("open", { jobId: 50 })) as { status: "ready"; handle: string };
+	expect(opened.status).toBe("ready");
+	const { handle } = opened;
 	await expect(
 		f.call(
 			"read",
@@ -165,11 +168,73 @@ it("replays a chunk without skipping bytes and binds the stream to the owning tu
 	await f.call("close", { handle });
 });
 
-it("keeps the supersession diagnostic when the pipeline changes before opening a trace", async () => {
-	const f = await fixture(2);
-	f.traces.set(50, () => new Response("failure trace"));
-	await expect(f.prepare()).rejects.toThrow(
-		"GitLab CI failure is no longer current for the bound merge request",
+it.each([
+	"initial_list",
+	"during_open",
+	"final_recheck",
+] as const)("returns typed superseded without writing a manifest when pipeline turns green at %s", async (stage) => {
+	const workspaceRoot = await mkdtemp(join(tmpdir(), "ci-superseded-"));
+	onTestFinished(() => rm(workspaceRoot, { recursive: true, force: true }));
+	let observeCalls = 0;
+	const greenAt = stage === "initial_list" ? 1 : stage === "during_open" ? 2 : 3;
+	const client = new GitLabClient(
+		{ baseUrl: "https://gitlab.test", token: "token" },
+		{
+			fetch: async (url) => {
+				const path = new URL(String(url)).pathname;
+				if (path.endsWith("/merge_requests/6")) {
+					observeCalls += 1;
+					return Response.json({
+						state: "opened",
+						sha: headSha,
+						target_project_id: 7,
+						target_branch: "main",
+					});
+				}
+				if (path.endsWith("/branches/main")) return Response.json({ commit: { id: "main" } });
+				const currentPipeline =
+					observeCalls >= greenAt ? { ...pipeline, status: "success" } : pipeline;
+				if (path.endsWith("/merge_requests/6/pipelines")) return Response.json([currentPipeline]);
+				if (path.endsWith(`/commits/${pipeline.sha}`))
+					return Response.json({ parent_ids: [headSha] });
+				if (path.endsWith("/pipelines/42")) return Response.json(currentPipeline);
+				if (path.endsWith("/pipelines/42/jobs"))
+					return Response.json([{ id: 50, name: "test", status: "failed" }]);
+				if (path.endsWith("/jobs/50/trace")) return new Response("failure trace");
+				return new Response(null, { status: 404 });
+			},
+		},
 	);
-	expect(await readdir(f.dir)).not.toContain("manifest.json");
+	const { api, tools } = createToolCollector();
+	registerCiFailureTransfer(api, { profiles: () => ["test"], client: () => client });
+	const tool = tools.get(CI_FAILURE_TOOL);
+	if (!tool) throw new Error("Missing fixture tool");
+	const ctx = {
+		project: {
+			instanceId: "process",
+			key: "repo",
+			metadata: { gitlab: { profile: "test", projectId: 7, iid: 6 } },
+		},
+		process: { id: "process" },
+		turn: { id: "turn" },
+		signal: new AbortController().signal,
+	} as IntegrationToolExecutionContext;
+
+	const result = await prepareGitLabCiFailure(
+		{
+			workspaceRoot,
+			callIntegrationTool: (_name, args) => tool.execute(ctx, args),
+		},
+		{ headSha, pipeline: { number: 42, status: "failed" } },
+		"repo",
+	);
+	expect(result).toEqual({
+		status: "superseded",
+		reason: "pipeline_not_failed",
+		expected: { headSha, pipelineId: 42 },
+		actual: { mrState: "opened", headSha, pipelineId: 42, pipelineStatus: "success" },
+	});
+	const dir = join(workspaceRoot, "ci-failure", "project-repo", "42");
+	const entries = await readdir(dir).catch(() => []);
+	expect(entries).not.toContain("manifest.json");
 });

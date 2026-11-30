@@ -11,6 +11,7 @@ import {
 	type RepositoryChangePublicationAdapter,
 	resolvePullRequestGitIdentity,
 } from "@leitwerk-dev/coding/repository-change-publication";
+import { TurnPreparationSupersededError } from "@leitwerk-dev/process-sdk";
 import { prepareGitLabCiFailure } from "./ci-failure-preparation.js";
 import { CI_FAILURE_SUPERSEDED_MESSAGE, CI_FAILURE_TOOL } from "./ci-failure-transfer.js";
 import type { GitLabMergeRequest } from "./client.js";
@@ -173,16 +174,33 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 		prepareSubmodules: true,
 		feedbackDiscussionReplies: true,
 		async prepareCiFailure(ctx, current, projectKey, reconciledHead) {
-			if (reconciledHead !== current.headSha) throw new Error(CI_FAILURE_SUPERSEDED_MESSAGE);
+			if (reconciledHead !== current.headSha)
+				throw new TurnPreparationSupersededError(CI_FAILURE_SUPERSEDED_MESSAGE, {
+					projectKey,
+					pipelineId: current.pipeline?.number,
+					reason: "head_changed",
+					reconciledHead,
+				});
 			const report = (status: "in_progress" | "completed") =>
 				ctx.reportProgress({
 					title: "Preparing GitLab CI repair",
 					steps: [{ id: "ci_traces", label: "Download complete failed-job traces", status }],
 				});
 			report("in_progress");
-			const manifest = await prepareGitLabCiFailure(ctx, current, projectKey);
+			const prepared = await prepareGitLabCiFailure(ctx, current, projectKey);
+			if (prepared.status === "superseded") {
+				throw new TurnPreparationSupersededError(
+					"GitLab CI failure is no longer current for the bound merge request",
+					{
+						projectKey,
+						reason: prepared.reason,
+						expected: prepared.expected,
+						actual: prepared.actual,
+					},
+				);
+			}
 			report("completed");
-			return manifest;
+			return prepared.manifest;
 		},
 		useInitialCommitSubject: true,
 		allowFeedbackHistoryRewrite: true,
