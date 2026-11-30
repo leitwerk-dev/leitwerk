@@ -15,6 +15,8 @@ import type {
 	GitHubReview,
 	GitHubReviewComment,
 	GitHubReviewInput,
+	GitHubReviewThread,
+	GitHubReviewThreadResolution,
 	GitHubSearchPullRequest,
 } from "./review-api.js";
 
@@ -30,6 +32,9 @@ export class GitHubSearchThrottle extends Error {
 		super("GitHub Search rate limited");
 	}
 }
+
+/** @internal */
+export class GitHubThreadResolutionForbidden extends Error {}
 
 /** @internal */
 interface GitHubLabel {
@@ -277,43 +282,72 @@ export class GitHubClient extends RepositoryHttpClient {
 		return this.request(this.repositoryPath(owner, repo));
 	}
 	/** @internal */
-	async searchPullRequests(label: string): Promise<GitHubSearchPullRequest[]> {
+	async searchPullRequests(
+		label: string,
+		repositories?: readonly string[],
+	): Promise<GitHubSearchPullRequest[]> {
 		const org = this.profile.allowedOrganization;
-		const q = `is:pr is:open draft:false label:${JSON.stringify(label)}${org ? ` org:${org}` : ""}`;
-		const items: GitHubSearchPullRequest[] = [];
-		for (let page = 1; page <= 10; page++) {
-			const path = `/search/issues?${new URLSearchParams({ q, per_page: "100", page: String(page) })}`;
-			const response = await this.rawResponse(path);
-			// A 403 without rate-limit evidence may be a permission or SSO failure.
-			if (
-				response.status === 429 ||
-				(response.status === 403 &&
-					(response.headers.has("retry-after") ||
-						response.headers.get("x-ratelimit-remaining") === "0" ||
-						/\brate[ -]limit\b/i.test(await response.text())))
-			) {
-				const retry = Number(response.headers.get("retry-after")) * 1000;
-				const reset =
-					response.headers.get("x-ratelimit-remaining") === "0"
-						? Number(response.headers.get("x-ratelimit-reset")) * 1000 - Date.now()
-						: 0;
-				throw new GitHubSearchThrottle(Math.max(retry || 0, reset || 0, 60_000));
+		const base = `is:pr is:open draft:false label:${JSON.stringify(label)}`;
+		const queries: string[] = [];
+		if (org) {
+			queries.push(`${base} org:${org}`);
+		} else if (repositories !== undefined) {
+			let current = base;
+			for (const repo of repositories) {
+				const qualifier = ` repo:${repo}`;
+				if (current !== base && current.length + qualifier.length > 256) {
+					queries.push(current);
+					current = `${base}${qualifier}`;
+				} else {
+					current += qualifier;
+				}
 			}
-			if (!response.ok)
-				throw new IntegrationHttpError(
-					response.status,
-					`GitHub Search failed with ${response.status}`,
-				);
-			const batch = (await response.json()) as { items: GitHubSearchPullRequest[] };
-			items.push(...batch.items);
-			if (batch.items.length < 100) break;
+			if (current !== base) queries.push(current);
+		} else {
+			queries.push(base);
+		}
+		const items: GitHubSearchPullRequest[] = [];
+		const seen = new Set<string>();
+		for (const q of queries) {
+			for (let page = 1; page <= 10; page++) {
+				const path = `/search/issues?${new URLSearchParams({ q, per_page: "100", page: String(page) })}`;
+				const response = await this.rawResponse(path);
+				// A 403 without rate-limit evidence may be a permission or SSO failure.
+				if (
+					response.status === 429 ||
+					(response.status === 403 &&
+						(response.headers.has("retry-after") ||
+							response.headers.get("x-ratelimit-remaining") === "0" ||
+							/\brate[ -]limit\b/i.test(await response.text())))
+				) {
+					const retry = Number(response.headers.get("retry-after")) * 1000;
+					const reset =
+						response.headers.get("x-ratelimit-remaining") === "0"
+							? Number(response.headers.get("x-ratelimit-reset")) * 1000 - Date.now()
+							: 0;
+					throw new GitHubSearchThrottle(Math.max(retry || 0, reset || 0, 60_000));
+				}
+				if (!response.ok)
+					throw new IntegrationHttpError(
+						response.status,
+						`GitHub Search failed with ${response.status}`,
+					);
+				const batch = (await response.json()) as { items: GitHubSearchPullRequest[] };
+				for (const item of batch.items) {
+					const key = `${item.repository_url}#${item.number}`;
+					if (seen.has(key)) continue;
+					seen.add(key);
+					items.push(item);
+				}
+				if (batch.items.length < 100) break;
+			}
 		}
 		return items;
 	}
 	/** @internal */
 	async isRepositoryCollaborator(owner: string, repo: string, login: string) {
 		if (owner.toLowerCase() === login.toLowerCase()) return true;
-		if (!/^[a-z0-9-]+$/i.test(login)) return false;
+		if (!/^[a-z0-9_-]+$/i.test(login)) return false;
 		try {
 			return (
 				(
@@ -372,6 +406,104 @@ export class GitHubClient extends RepositoryHttpClient {
 			signal,
 		);
 	}
+	/** @internal */
+	async findOwnReviewThread(
+		owner: string,
+		repo: string,
+		number: number,
+		rootCommentId: string,
+		signal?: AbortSignal,
+	): Promise<GitHubReviewThread | null> {
+		assertGitHubRepository(this.profile, owner, repo);
+		type Thread = GitHubReviewThread & {
+			comments: { nodes: Array<{ id: string; author: { login: string } | null } | null> };
+		};
+		type ThreadPage = {
+			nodes: Array<Thread | null>;
+			pageInfo: { hasNextPage: boolean; endCursor: string | null };
+		};
+		type ThreadQuery = { repository: { pullRequest: { reviewThreads: ThreadPage } | null } | null };
+		let cursor: string | null = null;
+		for (;;) {
+			const data: ThreadQuery = await this.reviewThreadGraphQL<ThreadQuery>(
+				`query LeitwerkReviewThreads($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+					repository(owner: $owner, name: $repo) {
+						pullRequest(number: $number) {
+							reviewThreads(first: 100, after: $cursor) {
+								pageInfo { hasNextPage endCursor }
+								nodes { id isResolved viewerCanResolve comments(first: 1) { nodes { id author { login } } } }
+							}
+						}
+					}
+				}`,
+				{ owner, repo, number, cursor },
+				signal,
+			);
+			const page = data.repository?.pullRequest?.reviewThreads;
+			if (!page) return null;
+			for (const thread of page.nodes) {
+				const root = thread?.comments.nodes[0];
+				if (
+					thread &&
+					root?.id === rootCommentId &&
+					root.author?.login.toLowerCase() === this.profile.botLogin.toLowerCase()
+				)
+					return {
+						id: thread.id,
+						isResolved: thread.isResolved,
+						viewerCanResolve: thread.viewerCanResolve,
+					};
+			}
+			if (!page.pageInfo.hasNextPage) return null;
+			const nextCursor: string | null = page.pageInfo.endCursor;
+			if (!nextCursor || cursor === nextCursor)
+				throw new Error("Invalid GitHub review thread cursor");
+			cursor = nextCursor;
+		}
+	}
+
+	/** @internal */
+	async resolveReviewThread(
+		threadId: string,
+		signal?: AbortSignal,
+	): Promise<GitHubReviewThreadResolution> {
+		const data = await this.reviewThreadGraphQL<{
+			resolveReviewThread: { thread: GitHubReviewThreadResolution | null } | null;
+		}>(
+			`mutation LeitwerkResolveReviewThread($threadId: ID!) {
+				resolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } }
+			}`,
+			{ threadId },
+			signal,
+		);
+		const thread = data.resolveReviewThread?.thread;
+		if (thread?.id !== threadId || !thread.isResolved)
+			throw new Error("GitHub did not confirm review thread resolution");
+		return thread;
+	}
+
+	private async reviewThreadGraphQL<T>(
+		query: string,
+		variables: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<T> {
+		const path = this.profile.apiBaseUrl.endsWith("/api/v3") ? "/../graphql" : "/graphql";
+		const response = await this.writeJson<{
+			data?: T;
+			errors?: Array<{ type?: string; extensions?: { code?: string } }>;
+		}>(path, "POST", { query, variables }, signal);
+		const codes = (response.errors ?? []).flatMap(({ type, extensions }) =>
+			[type, extensions?.code].filter((code): code is string => typeof code === "string"),
+		);
+		if (codes.includes("RATE_LIMITED"))
+			throw new IntegrationHttpError(429, "GitHub GraphQL rate limit exceeded");
+		if (codes.includes("FORBIDDEN") || codes.includes("UNAUTHORIZED"))
+			throw new GitHubThreadResolutionForbidden("GitHub review thread access is forbidden");
+		if (response.errors?.length || !response.data)
+			throw new Error("GitHub review thread operation failed");
+		return response.data;
+	}
+
 	/** @internal */
 	addReviewReply(
 		owner: string,
@@ -433,7 +565,7 @@ export class GitHubClient extends RepositoryHttpClient {
 	/** @internal */
 	async isOrganizationMember(login: string): Promise<boolean> {
 		if (!this.profile.allowedOrganization) return true;
-		if (!/^[a-z0-9-]+$/i.test(login)) return false;
+		if (!/^[a-z0-9_-]+$/i.test(login)) return false;
 		try {
 			const response = await this.response(
 				`/orgs/${this.profile.allowedOrganization}/members/${encodeURIComponent(login)}`,
@@ -534,8 +666,13 @@ export class GitHubClient extends RepositoryHttpClient {
 
 	/** @public */
 	async isAncestor(owner: string, repo: string, ancestor: string, descendant: string) {
-		const { status } = await this.compare(owner, repo, ancestor, descendant);
-		return status === "identical" || status === "ahead";
+		try {
+			const { status } = await this.compare(owner, repo, ancestor, descendant);
+			return status === "identical" || status === "ahead";
+		} catch (error) {
+			if (error instanceof IntegrationHttpError && error.status === 404) return false;
+			throw error;
+		}
 	}
 
 	/** @public */

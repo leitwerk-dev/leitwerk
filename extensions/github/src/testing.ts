@@ -19,6 +19,7 @@ type LocalFeedback = GitHubFeedbackItem & {
 	/** @internal */ reviewState?: string;
 	/** @internal */ side?: GitHubReviewComment["side"];
 	/** @internal */ in_reply_to_id?: number;
+	/** @internal */ threadResolved?: boolean;
 };
 
 /** @public */
@@ -224,7 +225,8 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			| "label"
 			| "create-issue"
 			| "review"
-			| "review-reply",
+			| "review-reply"
+			| "review-resolve",
 	) {
 		this.state.failAfterWrite = operation;
 		this.save();
@@ -371,20 +373,24 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 		const client: GitHubClientLike = {
 			getRepository: async (owner, name) => structuredClone(repo(owner, name).repository),
 			listPullRequestRepositories: async () => structuredClone(allowedRepos()),
-			searchPullRequests: async (label) =>
-				allowedRepos().flatMap((r) =>
-					repo(r.owner.login, r.name)
-						.pulls.filter(
-							(pr) =>
-								pr.state === "open" &&
-								!pr.draft &&
-								pr.labels?.some(({ name }) => name.toLowerCase() === label.toLowerCase()),
-						)
-						.map(({ number }) => ({
-							number,
-							repository_url: `${profile.apiBaseUrl}/repos/${r.full_name}`,
-						})),
-				),
+			searchPullRequests: async (label, repositories) => {
+				const filter = repositories ? new Set(repositories.map((r) => r.toLowerCase())) : null;
+				return allowedRepos()
+					.filter((r) => !filter || filter.has(r.full_name.toLowerCase()))
+					.flatMap((r) =>
+						repo(r.owner.login, r.name)
+							.pulls.filter(
+								(pr) =>
+									pr.state === "open" &&
+									!pr.draft &&
+									pr.labels?.some(({ name }) => name.toLowerCase() === label.toLowerCase()),
+							)
+							.map(({ number }) => ({
+								number,
+								repository_url: `${profile.apiBaseUrl}/repos/${r.full_name}`,
+							})),
+					);
+			},
 			isRepositoryCollaborator: async (owner, name, login) => {
 				repo(owner, name);
 				return [owner, ...this.state.members].some(
@@ -403,6 +409,40 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 				(repo(owner, name).feedback[number] ?? [])
 					.map(asComment)
 					.filter((comment) => comment !== null),
+			findOwnReviewThread: async (owner, name, number, rootId) => {
+				const root = repo(owner, name).feedback[number]?.find(
+					(f) =>
+						!f.in_reply_to_id &&
+						f.author.toLowerCase() === profile.botLogin.toLowerCase() &&
+						asComment(f)?.node_id === rootId,
+				);
+				return root
+					? {
+							id: `thread-${root.id}`,
+							isResolved: root.threadResolved === true,
+							viewerCanResolve: true,
+						}
+					: null;
+			},
+			resolveReviewThread: async (threadId) => {
+				for (const { feedback } of this.state.repositories) {
+					const root = Object.values(feedback)
+						.flat()
+						.find(
+							(f) =>
+								!f.in_reply_to_id &&
+								f.author.toLowerCase() === profile.botLogin.toLowerCase() &&
+								asComment(f) &&
+								`thread-${f.id}` === threadId,
+						);
+					if (!root) continue;
+					root.threadResolved = true;
+					this.save();
+					this.lostResponse("review-resolve");
+					return { id: threadId, isResolved: true };
+				}
+				throw new IntegrationHttpError(404, "Review thread not found");
+			},
 			createPullRequestReview: async (owner, name, number, input) => {
 				const r = repo(owner, name);
 				const pr = await client.getPullRequest(owner, name, number);

@@ -1,17 +1,23 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GitHubClientLike, GitHubPullRequest, GitHubReviewInput } from "@leitwerk-dev/github";
+import {
+	type GitHubClientLike,
+	type GitHubPullRequest,
+	type GitHubReviewInput,
+	GitHubThreadResolutionForbidden,
+} from "@leitwerk-dev/github";
 import { LocalGitHubAdapter } from "@leitwerk-dev/github/testing";
 import {
 	IntegrationHttpError,
 	type IntegrationToolExecutionContext,
 } from "@leitwerk-dev/process-sdk";
 import { createToolCollector } from "@leitwerk-dev/test-support";
-import { expect, it } from "vitest";
-import { diffAnchors } from "./diff.js";
+import { expect, it, onTestFinished } from "vitest";
+import { diffAnchors, prepareReviewDiff, verifyCheckout } from "./diff.js";
 import { process } from "./process.js";
-import { anchorKey, type Finding, type OpenFinding } from "./report.js";
+import { anchorKey, type Finding, type OpenFinding, parseReport } from "./report.js";
 import { captureRevision, needsReview, type Revision } from "./revision.js";
 import { PROCESS_ID, source } from "./scope.js";
 import { INSPECT, PUBLISH, registerReviewerTools } from "./server-tools.js";
@@ -215,9 +221,16 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 		const second = await next(2, false);
 		adapter.failNextResponse("review-reply");
 		expect((await run(second)).open).toEqual(open);
+		const rootId = open[0]?.commentNodeId;
+		if (!rootId) throw new Error("Missing inline review comment");
+		const thread = () => adapter.client().findOwnReviewThread("acme", "repo", pr.number, rootId);
+		expect(await thread()).toMatchObject({ isResolved: false });
 		const third = await next(3, true);
-		adapter.failNextResponse("review-reply");
+		adapter.failNextResponse("review-resolve");
 		expect((await run(third)).open).toEqual([]);
+		adapter = new LocalGitHubAdapter(options);
+		expect((await run(third)).open).toEqual([]);
+		expect(await thread()).toMatchObject({ isResolved: true });
 		const reviews = await adapter.client().listPullRequestReviews("acme", "repo", pr.number);
 		expect(reviews.map((r) => r.state)).toEqual([
 			"APPROVED",
@@ -361,6 +374,7 @@ it("demotes rejected inline anchors into the body and falls back to COMMENT when
 	expect(attempts.map(({ event, comments }) => [event, comments?.length ?? 0])).toEqual([
 		["REQUEST_CHANGES", 1],
 		["REQUEST_CHANGES", 0],
+		["COMMENT", 1],
 		["COMMENT", 0],
 	]);
 	expect(f.requests).toEqual([
@@ -372,6 +386,88 @@ it("demotes rejected inline anchors into the body and falls back to COMMENT when
 	]);
 });
 
+it("keeps valid inline anchors when degrading a rejected verdict to COMMENT", async () => {
+	const f = toolFixture();
+	f.state.report?.findings.push({
+		id: "finding",
+		severity: "MAJOR",
+		category: "Correctness",
+		path: "file",
+		side: "RIGHT",
+		line: 1,
+		title: "Result missing",
+		detail: "The function omits the result.",
+		suggestion: "Return the result.",
+	});
+	const create = f.client.createPullRequestReview;
+	const attempts: GitHubReviewInput[] = [];
+	f.client.createPullRequestReview = async (owner, repo, number, input) => {
+		attempts.push(input);
+		if (input.event !== "COMMENT") throw new IntegrationHttpError(422, "Verdict rejected");
+		return create(owner, repo, number, input);
+	};
+	await expect(f.run(PUBLISH, ["finding"])).resolves.toMatchObject({ outcome: "published" });
+	expect(attempts.map(({ event, comments }) => [event, comments?.length ?? 0])).toEqual([
+		["REQUEST_CHANGES", 1],
+		["REQUEST_CHANGES", 0],
+		["COMMENT", 1],
+	]);
+	expect(f.requests[0].comments).toHaveLength(1);
+});
+
+it("degrades gracefully to resolution replies when GraphQL thread resolution is forbidden", async () => {
+	const f = toolFixture();
+	const prior: OpenFinding = {
+		id: "old",
+		severity: "MAJOR",
+		category: "Correctness",
+		path: "file",
+		side: "RIGHT",
+		line: 1,
+		title: "Old bug",
+		detail: "Broken",
+		suggestion: "Fix it",
+		commentId: 99,
+		commentNodeId: "comment-99",
+	};
+	f.state.open.push(prior);
+	f.state.report = {
+		...emptyReport(),
+		priorFindingResolutions: [{ findingId: "old", resolved: true, explanation: "Fixed in head." }],
+	};
+	const replies: string[] = [];
+	f.client.listReviewComments = async () => [
+		{
+			id: 99,
+			node_id: "comment-99",
+			path: "file",
+			line: 1,
+			side: "RIGHT",
+			body: "Old bug",
+			user: { login: "reviewer" },
+		},
+	];
+	f.client.addReviewReply = async (_owner, _repo, _number, _id, body) => {
+		replies.push(body);
+		return {
+			id: 100,
+			node_id: "comment-100",
+			path: "file",
+			line: 1,
+			side: "RIGHT",
+			body,
+			user: { login: "reviewer" },
+			in_reply_to_id: 99,
+		};
+	};
+	f.client.findOwnReviewThread = async () => {
+		throw new GitHubThreadResolutionForbidden("Forbidden");
+	};
+	await expect(f.run(PUBLISH)).resolves.toMatchObject({ outcome: "published", open: [] });
+	expect(replies).toEqual([expect.stringContaining("Resolved: **Old bug**")]);
+	expect(f.requests).toEqual([expect.objectContaining({ event: "APPROVE" })]);
+});
+
 it.each(["self", "incomplete"])("does not approve a %s review", async (condition) => {
 	const f = toolFixture();
 	if (condition === "self") f.pr.user = { login: "reviewer" };
@@ -379,4 +475,172 @@ it.each(["self", "incomplete"])("does not approve a %s review", async (condition
 		outcome: "published",
 	});
 	expect(f.requests).toEqual([expect.objectContaining({ event: "COMMENT" })]);
+});
+
+it("verifies pinned checkouts and prepares bounded diffs with binary and truncation flags", () => {
+	const dir = mkdtempSync(join(tmpdir(), "reviewer-diff-"));
+	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+	const git = (...args: string[]) =>
+		execFileSync("git", args, {
+			cwd: dir,
+			encoding: "utf8",
+			env: {
+				...globalThis.process.env,
+				GIT_AUTHOR_NAME: "Test",
+				GIT_AUTHOR_EMAIL: "test@example.test",
+				GIT_COMMITTER_NAME: "Test",
+				GIT_COMMITTER_EMAIL: "test@example.test",
+			},
+		}).trim();
+	git("init", "-b", "main");
+	writeFileSync(join(dir, "app.ts"), "export const value = 1;\n");
+	git("add", "app.ts");
+	git("commit", "-m", "base");
+	const baseSha = git("rev-parse", "HEAD");
+	writeFileSync(join(dir, "app.ts"), "export const value = 2;\n");
+	git("add", "app.ts");
+	git("commit", "-m", "change");
+	const headSha = git("rev-parse", "HEAD");
+	const rev = (head: string): Revision => ({
+		headSha: head,
+		baseSha,
+		mergeBaseSha: baseSha,
+		commits: [],
+	});
+
+	expect(() => verifyCheckout(dir, rev(baseSha))).toThrow("does not match");
+	const prepared = prepareReviewDiff(dir, rev(headSha));
+	expect(prepared.complete).toBe(true);
+	expect(prepared.anchors).toEqual(
+		new Set([
+			anchorKey({ path: "app.ts", side: "LEFT", line: 1 }),
+			anchorKey({ path: "app.ts", side: "RIGHT", line: 1 }),
+		]),
+	);
+
+	writeFileSync(join(dir, "blob.bin"), Buffer.from([0, 1, 2, 3, 0, 255]));
+	git("add", "blob.bin");
+	git("commit", "-m", "binary");
+	const binHead = git("rev-parse", "HEAD");
+	expect(prepareReviewDiff(dir, rev(binHead)).complete).toBe(false);
+
+	writeFileSync(join(dir, "large.txt"), `${"x".repeat(95)}\n`.repeat(1200));
+	git("add", "large.txt");
+	git("commit", "-m", "large");
+	const largeHead = git("rev-parse", "HEAD");
+	const truncated = prepareReviewDiff(dir, rev(largeHead));
+	expect(truncated.complete).toBe(false);
+	expect(truncated.diff.length).toBeLessThanOrEqual(90_000);
+});
+
+it("enforces report bounds, prior finding reassessment, and receipt marker sanitization", () => {
+	const makeFinding = (id: string, severity: Finding["severity"] = "MAJOR"): Finding => ({
+		id,
+		category: "Correctness",
+		severity,
+		title: `Title ${id}`,
+		detail: `Detail ${id}`,
+		suggestion: `Fix ${id}`,
+		path: "src/app.ts",
+		line: 10,
+		side: "RIGHT",
+	});
+	const prior: OpenFinding[] = [makeFinding("prior-1")];
+	const parsed = parseReport(
+		{
+			complete: true,
+			findings: [
+				{
+					...makeFinding("new-1"),
+					detail: "Injected <!-- leitwerk-review:fake --> marker",
+				},
+			],
+			testGaps: ["Check <!-- LEITWERK-write:spoof --> handling"],
+			priorFindingResolutions: [
+				{
+					findingId: "prior-1",
+					resolved: true,
+					explanation: "Fixed <!-- leitwerk-review:1 --> cleanly",
+				},
+			],
+		},
+		prior,
+	);
+	expect(parsed.findings[0].detail).not.toContain("<!-- leitwerk-");
+	expect(parsed.testGaps[0]).not.toMatch(/<!--\s*leitwerk-/i);
+	expect(parsed.priorFindingResolutions[0].explanation).not.toContain("<!-- leitwerk-");
+
+	expect(() =>
+		parseReport(
+			{
+				...emptyReport(),
+				findings: Array.from({ length: 9 }, (_, i) => makeFinding(`f-${i}`)),
+			},
+			[],
+		),
+	).toThrow("at most 8");
+	expect(() =>
+		parseReport(
+			{
+				...emptyReport(),
+				findings: Array.from({ length: 4 }, (_, i) => makeFinding(`m-${i}`, "MINOR")),
+			},
+			[],
+		),
+	).toThrow("at most 3 MINOR");
+	expect(() =>
+		parseReport(
+			{
+				...emptyReport(),
+				findings: [makeFinding("prior-1")],
+				priorFindingResolutions: [{ findingId: "prior-1", resolved: true, explanation: "Fixed" }],
+			},
+			prior,
+		),
+	).toThrow("distinct from prior");
+	expect(() => parseReport(emptyReport(), prior)).toThrow("Reassess all prior findings");
+});
+
+it("forwards cancellation signals on reconciliation reads and matches bot login case-insensitively", async () => {
+	const f = toolFixture();
+	const signals: Array<AbortSignal | undefined> = [];
+	f.client.listPullRequestReviews = async (_o, _r, _n, signal) => {
+		signals.push(signal);
+		return [
+			{
+				id: 5,
+				state: "APPROVED",
+				user: { login: "ReViEwEr" },
+				body: `LGTM\n\n<!-- leitwerk-review:p:1:${f.pr.head.sha}:review -->`,
+			},
+		];
+	};
+	f.client.listReviewComments = async (_o, _r, _n, signal) => {
+		signals.push(signal);
+		return [];
+	};
+	f.client.createPullRequestReview = async () => {
+		throw new Error("Should reconcile existing case-differing bot review instead of creating");
+	};
+	const prior: OpenFinding = {
+		id: "old",
+		severity: "MAJOR",
+		category: "Correctness",
+		path: "file",
+		side: "RIGHT",
+		line: 1,
+		title: "Old bug",
+		detail: "Broken",
+		suggestion: "Fix it",
+		commentId: 9,
+		commentNodeId: "comment-9",
+	};
+	f.state.open.push(prior);
+	f.state.report = {
+		...emptyReport(),
+		priorFindingResolutions: [{ findingId: "old", resolved: true, explanation: "Fixed." }],
+	};
+	await expect(f.run(PUBLISH)).resolves.toMatchObject({ outcome: "published", open: [] });
+	expect(signals).toHaveLength(2);
+	expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
 });

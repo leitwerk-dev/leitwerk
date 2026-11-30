@@ -72,7 +72,11 @@ export function createGitHubRepoChangeLauncher() {
 		id: githubRepoChangeUiLauncherId,
 		provider: "GitHub",
 		providerId: "github",
-		integration: (deps: LauncherDependencies) => deps.github,
+		integration: ({ github }: LauncherDependencies) => ({
+			profiles: () =>
+				(github.profiles?.() ?? []).filter((name) => !github.client(name).profile.reviewerOnly),
+			client: (profile: string) => github.client(profile),
+		}),
 		profile: (params: GitHubRepoChangeParams) => params.githubProfile,
 		params: githubRepoChangeParams,
 		launchConfig: githubRepoChangeLaunchConfig,

@@ -2,6 +2,7 @@ import {
 	type GitHubIntegration,
 	GitHubRepositoryScopeError,
 	type GitHubReviewInput,
+	GitHubThreadResolutionForbidden,
 } from "@leitwerk-dev/github";
 import {
 	IntegrationHttpError,
@@ -53,7 +54,7 @@ function owned(
 	login: string,
 	marker: string,
 ) {
-	return item.user?.login === login && item.body?.includes(marker);
+	return item.user?.login.toLowerCase() === login.toLowerCase() && item.body?.includes(marker);
 }
 
 /** @internal */
@@ -132,7 +133,7 @@ async function execute(
 	const marker = (key: string) => `<!-- leitwerk-review:${ctx.process.id}:${identity(key)} -->`;
 	const owns = (item: Parameters<typeof owned>[0], key: string) =>
 		owned(item, client.profile.botLogin, marker(key));
-	const comments = () => client.listReviewComments(owner, repo.name, number);
+	const comments = () => client.listReviewComments(owner, repo.name, number, ctx.signal);
 	const ensureWrite = <T extends object>(
 		type: string,
 		key: string,
@@ -153,6 +154,11 @@ async function execute(
 				toMetadata: () => ({}),
 			},
 		);
+	const threadPermission = (error: unknown) =>
+		error instanceof GitHubThreadResolutionForbidden || httpStatus(error, 403, 404);
+	const initialComments = state.open.some((finding) => finding.commentId && finding.commentNodeId)
+		? await comments()
+		: [];
 	const open: OpenFinding[] = [];
 	const followups: string[] = [];
 	for (const finding of state.open) {
@@ -166,11 +172,12 @@ async function execute(
 			followups.push(text);
 			continue;
 		}
-		const root = (await comments()).find(
+		const root = initialComments.find(
 			(comment) =>
 				comment.id === finding.commentId &&
 				comment.node_id === finding.commentNodeId &&
-				comment.user?.login === client.profile.botLogin,
+				comment.in_reply_to_id == null &&
+				comment.user?.login.toLowerCase() === client.profile.botLogin.toLowerCase(),
 		);
 		if (!root) {
 			followups.push(text);
@@ -194,6 +201,24 @@ async function execute(
 					ctx.signal,
 				),
 		);
+		if (!decision.resolved) continue;
+		const findThread = () =>
+			client.findOwnReviewThread(owner, repo.name, number, root.node_id, ctx.signal);
+		try {
+			const thread = await findThread();
+			if (!thread?.viewerCanResolve || thread.isResolved) continue;
+			await ensureWrite(
+				"resolve",
+				`resolve:${finding.id}`,
+				async () => {
+					const current = await findThread();
+					return current?.isResolved && current.id === thread.id ? current : null;
+				},
+				() => client.resolveReviewThread(thread.id, ctx.signal),
+			);
+		} catch (error) {
+			if (!threadPermission(error)) throw error;
+		}
 	}
 
 	const newBlocking = report.findings.filter(blocking);
@@ -242,22 +267,27 @@ async function execute(
 		"create",
 		"review",
 		async () =>
-			(await client.listPullRequestReviews(owner, repo.name, number)).find(
+			(await client.listPullRequestReviews(owner, repo.name, number, ctx.signal)).find(
 				(review) => review.state !== "PENDING" && owns(review, "review"),
 			) ?? null,
 		async () => {
-			let event: GitHubReviewInput["event"] = self ? "COMMENT" : verdict;
-			let items = inline;
-			for (;;) {
+			const preferred: GitHubReviewInput["event"] = self ? "COMMENT" : verdict;
+			const attempts: Array<[GitHubReviewInput["event"], typeof inline]> = [[preferred, inline]];
+			if (inline.length) attempts.push([preferred, []]);
+			if (preferred !== "COMMENT") {
+				if (inline.length) attempts.push(["COMMENT", inline]);
+				attempts.push(["COMMENT", []]);
+			}
+			let lastError: unknown;
+			for (const [event, items] of attempts) {
 				try {
 					return await create(event, items);
 				} catch (error) {
 					if (!httpStatus(error, 422)) throw error;
-					if (items.length) items = [];
-					else if (event !== "COMMENT") event = "COMMENT";
-					else throw error;
+					lastError = error;
 				}
 			}
+			throw lastError;
 		},
 	);
 	const posted = inline.length ? await comments() : [];

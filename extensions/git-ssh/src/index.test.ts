@@ -1,8 +1,18 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	coreHostCapabilities,
+	SafeLaunchPreparationError,
+	type ServerExtensionAPI,
+} from "@leitwerk-dev/process-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseProfiles, preflightGitSshAccess } from "./git-ssh-internal.js";
+import extension, {
+	createGitSshPreparationCheck,
+	type GitSshIntegration,
+	gitSshIntegration,
+} from "./index.js";
 
 const key = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----";
 const tempDirs: string[] = [];
@@ -75,6 +85,79 @@ describe("git ssh profiles", () => {
 				credentials: { bad: { private_key: "nope", known_hosts: "git.example ssh-ed25519 AAAA" } },
 			}),
 		).toThrow("OpenSSH private key");
+		expect(() =>
+			parseProfiles({
+				credentials: {
+					bad: { private_key: key, known_hosts: "git.example ssh-ed25519 AAAA", read_only: "yes" },
+				},
+			}),
+		).toThrow("read_only must be boolean");
+	});
+
+	it("tracks read_only profiles, rejects write preflights, and formats read access errors", async () => {
+		let provided: GitSshIntegration | undefined;
+		const api = {
+			get: (token: unknown) =>
+				token === coreHostCapabilities.serverSetup
+					? { repositoryCredentials: { register: vi.fn() } }
+					: undefined,
+			provide(token: unknown, value: GitSshIntegration) {
+				if (token === gitSshIntegration) provided = value;
+			},
+		} as unknown as ServerExtensionAPI;
+		extension.setupServer?.(api, {
+			credentials: {
+				reader: {
+					private_key: key,
+					known_hosts: "git.example ssh-ed25519 AAAA",
+					read_only: true,
+				},
+				writer: {
+					private_key: key,
+					known_hosts: "git.example ssh-ed25519 AAAA",
+				},
+			},
+		});
+		if (!provided) throw new Error("Expected gitSshIntegration capability");
+		expect(provided.isReadOnly?.("reader")).toBe(true);
+		expect(provided.isReadOnly?.("writer")).toBe(false);
+		await expect(
+			provided.preflight({
+				credentialRef: "reader",
+				repoLocator: "ssh://git@git.example/repo.git",
+				baseBranch: "main",
+				requireWrite: true,
+			}),
+		).resolves.toEqual({
+			ok: false,
+			access: "write",
+			detail: "The Git SSH profile is read-only",
+		});
+
+		const readCheck = createGitSshPreparationCheck(
+			"read",
+			{
+				sshCredentialRef: "reader",
+				repoLocator: "ssh://git@git.example/repo.git",
+				baseBranch: "main",
+				owner: "team",
+				repo: "service",
+			},
+			() => ({
+				profiles: () => ["reader"],
+				preflight: async () => ({ ok: false, access: "read", detail: "denied" }),
+			}),
+		);
+		const error = await readCheck
+			.run({
+				launchConfig: { params: {} },
+				signal: new AbortController().signal,
+				logger: { info: vi.fn(), warn: vi.fn() },
+			})
+			.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(SafeLaunchPreparationError);
+		expect((error as SafeLaunchPreparationError).safeSummary).toContain("with read access");
+		expect((error as SafeLaunchPreparationError).safeSummary).not.toContain("read/write");
 	});
 
 	it.each([
