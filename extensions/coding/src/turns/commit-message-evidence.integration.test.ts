@@ -103,6 +103,33 @@ afterEach(() => {
 });
 
 describe("commit-message repository evidence", () => {
+	it("samples the target branch, prioritizes ordinary changes, and tolerates a missing ref", async () => {
+		const dir = repository();
+		for (const subject of [
+			"Fix: APP-2 Describe behavior",
+			"New: APP-3 Show defaults",
+			"release: 1.0.0",
+			"release: 1.1.0",
+			"release: 1.2.0",
+		])
+			git(dir, "commit", "--allow-empty", "-m", subject);
+		git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+		git(dir, "switch", "-c", "feature");
+		git(dir, "commit", "--allow-empty", "-m", "fix: generic feature branch follow-up");
+		const evidence = await prepareRepositoryCommitMessageEvidence({
+			projects: [{ key: "project" }, { key: "no-target" }],
+			repo: { get: (key) => ({ fsPath: dir, baseBranch: key === "project" ? "main" : "missing" }) },
+		});
+		expect(evidence.repositories[0].targetSubjects).toEqual([
+			"New: APP-3 Show defaults",
+			"Fix: APP-2 Describe behavior",
+			"Initial behavior",
+			"release: 1.2.0",
+			"release: 1.1.0",
+		]);
+		expect(evidence.repositories[1].targetSubjects).toBeUndefined();
+	});
+
 	it("uses a 60-second deadline for every Git command without changing the checkout", async () => {
 		const repo = repository();
 		const index = readFileSync(path.join(repo, ".git/index"));

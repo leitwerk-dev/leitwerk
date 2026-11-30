@@ -61,6 +61,72 @@ it("does not acknowledge feedback authored by an ignored user", async () => {
 	).rejects.toThrow("not actionable feedback");
 });
 
+it("reconciles an ambiguous title update but never replays over a later human edit", async () => {
+	let title = "Old title";
+	let puts = 0;
+	const mr = () => ({
+		iid: 1,
+		title,
+		state: "opened",
+		sha: "head",
+		source_project_id: 7,
+		target_project_id: 7,
+		source_branch: "feature",
+		target_branch: "main",
+	});
+	const client = new GitLabClient(
+		{ baseUrl: "https://forge.test", token: "test" },
+		{
+			async fetch(_url, init) {
+				if (init?.method === "PUT") {
+					puts++;
+					title = JSON.parse(String(init.body)).title;
+					throw new Error("Response lost after title update");
+				}
+				return Response.json(mr());
+			},
+		},
+	);
+	const writes = createInMemoryExternalWriteLog();
+	const { api, tools } = createToolCollector(writes);
+	registerGitLabDeliveryTools(
+		api,
+		{ profiles: () => ["test"], client: () => client },
+		{} as ProcessProjectRepoLike,
+	);
+	const project = {
+		instanceId: "process",
+		key: "repo",
+		workBranch: "feature",
+		baseBranch: "main",
+		metadata: { gitlab: { profile: "test", projectId: 7, iid: 1 } },
+	};
+	const ctx = {
+		process: { id: "process" },
+		project,
+		projects: [project],
+		signal: new AbortController().signal,
+	} as unknown as IntegrationToolExecutionContext;
+	const execute = (args: Record<string, unknown>) =>
+		tools.get("gitlab_update_bound_merge_request_title")?.execute(ctx, {
+			projectKey: "repo",
+			title: "New title",
+			expectedTitle: "Old title",
+			headSha: "head",
+			feedbackNoteId: 42,
+			...args,
+		});
+	await expect(execute({ headSha: "stale" })).rejects.toThrow("source revision changed");
+	await expect(execute({ expectedTitle: "Other snapshot" })).rejects.toThrow("title changed");
+	expect(puts).toBe(0);
+	await expect(execute({})).resolves.toEqual({ title: "New title" });
+	expect(puts).toBe(1);
+	title = "Later human edit";
+	await expect(execute({})).rejects.toThrow("no longer matches");
+	expect(puts).toBe(1);
+	expect(title).toBe("Later human edit");
+});
+
 it("recovers remote MR creation before local binding and preserves existing MR-bound tools", async ({
 	onTestFinished,
 }) => {

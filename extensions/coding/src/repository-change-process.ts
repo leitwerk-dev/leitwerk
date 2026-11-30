@@ -90,6 +90,8 @@ export interface RepositoryChangeProcessConfig<TParams extends RepositoryChangeP
 		happyPath?: readonly string[];
 		/** @internal */
 		prepareSubmodules?: boolean;
+		/** @internal */
+		useInitialCommitSubject?: boolean;
 	};
 }
 
@@ -397,19 +399,19 @@ ${ctx.input["simplification-plan"]}`,
 		.consume("plan")
 		.consume("implementation-summary")
 		.prepare(prepareRepositoryCommitMessageEvidence)
-		.buildPrompt(buildRepositoryCommitMessagesPrompt)
+		.buildPrompt((ctx) =>
+			buildRepositoryCommitMessagesPrompt(ctx, config.publication.useInitialCommitSubject),
+		)
 		.publish("commit-message")
 		.to(config.publication.entryTurnId)
-		.state(({ ctx }) => ({
-			...ctx.state,
-			finalization: {
-				...ctx.state.finalization,
-				...parseRepositoryFinalizationCopy(
-					ctx.output?.content,
-					ctx.projects.map((p) => p.key),
-				),
-			},
-		}));
+		.state(({ ctx }) => {
+			const copy = parseRepositoryFinalizationCopy(
+				ctx.output?.content,
+				ctx.projects.map((p) => p.key),
+				config.publication.useInitialCommitSubject,
+			);
+			return { ...ctx.state, finalization: { ...ctx.state.finalization, ...copy } };
+		});
 	const builder = flow
 		.process<TParams, RepositoryChangeState>(config.processId)
 		.displayName(config.displayName)

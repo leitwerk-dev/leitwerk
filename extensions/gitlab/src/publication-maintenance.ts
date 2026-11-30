@@ -224,18 +224,45 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 			const value = current(ctx, binding.projectKey);
 			const outcome = value.delivery.feedbackResult;
 			if (!outcome) return [];
+			const projectUrl = value.prUrl?.split("/-/merge_requests/")[0];
+			const head = value.headSha;
+			const revision = head?.slice(0, 8) ?? "the current revision";
+			const commit =
+				head && projectUrl ? `[${revision}](${projectUrl}/-/commit/${head})` : revision;
+			const titleDiscussion = value.feedbackIds.find(
+				({ id }) => id === outcome.updatedTitle?.noteId,
+			)?.discussionId;
 			return [
 				...new Map(
 					value.feedbackIds.map((note) => {
 						if (!note.discussionId) throw new Error("GitLab feedback discussion is missing");
+						// Use one paragraph and escape a leading slash so GitLab cannot run a quick action.
+						const reply = outcome.discussionReplies?.[note.discussionId]
+							?.replace(/\s+/g, " ")
+							.replace(/^\//, "\\/");
 						return [
 							note.discussionId,
 							{
 								discussionId: note.discussionId,
 								writeKey: `gitlab:${ctx.process.id}:feedback-reply:${note.id}:${value.headSha}:${outcome.published ? "published" : "no-change"}`,
-								body: outcome.published
-									? `Addressed in ${value.headSha?.slice(0, 8) ?? "the current revision"}.`
-									: `No repository change was needed. ${outcome.summary}`,
+								body: [
+									outcome.updatedTitle &&
+										titleDiscussion === note.discussionId &&
+										`Verified merge request title: ${outcome.updatedTitle.title}.`,
+									outcome.published
+										? reply
+											? `Published in ${commit}.`
+											: `Addressed in ${commit}.`
+										: reply || outcome.updatedTitle
+											? "No repository change was published."
+											: "No repository change was needed.",
+									reply ??
+										(!titleDiscussion || titleDiscussion === note.discussionId
+											? outcome.summary.replace(/\s+/g, " ").replace(/^\//, "\\/")
+											: undefined),
+								]
+									.filter(Boolean)
+									.join("\n\n"),
 							},
 						];
 					}),

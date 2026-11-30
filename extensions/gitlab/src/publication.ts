@@ -10,6 +10,8 @@ import {
 	type RepositoryChangePublicationAdapter,
 	resolvePullRequestGitIdentity,
 } from "@leitwerk-dev/coding/repository-change-publication";
+import { prepareGitLabCiFailure } from "./ci-failure-preparation.js";
+import { CI_FAILURE_TOOL } from "./ci-failure-transfer.js";
 import type { GitLabMergeRequest } from "./client.js";
 import type { GitLabDeliveryObservation, GitLabSourceConfig } from "./external.js";
 import { gitlabMaintenanceSource } from "./maintenance.js";
@@ -163,6 +165,20 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 		},
 		namespace,
 		prepareSubmodules: true,
+		feedbackDiscussionReplies: true,
+		async prepareCiFailure(ctx, current, projectKey) {
+			const report = (status: "in_progress" | "completed") =>
+				ctx.reportProgress({
+					title: "Preparing GitLab CI repair",
+					steps: [{ id: "ci_traces", label: "Download complete failed-job traces", status }],
+				});
+			report("in_progress");
+			const manifest = await prepareGitLabCiFailure(ctx, current, projectKey);
+			report("completed");
+			return manifest;
+		},
+		useInitialCommitSubject: true,
+		allowFeedbackHistoryRewrite: true,
 		label: "GitLab MR",
 		ids: {
 			deliver: "deliver_change",
@@ -175,6 +191,7 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 			delivery: [
 				"gitlab_assert_maintenance",
 				"gitlab_ensure_merge_request",
+				"gitlab_update_bound_merge_request_title",
 				"gitlab_observe_merge_request",
 				"gitlab_comment",
 				"gitlab_reply",
@@ -188,16 +205,23 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 				"gitlab_get_changes",
 				"gitlab_list_merge_request_feedback",
 			],
-			ci: ["gitlab_observe_merge_request", "gitlab_list_failed_jobs", "gitlab_get_job_trace"],
+			ci: [CI_FAILURE_TOOL, "gitlab_observe_merge_request"],
 		},
 		identity: (ctx) => {
 			if (!ctx.params.gitlabProfile) throw new Error("GitLab repository binding is not resolved");
 			return resolvePullRequestGitIdentity(ctx, "gitlab", ctx.params.gitlabProfile, false);
 		},
-		async ensureRequest(ctx) {
+		async ensureRequest(ctx, initialSubject) {
+			if (!initialSubject) throw new Error("Initial commit subject is required for the MR title");
 			return gitlabPublicationRequest(
-				await callFor(ctx)<GitLabMergeRequest>("gitlab_ensure_merge_request", describeRequest(ctx)),
+				await callFor(ctx)<GitLabMergeRequest>("gitlab_ensure_merge_request", {
+					...describeRequest(ctx),
+					title: initialSubject,
+				}),
 			);
+		},
+		async updateTitle(ctx, input) {
+			await callFor(ctx)("gitlab_update_bound_merge_request_title", { ...input });
 		},
 		async observeTerminal(ctx, current) {
 			const project = ctx.projects.find((project) => project.key === ctx.repo.get("repo").key);
@@ -226,7 +250,7 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 				if (!feedback.discussionId) throw new Error("GitLab feedback discussion is missing");
 				await callFor(ctx)("gitlab_reply", {
 					discussionId: feedback.discussionId,
-					body: `Addressed in ${current.headSha?.slice(0, 8) ?? "the current revision"}.`,
+					body: `Review follow-up published at ${current.headSha?.slice(0, 8) ?? "the current revision"}.`,
 					writeKey: `gitlab:${ctx.process.id}:feedback-reply:${feedback.id}:${current.headSha}`,
 				});
 			}
@@ -245,7 +269,7 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 		prompt(kind, current) {
 			return kind === "feedback"
 				? `Address the unseen GitLab feedback for MR !${current.prNumber}: ${JSON.stringify(current.feedbackIds)}. Read the full discussions with gitlab_list_merge_request_feedback, inspect the checkout, and make only justified changes. Call changes_ready when ready to publish, no_changes with an explicit diagnosis when no change is needed, or cannot_repair for operator action.`
-				: `Diagnose GitLab pipeline ${current.pipeline?.number} for head ${current.headSha}. Read gitlab_list_failed_jobs with pipelineId and bounded gitlab_get_job_trace before making repository repairs. Call changes_ready to publish, no_changes with a justified diagnosis, or cannot_repair when operator action is needed.`;
+				: `Diagnose GitLab pipeline ${current.pipeline?.number} for head ${current.headSha}. Inspect the CI evidence prepared in the workspace before making repository repairs. Call changes_ready to publish, no_changes with a justified diagnosis, or cannot_repair when operator action is needed.`;
 		},
 	};
 	return adapter;

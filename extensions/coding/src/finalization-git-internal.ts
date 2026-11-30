@@ -246,6 +246,24 @@ export function repositoryHasChanges(
 	return Boolean(workingTreeStatus() || git("diff", "--name-only", `origin/${baseBranch}...HEAD`));
 }
 
+export function firstPublishedCommitSubject(
+	projectKey: string,
+	repoPath: string,
+	baseBranch: string,
+	headSha: string,
+): string {
+	const { git } = repositoryGit(projectKey, repoPath);
+	const first = git(
+		"rev-list",
+		"--reverse",
+		"--first-parent",
+		`origin/${baseBranch}..${headSha}`,
+	).split("\n", 1)[0];
+	if (!first)
+		throw new DeterministicGitError("No published change commit to title the merge request");
+	return git("show", "-s", "--format=%s", first);
+}
+
 /** Commit the current workspace change and non-force push only the feature branch. */
 /** @public */
 export function commitAndPushWorkBranch(input: {

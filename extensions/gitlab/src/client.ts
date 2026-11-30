@@ -415,6 +415,7 @@ export class GitLabClient {
 		signal?: AbortSignal,
 		body?: unknown,
 		method?: string,
+		timeoutMs = 30_000,
 	): Promise<Response> {
 		for (let attempt = 0; ; attempt++) {
 			let response: Response;
@@ -428,8 +429,8 @@ export class GitLabClient {
 						...(body === undefined ? {} : { "Content-Type": "application/json" }),
 					},
 					signal: signal
-						? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
-						: AbortSignal.timeout(30_000),
+						? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+						: AbortSignal.timeout(timeoutMs),
 					...(body === undefined ? {} : { body: JSON.stringify(body) }),
 				});
 			} catch {
@@ -791,6 +792,15 @@ export class GitLabClient {
 	): Promise<GitLabLabelEvent[]> {
 		return this.pages(`${mrPath(id, iid)}/resource_label_events`, signal);
 	}
+	/** Change only the title of a bound merge request. @internal */
+	updateMergeRequestTitle(
+		id: number,
+		iid: number,
+		title: string,
+		signal?: AbortSignal,
+	): Promise<GitLabMergeRequest> {
+		return this.request(mrPath(id, iid), signal, { title }, "PUT");
+	}
 	/** Apply label deltas without replacing unrelated labels. @public */
 	updateMergeRequestLabels(
 		id: number,
@@ -1004,6 +1014,25 @@ export class GitLabClient {
 			);
 		return { name, email, username: user.username };
 	}
+	/** Read the raw trace without truncating it. @internal */
+	async openJobTrace(
+		id: number,
+		job: number,
+		signal: AbortSignal,
+	): Promise<ReadableStream<Uint8Array>> {
+		const response = await this.response(
+			`${projectPath(id)}/jobs/${job}/trace`,
+			signal,
+			undefined,
+			undefined,
+			600_000,
+		);
+		if (response.status !== 200 || !response.body) {
+			await response.body?.cancel();
+			throw new Error("GitLab did not return a complete trace response");
+		}
+		return response.body;
+	}
 	/** @public */
 	async getJobTrace(
 		id: number,
@@ -1107,7 +1136,12 @@ export type GitLabClientLike = Pick<
 	Partial<
 		Pick<
 			GitLabClient,
-			"listRepositoryTree" | "getRepositoryFile" | "getMergeBase" | "searchRepositoryCode"
+			| "listRepositoryTree"
+			| "getRepositoryFile"
+			| "getMergeBase"
+			| "searchRepositoryCode"
+			| "openJobTrace"
+			| "updateMergeRequestTitle"
 		>
 	>;
 

@@ -52,6 +52,7 @@ export async function jiraFixture(
 		cancelAfterFirstPublication?: boolean;
 		unmapped?: boolean;
 		toolchainUnavailable?: boolean;
+		seedCommitHistory?: boolean;
 	} = {},
 ) {
 	const commandPath = process.env.PATH;
@@ -83,6 +84,22 @@ esac
 	const remotes = ["service", "client"].map((name) =>
 		gitSeeds.copy(git, { owner: "team", name, files: { "README.md": `${name}\n` } }),
 	);
+	const histories = [
+		[
+			"Change: APP-48 Document configuration",
+			"Repair: APP-50 Correct guide links",
+			"release: 1.2.3",
+		],
+		["docs(guide): Document options [APP-22]", "fix(guide): Restore sample [APP-27]"],
+	];
+	if (options.seedCommitHistory)
+		remotes.forEach((bare, i) => {
+			const tree = git.run(bare, ["rev-parse", "main^{tree}"]);
+			let parent = git.head(bare, "main");
+			for (const subject of histories[i])
+				parent = git.run(bare, ["commit-tree", tree, "-p", parent, "-m", subject]);
+			git.run(bare, ["update-ref", "refs/heads/main", parent]);
+		});
 	const gitlab = new LocalGitLabAdapter(root);
 	remotes.forEach((bare, i) => {
 		gitlab.addProject(`team/${i === 0 ? "service" : "client"}`, bare);
@@ -93,6 +110,7 @@ esac
 		edits = 0;
 	let failPublication = false;
 	let repairMode: "change" | "none" | "operator" = "change";
+	let titleChange: { expectedTitle: string; title: string; feedbackNoteId: number } | undefined;
 	let repairHold:
 		| {
 				entered: ReturnType<typeof Promise.withResolvers<void>>;
@@ -140,7 +158,7 @@ esac
 	};
 	const prompts: { tools: string[]; prompt: string }[] = [];
 	const pi = new StubPiTreeHandleFactory({
-		async toolCallScriptResolver({ tools, promptText, workspaceRoot }) {
+		async toolCallScriptResolver({ tools, promptText, workspaceRoot, instanceId }) {
 			if (!workspaceRoot) throw new Error("Missing workspace root");
 			const treeText = formatBranchText(pi.sessions.at(-1)?.getBranch());
 			promptText = `${treeText}\n${promptText}`;
@@ -185,6 +203,10 @@ esac
 				const key = promptText.match(/Repository: (repo_\d+)/)?.[1];
 				if (key && repairMode === "change")
 					writeFileSync(path.join(workspaceRoot, key, "README.md"), `Repaired ${key} ${++edits}\n`);
+				const feedbackIds =
+					key && instanceId && names.includes("gitlab_list_merge_request_feedback")
+						? readPublicationState(state(instanceId), `jiraGitLabChange:${key}`).feedbackIds
+						: [];
 				return {
 					calls: [
 						{
@@ -194,7 +216,37 @@ esac
 									: repairMode === "none"
 										? "no_changes"
 										: "changes_ready",
-							args: { markdown: "Repair checked" },
+							args: {
+								markdown: "Repair checked",
+								...(repairMode !== "operator" && feedbackIds.length > 0
+									? {
+											discussionReplies: Object.fromEntries(
+												feedbackIds.map(({ discussionId }) => [
+													discussionId,
+													repairMode === "none"
+														? "The README already describes the current behavior."
+														: "I updated the README to address the review.",
+												]),
+											),
+										}
+									: {}),
+								...(repairMode === "change" &&
+								promptText.includes("supply a descriptive commitMessage")
+									? {
+											commitMessage: !options.seedCommitHistory
+												? "Clarify the documentation after verification"
+												: key === "repo_2"
+													? "fix(guide): Correct the CI check [APP-1]"
+													: "Repair: APP-1 Apply the reviewer’s suggestion",
+										}
+									: {}),
+								...(titleChange
+									? {
+											titleChange,
+											reviewSummary: "Corrected the requested merge request title.",
+										}
+									: {}),
+							},
 						},
 					],
 				};
@@ -205,7 +257,27 @@ esac
 			)
 				issue.fields.labels.push("leitwerk-skip-simplification");
 			const markdown = promptText.includes("Return only a JSON object")
-				? JSON.stringify({ repo_1: "feat: update service", repo_2: "feat: update client" })
+				? JSON.stringify(
+						options.seedCommitHistory
+							? {
+									repo_1: {
+										commitMessage: "Change: APP-1 Update the service guide",
+										commitConvention: {
+											summary: "Capitalized type, colon, issue key, then subject.",
+											examples: histories[0].slice(0, 2),
+										},
+										pullRequestTitle: "Ignore this independently generated title",
+									},
+									repo_2: {
+										commitMessage: "docs(guide): Update the client guide [APP-1]",
+										commitConvention: {
+											summary: "Lowercase type with scope and trailing bracketed issue key.",
+											examples: histories[1],
+										},
+									},
+								}
+							: { repo_1: "feat: update service", repo_2: "feat: update client" },
+					)
 				: promptText.includes("Review all uncommitted changes")
 					? options.emptyFindings
 						? "No worthwhile simplifications."
@@ -515,6 +587,9 @@ esac
 		},
 		setRepair(value: typeof repairMode) {
 			repairMode = value;
+		},
+		setTitleChange(value: typeof titleChange) {
+			titleChange = value;
 		},
 		assertMaintenance(id: string, key: string) {
 			return maintenance.assertOwnership(id, key);

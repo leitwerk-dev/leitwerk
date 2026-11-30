@@ -8,6 +8,7 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import type { PollResult } from "@leitwerk-dev/watcher-utils";
 import { type GitLabIntegration, gitlabIntegration } from "./capability.js";
+import { registerCiFailureTransfer } from "./ci-failure-transfer.js";
 import { registerGitLabDeliveryTools } from "./delivery-tools.js";
 import { createGitLabProvider } from "./external.js";
 import { createGitLabMaintenance } from "./maintenance.js";
@@ -67,6 +68,7 @@ export function setupGitLabIntegration(
 	};
 	const guardedWrites = new Set([
 		"gitlab_ensure_merge_request",
+		"gitlab_update_bound_merge_request_title",
 		"gitlab_comment",
 		"gitlab_reply",
 		"gitlab_inline_comment",
@@ -108,6 +110,7 @@ export function setupGitLabIntegration(
 		},
 	};
 	registerGitLabTools(guardedApi, integration, assertOwnership);
+	registerCiFailureTransfer(api, integration);
 	registerGitLabTicketCreation(
 		api,
 		integration,
