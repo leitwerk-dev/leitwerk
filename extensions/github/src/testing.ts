@@ -11,8 +11,15 @@ import type {
 	GitHubPullRequest,
 	GitHubRelease,
 } from "./client.js";
-import { assertGitHubRepository, GitHubThreadResolutionForbidden } from "./client.js";
-import type { GitHubPullRequestCommit, GitHubReview, GitHubReviewComment } from "./review-api.js";
+import { assertGitHubRepository } from "./client.js";
+import type { GitHubPullRequestCommit, GitHubReviewComment } from "./review-api.js";
+
+/** @public */
+type LocalFeedback = GitHubFeedbackItem & {
+	/** @internal */ reviewState?: string;
+	/** @internal */ side?: GitHubReviewComment["side"];
+	/** @internal */ in_reply_to_id?: number;
+};
 
 /** @public */
 interface LocalGitHubRepository {
@@ -25,7 +32,7 @@ interface LocalGitHubRepository {
 	/** @public */
 	comments: Record<string, Array<ReturnType<LocalGitHubAdapter["newComment"]>>>;
 	/** @public */
-	feedback: Record<string, GitHubFeedbackItem[]>;
+	feedback: Record<string, LocalFeedback[]>;
 	/** @public */
 	checks: Record<string, GitHubCheckSummary>;
 	/** @public */
@@ -58,9 +65,6 @@ interface LocalGitHubRepository {
 	>;
 	/** @public */
 	feedbackEditors: Record<string, string | null>;
-	/** @internal */ reviews?: Record<string, GitHubReview[]>;
-	/** @internal */ reviewComments?: Record<string, GitHubReviewComment[]>;
-	/** @internal */ resolvedThreads?: string[];
 }
 /** @public */
 export interface LocalGitHubState {
@@ -93,7 +97,6 @@ interface LocalGitHubOptions {
 	allowedOrganization?: string;
 	/** @internal */ botLogin?: string;
 	/** @internal */ reviewerOnly?: boolean;
-	/** @internal */ forbidThreadResolution?: boolean;
 }
 
 /** Persistent local GitHub with actual commit ancestry and configurable release assets. @public */
@@ -221,8 +224,7 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			| "label"
 			| "create-issue"
 			| "review"
-			| "review-reply"
-			| "resolve-thread",
+			| "review-reply",
 	) {
 		this.state.failAfterWrite = operation;
 		this.save();
@@ -353,6 +355,19 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 						(!profile.allowedOrganization ||
 							r.owner.login.toLowerCase() === profile.allowedOrganization.toLowerCase()),
 				);
+		function asReview({ id, body, author }: LocalFeedback, state: string) {
+			return { id, body, user: { login: author }, state };
+		}
+		function asComment({ id, body, author, path, line, side, in_reply_to_id }: LocalFeedback) {
+			if (!side || !path || line == null) return null;
+			const node_id = `comment-${id}`;
+			return { id, body, path, line, side, user: { login: author }, node_id, in_reply_to_id };
+		}
+		const saveReply = (
+			r: LocalGitHubRepository,
+			number: number,
+			reply: Pick<LocalFeedback, "in_reply_to_id" | "body" | "path" | "line" | "side">,
+		) => this.addFeedback(r, number, { ...reply, kind: "inline", author: profile.botLogin });
 		const client: GitHubClientLike = {
 			getRepository: async (owner, name) => structuredClone(repo(owner, name).repository),
 			listPullRequestRepositories: async () => structuredClone(allowedRepos()),
@@ -381,9 +396,13 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			listPullRequestCommits: async (owner, name, number) =>
 				commits(repo(owner, name), await pull.getPullRequest(owner, name, number)),
 			listPullRequestReviews: async (owner, name, number) =>
-				structuredClone(repo(owner, name).reviews?.[number] ?? []),
+				(repo(owner, name).feedback[number] ?? []).flatMap((f) =>
+					f.reviewState ? [asReview(f, f.reviewState)] : [],
+				),
 			listReviewComments: async (owner, name, number) =>
-				structuredClone(repo(owner, name).reviewComments?.[number] ?? []),
+				(repo(owner, name).feedback[number] ?? [])
+					.map(asComment)
+					.filter((comment) => comment !== null),
 			createPullRequestReview: async (owner, name, number, input) => {
 				const r = repo(owner, name);
 				const pr = await client.getPullRequest(owner, name, number);
@@ -394,89 +413,27 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 						: input.event === "REQUEST_CHANGES"
 							? "CHANGES_REQUESTED"
 							: "COMMENTED";
-				const review = {
-					id: this.id(),
-					body: input.body,
-					state,
-					user: { login: profile.botLogin },
-				};
-				r.reviews ??= {};
-				r.reviews[number] ??= [];
-				r.reviews[number].push(review);
-				this.addFeedback(r, number, {
+				const review = this.addFeedback(r, number, {
 					kind: "review",
-					body: review.body,
+					body: input.body,
 					author: profile.botLogin,
+					reviewState: state,
 				});
-				for (const comment of input.comments ?? []) {
-					const feedback = this.addFeedback(r, number, {
-						kind: "inline",
-						body: comment.body,
-						author: profile.botLogin,
-						path: comment.path,
-						line: comment.line,
-					});
-					r.reviewComments ??= {};
-					r.reviewComments[number] ??= [];
-					r.reviewComments[number].push({
-						...comment,
-						id: feedback.id,
-						node_id: `comment-${feedback.id}`,
-						user: review.user,
-					});
-				}
-				this.save();
+				for (const comment of input.comments ?? [])
+					this.addFeedback(r, number, { ...comment, kind: "inline", author: profile.botLogin });
 				this.lostResponse("review");
-				return structuredClone(review);
+				return asReview(review, state);
 			},
 			addReviewReply: async (owner, name, number, rootId, body) => {
 				const r = repo(owner, name);
-				const root = r.reviewComments?.[number]?.find(({ id }) => id === rootId);
-				if (!root) throw new IntegrationHttpError(404, "Review comment not found");
-				const feedback = this.addFeedback(r, number, {
-					kind: "inline",
-					body,
-					author: profile.botLogin,
-					path: root.path,
-					line: root.line,
-				});
-				const reply = {
-					...root,
-					body,
-					id: feedback.id,
-					node_id: `comment-${feedback.id}`,
-					in_reply_to_id: rootId,
-				};
-				r.reviewComments?.[number].push(reply);
-				this.save();
-				this.lostResponse("review-reply");
-				return structuredClone(reply);
-			},
-			findReviewThread: async (owner, name, number, nodeId) => {
-				const r = repo(owner, name);
-				if (
-					!r.reviewComments?.[number]?.some(
-						(comment) => comment.node_id === nodeId && !comment.in_reply_to_id,
-					)
-				)
-					return null;
-				const id = `thread-${nodeId}`;
-				return { id, isResolved: r.resolvedThreads?.includes(id) ?? false };
-			},
-			resolveReviewThread: async (id) => {
-				if (this.options.forbidThreadResolution)
-					throw new GitHubThreadResolutionForbidden("Thread resolution is forbidden");
-				const r = this.state.repositories.find((r) =>
-					Object.values(r.reviewComments ?? {})
-						.flat()
-						.some((comment) => `thread-${comment.node_id}` === id),
+				const root = (await client.listReviewComments(owner, name, number)).find(
+					({ id }) => id === rootId,
 				);
-				if (!r) throw new IntegrationHttpError(404, "Review thread not found");
-				r.resolvedThreads ??= [];
-				if (!r.resolvedThreads.includes(id)) r.resolvedThreads.push(id);
-				this.save();
-				this.lostResponse("resolve-thread");
-				return { id, isResolved: true };
+				if (!root) throw new IntegrationHttpError(404, "Review comment not found");
+				const { path, line, side } = root;
+				const feedback = saveReply(r, number, { body, path, line, side, in_reply_to_id: rootId });
+				this.lostResponse("review-reply");
+				return asComment(feedback) as GitHubReviewComment;
 			},
 			profile,
 			getRepositoryById: async (id) => {
@@ -568,13 +525,7 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 					: client.listIssueComments(owner, name, number),
 			replyFeedback: async (owner, name, number, kind, id, body) => {
 				if (kind !== "inline") return client.addIssueComment(owner, name, number, body);
-				const value = this.addFeedback(repo(owner, name), number, {
-					kind: "inline",
-					body,
-					author: profile.botLogin,
-				});
-				Object.assign(value, { in_reply_to_id: id });
-				this.save();
+				const value = saveReply(repo(owner, name), number, { body, in_reply_to_id: id });
 				this.lostResponse("reply");
 				return structuredClone(value);
 			},

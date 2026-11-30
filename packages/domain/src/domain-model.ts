@@ -584,6 +584,17 @@ export type TurnStartPreparationFailureCode =
 	| "provider_preflight_failed";
 
 /** @internal */
+export function isTransientWorkerStartupCode(code: unknown): boolean {
+	return [
+		"startup_timeout",
+		"spawn_error",
+		"worker_spawn_failed",
+		"worker_adoption_failed",
+		"process_exited",
+	].some((value) => value === code);
+}
+
+/** @internal */
 export interface StartupRetryState {
 	/** First start in this recovery episode. @internal */
 	episodeStartRecordId: string;

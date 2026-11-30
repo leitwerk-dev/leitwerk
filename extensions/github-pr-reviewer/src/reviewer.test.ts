@@ -15,7 +15,14 @@ import { anchorKey, type Finding, type OpenFinding } from "./report.js";
 import { captureRevision, needsReview, type Revision } from "./revision.js";
 import { PROCESS_ID, source } from "./scope.js";
 import { INSPECT, PUBLISH, registerReviewerTools } from "./server-tools.js";
-import type { Params, State } from "./state.js";
+import { initialState, type Params, type State } from "./state.js";
+
+const emptyReport = () => ({
+	complete: true,
+	findings: [],
+	testGaps: [],
+	priorFindingResolutions: [],
+});
 
 it("registers a read-only model review and requires explicit opt-in", () => {
 	const review = process.turns.get("review")?.definition;
@@ -77,10 +84,33 @@ it("recognizes pure rebases and base merges, while retaining added work and same
 	).toBe(true);
 });
 
-it.each([
-	false,
-	true,
-])("recovers immutable reviews and thread writes (thread resolution forbidden: %s)", async (forbidThreadResolution) => {
+function reviewTools(client: () => GitHubClientLike, params: Params) {
+	const { api, tools } = createToolCollector();
+	registerReviewerTools(api, { client });
+	return {
+		tools,
+		run(name: string, state: State, anchors: string[] = [], complete = true, id = "p") {
+			const tool = tools.get(name);
+			if (!tool) throw new Error(`Missing tool ${name}`);
+			return tool.execute(
+				{
+					process: {
+						id,
+						processId: PROCESS_ID,
+						paramsJson: JSON.stringify(params),
+						stateJson: JSON.stringify(state),
+					},
+					project: { key: "repo" },
+					turn: { turnId: name === INSPECT ? "announce" : "publish" },
+					signal: AbortSignal.timeout(10_000),
+				} as unknown as IntegrationToolExecutionContext,
+				{ projectKey: "repo", anchors, complete },
+			);
+		},
+	};
+}
+
+it("recovers immutable reviews and thread replies after a lost response", async () => {
 	const root = mkdtempSync(join(tmpdir(), "reviewer-test-"));
 	try {
 		const baseUrl = "https://github.test";
@@ -89,7 +119,6 @@ it.each([
 			baseUrl,
 			botLogin: "reviewer",
 			reviewerOnly: true,
-			forbidThreadResolution,
 			seeds: [{ owner: "acme", name: "repo" }],
 		};
 		let adapter = new LocalGitHubAdapter(options);
@@ -114,40 +143,25 @@ it.each([
 			ssh_credential_ref: "reader",
 			repositories: ["acme/repo"],
 		}).config;
-		const initialRevision = await captureRevision(
-			adapter.client(),
-			repository,
-			await adapter.client().getPullRequest("acme", "repo", pr.number),
-		);
-		if (!initialRevision) throw new Error("Missing test revision");
+		const snapshot = async () => {
+			const client = adapter.client();
+			const latest = await client.getPullRequest("acme", "repo", pr.number);
+			const captured = await captureRevision(client, repository, latest);
+			if (!captured) throw new Error("Missing test revision");
+			return captured;
+		};
 		const params: Params = {
 			config,
 			apiBaseUrl: baseUrl,
 			repositoryId: repository.id,
 			prNumber: pr.number,
 			tagAdmitted: false,
-			initialRevision,
+			initialRevision: await snapshot(),
 		};
-		const { api, tools } = createToolCollector();
-		registerReviewerTools(api, { client: () => adapter.client() });
-		const tool = tools.get(PUBLISH);
-		if (!tool) throw new Error("Missing publication tool");
-		expect(tool.modelVisible).toBe(false);
-		const run = (state: State, anchors: string[] = [], id = "p") =>
-			tool.execute(
-				{
-					process: {
-						id,
-						processId: PROCESS_ID,
-						paramsJson: JSON.stringify(params),
-						stateJson: JSON.stringify(state),
-					},
-					project: { key: "repo" },
-					turn: { turnId: "publish" },
-					signal: AbortSignal.timeout(10_000),
-				} as unknown as IntegrationToolExecutionContext,
-				{ projectKey: "repo", anchors, complete: true },
-			) as Promise<{ open: OpenFinding[] }>;
+		const tools = reviewTools(() => adapter.client(), params);
+		expect(tools.tools.get(PUBLISH)?.modelVisible).toBe(false);
+		const run = (state: State, anchors?: string[], id?: string) =>
+			tools.run(PUBLISH, state, anchors, true, id) as Promise<{ open: OpenFinding[] }>;
 		const finding: Finding = {
 			id: "one",
 			severity: "MAJOR",
@@ -160,52 +174,34 @@ it.each([
 			suggestion: "Process all inputs",
 		};
 		const first: State = {
-			cycle: 1,
-			revision: initialRevision,
-			open: [],
-			report: { complete: true, findings: [finding], testGaps: [], priorFindingResolutions: [] },
+			...initialState(params),
+			report: { ...emptyReport(), findings: [finding] },
 		};
-		const marker = `<!-- leitwerk-review:p:1:${initialRevision.headSha}:review -->`;
-		const repo = adapter.repo("acme", "repo");
-		repo.reviews = {
-			[pr.number]: [{ id: -1, user: { login: "impostor" }, state: "APPROVED", body: marker }],
-		};
+		adapter.addFeedback(adapter.repo("acme", "repo"), pr.number, {
+			kind: "review",
+			author: "impostor",
+			body: `<!-- leitwerk-review:p:1:${first.revision.headSha}:review -->`,
+			reviewState: "APPROVED",
+		});
 		adapter.failNextResponse("review");
 		const { open } = await run(first, ["one"]);
-		expect(repo.reviews[pr.number]).toHaveLength(2);
-		expect(repo.reviews[pr.number][1]).toMatchObject({
-			state: "CHANGES_REQUESTED",
-			user: { login: "reviewer" },
-		});
-		expect(open[0].threadNodeId).toBeDefined();
 
 		adapter = new LocalGitHubAdapter(options);
 		expect((await run(first, ["one"])).open).toEqual(open);
 		// A reopened or re-tagged PR can have the identical head and cycle number.
 		// The collector binds both invocations to the same global receipt log.
-		const clean = {
-			...first,
-			report: { complete: true, findings: [], testGaps: [], priorFindingResolutions: [] },
-		};
+		const clean = { ...first, report: emptyReport() };
 		adapter.failNextResponse("review");
 		await run(clean, [], "new-admission");
 		await run(clean, [], "new-admission");
 		const next = async (cycle: number, resolved: boolean) => {
 			commit("feature", `Revision ${cycle}`);
-			const revision = await captureRevision(
-				adapter.client(),
-				repository,
-				await adapter.client().getPullRequest("acme", "repo", pr.number),
-			);
-			if (!revision) throw new Error("Missing test revision");
 			return {
 				cycle,
-				revision,
+				revision: await snapshot(),
 				open,
 				report: {
-					complete: true,
-					findings: [],
-					testGaps: [],
+					...emptyReport(),
 					priorFindingResolutions: [
 						{
 							findingId: "one",
@@ -220,7 +216,7 @@ it.each([
 		adapter.failNextResponse("review-reply");
 		expect((await run(second)).open).toEqual(open);
 		const third = await next(3, true);
-		adapter.failNextResponse(forbidThreadResolution ? "review-reply" : "resolve-thread");
+		adapter.failNextResponse("review-reply");
 		expect((await run(third)).open).toEqual([]);
 		const reviews = await adapter.client().listPullRequestReviews("acme", "repo", pr.number);
 		expect(reviews.map((r) => r.state)).toEqual([
@@ -230,18 +226,19 @@ it.each([
 			"CHANGES_REQUESTED",
 			"APPROVED",
 		]);
+		expect(reviews[1].user?.login).toBe("reviewer");
 		expect(reviews[2].body).toContain("<!-- leitwerk-review:new-admission:");
 		expect(reviews[4].body).toMatch(/^LGTM\n/);
 		const comments = await adapter.client().listReviewComments("acme", "repo", pr.number);
-		expect(comments).toHaveLength(forbidThreadResolution ? 3 : 2);
+		expect(comments).toHaveLength(3);
 		expect(comments[1]).toMatchObject({
 			in_reply_to_id: comments[0].id,
 			body: expect.stringContaining("Still open"),
 		});
-		expect(
-			(await adapter.client().findReviewThread("acme", "repo", pr.number, comments[0].node_id))
-				?.isResolved,
-		).toBe(!forbidThreadResolution);
+		expect(comments[2]).toMatchObject({
+			in_reply_to_id: comments[0].id,
+			body: expect.stringContaining("Resolved"),
+		});
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
@@ -282,7 +279,7 @@ function toolFixture() {
 			],
 		},
 		open: [],
-		report: { complete: true, findings: [], testGaps: [], priorFindingResolutions: [] },
+		report: emptyReport(),
 	};
 	const params: Params = {
 		config,
@@ -317,26 +314,9 @@ function toolFixture() {
 			return { id: 1, state: "COMMENTED", user: { login: profile.botLogin }, body: input.body };
 		},
 	} as unknown as GitHubClientLike;
-	const { api, tools } = createToolCollector();
-	registerReviewerTools(api, { client: () => client });
-	const run = (name: string, anchors: string[] = [], complete = true) => {
-		const tool = tools.get(name);
-		if (!tool) throw new Error(`Missing tool ${name}`);
-		return tool.execute(
-			{
-				process: {
-					id: "p",
-					processId: PROCESS_ID,
-					paramsJson: JSON.stringify(params),
-					stateJson: JSON.stringify(state),
-				},
-				project: { key: "repo" },
-				turn: { turnId: name === INSPECT ? "announce" : "publish" },
-				signal: new AbortController().signal,
-			} as unknown as IntegrationToolExecutionContext,
-			{ projectKey: "repo", anchors, complete },
-		);
-	};
+	const tools = reviewTools(() => client, params);
+	const run = (name: string, anchors?: string[], complete?: boolean) =>
+		tools.run(name, state, anchors, complete);
 	return { pr, run, sha, requests, client, state };
 }
 

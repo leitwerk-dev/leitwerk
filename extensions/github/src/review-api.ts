@@ -68,12 +68,6 @@ export interface GitHubReviewComment extends GitHubReviewCommentInput {
 }
 
 /** @internal */
-export interface GitHubReviewThread {
-	/** @internal */ id: string;
-	/** @internal */ isResolved: boolean;
-}
-
-/** @internal */
 export interface GitHubSearchPullRequest {
 	/** @internal */ number: number;
 	/** @internal */ repository_url: string;

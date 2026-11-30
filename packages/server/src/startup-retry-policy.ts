@@ -1,8 +1,9 @@
-import type {
-	AutomaticStartupRecoverySummary,
-	ProcessEvent,
-	StartupRetryState,
-	TurnStartRecord,
+import {
+	type AutomaticStartupRecoverySummary,
+	isTransientWorkerStartupCode,
+	type ProcessEvent,
+	type StartupRetryState,
+	type TurnStartRecord,
 } from "@leitwerk-dev/domain";
 
 /** @internal */
@@ -70,15 +71,7 @@ export function automaticStartupRecovery(
 		return summary("blocked", "This start is no longer eligible for automatic recovery.");
 	const code = start.state.code;
 	const modelFailure = code === "model_unavailable" || code === "model_stale";
-	const transient =
-		start.state.kind === "bootstrap_failed" &&
-		[
-			"startup_timeout",
-			"spawn_error",
-			"worker_spawn_failed",
-			"worker_adoption_failed",
-			"process_exited",
-		].includes(code);
+	const transient = start.state.kind === "bootstrap_failed" && isTransientWorkerStartupCode(code);
 	if (!modelFailure && !transient)
 		return summary("blocked", "Automatic retry stopped. Correct the failure and retry manually.");
 	if (retry.starts >= MAX_STARTUP_STARTS)

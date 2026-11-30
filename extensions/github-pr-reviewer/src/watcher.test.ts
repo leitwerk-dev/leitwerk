@@ -6,10 +6,12 @@ import {
 	type GitHubRepository,
 	GitHubRepositoryScopeError,
 } from "@leitwerk-dev/github";
-import type { CoreServerSetupDeps, WaitingProcessRestart } from "@leitwerk-dev/process-sdk";
+import { buildProcessWatchers, type CoreServerSetupDeps } from "@leitwerk-dev/process-sdk";
+import { createTestServerSetupCapability } from "@leitwerk-dev/test-support";
 import { expect, it } from "vitest";
-import { type Admission, AWAIT, OBSERVED, PROCESS_ID, RETRY, source } from "./scope.js";
-import { initialState } from "./state.js";
+import { process as reviewProcess } from "./process.js";
+import { type Admission, AWAIT, PROCESS_ID, RETRY, source } from "./scope.js";
+import { initialState, stateCodec } from "./state.js";
 import { registerReviewerWatcher } from "./watcher.js";
 
 function fixture() {
@@ -121,65 +123,51 @@ function fixture() {
 	});
 	const processes: ProcessInstance[] = [];
 	const admissions: string[] = [];
-	const restarts: WaitingProcessRestart[] = [];
+	const restarts: string[] = [];
 	const projects = new Map<string, ProcessProject[]>();
 	const events: ProcessEvent[] = [];
 	const retries: string[] = [];
 	const watcher = { enabled: true, config, watcherId: "review", processId: PROCESS_ID };
-	const deps = {
+	const definition = buildProcessWatchers(reviewProcess)?.watchers.get(watcher.watcherId);
+	const startWatcher: CoreServerSetupDeps["launchRuns"]["startWatcher"] = async (
+		_,
+		event,
+		{ idempotencyKey },
+	) => {
+		admissions.push(idempotencyKey);
+		expect((event as Admission).id).toBe(idempotencyKey);
+		const launch = await definition?.resolveLaunchConfig(event, {});
+		if (!launch) throw new Error("Missing review launch config");
+		const id = String(processes.length);
+		const process = {
+			id,
+			processId: launch.processId,
+			externalId: launch.externalId,
+			lifecycleStatus: "waiting",
+			selectedTurnId: AWAIT,
+			paramsJson: JSON.stringify(launch.params),
+			stateJson: JSON.stringify(initialState(launch.params)),
+		} as ProcessInstance;
+		projects.set(
+			id,
+			(launch.projects ?? []).map((p) => ({ ...p, id }) as ProcessProject),
+		);
+		processes.push(process);
+		return { launchRunId: id, process, error: null };
+	};
+	const deps = createTestServerSetupCapability({
 		processWatchers: { listBySource: () => [watcher] },
 		processes: { listAll: () => processes },
 		projects: { listByInstance: (id: string) => projects.get(id) ?? [] },
 		events: { listByInstance: () => events },
-		polling: {
-			create: (input: { pollOnce: () => Promise<unknown> }) => ({ poll: input.pollOnce }),
-		},
-		launchRuns: {
-			startWatcher: async (
-				_watcher: unknown,
-				event: Admission,
-				options: { idempotencyKey: string },
-			) => {
-				admissions.push(options.idempotencyKey);
-				expect(event.id).toBe(options.idempotencyKey);
-				const params = { ...event.target, initialRevision: event.revision };
-				const process = {
-					id: String(processes.length),
-					processId: PROCESS_ID,
-					externalId: event.id,
-					lifecycleStatus: "waiting",
-					selectedTurnId: AWAIT,
-					paramsJson: JSON.stringify(params),
-					stateJson: JSON.stringify(initialState(params)),
-				} as ProcessInstance;
-				const repo = event.repository;
-				projects.set(process.id, [
-					{
-						id: `repo-${process.id}`,
-						key: "repo",
-						repoLocator: repo.ssh_url,
-						baseBranch: event.pr.base.ref,
-						externalUrl: event.pr.html_url,
-						metadata: {
-							githubPrReviewer: {
-								repositoryId: repo.id,
-								owner: repo.owner.login,
-								repo: repo.name,
-								htmlUrl: repo.html_url,
-							},
-						},
-					} as ProcessProject,
-				]);
-				processes.push(process);
-				return { process };
-			},
-		},
+		launchRuns: { startWatcher },
 		commands: {
 			applyProcessObservation: async (
 				id: string,
 				input: Parameters<CoreServerSetupDeps["commands"]["applyProcessObservation"]>[1],
 			) => {
-				const { expected, lifecycleStatus, metadata, project } = input;
+				const { expected, lifecycleStatus, metadata, project, state } = input;
+				if (state) expected.stateJson = JSON.stringify(state);
 				if (lifecycleStatus) expected.lifecycleStatus = lifecycleStatus;
 				if (metadata) expected.metadata = { ...expected.metadata, ...metadata };
 				if (project) {
@@ -192,20 +180,18 @@ function fixture() {
 				retries.push(id);
 				return { ok: true };
 			},
-			startProcess: async (
-				id: string,
-				turn: string,
-				{ restart }: { restart: WaitingProcessRestart },
-			) => {
-				const process = processes.find((p) => p.id === id);
-				expect(process?.stateJson).toBe(restart.expected.stateJson);
+			startProcess: async (id, turn, opts) => {
+				const restart = opts?.restart;
+				if (!restart) throw new Error("Expected a waiting restart");
+				const process = processes[Number(id)];
+				expect(process.stateJson).toBe(restart.expected.stateJson);
 				expect(turn).toBe("announce");
-				if (process) process.stateJson = restart.stateJson;
-				restarts.push(restart);
+				process.stateJson = restart.stateJson;
+				restarts.push(id);
 				return { ok: true };
 			},
 		},
-	} as unknown as CoreServerSetupDeps;
+	} as unknown as Partial<CoreServerSetupDeps>);
 	const ssh = { isReadOnly: () => true } as unknown as GitSshIntegration;
 	let now = 0;
 	const poller = registerReviewerWatcher(deps, { client: () => client }, ssh, () => now);
@@ -235,9 +221,6 @@ function fixture() {
 		sha,
 		ssh,
 		tagged,
-		advance: (ms: number) => {
-			now += ms;
-		},
 		now: () => now,
 		setEpoch: (value: number) => {
 			epoch = value;
@@ -275,7 +258,7 @@ it("admits only opted-in PRs and starts a new process after a watched label is r
 	client.getRepository = async (_owner, name) =>
 		name === "direct" ? { ...direct } : name === "tagged" ? tagged : archived;
 	direct.ssh_url = "git@github.test:acme/renamed.git";
-	direct.html_url = "https://github.test/acme/renamed";
+	list[0].html_url = "https://github.test/acme/renamed/pull/1";
 	list[0].head.sha = sha(3);
 	list[0].commits = 2;
 	await poll();
@@ -287,7 +270,7 @@ it("admits only opted-in PRs and starts a new process after a watched label is r
 	expect(issueEventReads).toEqual([1, 7]);
 	expect(projects.get(originalDirect.id)?.[0]).toMatchObject({
 		repoLocator: direct.ssh_url,
-		metadata: { githubPrReviewer: { owner: "acme", repo: "renamed", htmlUrl: direct.html_url } },
+		externalUrl: list[0].html_url,
 	});
 	labeled.labels = [];
 	await poll();
@@ -390,13 +373,14 @@ it("skips unchanged heads and records a harmless rebase only after the active cy
 	const f = fixture();
 	await f.poll();
 	const p = f.processes[0];
+	const state = () => stateCodec.parse(JSON.parse(p.stateJson ?? "null"));
 	const pr = f.list[0];
 	f.client.pullRequestMergeBase = async () => {
 		throw new Error("Unexpected snapshot read for the unchanged head");
 	};
 	pr.base.sha = f.sha(4);
 	await f.poll();
-	expect(p.metadata?.[OBSERVED]).toBeUndefined();
+	expect(state().baseline).toBeUndefined();
 	const commits = f.client.listPullRequestCommits;
 	f.client.listPullRequestCommits = async (owner, repo, number) =>
 		number !== pr.number
@@ -413,10 +397,13 @@ it("skips unchanged heads and records a harmless rebase only after the active cy
 	p.lifecycleStatus = "active";
 	p.selectedTurnId = "publish";
 	await f.poll();
-	expect(p.metadata?.[OBSERVED]).toBeUndefined();
+	expect(state().baseline).toBeUndefined();
 	p.lifecycleStatus = "waiting";
 	p.selectedTurnId = AWAIT;
 	await f.poll();
-	expect(p.metadata?.[OBSERVED]).toMatchObject({ revision: { headSha: f.sha(5) } });
+	expect(state()).toMatchObject({
+		revision: { headSha: f.sha(2) },
+		baseline: { headSha: f.sha(5) },
+	});
 	expect(f.restarts).toHaveLength(0);
 });
