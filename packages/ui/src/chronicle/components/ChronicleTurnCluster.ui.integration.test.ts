@@ -222,3 +222,66 @@ describe("result reading order", () => {
 		expect(target.querySelector(".result-outline")).toBeNull();
 	});
 });
+
+describe("operator decision cards", () => {
+	it("shows the action label ahead of actor and submitted fields", async () => {
+		const target = await render(
+			cluster({
+				turnId: "plan_review",
+				turnType: "human",
+				title: "Review Plan",
+				turnLabel: "plan_review",
+				isOperatorDecision: true,
+				turnPresentation: "operator_decision",
+				turnKindLabel: "Operator decision",
+				actionLabel: "Approve plan",
+				modelProfileId: null,
+				sections: [{ kind: "operator_decision", text: "Actor:\nJonas von Andrian" }],
+			}),
+		);
+		const decision = target.querySelector('[data-section="operator-decision"]');
+		expect(decision?.querySelector(".decision-action")?.textContent).toBe("Approve plan");
+		expect(decision?.textContent).toContain("Actor");
+		expect(decision?.textContent).toContain("Jonas von Andrian");
+	});
+
+	it("does not duplicate the action label when no extra fields were recorded", async () => {
+		const target = await render(
+			cluster({
+				turnId: "plan_review",
+				turnType: "human",
+				title: "Review Plan",
+				turnLabel: "plan_review",
+				isOperatorDecision: true,
+				turnPresentation: "operator_decision",
+				turnKindLabel: "Operator decision",
+				actionLabel: "Approve plan",
+				modelProfileId: null,
+				sections: [{ kind: "operator_decision", text: "Approve plan" }],
+			}),
+		);
+		const decision = target.querySelector('[data-section="operator-decision"]');
+		expect(decision?.textContent?.match(/Approve plan/g)).toHaveLength(1);
+		expect(decision?.querySelector(".decision-fields")).toBeNull();
+	});
+
+	it("omits the action label when it repeats the card title", async () => {
+		const target = await render(
+			cluster({
+				turnId: "plan_review",
+				turnType: "human",
+				title: "Approve Plan",
+				turnLabel: "plan_review",
+				isOperatorDecision: true,
+				turnPresentation: "operator_decision",
+				turnKindLabel: "Operator decision",
+				actionLabel: "Approve plan",
+				modelProfileId: null,
+				sections: [{ kind: "operator_decision", text: "Actor:\nJonas von Andrian" }],
+			}),
+		);
+		const decision = target.querySelector('[data-section="operator-decision"]');
+		expect(decision?.querySelector(".decision-action")).toBeNull();
+		expect(decision?.textContent).toContain("Jonas von Andrian");
+	});
+});

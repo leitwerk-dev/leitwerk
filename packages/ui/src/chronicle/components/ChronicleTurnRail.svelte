@@ -8,7 +8,10 @@ import {
 	formatRailElapsed,
 } from "../lib/chronicle-rail-groups.js";
 import type { ChronicleSelectableItem } from "../lib/chronicle-selectable-items.js";
-import { formatChronicleIterationProgress } from "../lib/chronicle-view-model.js";
+import {
+	formatChronicleIterationProgress,
+	formatOperatorDecisionLabel,
+} from "../lib/chronicle-view-model.js";
 import { groupRetryChains } from "../lib/retry-groups.js";
 
 interface Props {
@@ -159,13 +162,9 @@ function itemDetail(item: ChronicleSelectableItem): string | null {
 			: formatRailElapsed(record?.startedAt, record?.endedAt);
 	const state = itemState(item);
 	if (item.tone === "external_trigger" && record?.summary?.trim()) return record.summary.trim();
-	const decision = item.tone === "operator_decision" ? record?.outcome?.trim() : null;
-	const completedLabel =
-		decision && !["completed", "succeeded", "superseded"].includes(decision.toLowerCase())
-			? decision.toLowerCase() === "approve"
-				? "Approved"
-				: decision
-			: "Completed";
+	const decision =
+		item.tone === "operator_decision" ? formatOperatorDecisionLabel(record?.outcome) : null;
+	const completedLabel = decision ?? "Completed";
 	const label = state === "live" ? "In progress" : state === "failed" ? "Failed" : completedLabel;
 	const retry = retryMembership.get(item.turnRecordId);
 	return [
