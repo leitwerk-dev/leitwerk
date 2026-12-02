@@ -1,10 +1,6 @@
 import { asUnknownRecord } from "@leitwerk-dev/domain";
 import type { FlowPromptContext } from "@leitwerk-dev/process-sdk";
-import {
-	commitConventionGuidance,
-	commitIssueGuidance,
-	parseCommitConvention,
-} from "../commit-convention.js";
+import { commitConventionGuidance, commitIssueGuidance } from "../commit-convention.js";
 import type { RepositoryChangeFinalizationState } from "../repository-change-state-internal.js";
 import type { RepositoryCommitMessagePreparation } from "./commit-message-evidence.js";
 
@@ -73,7 +69,6 @@ ${JSON.stringify(repositories, null, 2)}
 
 Return only a JSON object keyed by these exact project keys: ${ctx.projects.map((project) => project.key).join(", ")}. Each value must be an object with:
 - "commitMessage": plain-text commit message following the repository's formatting rules (subject and optional body, no Markdown fences).
-- "commitConvention": optional object with "summary" (one short line describing the established formatting) and "examples" (up to four subjects copied from the target-branch evidence, or an empty array when relying on written guidance). Omit when using a configured template or when no consistent style is evident.
 ${useInitialCommitSubject ? "" : '- "pullRequestTitle": concise single-line pull/merge request title following the repository’s subject/formatting conventions.\n'}- "pullRequestDescription": reviewer-oriented Markdown prose summarizing what changed and why, the key changes, and the verification performed. Do not include issue links or Leitwerk process footers; those are added automatically.
 Do not add outer Markdown fences or commentary.`;
 }
@@ -82,18 +77,13 @@ export function parseRepositoryFinalizationCopy(
 	raw: unknown,
 	keys: string[],
 	useInitialCommitSubject = false,
-	prepared?: unknown,
 ): Omit<RepositoryChangeFinalizationState, "generatedCommitMessage"> {
 	if (typeof raw !== "string") throw new Error("Repository commit messages are required");
 	const record = asUnknownRecord(JSON.parse(raw));
 	if (!record) throw new Error("Commit messages must be a JSON object");
 	if (Object.keys(record).some((key) => !keys.includes(key)))
 		throw new Error("Unknown repository in commit messages");
-	const repositories = asUnknownRecord(prepared)?.repositories;
-	const evidence = Array.isArray(repositories) ? repositories.map(asUnknownRecord) : [];
 	const commitMessages: Record<string, string> = Object.create(null);
-	const commitConventions: NonNullable<RepositoryChangeFinalizationState["commitConventions"]> =
-		Object.create(null);
 	const pullRequests: NonNullable<RepositoryChangeFinalizationState["pullRequests"]> =
 		Object.create(null);
 	for (const key of keys) {
@@ -104,16 +94,6 @@ export function parseRepositoryFinalizationCopy(
 		}
 		const { commitMessage, pullRequestDescription: description } = entry;
 		const title = useInitialCommitSubject ? undefined : entry.pullRequestTitle;
-		const reportedConvention = asUnknownRecord(entry.commitConvention);
-		if (reportedConvention) {
-			const targetSubjects = evidence.find((repo) => repo?.key === key)?.targetSubjects;
-			const examples =
-				Array.isArray(reportedConvention.examples) && Array.isArray(targetSubjects)
-					? reportedConvention.examples.filter((example) => targetSubjects.includes(example))
-					: [];
-			const convention = parseCommitConvention({ summary: reportedConvention.summary, examples });
-			if (convention) commitConventions[key] = convention;
-		}
 		if (title !== undefined || description !== undefined)
 			pullRequests[key] = {
 				title: title === undefined ? undefined : normalizeGeneratedPullRequestTitle(title),
@@ -126,9 +106,6 @@ export function parseRepositoryFinalizationCopy(
 	}
 	return {
 		commitMessages: { ...commitMessages },
-		...(Object.keys(commitConventions).length
-			? { commitConventions: { ...commitConventions } }
-			: {}),
 		...(Object.keys(pullRequests).length ? { pullRequests } : {}),
 	};
 }

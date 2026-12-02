@@ -1,6 +1,5 @@
 import type { Codec, StructuralProcessState } from "@leitwerk-dev/process-sdk";
 import { parseStructuralProcessState } from "@leitwerk-dev/process-sdk";
-import { type CommitConvention, parseCommitConvention } from "./commit-convention.js";
 
 /** @public */
 export interface RepositoryChangeFinalizationState {
@@ -8,8 +7,6 @@ export interface RepositoryChangeFinalizationState {
 	generatedCommitMessage: string | null;
 	/** Messages keyed by process project key. @public */
 	commitMessages?: Record<string, string>;
-	/** Learned formatting guidance keyed by process project. @internal */
-	commitConventions?: Record<string, CommitConvention>;
 	/** Pull or merge request copy keyed by process project key. @public */
 	pullRequests?: Record<
 		string,
@@ -63,12 +60,6 @@ function parseStringRecord(value: unknown): Record<string, string> | undefined {
 function parseFinalizationState(value: unknown): RepositoryChangeFinalizationState {
 	const record = toRecord(value);
 	const commitMessages = parseStringRecord(record.commitMessages);
-	const commitConventions = Object.fromEntries(
-		Object.entries(toRecord(record.commitConventions)).flatMap(([key, raw]) => {
-			const convention = parseCommitConvention(raw);
-			return convention ? [[key, convention] as const] : [];
-		}),
-	);
 	const pullRequests = Object.fromEntries(
 		Object.entries(toRecord(record.pullRequests)).map(([key, copy]) => {
 			const { title, description } = parseStringRecord(copy) ?? {};
@@ -79,7 +70,6 @@ function parseFinalizationState(value: unknown): RepositoryChangeFinalizationSta
 		generatedCommitMessage:
 			typeof record.generatedCommitMessage === "string" ? record.generatedCommitMessage : null,
 		...(commitMessages ? { commitMessages } : {}),
-		...(Object.keys(commitConventions).length ? { commitConventions } : {}),
 		...(record.pullRequests ? { pullRequests } : {}),
 	};
 }

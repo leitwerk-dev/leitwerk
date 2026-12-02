@@ -207,8 +207,9 @@ export default defineConfig({
 					name: "e2e",
 					sequence: { groupOrder: 3 },
 					execArgv: sharedExecArgv,
+					// Each process E2E worker also runs Git and worker subprocesses.
 					testTimeout: 15_000,
-					maxWorkers: Math.max(2, Math.min(3, availableParallelism())),
+					maxWorkers: 2,
 					setupFiles: sharedSetupFiles,
 					include: ["tests/**/*.e2e.test.ts", ...composedE2eTests],
 				},

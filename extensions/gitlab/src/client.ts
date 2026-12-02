@@ -1,4 +1,4 @@
-import { asUnknownRecord } from "@leitwerk-dev/domain";
+import { asUnknownRecord, type ProcessProject } from "@leitwerk-dev/domain";
 import { repositoryHttpsUrl } from "@leitwerk-dev/process-sdk";
 import { preflightGitLabRepository } from "./preflight.js";
 
@@ -1147,6 +1147,21 @@ export type GitLabClientLike = Pick<
 			| "updateMergeRequestTitle"
 		>
 	>;
+
+/** @internal */
+export function assertGitLabBranchBinding(
+	mr: GitLabMergeRequest,
+	projectId: number | undefined,
+	branches: Partial<Pick<ProcessProject, "workBranch" | "baseBranch">> | null,
+): void {
+	if (
+		mr.source_project_id !== projectId ||
+		mr.target_project_id !== projectId ||
+		mr.source_branch !== branches?.workBranch ||
+		mr.target_branch !== branches?.baseBranch
+	)
+		throw new Error("GitLab maintenance branch binding changed");
+}
 
 /** A pending current pipeline supersedes every older result. Synthetic merges must contain this source head. */
 /** @public */

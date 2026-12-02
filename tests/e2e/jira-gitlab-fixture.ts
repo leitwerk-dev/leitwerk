@@ -219,12 +219,9 @@ esac
 				return {
 					calls: [
 						{
-							toolName:
-								repairMode === "operator"
-									? "cannot_repair"
-									: repairMode === "none"
-										? "no_changes"
-										: "changes_ready",
+							toolName: { operator: "cannot_repair", none: "no_changes", change: "changes_ready" }[
+								repairMode
+							],
 							args: {
 								markdown: "Repair checked",
 								...(repairMode !== "operator" && feedbackIds.length > 0
@@ -240,7 +237,9 @@ esac
 										}
 									: {}),
 								...(repairMode === "change" &&
-								promptText.includes("supply a descriptive commitMessage")
+								asUnknownRecord(
+									tools.find(({ name }) => name === "changes_ready")?.parameters.properties,
+								)?.commitMessage
 									? {
 											commitMessage: !options.seedCommitHistory
 												? "Clarify the documentation after verification"
@@ -274,18 +273,10 @@ esac
 							? {
 									repo_1: {
 										commitMessage: "Change: APP-1 Update the service guide",
-										commitConvention: {
-											summary: "Capitalized type, colon, issue key, then subject.",
-											examples: histories[0].slice(0, 2),
-										},
 										pullRequestTitle: "Ignore this independently generated title",
 									},
 									repo_2: {
 										commitMessage: "docs(guide): Update the client guide [APP-1]",
-										commitConvention: {
-											summary: "Lowercase type with scope and trailing bracketed issue key.",
-											examples: histories[1],
-										},
 									},
 								}
 							: { repo_1: "feat: update service", repo_2: "feat: update client" },

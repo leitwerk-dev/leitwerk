@@ -1,4 +1,4 @@
-import { asUnknownRecord, isTurnFailureCode, isWorkerErrorClass } from "@leitwerk-dev/domain";
+import { asUnknownRecord, isTurnFailureCode } from "@leitwerk-dev/domain";
 import type { CurrentTurnFailureEvidence } from "@leitwerk-dev/process-sdk";
 import type { RepositoryBundle } from "./db/repositories.js";
 
@@ -17,7 +17,8 @@ export function inspectCurrentTurnFailure(
 	const start = deps.turnStarts.getById(process.currentExecution.id);
 	if (!start || start.state.kind !== "accepted") return null;
 	const record = deps.turnRecords.getById(start.state.turnRecordId);
-	if (!record || record.status !== "failed") return null;
+	if (record?.status !== "failed" || record.turnType !== "llm" || record.resultPiEntryId !== null)
+		return null;
 
 	const events = deps.events.listByInstanceTurnRecordEventTypes(instanceId, record.id, [
 		"turn_failed",
@@ -26,42 +27,24 @@ export function inspectCurrentTurnFailure(
 		"pi.stream.delta",
 	]);
 	let failedEventData: Record<string, unknown> | null = null;
-	let prepared = false;
-	let modelStarted = false;
 	for (const event of events) {
 		const data = asUnknownRecord(event.data);
 		if (event.eventType === "turn_failed") failedEventData = data ?? null;
-		else if (event.eventType === "turn.prepared") prepared = true;
-		else if (event.eventType === "pi.stream.delta") modelStarted = true;
-		else if (event.eventType === "worker.trace" && data?.code === "turn.prompt_started")
-			modelStarted = true;
+		else if (
+			event.eventType === "turn.prepared" ||
+			event.eventType === "pi.stream.delta" ||
+			(event.eventType === "worker.trace" && data?.code === "turn.prompt_started")
+		)
+			return null;
 	}
 
-	const rawFailureCode =
-		typeof failedEventData?.failureCode === "string" ? failedEventData.failureCode : null;
-	const failureCode = rawFailureCode && isTurnFailureCode(rawFailureCode) ? rawFailureCode : null;
-	const failureDetails = asUnknownRecord(failedEventData?.failureDetails) ?? null;
-	const rawErrorClass =
-		typeof failedEventData?.errorClass === "string" ? failedEventData.errorClass : null;
-	const errorClass =
-		record.errorClass ??
-		(rawErrorClass && isWorkerErrorClass(rawErrorClass) ? rawErrorClass : null);
-	const errorSummary =
-		record.errorSummary ??
-		(typeof failedEventData?.errorSummary === "string" ? failedEventData.errorSummary : null);
+	const { failureCode, errorSummary } = failedEventData ?? {};
 
 	return {
 		startRecordId: start.id,
-		turnRecordId: record.id,
 		turnId: record.turnId,
-		turnType: record.turnType,
-		attempt: record.attemptNumber,
-		errorSummary,
-		errorClass,
-		failureCode,
-		failureDetails,
-		resultPiEntryId: record.resultPiEntryId,
-		prepared,
-		modelStarted,
+		errorSummary: record.errorSummary ?? (typeof errorSummary === "string" ? errorSummary : null),
+		failureCode:
+			typeof failureCode === "string" && isTurnFailureCode(failureCode) ? failureCode : null,
 	};
 }

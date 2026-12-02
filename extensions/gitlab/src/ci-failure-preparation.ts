@@ -5,25 +5,12 @@ import type {
 	PublicationContext,
 	PublicationState,
 } from "@leitwerk-dev/coding/repository-change-publication";
-import { CI_FAILURE_TOOL, type CiFailureSupersededResult } from "./ci-failure-transfer.js";
-import type { GitLabJob } from "./client.js";
-
-type Failure = {
-	status: "ready";
-	pipelineId: number;
-	pipelineUrl: string;
-	pipelineSha: string;
-	headSha: string;
-	jobs: GitLabJob[];
-};
-
-type ListResult = Failure | CiFailureSupersededResult;
-type OpenResult = { status: "ready"; handle: string } | CiFailureSupersededResult;
-
-/** @internal */
-export type PrepareGitLabCiFailureResult =
-	| { /** @internal */ status: "ready" /** @internal */; manifest: string }
-	| CiFailureSupersededResult;
+import { TurnPreparationSupersededError } from "@leitwerk-dev/process-sdk";
+import {
+	CI_FAILURE_TOOL,
+	type CiFailureResponses,
+	type CiFailureSupersededResult,
+} from "./ci-failure-transfer.js";
 
 async function directory(path: string) {
 	await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
@@ -56,7 +43,7 @@ export async function prepareGitLabCiFailure(
 	ctx: Pick<PublicationContext<unknown>, "workspaceRoot" | "callIntegrationTool">,
 	current: Pick<PublicationState, "headSha" | "pipeline">,
 	projectKey: string,
-): Promise<PrepareGitLabCiFailureResult> {
+): Promise<string> {
 	const pipelineId = current.pipeline?.number;
 	if (
 		!ctx.workspaceRoot ||
@@ -66,24 +53,28 @@ export async function prepareGitLabCiFailure(
 		pipelineId < 1
 	)
 		throw new Error("GitLab CI repair is missing its workspace or pipeline binding");
-	const call = (operation: string, args: Record<string, unknown> = {}) =>
+	const call = <Operation extends keyof CiFailureResponses>(
+		operation: Operation,
+		args: Record<string, unknown> = {},
+	) =>
 		ctx.callIntegrationTool(CI_FAILURE_TOOL, {
 			projectKey,
 			operation,
 			pipelineId,
 			headSha: current.headSha,
 			...args,
-		});
-	const failure = (await call("list")) as ListResult;
-	if (failure.status === "superseded") return failure;
-	if (
-		failure.pipelineId !== pipelineId ||
-		failure.headSha !== current.headSha ||
-		!failure.jobs.length ||
-		failure.jobs.some(
-			(job) => !Number.isSafeInteger(job.id) || job.id < 1 || job.status !== "failed",
-		)
-	)
+		}) as Promise<CiFailureResponses[Operation]>;
+	const requireCurrent = <T extends { status: "ready" }>(
+		result: T | CiFailureSupersededResult,
+	): T => {
+		if (result.status === "ready") return result;
+		throw new TurnPreparationSupersededError(
+			"GitLab CI failure is no longer current for the bound merge request",
+			{ projectKey, pipelineId, reason: result.reason },
+		);
+	};
+	const failure = requireCurrent(await call("list"));
+	if (!failure.jobs.length || failure.jobs.some(({ id }) => !Number.isSafeInteger(id) || id < 1))
 		throw new Error("GitLab did not return failed jobs for the expected pipeline and MR head");
 
 	const root = await directory(join(ctx.workspaceRoot, "ci-failure"));
@@ -101,14 +92,11 @@ export async function prepareGitLabCiFailure(
 	for (const job of failure.jobs) {
 		const name = `job-${job.id}.log`;
 		let sizeBytes = 0;
-		const opened = (await call("open", { jobId: job.id })) as OpenResult;
-		if (opened.status === "superseded") return opened;
+		const { handle } = requireCurrent(await call("open", { jobId: job.id }));
 		try {
 			await writeAtomically(join(path, name), async (file) => {
 				while (true) {
-					const chunk = (await call("read", { handle: opened.handle, offset: sizeBytes })) as
-						| { done: true }
-						| { done: false; base64: string };
+					const chunk = await call("read", { handle, offset: sizeBytes });
 					if (chunk.done) break;
 					const bytes = Buffer.from(chunk.base64, "base64");
 					await file.writeFile(bytes);
@@ -120,7 +108,7 @@ export async function prepareGitLabCiFailure(
 				cause: error,
 			});
 		} finally {
-			await call("close", { handle: opened.handle }).catch(() => undefined);
+			await call("close", { handle }).catch(() => undefined);
 		}
 		jobs.push({
 			id: job.id,
@@ -132,9 +120,8 @@ export async function prepareGitLabCiFailure(
 		});
 	}
 
-	const latest = (await call("list")) as ListResult;
-	if (latest.status === "superseded") return latest;
-	const jobIds = (evidence: Failure) =>
+	const latest = requireCurrent(await call("list"));
+	const jobIds = (evidence: typeof failure) =>
 		evidence.jobs
 			.map((job) => job.id)
 			.sort((a, b) => a - b)
@@ -147,5 +134,5 @@ export async function prepareGitLabCiFailure(
 	await writeAtomically(manifest, (file) =>
 		file.writeFile(`${JSON.stringify({ ...pipeline, jobs }, null, 2)}\n`),
 	);
-	return { status: "ready", manifest };
+	return manifest;
 }

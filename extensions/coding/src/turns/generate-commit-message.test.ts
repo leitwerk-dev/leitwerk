@@ -98,39 +98,6 @@ describe("commit-message generation", () => {
 		});
 	});
 
-	it("saves only exact convention examples from the same repository's preparation", () => {
-		const subject = "Fix: APP-2 Describe behavior";
-		const otherSubject = "docs: update the operator guide";
-		const fullLengthSubject = "Update legacy behavior".padEnd(180, "x");
-		const parsed = parseRepositoryFinalizationCopy(
-			JSON.stringify({
-				service: {
-					commitMessage: "Fix: APP-4 Correct behavior",
-					commitConvention: {
-						summary: "Lead with a capitalized type",
-						examples: ["Made-up subject", otherSubject, subject, `${fullLengthSubject} made up`],
-					},
-				},
-				guide: {
-					commitMessage: "docs: explain how to run it",
-					commitConvention: { summary: "Follow CONTRIBUTING.md", examples: [] },
-				},
-			}),
-			["service", "guide"],
-			false,
-			{
-				repositories: [
-					{ key: "guide", targetSubjects: [otherSubject] },
-					{ key: "service", targetSubjects: [subject, fullLengthSubject] },
-				],
-			},
-		);
-		expect(parsed.commitConventions).toEqual({
-			service: { summary: "Lead with a capitalized type", examples: [subject] },
-			guide: { summary: "Follow CONTRIBUTING.md", examples: [] },
-		});
-	});
-
 	it.each([
 		["commitMessage", "```\nShip change\n```", /fences/],
 		["commitMessage", "Commit message: Ship change", /prefix/],

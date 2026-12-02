@@ -7,7 +7,7 @@ import {
 	stringArg,
 } from "@leitwerk-dev/process-sdk";
 import type { GitLabIntegration } from "./capability.js";
-import { observeMergeRequest } from "./client.js";
+import { type GitLabJob, observeMergeRequest } from "./client.js";
 import { resolveGitLabBinding } from "./tools.js";
 
 /** @internal */
@@ -18,8 +18,7 @@ export const CI_FAILURE_SUPERSEDED_MESSAGE =
 const CHUNK_BYTES = 64 * 1024;
 const IDLE_TIMEOUT_MS = 60_000;
 
-/** @internal */
-export type CiFailureSupersededReason =
+type CiFailureSupersededReason =
 	| "mr_not_open"
 	| "head_changed"
 	| "pipeline_changed"
@@ -29,19 +28,24 @@ export type CiFailureSupersededReason =
 export interface CiFailureSupersededResult {
 	/** @internal */ status: "superseded";
 	/** @internal */ reason: CiFailureSupersededReason;
-	/** @internal */ expected: {
-		/** @internal */ headSha: string;
-		/** @internal */ pipelineId: number;
-	};
-	/** @internal */ actual: {
-		/** @internal */ mrState: string;
-		/** @internal */ headSha: string;
-		/** @internal */ pipelineId: number | null;
-		/** @internal */ pipelineStatus: string | null;
-	};
 }
 
-type TraceChunk = { done: true } | { done: false; base64: string };
+/** @internal */
+export interface CiFailureResponses {
+	list:
+		| {
+				status: "ready";
+				pipelineId: number;
+				pipelineUrl: string;
+				pipelineSha: string;
+				headSha: string;
+				jobs: GitLabJob[];
+		  }
+		| CiFailureSupersededResult;
+	open: { status: "ready"; handle: string } | CiFailureSupersededResult;
+	read: { done: true } | { done: false; base64: string };
+	close: Record<string, never>;
+}
 
 async function* readChunks(reader: ReadableStreamDefaultReader<Uint8Array>) {
 	while (true) {
@@ -64,7 +68,7 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 			idle: ReturnType<typeof setTimeout>;
 			reading: boolean;
 			position: number;
-			last?: { offset: number; chunk: TraceChunk };
+			last?: { offset: number; chunk: CiFailureResponses["read"] };
 		}
 	>();
 	function close(handle: string) {
@@ -128,7 +132,7 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 					const item = await transfer.chunks.next();
 					ctx.signal.throwIfAborted();
 					if (transfers.get(handle) !== transfer) throw new Error("Trace transfer expired");
-					const chunk: TraceChunk = item.done
+					const chunk: CiFailureResponses["read"] = item.done
 						? { done: true }
 						: { done: false, base64: Buffer.from(item.value).toString("base64") };
 					if (!item.done) transfer.position += item.value.length;
@@ -165,48 +169,39 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 							: pipeline.status !== "failed"
 								? "pipeline_not_failed"
 								: null;
-			if (supersededReason) {
-				const superseded: CiFailureSupersededResult = {
+			if (supersededReason)
+				return {
 					status: "superseded",
 					reason: supersededReason,
-					expected: { headSha: expectedHeadSha, pipelineId: expectedPipelineId },
-					actual: {
-						mrState: mr.state,
-						headSha: mr.sha,
-						pipelineId: pipeline?.id ?? null,
-						pipelineStatus: pipeline?.status ?? null,
-					},
-				};
-				return superseded;
-			}
+				} satisfies CiFailureSupersededResult;
 			if (!pipeline)
 				throw new Error("GitLab CI failure is no longer current for the bound merge request");
-			const jobs = (await client.listFailedJobs(pipeline.project_id, pipeline.id, ctx.signal))
-				.filter((job) => job.status === "failed")
-				.map(({ id, name, status, web_url, failure_reason }) => ({
-					id,
-					name,
-					status,
-					web_url,
-					failure_reason,
-				}));
+			const jobs = (
+				await client.listFailedJobs(pipeline.project_id, pipeline.id, ctx.signal)
+			).filter((job) => job.status === "failed");
 			if (operation === "list")
 				return {
-					status: "ready" as const,
+					status: "ready",
 					pipelineId: pipeline.id,
 					pipelineUrl: pipeline.web_url,
 					pipelineSha: pipeline.sha,
 					headSha: mr.sha,
-					jobs,
-				};
+					jobs: jobs.map(({ id, name, status, web_url, failure_reason }) => ({
+						id,
+						name,
+						status,
+						web_url,
+						failure_reason,
+					})),
+				} satisfies CiFailureResponses["list"];
 
 			const jobId = numberArg(args, "jobId");
-			const job = jobs.find((job) => job.id === jobId);
-			if (!job) throw new Error("Job is not a failed job of the bound GitLab pipeline");
+			if (!jobs.some(({ id }) => id === jobId))
+				throw new Error("Job is not a failed job of the bound GitLab pipeline");
 			if (!client.openJobTrace) throw new Error("Complete GitLab CI trace reads are unavailable");
 			const controller = new AbortController();
 			const signal = AbortSignal.any([ctx.signal, controller.signal]);
-			const body = await client.openJobTrace(pipeline.project_id, job.id, signal);
+			const body = await client.openJobTrace(pipeline.project_id, jobId, signal);
 			if (signal.aborted) {
 				await body.cancel().catch(() => undefined);
 				signal.throwIfAborted();
@@ -222,7 +217,7 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 				reading: false,
 				position: 0,
 			});
-			return { status: "ready" as const, handle };
+			return { status: "ready", handle } satisfies CiFailureResponses["open"];
 		},
 	});
 }

@@ -8,9 +8,7 @@ import { asUnknownRecord } from "@leitwerk-dev/domain";
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
 	createGitLabPublicationAdapter,
-	type GitLabMergeRequest,
 	gitlabIntegration,
-	gitlabPublicationRequest,
 	gitlabRepositoryCredentials,
 } from "@leitwerk-dev/gitlab";
 import {
@@ -54,9 +52,7 @@ export function createJiraGitLabChange(options: {
 	let verificationOnMerge = options.verificationOnMerge ?? false;
 	let verificationStatus = options.verificationStatus ?? "In Verification";
 	const launcher = createJiraGitLabLauncher();
-	const adapter = createGitLabPublicationAdapter<JiraGitLabParams>([], namespace);
-	adapter.ensureRequest = async (ctx, initialSubject) => {
-		if (!initialSubject) throw new Error("Initial commit subject is required for the MR title");
+	const adapter = createGitLabPublicationAdapter<JiraGitLabParams>([], namespace, async (ctx) => {
 		const { url } = (await ctx.callIntegrationTool("jira_ensure_remote_link", {
 			projectKey: "repo",
 			kind: "process",
@@ -64,13 +60,8 @@ export function createJiraGitLabChange(options: {
 		const key = ctx.repo.get("repo").key ?? "repo";
 		const description = ctx.state.finalization.pullRequests?.[key]?.description?.trim();
 		const footer = `Implements [${ctx.params.issueKey}](${ctx.params.issueUrl})\n\n[Leitwerk process](${url})`;
-		const mr = (await ctx.callIntegrationTool("gitlab_ensure_merge_request", {
-			projectKey: "repo",
-			title: initialSubject,
-			body: description ? `${description}\n\n${footer}` : footer,
-		})) as GitLabMergeRequest;
-		return gitlabPublicationRequest(mr);
-	};
+		return { body: description ? `${description}\n\n${footer}` : footer };
+	});
 	adapter.repositories = (params) =>
 		params.repositories.map((repo) => ({
 			key: repo.key,

@@ -3,7 +3,11 @@ import { inspectCurrentTurnFailure } from "./current-turn-failure-evidence.js";
 import { createOwnedTestDeps } from "./test-helpers/owned-test-deps.js";
 
 describe("inspectCurrentTurnFailure", () => {
-	it("returns pre-model legacy and typed failure evidence for the current failed turn", () => {
+	it.each([
+		["turn.prepared", { data: {} }],
+		["worker.trace", { code: "turn.prompt_started" }],
+		["pi.stream.delta", {}],
+	])("rejects current failure evidence after %s", (eventType, data) => {
 		const deps = createOwnedTestDeps();
 		const process = deps.processes.create({
 			processId: "sample_process",
@@ -59,33 +63,17 @@ describe("inspectCurrentTurnFailure", () => {
 
 		expect(inspectCurrentTurnFailure(deps, process.id)).toEqual({
 			startRecordId: "tsr_1",
-			turnRecordId: "trn_1",
 			turnId: "repair_turn",
-			turnType: "llm",
-			attempt: 2,
 			errorSummary: "Turn 'repair_turn' preparation superseded: stale",
-			errorClass: "infrastructure",
 			failureCode: "preparation_superseded",
-			failureDetails: { reason: "pipeline_not_failed" },
-			resultPiEntryId: null,
-			prepared: false,
-			modelStarted: false,
 		});
 
 		deps.events.create({
 			instanceId: process.id,
-			eventType: "turn.prepared",
-			data: { turnRecordId: "trn_1", data: {} },
+			eventType,
+			data: { turnRecordId: "trn_1", ...data },
 		});
-		deps.events.create({
-			instanceId: process.id,
-			eventType: "worker.trace",
-			data: { turnRecordId: "trn_1", code: "turn.prompt_started" },
-		});
-		expect(inspectCurrentTurnFailure(deps, process.id)).toMatchObject({
-			prepared: true,
-			modelStarted: true,
-		});
+		expect(inspectCurrentTurnFailure(deps, process.id)).toBeNull();
 	});
 
 	it("returns null when the process is not parked on an accepted failed turn", () => {

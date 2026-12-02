@@ -9,7 +9,6 @@ import type {
 	ProcessInstance,
 	ProcessLifecycleStatus,
 	ProcessProject,
-	ProcessTurnType,
 	TurnFailureCode,
 	TurnId,
 	WorkerErrorClass,
@@ -924,20 +923,12 @@ export interface ProcessQuestionServiceLike {
 	>;
 }
 
-/** Server-verified evidence for the current accepted failed turn attempt. @internal */
+/** Server-verified evidence for the current failed LLM attempt before preparation or prompting. @internal */
 export interface CurrentTurnFailureEvidence {
 	/** @internal */ startRecordId: string;
-	/** @internal */ turnRecordId: string;
 	/** @internal */ turnId: TurnId;
-	/** @internal */ turnType: ProcessTurnType;
-	/** @internal */ attempt: number;
 	/** @internal */ errorSummary: string | null;
-	/** @internal */ errorClass: WorkerErrorClass | null;
 	/** @internal */ failureCode: TurnFailureCode | null;
-	/** @internal */ failureDetails: Record<string, unknown> | null;
-	/** @internal */ resultPiEntryId: string | null;
-	/** @internal */ prepared: boolean;
-	/** @internal */ modelStarted: boolean;
 }
 
 /** @public */

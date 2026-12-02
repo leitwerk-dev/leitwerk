@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import type { MergeRequestTitleUpdate } from "@leitwerk-dev/coding/repository-change-publication";
+import {
+	isValidMergeRequestTitle,
+	type MergeRequestTitleUpdate,
+} from "@leitwerk-dev/coding/repository-change-publication";
 import {
 	numberArg,
 	type ProcessProjectRepoLike,
@@ -8,7 +11,7 @@ import {
 	stringArg,
 } from "@leitwerk-dev/process-sdk";
 import type { GitLabIntegration } from "./capability.js";
-import { GitLabError } from "./client.js";
+import { assertGitLabBranchBinding, GitLabError } from "./client.js";
 import { mergeRequestBody } from "./merge-request-template.js";
 import {
 	ensureGitLabSeenReaction,
@@ -140,23 +143,12 @@ export function registerGitLabDeliveryTools(
 					]),
 				)
 				.digest("hex");
-			if (
-				!title ||
-				title !== title.trim() ||
-				/[\r\n\0]/.test(title) ||
-				Array.from(title).length > 255
-			)
+			if (!isValidMergeRequestTitle(title))
 				throw new Error("Expected a single-line GitLab title of at most 255 characters");
 			const read = async () => {
 				const mr = await client.getMergeRequest(projectId, iid, ctx.signal);
-				if (
-					mr.state !== "opened" ||
-					mr.source_project_id !== projectId ||
-					mr.target_project_id !== projectId ||
-					mr.source_branch !== ctx.project?.workBranch ||
-					mr.target_branch !== ctx.project?.baseBranch ||
-					mr.sha !== headSha
-				)
+				assertGitLabBranchBinding(mr, projectId, ctx.project);
+				if (mr.state !== "opened" || mr.sha !== headSha)
 					throw new Error(
 						"Bound merge request or source revision changed before title verification",
 					);
