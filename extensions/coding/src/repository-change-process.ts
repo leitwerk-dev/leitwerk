@@ -404,12 +404,11 @@ ${ctx.input["simplification-plan"]}`,
 		)
 		.publish("commit-message")
 		.to(config.publication.entryTurnId)
-		.state(({ ctx, event }) => {
+		.state(({ ctx }) => {
 			const copy = parseRepositoryFinalizationCopy(
 				ctx.output?.content,
 				ctx.projects.map((p) => p.key),
 				config.publication.useInitialCommitSubject,
-				event.prepared,
 			);
 			return { ...ctx.state, finalization: { ...ctx.state.finalization, ...copy } };
 		});

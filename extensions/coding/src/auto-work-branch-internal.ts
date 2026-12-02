@@ -21,19 +21,18 @@ function slugifyBranchSource(sourceText: string): string {
 	return slug || "change";
 }
 
-function randomHex(): string {
-	return randomBytes(2).toString("hex").slice(0, RANDOM_HEX_LENGTH);
-}
-
 /** Build a safe branch name without requiring authenticated remote access. */
 /** @public */
 export function buildAutoWorkBranchFromSeed(
 	sourceText: string,
 	seed: string,
-	suffix = randomHex(),
+	suffix?: string,
 ): string {
-	const normalizedSuffix = suffix.trim().toLowerCase();
-	if (!new RegExp(`^[0-9a-f]{${RANDOM_HEX_LENGTH}}$`).test(normalizedSuffix)) {
+	const normalizedSuffix = suffix?.trim().toLowerCase() ?? randomBytes(8).toString("hex");
+	if (
+		suffix !== undefined &&
+		!new RegExp(`^[0-9a-f]{${RANDOM_HEX_LENGTH}}$`).test(normalizedSuffix)
+	) {
 		throw new Error(`Expected ${RANDOM_HEX_LENGTH} random hex characters, got '${suffix}'`);
 	}
 	const digest = createHash("sha256").update(seed).digest("hex");

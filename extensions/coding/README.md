@@ -188,6 +188,8 @@ See the [SDK compatibility policy](../../docs/extensions/process-sdk.md#api-comp
 
 Pre-launch repository lookup uses `sanitizeWorkerSubprocessEnv` without project credentials. Trusted project Git operations use `repositoryGitSubprocessEnv(projectKey)`.
 
+Automatically generated work branches use a 16-character random hex suffix to reduce collisions between launches. Explicit suffixes passed to `buildAutoWorkBranchFromSeed` still use three hex characters.
+
 ## Scoped settings
 
 `coding.commit_message_git_timeout_ms` inherits Instance → Repository and is

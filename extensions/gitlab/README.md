@@ -167,9 +167,10 @@ different MR's label preserves that business position. Interrupted repairs on
 remaining MRs retain their staged work and repair budgets.
 
 `messages` supplies retry-safe discussion replies or comments. `settled` advances
-business acknowledgement state after those writes succeed. `completion` determines
-the terminal lifecycle without remote writes. `complete` delivers process-specific
-terminal writes and retries them after the process ends.
+business acknowledgement state after those writes succeed. The GitLab publication
+adapter handles replies and reactions through maintenance, not delivery workers.
+`completion` determines the terminal lifecycle without remote writes. `complete`
+delivers process-specific terminal writes and retries them after the process ends.
 
 Eligible, owned bindings request server-managed recovery for failed unaccepted
 worker starts. The server allows three starts per episode, with 30/60 second

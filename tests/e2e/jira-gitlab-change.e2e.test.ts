@@ -193,12 +193,8 @@ describe("Jira coordinated GitLab change", () => {
 		await f.restart();
 		f.gitlab.pipeline(clientMr, "failed");
 		await f.poll();
-		await f.waitForProcess(
-			id,
-			() => clientSubject() === "fix(guide): Correct the CI check [APP-1]",
-			"CI commit",
-		);
 		await f.wait(id, "deliver_change");
+		expect(clientSubject()).toBe("fix(guide): Correct the CI check [APP-1]");
 		expect(mr.title).toBe(initialTitle);
 		expect(clientMr.title).toBe("docs(guide): Update the client guide [APP-1]");
 		const review = f.prompts.find(({ tools }) =>
@@ -209,12 +205,10 @@ describe("Jira coordinated GitLab change", () => {
 				tools.includes("gitlab_observe_merge_request") &&
 				!tools.includes("gitlab_list_merge_request_feedback"),
 		)?.prompt;
-		expect(review).toContain("Previously inferred convention");
-		expect(review).toContain("Capitalized type, colon");
-		expect(review).not.toContain("trailing bracketed issue key");
-		expect(ci).toContain("Previously inferred convention");
-		expect(ci).toContain("trailing bracketed issue key");
-		expect(ci).not.toContain("Capitalized type, colon");
+		expect(review).toContain("Repair: APP-50 Correct guide links");
+		expect(review).not.toContain("fix(guide): Restore sample [APP-27]");
+		expect(ci).toContain("fix(guide): Restore sample [APP-27]");
+		expect(ci).not.toContain("Repair: APP-50 Correct guide links");
 		const beforeTitleChange = head();
 
 		// Represents an already-published MR whose title was never set from its commit.

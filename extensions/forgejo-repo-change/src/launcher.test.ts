@@ -67,7 +67,7 @@ describe("Forgejo repository-change UI launcher", () => {
 			],
 		});
 		expect(launchConfig.params.workBranch).toMatch(
-			/^improve-the-deployment-status-[0-9a-f]{3}-[0-9a-f]{12}$/,
+			/^improve-the-deployment-status-[0-9a-f]{16}-[0-9a-f]{12}$/,
 		);
 	});
 

@@ -3,6 +3,7 @@ import {
 	createPublicationSelection,
 	type PublicationEvidence,
 	type PublicationReconciliationContext,
+	type PublicationState,
 	patchPublicationState,
 	publicationFinished,
 	type RepositoryChangePublicationAdapter,
@@ -12,16 +13,39 @@ import {
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
 import { conflictKey } from "@leitwerk-dev/coding/repository-rebase";
 import type { ExtensionProcessDefinition, ServerExtensionAPI } from "@leitwerk-dev/process-sdk";
+import { assertGitLabBranchBinding } from "./client.js";
 import { type GitLabMaintenanceContext, registerGitLabMaintainedProcess } from "./maintenance.js";
 import {
-	assertGitLabBranchBinding,
+	currentGitLabFailure,
 	type GitLabPublicationParams,
 	gitlabPublicationEvidenceForRequest,
+	gitlabPublicationPipeline,
 	gitlabPublicationRequest,
 } from "./publication.js";
 
 const LEGACY_SUPERSEDED_CI_PREPARATION_ERROR =
 	"Turn 'repair_gitlab_pipeline' preparation failed: GitLab CI failure is no longer current for the bound merge request";
+
+type Pipeline = PublicationState["pipeline"];
+function matchesFailedPipeline(a: Pipeline, b: Pipeline, projectId: number) {
+	return (
+		a?.status === "failed" &&
+		a.number === b?.number &&
+		(a.project_id ?? projectId) === (b?.project_id ?? projectId)
+	);
+}
+
+function adoptRemoteHead(value: PublicationState, headSha: string) {
+	return {
+		workBaselineSha: value.workBaselineSha ?? value.headSha,
+		lastPublishedHeadSha: value.lastPublishedHeadSha ?? value.headSha,
+		headSha,
+		conflict: null,
+		lastConflictKey: null,
+		// A result verified against an older tree cannot acknowledge a rewritten source.
+		delivery: { ...value.delivery, feedbackResult: null },
+	};
+}
 
 /** The publication adapter retains repair policy and budgets; maintenance owns its delivery edges. @internal */
 export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPublicationParams>>(
@@ -33,10 +57,11 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 		adapter.repositories ? `${adapter.namespace}:${key}` : adapter.namespace;
 	const current = (ctx: GitLabMaintenanceContext<P, RepositoryChangeState>, key: string) =>
 		readPublicationState(ctx.state, namespace(key));
+	const repositories = (ctx: GitLabMaintenanceContext<P, RepositoryChangeState>) =>
+		adapter.repositories?.(ctx.params) ?? [{ key: "repo", params: ctx.params }];
 	const params = (ctx: GitLabMaintenanceContext<P, RepositoryChangeState>, key: string) =>
 		requirePublicationParams(
-			adapter.repositories?.(ctx.params).find((repository) => repository.key === key)?.params ??
-				ctx.params,
+			repositories(ctx).find((repo) => repo.key === key)?.params ?? ctx.params,
 		);
 	const patch = (
 		ctx: GitLabMaintenanceContext<P, RepositoryChangeState>,
@@ -46,8 +71,6 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 	const selection = createPublicationSelection(() => adapter.namespace);
 	const select = (state: RepositoryChangeState, key: string) =>
 		adapter.repositories ? selection.select(state, key) : state;
-	const repositories = (ctx: GitLabMaintenanceContext<P, RepositoryChangeState>) =>
-		adapter.repositories?.(ctx.params) ?? [{ key: "repo", params: ctx.params }];
 	const results = (ctx: GitLabMaintenanceContext<P, RepositoryChangeState>) =>
 		repositories(ctx).map(({ key }) => ({ key, current: current(ctx, key) }));
 	const reconciliationContext = (
@@ -77,24 +100,14 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 			const p = params(ctx, key);
 			if (publicationFinished(value)) return { state: ctx.state };
 			if (observed.mr.state === "opened")
-				assertGitLabBranchBinding(observed.mr, p, binding.projectId);
+				assertGitLabBranchBinding(observed.mr, binding.projectId, p);
 			// Observations never change an active worker's baseline or checkout.
 			if (
 				!ctx.process.currentExecution &&
 				!value.delivery.adjustment &&
 				observed.mr.sha !== value.headSha
 			) {
-				value = {
-					...value,
-					workBaselineSha: value.workBaselineSha ?? value.headSha,
-					lastPublishedHeadSha: value.lastPublishedHeadSha ?? value.headSha,
-					headSha: observed.mr.sha,
-					pipeline: null,
-					conflict: null,
-					lastConflictKey: null,
-					// A result verified against an older tree cannot acknowledge a rewritten source.
-					delivery: { ...value.delivery, feedbackResult: null },
-				};
+				value = { ...value, ...adoptRemoteHead(value, observed.mr.sha), pipeline: null };
 				ctx = { ...ctx, state: patch(ctx, key, value) };
 			}
 			if (
@@ -126,13 +139,13 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 					return { state: ctx.state };
 				let event = observed;
 				if (
+					observed.mr.state === "opened" &&
 					!observed.targetIntegrated &&
 					observed.mr.sha === value.headSha &&
 					observed.targetHead &&
 					(observed.mr.has_conflicts ||
 						["conflict", "need_rebase"].includes(observed.mr.detailed_merge_status ?? ""))
 				) {
-					assertGitLabBranchBinding(observed.mr, p, binding.projectId);
 					const conflict = {
 						owner: p.owner,
 						repo: p.repo,
@@ -173,10 +186,7 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 			// Keeping the last pipeline status also admits a retry that runs and fails again.
 			if (
 				evidence.kind === "failure" &&
-				(value.pipeline?.status !== "failed" ||
-					value.pipeline.number !== evidence.pipeline.number ||
-					(value.pipeline.project_id ?? binding.projectId) !==
-						(evidence.pipeline.project_id ?? binding.projectId))
+				!matchesFailedPipeline(value.pipeline, evidence.pipeline, binding.projectId)
 			) {
 				const operator = value.ciRecoveryCycles >= 3;
 				return dispatch(operator ? "maintenance_operator" : "maintenance_ci", operator);
@@ -185,22 +195,13 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 				state: patch(ctx, key, {
 					...value,
 					observationKey: observed.observationKey,
-					pipeline: observed.pipeline
-						? { ...observed.pipeline, number: observed.pipeline.id }
-						: null,
+					pipeline: gitlabPublicationPipeline(observed),
 					...(observed.pipeline?.status === "success" ? { ciRecoveryCycles: 0 } : {}),
 				}),
 			};
 		},
 		recoverParked(ctx, binding, observed, failure) {
-			if (
-				failure.turnId !== adapter.ids.ciRepair ||
-				failure.turnType !== "llm" ||
-				failure.prepared ||
-				failure.modelStarted ||
-				failure.resultPiEntryId !== null
-			)
-				return null;
+			if (failure.turnId !== adapter.ids.ciRepair) return null;
 			const isSupersededFailure =
 				failure.failureCode === "preparation_superseded" ||
 				(failure.failureCode === null &&
@@ -211,53 +212,31 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 			const value = current(ctx, key);
 			const p = params(ctx, key);
 			if (publicationFinished(value) || observed.mr.state !== "opened") return null;
-			assertGitLabBranchBinding(observed.mr, p, binding.projectId);
+			assertGitLabBranchBinding(observed.mr, binding.projectId, p);
 
-			const stillSameFailure =
-				observed.mr.sha === value.headSha &&
-				observed.pipeline?.status === "failed" &&
-				observed.pipeline.id === value.pipeline?.number &&
-				(observed.pipeline.project_id ?? binding.projectId) ===
-					(value.pipeline?.project_id ?? binding.projectId);
-			if (stillSameFailure) return null;
-
+			const pipeline = gitlabPublicationPipeline(observed);
 			const headChanged = observed.mr.sha !== value.headSha;
-			const refundedCycles = value.repairPending
-				? Math.max(0, value.ciRecoveryCycles - 1)
-				: value.ciRecoveryCycles;
-			const nextCycles = observed.pipeline?.status === "success" ? 0 : refundedCycles;
-			const isReplacementFailure =
-				observed.pipeline?.status === "failed" &&
-				(observed.pipeline.sha === observed.mr.sha ||
-					observed.pipelineSourceHead === observed.mr.sha);
-			const nextPipeline = isReplacementFailure
-				? headChanged
-					? null
-					: value.pipeline
-				: observed.pipeline
-					? { ...observed.pipeline, number: observed.pipeline.id }
-					: null;
+			if (!headChanged && matchesFailedPipeline(pipeline, value.pipeline, binding.projectId))
+				return null;
+			const replacement = currentGitLabFailure(observed);
 			const reason =
-				observed.pipeline?.status === "success"
-					? `Superseded GitLab CI repair recovered: MR !${binding.iid} pipeline ${observed.pipeline.id} succeeded`
-					: isReplacementFailure
-						? `Superseded GitLab CI repair retired before evaluating pipeline ${observed.pipeline?.id}`
+				pipeline?.status === "success"
+					? `Superseded GitLab CI repair recovered: MR !${binding.iid} pipeline ${pipeline.number} succeeded`
+					: replacement
+						? `Superseded GitLab CI repair retired before evaluating pipeline ${replacement.number}`
 						: `Superseded GitLab CI repair recovered: MR !${binding.iid} returned to watching`;
 			return {
 				state: patch(ctx, key, {
-					...(headChanged
-						? {
-								workBaselineSha: value.workBaselineSha ?? value.headSha,
-								lastPublishedHeadSha: value.lastPublishedHeadSha ?? value.headSha,
-								headSha: observed.mr.sha,
-								conflict: null,
-								lastConflictKey: null,
-								delivery: { ...value.delivery, feedbackResult: null },
-							}
-						: {}),
+					...(headChanged ? adoptRemoteHead(value, observed.mr.sha) : {}),
 					repairPending: false,
-					ciRecoveryCycles: nextCycles,
-					pipeline: nextPipeline,
+					ciRecoveryCycles:
+						pipeline?.status === "success"
+							? 0
+							: value.repairPending
+								? Math.max(0, value.ciRecoveryCycles - 1)
+								: value.ciRecoveryCycles,
+					// Leave a replacement unhandled so the next observation can dispatch it.
+					pipeline: replacement ? (headChanged ? null : value.pipeline) : pipeline,
 					observationKey: observed.observationKey,
 				}),
 				reason,
@@ -303,48 +282,41 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 			const revision = head?.slice(0, 8) ?? "the current revision";
 			const commit =
 				head && projectUrl ? `[${revision}](${projectUrl}/-/commit/${head})` : revision;
+			// Use one paragraph and escape a leading slash so GitLab cannot run a quick action.
+			const paragraph = (text: string) => text.replace(/\s+/g, " ").replace(/^\//, "\\/");
 			const titleDiscussion = value.feedbackIds.find(
 				({ id }) => id === (outcome.updatedTitle ?? outcome.skippedTitle)?.noteId,
 			)?.discussionId;
-			return [
-				...new Map(
-					value.feedbackIds.map((note) => {
-						if (!note.discussionId) throw new Error("GitLab feedback discussion is missing");
-						// Use one paragraph and escape a leading slash so GitLab cannot run a quick action.
-						const reply = outcome.discussionReplies?.[note.discussionId]
-							?.replace(/\s+/g, " ")
-							.replace(/^\//, "\\/");
-						return [
-							note.discussionId,
-							{
-								discussionId: note.discussionId,
-								writeKey: `gitlab:${ctx.process.id}:feedback-reply:${note.id}:${value.headSha}:${outcome.published ? "published" : "no-change"}`,
-								body: [
-									outcome.updatedTitle &&
-										titleDiscussion === note.discussionId &&
-										`Verified merge request title: ${outcome.updatedTitle.title}.`,
-									outcome.skippedTitle &&
-										titleDiscussion === note.discussionId &&
-										`${outcome.skippedTitle.reason} The proposed title is ${outcome.skippedTitle.title}.`,
-									outcome.published
-										? reply
-											? `Published in ${commit}.`
-											: `Addressed in ${commit}.`
-										: reply || outcome.updatedTitle || outcome.skippedTitle
-											? "No repository change was published."
-											: "No repository change was needed.",
-									reply ??
-										(!titleDiscussion || titleDiscussion === note.discussionId
-											? outcome.summary.replace(/\s+/g, " ").replace(/^\//, "\\/")
-											: undefined),
-								]
-									.filter(Boolean)
-									.join("\n\n"),
-							},
-						];
-					}),
-				).values(),
-			];
+			const discussions = new Map<string, number>();
+			for (const { discussionId, id } of value.feedbackIds) {
+				if (!discussionId) throw new Error("GitLab feedback discussion is missing");
+				discussions.set(discussionId, id);
+			}
+			return Array.from(discussions, ([discussionId, id]) => {
+				const text = outcome.discussionReplies?.[discussionId];
+				const reply = text === undefined ? undefined : paragraph(text);
+				const isTitleDiscussion = titleDiscussion === discussionId;
+				return {
+					discussionId,
+					writeKey: `gitlab:${ctx.process.id}:feedback-reply:${id}:${head}:${outcome.published ? "published" : "no-change"}`,
+					body: [
+						outcome.updatedTitle &&
+							isTitleDiscussion &&
+							`Verified merge request title: ${outcome.updatedTitle.title}.`,
+						outcome.skippedTitle &&
+							isTitleDiscussion &&
+							`${outcome.skippedTitle.reason} The proposed title is ${outcome.skippedTitle.title}.`,
+						outcome.published
+							? `${reply ? "Published" : "Addressed"} in ${commit}.`
+							: reply || outcome.updatedTitle || outcome.skippedTitle
+								? "No repository change was published."
+								: "No repository change was needed.",
+						reply ?? ((!titleDiscussion || isTitleDiscussion) && paragraph(outcome.summary)),
+					]
+						.filter(Boolean)
+						.join("\n\n"),
+				};
+			});
 		},
 		settled(ctx, binding) {
 			const value = current(ctx, binding.projectKey);
@@ -358,12 +330,9 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 				delivery: { stage: "awaiting", adjustment: null, feedbackResult: null },
 			});
 		},
-		cancelled: (ctx) =>
-			Promise.resolve(
-				adapter.sourceCancelled?.(
-					reconciliationContext(ctx, adapter.repositories?.(ctx.params)[0]?.key ?? "repo"),
-				) ?? false,
-			),
+		cancelled: async (ctx) =>
+			adapter.sourceCancelled?.(reconciliationContext(ctx, repositories(ctx)[0]?.key ?? "repo")) ??
+			false,
 		completion(ctx) {
 			const observed = results(ctx);
 			if (!observed.every(({ current }) => publicationFinished(current))) return undefined;
