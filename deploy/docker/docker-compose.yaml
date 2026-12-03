@@ -49,7 +49,7 @@ services:
     restart: unless-stopped
 
   reverse-proxy:
-    image: caddy:2@sha256:844f60b64e4724a5aa8245e019dace0d3f199f7433ce6c57676cb30a920dbad9
+    image: caddy:2@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
     depends_on:
       - leitwerk-server
     networks:
