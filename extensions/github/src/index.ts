@@ -81,7 +81,7 @@ export function setupGitHubIntegration(
 }
 
 export { resolveGitHubProjectBinding } from "./binding.js";
-export type { GitHubIntegration } from "./capability.js";
+export type { GitHubClientLike, GitHubIntegration } from "./capability.js";
 export { githubIntegration } from "./capability.js";
 export type {
 	GitHubCheckSummary,
@@ -89,6 +89,11 @@ export type {
 	GitHubIssue,
 	GitHubPullRequest,
 	GitHubRepository,
+} from "./client.js";
+export {
+	GitHubRepositoryScopeError,
+	GitHubSearchThrottle,
+	GitHubThreadResolutionForbidden,
 } from "./client.js";
 export {
 	GITHUB_CHECKS_KIND,
@@ -99,3 +104,9 @@ export {
 	githubExternal,
 } from "./external.js";
 export { githubIssueWatcherSource } from "./issue-watcher.js";
+export type {
+	GitHubPullRequestCommit,
+	GitHubReview,
+	GitHubReviewComment,
+	GitHubReviewInput,
+} from "./review-api.js";

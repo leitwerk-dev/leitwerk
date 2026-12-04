@@ -282,22 +282,26 @@ describe("LaunchCoordinator reconciliation", () => {
 				resolveLaunchAttempt: async () => ({
 					launchConfig: { params: {} },
 					launchPlan: { processId: "demo", processInput: {} },
-					preparationChecks: [
-						{
-							id: "access",
-							label: "Check access",
-							async run() {
-								throw new SafeLaunchPreparationError(
-									"access failed",
-									"Authorize repository access, then retry.",
-								);
-							},
-						},
-					],
+					preparationChecks: [],
 				}),
 			} as never,
 			{},
-			{ idempotencyKey: "watcher:demo:1", actor: SYSTEM_ACTOR },
+			{
+				idempotencyKey: "watcher:demo:1",
+				actor: SYSTEM_ACTOR,
+				preparationChecks: [
+					{
+						id: "access",
+						label: "Check access",
+						async run() {
+							throw new SafeLaunchPreparationError(
+								"access failed",
+								"Authorize repository access, then retry.",
+							);
+						},
+					},
+				],
+			},
 		);
 
 		expect(result).toMatchObject({

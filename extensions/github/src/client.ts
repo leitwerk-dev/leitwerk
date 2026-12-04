@@ -2,7 +2,6 @@ import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	type RepositoryFeedbackItem as GitHubFeedbackItem,
 	type RepositoryIssue as GitHubIssue,
-	type RepositoryPullRequest as GitHubPullRequest,
 	IntegrationHttpError,
 	normalizeRepositoryFeedback as normalize,
 	RepositoryHttpClient,
@@ -10,7 +9,32 @@ import {
 
 import { actionableFeedback, authorizedTrigger } from "./authorization.js";
 
+import type {
+	GitHubPullRequest,
+	GitHubPullRequestCommit,
+	GitHubReview,
+	GitHubReviewComment,
+	GitHubReviewInput,
+	GitHubReviewThread,
+	GitHubReviewThreadResolution,
+	GitHubSearchPullRequest,
+} from "./review-api.js";
+
 export type { GitHubFeedbackItem, GitHubIssue, GitHubPullRequest };
+
+/** @internal */
+export class GitHubRepositoryScopeError extends Error {}
+
+/** @internal */
+export class GitHubSearchThrottle extends Error {
+	/** @internal */
+	constructor(/** @internal */ readonly retryAfterMs: number) {
+		super("GitHub Search rate limited");
+	}
+}
+
+/** @internal */
+export class GitHubThreadResolutionForbidden extends Error {}
 
 /** @internal */
 interface GitHubLabel {
@@ -87,6 +111,8 @@ export interface GitHubProfile {
 	botLogin: string;
 	/** @internal */
 	allowedOrganization?: string;
+	/** @internal */
+	reviewerOnly?: boolean;
 }
 
 /** @public */
@@ -157,7 +183,10 @@ export function parseGitHubProfiles(value: unknown): Map<string, GitHubProfile> 
 		) {
 			throw new Error(`GitHub profile '${name}' requires a valid allowed_organization`);
 		}
+		if (config.reviewer_only !== undefined && typeof config.reviewer_only !== "boolean")
+			throw new Error(`GitHub profile '${name}' requires a boolean reviewer_only`);
 		profiles.set(name, {
+			...(config.reviewer_only === true ? { reviewerOnly: true } : {}),
 			apiBaseUrl,
 			token,
 			botLogin,
@@ -165,6 +194,20 @@ export function parseGitHubProfiles(value: unknown): Map<string, GitHubProfile> 
 				? { allowedOrganization: allowedOrganization.toLowerCase() }
 				: {}),
 		});
+	}
+	for (const [name, profile] of profiles) {
+		if (!profile.reviewerOnly) continue;
+		for (const [otherName, other] of profiles) {
+			if (
+				otherName !== name &&
+				(profile.token === other.token ||
+					(profile.apiBaseUrl === other.apiBaseUrl &&
+						profile.botLogin.toLowerCase() === other.botLogin.toLowerCase()))
+			)
+				throw new Error(
+					`GitHub reviewer profile '${name}' must use a dedicated token and bot login`,
+				);
+		}
 	}
 	return profiles;
 }
@@ -183,7 +226,9 @@ export function assertGitHubRepository(profile: GitHubProfile, owner: string, re
 		profile.allowedOrganization &&
 		owner.toLowerCase() !== profile.allowedOrganization.toLowerCase()
 	) {
-		throw new Error(`GitHub project must belong to ${profile.allowedOrganization}`);
+		throw new GitHubRepositoryScopeError(
+			`GitHub project must belong to ${profile.allowedOrganization}`,
+		);
 	}
 }
 
@@ -199,8 +244,8 @@ export class GitHubClient extends RepositoryHttpClient {
 	}
 
 	/** @internal */
-	protected override response(path: string, init: RequestInit = {}): Promise<Response> {
-		return super.response(path, {
+	protected override rawResponse(path: string, init: RequestInit = {}): Promise<Response> {
+		return super.rawResponse(path, {
 			...init,
 			redirect: "error",
 			signal: init.signal ?? AbortSignal.timeout(30_000),
@@ -215,6 +260,10 @@ export class GitHubClient extends RepositoryHttpClient {
 
 	/** @internal */
 	async listRepositories() {
+		return (await this.listPullRequestRepositories()).filter((repo) => repo.has_issues);
+	}
+	/** @internal */
+	async listPullRequestRepositories() {
 		return (
 			await this.pages<GitHubRepository>(
 				this.profile.allowedOrganization
@@ -225,8 +274,250 @@ export class GitHubClient extends RepositoryHttpClient {
 			(repo) =>
 				(!this.profile.allowedOrganization ||
 					repo.owner.login.toLowerCase() === this.profile.allowedOrganization.toLowerCase()) &&
-				!repo.archived &&
-				repo.has_issues,
+				!repo.archived,
+		);
+	}
+	/** @internal */
+	getRepository(owner: string, repo: string): Promise<GitHubRepository> {
+		return this.request(this.repositoryPath(owner, repo));
+	}
+	/** @internal */
+	async searchPullRequests(
+		label: string,
+		repositories?: readonly string[],
+	): Promise<GitHubSearchPullRequest[]> {
+		const org = this.profile.allowedOrganization;
+		const base = `is:pr is:open draft:false label:${JSON.stringify(label)}`;
+		const queries: string[] = [];
+		if (org) {
+			queries.push(`${base} org:${org}`);
+		} else if (repositories !== undefined) {
+			let current = base;
+			for (const repo of repositories) {
+				const qualifier = ` repo:${repo}`;
+				if (current !== base && current.length + qualifier.length > 256) {
+					queries.push(current);
+					current = `${base}${qualifier}`;
+				} else {
+					current += qualifier;
+				}
+			}
+			if (current !== base) queries.push(current);
+		} else {
+			queries.push(base);
+		}
+		const items: GitHubSearchPullRequest[] = [];
+		const seen = new Set<string>();
+		for (const q of queries) {
+			for (let page = 1; page <= 10; page++) {
+				const path = `/search/issues?${new URLSearchParams({ q, per_page: "100", page: String(page) })}`;
+				const response = await this.rawResponse(path);
+				// A 403 without rate-limit evidence may be a permission or SSO failure.
+				if (
+					response.status === 429 ||
+					(response.status === 403 &&
+						(response.headers.has("retry-after") ||
+							response.headers.get("x-ratelimit-remaining") === "0" ||
+							/\brate[ -]limit\b/i.test(await response.text())))
+				) {
+					const retry = Number(response.headers.get("retry-after")) * 1000;
+					const reset =
+						response.headers.get("x-ratelimit-remaining") === "0"
+							? Number(response.headers.get("x-ratelimit-reset")) * 1000 - Date.now()
+							: 0;
+					throw new GitHubSearchThrottle(Math.max(retry || 0, reset || 0, 60_000));
+				}
+				if (!response.ok)
+					throw new IntegrationHttpError(
+						response.status,
+						`GitHub Search failed with ${response.status}`,
+					);
+				const batch = (await response.json()) as { items: GitHubSearchPullRequest[] };
+				for (const item of batch.items) {
+					const key = `${item.repository_url}#${item.number}`;
+					if (seen.has(key)) continue;
+					seen.add(key);
+					items.push(item);
+				}
+				if (batch.items.length < 100) break;
+			}
+		}
+		return items;
+	}
+	/** @internal */
+	async isRepositoryCollaborator(owner: string, repo: string, login: string) {
+		if (owner.toLowerCase() === login.toLowerCase()) return true;
+		if (!/^[a-z0-9_-]+$/i.test(login)) return false;
+		try {
+			return (
+				(
+					await this.response(
+						`${this.repositoryPath(owner, repo)}/collaborators/${encodeURIComponent(login)}`,
+					)
+				).status === 204
+			);
+		} catch (error) {
+			if (error instanceof IntegrationHttpError && error.status === 404) return false;
+			throw error;
+		}
+	}
+	/** @public */
+	override getPullRequest(owner: string, repo: string, number: number, signal?: AbortSignal) {
+		return this.request<GitHubPullRequest>(`${this.repositoryPath(owner, repo)}/pulls/${number}`, {
+			signal,
+		});
+	}
+	/** @internal */
+	listPullRequestCommits(owner: string, repo: string, number: number) {
+		return this.pages<GitHubPullRequestCommit>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/commits`,
+		);
+	}
+	/** @internal */
+	async pullRequestMergeBase(owner: string, repo: string, base: string, head: string) {
+		return (await this.compare(owner, repo, base, head)).merge_base_commit.sha;
+	}
+	/** @internal */
+	listPullRequestReviews(owner: string, repo: string, number: number, signal?: AbortSignal) {
+		return this.pages<GitHubReview & Record<string, unknown>>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/reviews`,
+			signal,
+		);
+	}
+	/** @internal */
+	createPullRequestReview(
+		owner: string,
+		repo: string,
+		number: number,
+		input: GitHubReviewInput,
+		signal?: AbortSignal,
+	) {
+		return this.writeJson<GitHubReview>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/reviews`,
+			"POST",
+			input,
+			signal,
+		);
+	}
+	/** @internal */
+	listReviewComments(owner: string, repo: string, number: number, signal?: AbortSignal) {
+		return this.pages<GitHubReviewComment & Record<string, unknown>>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/comments`,
+			signal,
+		);
+	}
+	/** @internal */
+	async findOwnReviewThread(
+		owner: string,
+		repo: string,
+		number: number,
+		rootCommentId: string,
+		signal?: AbortSignal,
+	): Promise<GitHubReviewThread | null> {
+		assertGitHubRepository(this.profile, owner, repo);
+		type Thread = GitHubReviewThread & {
+			comments: { nodes: Array<{ id: string; author: { login: string } | null } | null> };
+		};
+		type ThreadPage = {
+			nodes: Array<Thread | null>;
+			pageInfo: { hasNextPage: boolean; endCursor: string | null };
+		};
+		type ThreadQuery = { repository: { pullRequest: { reviewThreads: ThreadPage } | null } | null };
+		let cursor: string | null = null;
+		for (;;) {
+			const data: ThreadQuery = await this.reviewThreadGraphQL<ThreadQuery>(
+				`query LeitwerkReviewThreads($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+					repository(owner: $owner, name: $repo) {
+						pullRequest(number: $number) {
+							reviewThreads(first: 100, after: $cursor) {
+								pageInfo { hasNextPage endCursor }
+								nodes { id isResolved viewerCanResolve comments(first: 1) { nodes { id author { login } } } }
+							}
+						}
+					}
+				}`,
+				{ owner, repo, number, cursor },
+				signal,
+			);
+			const page = data.repository?.pullRequest?.reviewThreads;
+			if (!page) return null;
+			for (const thread of page.nodes) {
+				const root = thread?.comments.nodes[0];
+				if (
+					thread &&
+					root?.id === rootCommentId &&
+					root.author?.login.toLowerCase() === this.profile.botLogin.toLowerCase()
+				)
+					return {
+						id: thread.id,
+						isResolved: thread.isResolved,
+						viewerCanResolve: thread.viewerCanResolve,
+					};
+			}
+			if (!page.pageInfo.hasNextPage) return null;
+			const nextCursor: string | null = page.pageInfo.endCursor;
+			if (!nextCursor || cursor === nextCursor)
+				throw new Error("Invalid GitHub review thread cursor");
+			cursor = nextCursor;
+		}
+	}
+
+	/** @internal */
+	async resolveReviewThread(
+		threadId: string,
+		signal?: AbortSignal,
+	): Promise<GitHubReviewThreadResolution> {
+		const data = await this.reviewThreadGraphQL<{
+			resolveReviewThread: { thread: GitHubReviewThreadResolution | null } | null;
+		}>(
+			`mutation LeitwerkResolveReviewThread($threadId: ID!) {
+				resolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } }
+			}`,
+			{ threadId },
+			signal,
+		);
+		const thread = data.resolveReviewThread?.thread;
+		if (thread?.id !== threadId || !thread.isResolved)
+			throw new Error("GitHub did not confirm review thread resolution");
+		return thread;
+	}
+
+	private async reviewThreadGraphQL<T>(
+		query: string,
+		variables: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<T> {
+		const path = this.profile.apiBaseUrl.endsWith("/api/v3") ? "/../graphql" : "/graphql";
+		const response = await this.writeJson<{
+			data?: T;
+			errors?: Array<{ type?: string; extensions?: { code?: string } }>;
+		}>(path, "POST", { query, variables }, signal);
+		const codes = (response.errors ?? []).flatMap(({ type, extensions }) =>
+			[type, extensions?.code].filter((code): code is string => typeof code === "string"),
+		);
+		if (codes.includes("RATE_LIMITED"))
+			throw new IntegrationHttpError(429, "GitHub GraphQL rate limit exceeded");
+		if (codes.includes("FORBIDDEN") || codes.includes("UNAUTHORIZED"))
+			throw new GitHubThreadResolutionForbidden("GitHub review thread access is forbidden");
+		if (response.errors?.length || !response.data)
+			throw new Error("GitHub review thread operation failed");
+		return response.data;
+	}
+
+	/** @internal */
+	addReviewReply(
+		owner: string,
+		repo: string,
+		number: number,
+		commentId: number,
+		body: string,
+		signal?: AbortSignal,
+	) {
+		return this.writeJson<GitHubReviewComment>(
+			`${this.repositoryPath(owner, repo)}/pulls/${number}/comments/${commentId}/replies`,
+			"POST",
+			{ body },
+			signal,
 		);
 	}
 	/** @internal */
@@ -274,7 +565,7 @@ export class GitHubClient extends RepositoryHttpClient {
 	/** @internal */
 	async isOrganizationMember(login: string): Promise<boolean> {
 		if (!this.profile.allowedOrganization) return true;
-		if (!/^[a-z0-9-]+$/i.test(login)) return false;
+		if (!/^[a-z0-9_-]+$/i.test(login)) return false;
 		try {
 			const response = await this.response(
 				`/orgs/${this.profile.allowedOrganization}/members/${encodeURIComponent(login)}`,
@@ -283,7 +574,10 @@ export class GitHubClient extends RepositoryHttpClient {
 		} catch (error) {
 			if (error instanceof IntegrationHttpError) {
 				if (error.status === 404) return false;
-				throw new Error(`GitHub membership check failed with ${error.status}`);
+				throw new IntegrationHttpError(
+					error.status,
+					`GitHub membership check failed with ${error.status}`,
+				);
 			}
 			throw error;
 		}
@@ -352,12 +646,7 @@ export class GitHubClient extends RepositoryHttpClient {
 		id: number,
 		body: string,
 	) {
-		if (kind === "inline")
-			return this.writeJson(
-				`${this.repositoryPath(owner, repo)}/pulls/${pr}/comments/${id}/replies`,
-				"POST",
-				{ body },
-			);
+		if (kind === "inline") return this.addReviewReply(owner, repo, pr, id, body);
 		return this.addIssueComment(owner, repo, pr, body);
 	}
 
@@ -369,12 +658,21 @@ export class GitHubClient extends RepositoryHttpClient {
 		}>(`${this.repositoryPath(owner, repo)}/commits/${encodeURIComponent(ref)}`);
 	}
 
+	private compare(owner: string, repo: string, base: string, head: string) {
+		return this.request<{ status: string; merge_base_commit: { sha: string } }>(
+			`${this.repositoryPath(owner, repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`,
+		);
+	}
+
 	/** @public */
 	async isAncestor(owner: string, repo: string, ancestor: string, descendant: string) {
-		const comparison = await this.request<{ status: string }>(
-			`${this.repositoryPath(owner, repo)}/compare/${encodeURIComponent(ancestor)}...${encodeURIComponent(descendant)}`,
-		);
-		return comparison.status === "identical" || comparison.status === "ahead";
+		try {
+			const { status } = await this.compare(owner, repo, ancestor, descendant);
+			return status === "identical" || status === "ahead";
+		} catch (error) {
+			if (error instanceof IntegrationHttpError && error.status === 404) return false;
+			throw error;
+		}
 	}
 
 	/** @public */
@@ -384,11 +682,10 @@ export class GitHubClient extends RepositoryHttpClient {
 		number: number,
 		signal?: AbortSignal,
 	): Promise<GitHubFeedbackItem[]> {
-		const prefix = `${this.repositoryPath(owner, repo)}`;
 		const [conversation, reviews, inline] = await Promise.all([
-			this.pages<Record<string, unknown>>(`${prefix}/issues/${number}/comments`, signal),
-			this.pages<Record<string, unknown>>(`${prefix}/pulls/${number}/reviews`, signal),
-			this.pages<Record<string, unknown>>(`${prefix}/pulls/${number}/comments`, signal),
+			this.listIssueComments(owner, repo, number, signal),
+			this.listPullRequestReviews(owner, repo, number, signal),
+			this.listReviewComments(owner, repo, number, signal),
 		]);
 
 		const candidates = [
@@ -513,9 +810,7 @@ export class GitHubClient extends RepositoryHttpClient {
 	/** @internal */
 	listFeedbackReplies(owner: string, repo: string, pr: number, kind: string) {
 		return kind === "inline"
-			? this.pages<Record<string, unknown>>(
-					`${this.repositoryPath(owner, repo)}/pulls/${pr}/comments`,
-				)
+			? this.listReviewComments(owner, repo, pr)
 			: this.listIssueComments(owner, repo, pr);
 	}
 

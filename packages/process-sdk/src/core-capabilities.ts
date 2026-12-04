@@ -711,6 +711,18 @@ export interface ProcessEngineLike {
 export interface ProcessObservationUpdate {
 	/** @internal */ expected: ProcessInstance;
 	/** @internal */ projectsJson?: string;
+	/** Update coordinates atomically against projectsJson. @internal */
+	project?: {
+		/** @internal */
+		id: string;
+		/** @internal */
+		repoLocator: string;
+		/** @internal */
+		baseBranch: string;
+		/** @internal */
+		externalUrl: string;
+	};
+	/** @internal */ externalUrl?: string;
 	/** @internal */ state?: unknown;
 	/** Namespaced metadata merged with current scheduling metadata. @internal */ metadata?: Record<
 		string,
@@ -829,6 +841,8 @@ export interface LaunchRunServiceLike {
 			idempotencyKey: string;
 			/** @internal */
 			actor?: Actor;
+			/** Server-side checks appended after the watcher's declared checks. @internal */
+			preparationChecks?: readonly LaunchPreparationCheck[];
 		},
 	): Promise<WatcherLaunchResultLike>;
 }

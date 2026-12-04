@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isPathInside } from "@leitwerk-dev/process-sdk";
+import { isPathInside, type PinnedRepositoryCheckout } from "@leitwerk-dev/process-sdk";
 import {
 	type ComponentCheckoutPlan,
 	type ComponentManifest,
@@ -23,6 +23,13 @@ export interface RunRootGitOps {
 	): Promise<string>;
 	/** @internal */
 	createBranch(repoDir: string, branchName: string, startPoint: string): Promise<void>;
+	/** @internal */
+	preparePinnedCheckout?(
+		repoDir: string,
+		repoLocator: string,
+		pin: PinnedRepositoryCheckout,
+		retained: boolean,
+	): Promise<void>;
 	/** @internal */
 	branchExists(repoDir: string, branchName: string): Promise<boolean>;
 	/** @internal */
@@ -205,17 +212,24 @@ async function gatherAgentsAndSkills(
 async function writeAggregatedArtifacts(
 	plan: RunRootPlan,
 	git: RunRootGitOps,
-	manifest: ComponentManifest,
-	agentsMd: string,
-	skillsMap: Map<string, { content: string; source: string }>,
-): Promise<void> {
+	components: ComponentManifestEntry[],
+	agentsMd?: string,
+	skillsMap?: Map<string, { content: string; source: string }>,
+): Promise<ComponentManifest> {
 	const root = plan.workspaceRoot;
+	const manifest: ComponentManifest = {
+		version: 1,
+		instanceId: plan.instanceId,
+		createdAt: new Date().toISOString(),
+		components,
+	};
 	await git.writeFile(root, MANIFEST_REL, serializeManifest(manifest));
-	await git.writeFile(root, AGGREGATED_AGENTS_REL, agentsMd);
-	for (const [skillId, { content }] of skillsMap) {
+	if (agentsMd !== undefined) await git.writeFile(root, AGGREGATED_AGENTS_REL, agentsMd);
+	for (const [skillId, { content }] of skillsMap ?? []) {
 		const rel = path.join(SKILLS_DIR_REL, `${skillId}.md`);
 		await git.writeFile(root, rel, content);
 	}
+	return manifest;
 }
 
 async function finalizeRunRoot(
@@ -224,13 +238,6 @@ async function finalizeRunRoot(
 	entries: ComponentManifestEntry[],
 	errors: string[],
 ): Promise<MaterializeResult> {
-	const manifest: ComponentManifest = {
-		version: 1,
-		instanceId: plan.instanceId,
-		createdAt: new Date().toISOString(),
-		components: entries,
-	};
-
 	const submoduleWarnings: string[] = [];
 	if (plan.submodules && errors.length === 0) {
 		for (const { key } of entries) {
@@ -245,8 +252,9 @@ async function finalizeRunRoot(
 		: agentsMd;
 	const loadedSkills = [...skillsMap.keys()].sort((a, b) => a.localeCompare(b));
 
+	let manifest: ComponentManifest | undefined;
 	try {
-		await writeAggregatedArtifacts(plan, git, manifest, instructions, skillsMap);
+		manifest = await writeAggregatedArtifacts(plan, git, entries, instructions, skillsMap);
 	} catch (e) {
 		errors.push(`write: ${e instanceof Error ? e.message : String(e)}`);
 	}
@@ -254,7 +262,7 @@ async function finalizeRunRoot(
 	if (new Set(entries.map(({ key }) => key)).size !== entries.length) {
 		errors.push("Duplicate component keys");
 	}
-	if (errors.length) throw new RunRootPreparationError(errors);
+	if (errors.length || !manifest) throw new RunRootPreparationError(errors);
 	return {
 		manifest,
 		aggregatedAgentsMdSources,
@@ -292,6 +300,38 @@ async function readManifestEntries(workspaceRoot: string, git: Pick<RunRootGitOp
 	const raw = await git.readFile(workspaceRoot, MANIFEST_REL);
 	const parsed = raw === null ? null : deserializeManifest(raw);
 	return new Map(parsed?.ok ? parsed.manifest.components.map((entry) => [entry.key, entry]) : []);
+}
+
+/** Prepare an inspection checkout without loading contributor-owned instructions or submodules. @internal */
+export async function materializePinnedRunRoot(
+	plan: RunRootPlan,
+	git: RunRootGitOps,
+	pin: PinnedRepositoryCheckout,
+) {
+	const [component] = plan.components;
+	if (
+		!component ||
+		plan.components.length !== 1 ||
+		component.key !== pin.projectKey ||
+		!git.preparePinnedCheckout
+	)
+		throw new Error("Pinned checkout requires one authorized repository");
+	const retained = (await readManifestEntries(plan.workspaceRoot, git)).get(pin.projectKey);
+	await git.preparePinnedCheckout(
+		componentDir(plan.workspaceRoot, pin.projectKey),
+		component.repoLocator,
+		pin,
+		retained?.repoLocator === component.repoLocator,
+	);
+	const manifest = await writeAggregatedArtifacts(plan, git, [
+		{
+			...component,
+			clonedAt: retained?.clonedAt ?? new Date().toISOString(),
+			headSha: pin.headSha,
+			revision: pin.headSha,
+		},
+	]);
+	return { manifest, aggregatedAgentsMdSources: [], loadedSkills: [] };
 }
 
 export async function materializeRunRoot(plan: RunRootPlan, git: RunRootGitOps, resume = false) {

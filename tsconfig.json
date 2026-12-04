@@ -109,6 +109,9 @@
 			"path": "extensions/github-repo-change"
 		},
 		{
+			"path": "extensions/github-pr-reviewer"
+		},
+		{
 			"path": "extensions/gitlab-repo-change"
 		},
 		{

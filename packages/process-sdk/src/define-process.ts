@@ -1821,6 +1821,9 @@ export function defineProcess<TParams = unknown, TState = unknown>(
 			: {}),
 		...(input.resolveStorageSize ? { resolveStorageSize: input.resolveStorageSize } : {}),
 		...(input.repositoryCredentials ? { repositoryCredentials: input.repositoryCredentials } : {}),
+		...(input.pinnedRepositoryCheckout
+			? { pinnedRepositoryCheckout: input.pinnedRepositoryCheckout }
+			: {}),
 		...(input.piConfig ? { piConfig: input.piConfig } : {}),
 		server: compiled.server,
 		worker: compiled.worker,

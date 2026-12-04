@@ -12,13 +12,23 @@ it("pins server SSH wiring, rejects unknown profiles, and generates a fresh repl
 	const root = mkdtempSync(path.join(tmpdir(), "github-launcher-"));
 	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 	const provider = new LocalGitHubAdapter({
-		root,
+		root: path.join(root, "writer"),
 		baseUrl: "https://github.test",
+		seeds: [{ owner: "team", name: "repo" }],
+	});
+	const reviewer = new LocalGitHubAdapter({
+		root: path.join(root, "reviewer"),
+		baseUrl: "https://github.test",
+		botLogin: "reviewer-bot",
+		reviewerOnly: true,
 		seeds: [{ owner: "team", name: "repo" }],
 	});
 	const { launcher, process } = createGitHubRepoChange({ docker: false });
 	launcher.configure({
-		github: { profiles: () => ["team"], client: () => provider.client() },
+		github: {
+			profiles: () => ["reviewer", "team"],
+			client: (name) => (name === "reviewer" ? reviewer.client() : provider.client()),
+		},
 		gitSsh: { profiles: () => ["writer"], preflight: async () => ({ ok: true }) },
 		profileBindings: parseProfileBindings({
 			profile_bindings: { team: { ssh_credential_ref: "writer" } },
@@ -34,6 +44,14 @@ it("pins server SSH wiring, rejects unknown profiles, and generates a fresh repl
 		skipPlanDecision: true,
 		skipSimplification: true,
 	};
+	expect(ui.resolveDefaults?.({})).toMatchObject({ githubProfile: "team" });
+	expect(await ui.resolveOptions?.({ githubProfile: "team" }, {})).toMatchObject({
+		githubProfile: [{ value: "team", label: "team" }],
+	});
+	expect(await ui.resolveLaunchConfig({ ...input, githubProfile: "reviewer" }, {})).toMatchObject({
+		ok: false,
+		errors: [{ fieldId: "githubProfile", code: "custom_rule" }],
+	});
 	const first = await ui.resolveLaunchConfig(input, {});
 	const second = await ui.resolveLaunchConfig(await ui.resolveRelaunchInput(input, {}), {});
 	if (!first.ok || !second.ok) throw new Error("Launch failed");

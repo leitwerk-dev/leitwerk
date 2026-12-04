@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GitHubClient, type GitHubProfile, parseGitHubProfiles } from "./client.js";
+import {
+	GitHubClient,
+	type GitHubProfile,
+	GitHubSearchThrottle,
+	GitHubThreadResolutionForbidden,
+	parseGitHubProfiles,
+} from "./client.js";
 
 const testClient = (profile: Partial<GitHubProfile> = {}) =>
 	new GitHubClient({
@@ -12,6 +18,53 @@ const testClient = (profile: Partial<GitHubProfile> = {}) =>
 afterEach(() => vi.unstubAllGlobals());
 
 describe("GitHubClient", () => {
+	it("chunks repository-scoped Search queries within GitHub limits, classifies GraphQL forbidden errors, and treats compare 404 as non-ancestor", async () => {
+		const urls: string[] = [];
+		vi.stubGlobal("fetch", async (url: string) => {
+			urls.push(url);
+			if (url.includes("/search/issues"))
+				return Response.json({
+					items: [{ number: 1, repository_url: "https://api.github.test/repos/acme/repo-0" }],
+				});
+			if (url.includes("/graphql")) return Response.json({ errors: [{ type: "FORBIDDEN" }] });
+			return new Response(null, { status: 404 });
+		});
+		const client = testClient();
+		expect(await client.searchPullRequests("review", [])).toEqual([]);
+		expect(urls).toEqual([]);
+		const repos = Array.from({ length: 12 }, (_, index) => `acme/repository-name-${index}`);
+		const results = await client.searchPullRequests("review", repos);
+		expect(results).toEqual([
+			{ number: 1, repository_url: "https://api.github.test/repos/acme/repo-0" },
+		]);
+		expect(urls.length).toBeGreaterThan(1);
+		for (const url of urls) {
+			const q = new URL(url).searchParams.get("q") ?? "";
+			expect(q.length).toBeLessThanOrEqual(256);
+			expect(q).toContain("repo:");
+		}
+		await expect(client.resolveReviewThread("thread-7")).rejects.toBeInstanceOf(
+			GitHubThreadResolutionForbidden,
+		);
+		expect(await client.isAncestor("acme", "repo", "a".repeat(40), "b".repeat(40))).toBe(false);
+	});
+
+	it("preserves Search permission failures and backs off actual rate limits", async () => {
+		vi.stubGlobal("fetch", async () =>
+			Response.json({ message: "Resource protected by SSO" }, { status: 403 }),
+		);
+		await expect(testClient().searchPullRequests("triage")).rejects.toMatchObject({ status: 403 });
+		vi.stubGlobal(
+			"fetch",
+			async () => new Response(null, { status: 403, headers: { "retry-after": "90" } }),
+		);
+		const failure = await testClient()
+			.searchPullRequests("triage")
+			.catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(GitHubSearchThrottle);
+		expect(failure).toMatchObject({ retryAfterMs: 90_000 });
+	});
+
 	it("cancels an in-flight label creation request with the caller's signal", async () => {
 		const controller = new AbortController();
 		const signals: Array<AbortSignal | null | undefined> = [];
@@ -55,6 +108,57 @@ describe("GitHubClient", () => {
 			"must belong to team",
 		);
 	});
+	it("finds the thread of a bot-authored root across pages and resolves by thread ID", async () => {
+		const thread = (id: string, comments: Array<{ id: string; author: { login: string } }>) => ({
+			id,
+			isResolved: false,
+			viewerCanResolve: true,
+			comments: { nodes: comments },
+		});
+		const page = (nodes: ReturnType<typeof thread>[], endCursor: string | null) => ({
+			data: {
+				repository: {
+					pullRequest: {
+						reviewThreads: { nodes, pageInfo: { hasNextPage: endCursor !== null, endCursor } },
+					},
+				},
+			},
+		});
+		const root = { id: "comment-42", author: { login: "BoT" } };
+		const requests = vi
+			.fn<(_url: string, init: RequestInit) => Promise<Response>>()
+			.mockResolvedValueOnce(
+				Response.json(
+					page(
+						[
+							thread("human-thread", [{ ...root, author: { login: "human" } }]),
+							thread("reply-thread", [{ ...root, id: "another-root" }, root]),
+						],
+						"next",
+					),
+				),
+			)
+			.mockResolvedValueOnce(Response.json(page([thread("thread-7", [root])], null)))
+			.mockResolvedValueOnce(
+				Response.json({
+					data: { resolveReviewThread: { thread: { id: "thread-7", isResolved: true } } },
+				}),
+			);
+		vi.stubGlobal("fetch", requests);
+		const client = testClient();
+		const match = await client.findOwnReviewThread("team", "garden", 42, root.id);
+		expect(match).toEqual({ id: "thread-7", isResolved: false, viewerCanResolve: true });
+		expect(await client.resolveReviewThread(match?.id ?? "missing")).toEqual({
+			id: "thread-7",
+			isResolved: true,
+		});
+		expect(requests.mock.calls.map(([, init]) => JSON.parse(String(init.body)).variables)).toEqual([
+			{ owner: "team", repo: "garden", number: 42, cursor: null },
+			{ owner: "team", repo: "garden", number: 42, cursor: "next" },
+			{ threadId: "thread-7" },
+		]);
+	});
+
 	it("parses server-owned profiles and rejects insecure API origins", () => {
 		expect(
 			parseGitHubProfiles({
@@ -74,6 +178,46 @@ describe("GitHubClient", () => {
 				},
 			}),
 		).toThrow("HTTPS");
+		expect(() =>
+			parseGitHubProfiles({
+				profiles: {
+					writer: { token: "shared-token", bot_login: "writer-bot" },
+					reviewer: { token: "shared-token", bot_login: "reviewer-bot", reviewer_only: true },
+				},
+			}),
+		).toThrow("dedicated token and bot login");
+		expect(() =>
+			parseGitHubProfiles({
+				profiles: {
+					writer: { token: "writer-token", bot_login: "Acme-Bot" },
+					reviewer: { token: "reviewer-token", bot_login: "acme-bot", reviewer_only: true },
+				},
+			}),
+		).toThrow("dedicated token and bot login");
+		expect(
+			parseGitHubProfiles({
+				profiles: {
+					writer: { token: "writer-token", bot_login: "writer-bot" },
+					reviewer: { token: "reviewer-token", bot_login: "reviewer-bot", reviewer_only: true },
+				},
+			}).get("reviewer")?.reviewerOnly,
+		).toBe(true);
+	});
+
+	it("accepts Enterprise Managed User underscores in membership and collaborator checks", async () => {
+		const urls: string[] = [];
+		vi.stubGlobal("fetch", async (url: string) => {
+			urls.push(url);
+			return new Response(null, { status: 204 });
+		});
+		expect(
+			await testClient({ allowedOrganization: "acme" }).isOrganizationMember("alice_acme"),
+		).toBe(true);
+		expect(await testClient().isRepositoryCollaborator("acme", "repo", "bob_acme")).toBe(true);
+		expect(urls).toEqual([
+			"https://api.github.test/orgs/acme/members/alice_acme",
+			"https://api.github.test/repos/acme/repo/collaborators/bob_acme",
+		]);
 	});
 
 	it("creates pull requests through the shared endpoints with GitHub headers", async () => {

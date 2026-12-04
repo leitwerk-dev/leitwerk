@@ -65,7 +65,7 @@ Attach watchers via `.watcher(...)` on the process builder:
 })
 ```
 
-Watchers support the same optional `preparationChecks` as UI launchers ([Launch preparation checks](launchers-and-readiness.md#launch-preparation-checks)).
+Watchers support the same optional `preparationChecks` as UI launchers ([Launch preparation checks](launchers-and-readiness.md#launch-preparation-checks)). Internal server callers can append checks through `startWatcher`; those checks run after the watcher's declared checks.
 
 A watcher may also set `defaultModelProfileId` on the returned `launchConfig` from trusted event data. That selection overrides the configured watcher default and must pass model validation (unavailable profiles fail admission rather than falling back). Configured per-turn overrides retain precedence.
 

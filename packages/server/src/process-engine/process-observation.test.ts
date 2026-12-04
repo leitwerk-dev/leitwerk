@@ -150,6 +150,45 @@ it("rejects reads superseded by state, projects or maintenance ownership", async
 	).toMatchObject({ ok: false, code: "observation_superseded" });
 });
 
+it("updates repository coordinates and rejects writes based on stale project coordinates", async () => {
+	const f = fixture();
+	const before = f.read();
+	const row = f.deps.projects.create({
+		instanceId: before.id,
+		key: "repo",
+		repoLocator: "git@github.test:team/old.git",
+		baseBranch: "main",
+	});
+	const projectsJson = JSON.stringify(f.deps.projects.listByInstance(before.id));
+	const project = {
+		id: row.id,
+		repoLocator: "git@github.test:team/new.git",
+		baseBranch: "trunk",
+		externalUrl: "https://github.test/team/new/pull/1",
+	};
+	expect(
+		await f.engine.applyProcessObservation(before.id, {
+			expected: before,
+			projectsJson,
+			project,
+			externalUrl: project.externalUrl,
+		}),
+	).toMatchObject({ ok: true });
+	expect(f.read()).toMatchObject({
+		externalUrl: project.externalUrl,
+		currentExecution: before.currentExecution,
+	});
+	expect(f.deps.projects.listByInstance(before.id)[0]).toMatchObject(project);
+	expect(
+		await f.engine.applyProcessObservation(before.id, {
+			expected: f.read(),
+			projectsJson,
+			project: { ...project, baseBranch: "stale" },
+		}),
+	).toMatchObject({ ok: false, code: "observation_superseded" });
+	expect(f.deps.projects.listByInstance(before.id)[0].baseBranch).toBe("trunk");
+});
+
 it("ends maintenance and cancels scheduled actions without a terminal Deliver attempt", async () => {
 	const f = fixture();
 	const before = f.read();
