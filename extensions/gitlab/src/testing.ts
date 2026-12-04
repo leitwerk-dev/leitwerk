@@ -405,6 +405,12 @@ export class LocalGitLabAdapter {
 				mr(id, iid);
 				return structuredClone(this.state.labelEvents?.[`${id}:${iid}`] ?? []);
 			},
+			updateMergeRequestTitle: async (id, iid, title) => {
+				const request = mr(id, iid);
+				request.title = title;
+				this.save();
+				return structuredClone(request);
+			},
 			updateMergeRequestLabels: async (id, iid, patch) => {
 				const request = mr(id, iid);
 				this.state.labelEvents ??= {};
@@ -471,6 +477,8 @@ export class LocalGitLabAdapter {
 					failure_reason: "script_failure",
 				},
 			],
+			openJobTrace: async () =>
+				new Response("Expected new dependency API; test failed").body as ReadableStream<Uint8Array>,
 			getJobTrace: async () => ({
 				text: "Expected new dependency API; test failed",
 				truncated: false,

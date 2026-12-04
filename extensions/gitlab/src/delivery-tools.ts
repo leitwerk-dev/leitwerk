@@ -96,6 +96,80 @@ export function registerGitLabDeliveryTools(
 			return request;
 		},
 	});
+	api.tool<Record<string, unknown>>({
+		name: "gitlab_update_bound_merge_request_title",
+		modelVisible: false,
+		description: "Apply and verify an explicitly requested title change on the bound merge request",
+		parameters: projectParameters(
+			{
+				title: { type: "string" },
+				expectedTitle: { type: "string" },
+				headSha: { type: "string" },
+				feedbackNoteId: { type: "integer" },
+			},
+			["title", "expectedTitle", "headSha"],
+		),
+		async execute(ctx, args) {
+			const binding = resolveGitLabBinding(ctx, integration);
+			const client = integration.client(binding.profile);
+			const { projectId, iid } = binding;
+			const title = stringArg(args, "title");
+			const expectedTitle = stringArg(args, "expectedTitle");
+			const headSha = stringArg(args, "headSha");
+			const noteId = args.feedbackNoteId === undefined ? null : numberArg(args, "feedbackNoteId");
+			if (
+				!title ||
+				title !== title.trim() ||
+				/[\r\n\0]/.test(title) ||
+				Array.from(title).length > 255
+			)
+				throw new Error("Expected a single-line GitLab title of at most 255 characters");
+			const read = async () => {
+				const mr = await client.getMergeRequest(projectId, iid, ctx.signal);
+				if (
+					mr.state !== "opened" ||
+					mr.source_project_id !== projectId ||
+					mr.target_project_id !== projectId ||
+					mr.source_branch !== ctx.project?.workBranch ||
+					mr.target_branch !== ctx.project?.baseBranch ||
+					mr.sha !== headSha
+				)
+					throw new Error(
+						"Bound merge request or source revision changed before title verification",
+					);
+				return mr;
+			};
+			const mr = await ctx.externalWrites.ensure(
+				{
+					writeType: "gitlab.update_mr_title",
+					dedupKey: `${projectId}:${iid}:${noteId ?? ctx.idempotencyKey}:${createHash("sha256").update(title).digest("hex")}`,
+				},
+				{
+					reconcile: async (phase) => {
+						const current = await read();
+						return phase === "already_recorded" || current.title === title ? current : null;
+					},
+					execute: async () => {
+						const current = await read();
+						if (current.title === title) return current;
+						if (current.title !== expectedTitle)
+							throw new Error("Merge request title changed since review; do not overwrite it");
+						if (!client.updateMergeRequestTitle)
+							throw new Error("The GitLab client does not support title updates");
+						await client.updateMergeRequestTitle(projectId, iid, title, ctx.signal);
+						const updated = await read();
+						if (updated.title !== title)
+							throw new Error("Merge request title change could not be verified");
+						return updated;
+					},
+					toMetadata: (updated) => ({ iid: updated.iid, title: updated.title }),
+				},
+			);
+			if (mr.title !== title)
+				throw new Error("Merge request title no longer matches the verified update");
+			return { title: mr.title };
+		},
+	});
 	api.tool({
 		name: "gitlab_list_merge_request_feedback",
 		description: "Read human discussion feedback on the bound merge request",

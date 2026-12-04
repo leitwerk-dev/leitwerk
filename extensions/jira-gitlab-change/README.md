@@ -179,10 +179,26 @@ combined result is validated before publication. See the
 
 ## Delivery and recovery
 
+The first published change commit supplies the MR title. Later commits do not
+rename it. Without a configured template, Leitwerk uses repository guidance and
+a bounded sample of target-branch subjects to infer the format. Review and CI
+commits reuse the inferred style from that repository. Where the style calls
+for an issue key, Leitwerk uses the bound Jira issue rather than a key from
+the examples. Mixed or sparse history does not block delivery.
+
+Review feedback and CI repairs can propose a title correction without creating
+a commit. Delivery checks the bound open MR, source head and observed title before
+writing, then verifies the resulting title. A stale title stops delivery instead
+of overwriting a human edit. An explicit comment or CI policy failure can also
+request a local commit reword. Delivery publishes a rewrite only with a lease
+against the unchanged remote baseline.
+
 Only changed repositories publish MRs. Interrupted publication reconciles committed
 branches, pinned MR identities, and durable external writes. MR observations correlate
 repository, MR, and source revision. Human feedback settles for two minutes. Each
 repository receives up to three automatic CI repairs before operator action.
+[CI repair preparation](../gitlab/README.md#ci-repair-evidence) retains complete
+failed-job traces for the active repository before prompting.
 Conflicts reuse the shared rebase and original-head push-lease implementation.
 [Shared GitLab MR maintenance](../gitlab/README.md#shared-mr-maintenance) supplies
 feedback/CI routing, ownership labels, fencing, and restart recovery without adding
