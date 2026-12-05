@@ -8,6 +8,7 @@ import {
 	SERIALIZED_SYSTEM_ACTOR,
 } from "@leitwerk-dev/domain";
 import type { SkillRevisionProvenance } from "@leitwerk-dev/protocol";
+import type { WatcherCheckSummary } from "@leitwerk-dev/protocol/http-contracts";
 import type { SessionTransferPhase } from "@leitwerk-dev/session-transfer";
 import { sql } from "drizzle-orm";
 import {
@@ -19,6 +20,14 @@ import {
 	text,
 	uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+
+export const watcherChecks = sqliteTable("watcher_checks", {
+	watcherKey: text("watcher_key").primaryKey(),
+	activeAt: text("active_at"),
+	lastSuccessfulAt: text("last_successful_at"),
+	lastStartedAt: text("last_started_at"),
+	recent: text("recent", { mode: "json" }).$type<WatcherCheckSummary[]>().notNull(),
+});
 
 export const topicPublications = sqliteTable(
 	"topic_publications",

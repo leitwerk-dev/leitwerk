@@ -19,13 +19,20 @@ export function formatTurnId(turnId: string | null): string {
 	return formatProcessIdentifier(turnId);
 }
 
-export function formatRelativeTime(iso: string): string {
-	const diffMs = Date.now() - new Date(iso).getTime();
+export function formatRelativeTime(
+	iso: string,
+	{ now = Date.now(), detailed = false }: { now?: number; detailed?: boolean } = {},
+): string {
+	const diffMs = now - new Date(iso).getTime();
+	if (detailed && diffMs < 1000) return "Just now";
 	if (diffMs < 0) return "just now";
 	const seconds = Math.floor(diffMs / 1000);
 	if (seconds < 60) return `${seconds}s ago`;
 	const minutes = Math.floor(seconds / 60);
-	if (minutes < 60) return `${minutes}m ago`;
+	if (minutes < 60) {
+		const remainder = seconds % 60;
+		return `${minutes}m${detailed && remainder ? ` ${remainder}s` : ""} ago`;
+	}
 	const hours = Math.floor(minutes / 60);
 	if (hours < 24) return `${hours}h ago`;
 	const days = Math.floor(hours / 24);

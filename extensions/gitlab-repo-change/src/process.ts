@@ -76,7 +76,7 @@ export function createGitLabRepoChangeProcess(
 	const publication = createRepositoryChangePublication(adapter);
 	publication.fragment.watcher({
 		id: "use_leitwerk",
-		label: "GitLab use-leitwerk issues",
+		label: "GitLab issue discovery",
 		description: "Launch repository changes from labeled GitLab issues",
 		source: gitlabIssueWatcherSource,
 		preparationChecks: launcher.preparationChecks,

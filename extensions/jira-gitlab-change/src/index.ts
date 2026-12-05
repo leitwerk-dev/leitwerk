@@ -116,7 +116,7 @@ export function createJiraGitLabChange(options: {
 	const publication = createRepositoryChangePublication(adapter);
 	publication.fragment.watcher({
 		id: "use_leitwerk",
-		label: "Jira use-leitwerk issues",
+		label: "Jira issue discovery",
 		description: "Coordinate changes across component-mapped GitLab repositories",
 		source: jiraIssueWatcherSource,
 		resolveLaunchConfig: launcher.resolve,

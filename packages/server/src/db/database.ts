@@ -93,6 +93,7 @@ const ALL_TABLES = [
 	schema.sessionTransferGrants,
 	schema.sessionTransferAttempts,
 	schema.externalWriteLog,
+	schema.watcherChecks,
 ] as const;
 
 function createTableSql(table: SQLiteTable): string {
@@ -371,6 +372,11 @@ const HISTORY_INDEXES = [
 ] as const;
 
 const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
+	addTablesMigration(
+		"20261009_add_watcher_checks",
+		[schema.watcherChecks],
+		(sqlite) => hasExistingSchema(sqlite) && existingTableSql(sqlite, "watcher_checks") === null,
+	),
 	{
 		id: "20261008_remove_repository_instruction_overrides",
 		tableNames: [],

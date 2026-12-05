@@ -1,4 +1,8 @@
-import type { CoreServerSetupDeps, WatcherLaunchResultLike } from "@leitwerk-dev/process-sdk";
+import type {
+	CoreServerSetupDeps,
+	WatcherCheckReporter,
+	WatcherLaunchResultLike,
+} from "@leitwerk-dev/process-sdk";
 import { createTestServerSetupCapability } from "@leitwerk-dev/test-support";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ForgejoIntegration } from "./capability.js";
@@ -27,6 +31,7 @@ function providerFixture(input: {
 	armedByKind: Record<string, unknown[]>;
 	client: Partial<ForgejoClient>;
 	watchers?: unknown[];
+	watcherChecks?: WatcherCheckReporter;
 }) {
 	const fire = vi.fn(async () => ({ ok: true }));
 	const listBySource = vi.fn(() => input.watchers ?? []);
@@ -37,6 +42,7 @@ function providerFixture(input: {
 			fire,
 		},
 		processWatchers: { listBySource },
+		watcherChecks: input.watcherChecks,
 		launchRuns: { startWatcher },
 	} as unknown as Partial<CoreServerSetupDeps>);
 	const integration = {
@@ -142,6 +148,69 @@ describe("createForgejoProvider", () => {
 			{ idempotencyKey: "forgejo:team/service#42" },
 		);
 		expect(result.created).toEqual(["forgejo:team/service#42"]);
+	});
+
+	it("isolates due checks and distinguishes matches, replays and new commits after a startup error", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const config = { ...watcher.config, repositories: { include: [], exclude: [] } };
+		const finish = vi.fn();
+		const started = vi.fn();
+		const begin = vi.fn(({ watcherId }: { watcherId: string }) => ({
+			finish: (outcome: unknown) => finish(watcherId, outcome),
+			started,
+		}));
+		const listRepositories = vi.fn(async () => [repository]);
+		listRepositories.mockRejectedValueOnce(
+			Object.assign(new Error("raw provider payload"), { status: 503 }),
+		);
+		const listOpenIssues = vi
+			.fn(async (): Promise<(typeof issue)[]> => [])
+			.mockResolvedValueOnce([issue, issue]);
+		const { provider, startWatcher } = providerFixture({
+			watchers: [
+				{ ...watcher, watcherId: "unavailable", config },
+				{ ...watcher, watcherId: "launching", config },
+				{ ...watcher, watcherId: "disabled", enabled: false, config },
+			],
+			watcherChecks: { begin, present() {} },
+			armedByKind: {},
+			client: { listRepositories, listOpenIssues },
+		});
+		const createdAt = new Date().toISOString();
+		const committed = { id: "new-process", createdAt } as WatcherLaunchResultLike["process"];
+		startWatcher
+			.mockResolvedValueOnce({
+				...watcherLaunchResult("Startup error"),
+				process: committed,
+				committedNewProcess: true,
+			})
+			.mockResolvedValueOnce({
+				...watcherLaunchResult(),
+				process: committed,
+				committedNewProcess: false,
+			});
+
+		await provider.poll();
+		expect(finish.mock.calls).toEqual([
+			[
+				"unavailable",
+				{
+					matched: null,
+					started: null,
+					error: "Source unavailable (HTTP 503). Check the provider's availability.",
+				},
+			],
+			["launching", { matched: 1, started: 1, error: expect.stringContaining("startup failed") }],
+		]);
+		expect(started).toHaveBeenCalledExactlyOnceWith(createdAt);
+		await provider.poll();
+		expect(begin).toHaveBeenCalledTimes(2);
+		vi.setSystemTime(Date.now() + 1000);
+		await provider.poll();
+		expect(finish.mock.calls.slice(2)).toEqual([
+			["unavailable", { matched: 0, started: 0, error: null }],
+			["launching", { matched: 0, started: 0, error: null }],
+		]);
 	});
 
 	it("preserves process launch failure details in the poll result", async () => {

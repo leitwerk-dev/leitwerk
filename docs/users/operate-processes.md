@@ -68,9 +68,9 @@ If the schedule is marked **Blocked**, read the reason on the schedule page and 
 
 ## Check why an event hasn't started a process
 
-1. Open **Watchers** from the sidebar and find the watcher that should start the workflow. Check whether it shows **Enabled**.
-2. Compare the event with **Listens for** and check **Starts** for the expected workflow.
-3. Expand **Configuration details** to check settings such as **Launch model**. If the configuration needs to change, share the watcher's name and the mismatch with the person who manages Leitwerk.
+1. Open **Watchers**, find the process, and compare the event with the trigger criteria under its watcher. **Last check** shows when the latest attempt began; hover over the time for the exact timestamp.
+2. Use the health summary to filter by status. **Healthy** means the watcher checked successfully, even if nothing matched. **Checking** means a check is in progress; **Pending** means it hasn't checked yet. **Failing** shows an error, **Overdue** means an expected check is late, and **Disabled** means the watcher was intentionally turned off. Select the active filter again to clear it.
+3. Expand the watcher to see its settings and the last three completed checks. Compare **Matched** with **Started**: a matching item might already have a run. If the last check failed, **Poll** also shows when a check last succeeded. The page updates automatically; share any error or configuration mismatch with the person who manages Leitwerk.
 
 ## Change the model for a process
 

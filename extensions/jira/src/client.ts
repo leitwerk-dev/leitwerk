@@ -400,7 +400,7 @@ export class JiraClient {
 	searchIssues(projectIds: readonly string[], triggerLabel?: string) {
 		if (!projectIds.length || projectIds.some((id) => !/^\d+$/.test(id)))
 			throw new Error("Select explicit Jira project IDs");
-		const jql = `project in (${projectIds.join(",")}) AND labels = ${JSON.stringify(jiraTriggerLabel(triggerLabel))} AND (labels not in ("leitwerk-done")) AND statusCategory != Done ORDER BY id ASC`;
+		const jql = `project in (${projectIds.join(",")}) AND labels = ${JSON.stringify(jiraTriggerLabel(triggerLabel))} AND (labels not in ("${jiraDoneLabel}")) AND statusCategory != Done ORDER BY id ASC`;
 		return this.#pages<JiraIssue>(
 			`search?jql=${encodeURIComponent(jql)}&fields=summary,description,labels,project,components,status`,
 			"issues",
@@ -440,7 +440,7 @@ export class JiraClient {
 	searchSplitIssues(projectIds: readonly string[]): Promise<JiraIssue[]> {
 		if (!projectIds.length || projectIds.some((id) => !/^\d+$/.test(id)))
 			throw new Error("Select explicit Jira project IDs");
-		const jql = `project in (${projectIds.join(",")}) AND labels in ("leitwerk-issue-split", "leitwerk-epic-split") AND issuetype not in subTaskIssueTypes() AND statusCategory != Done ORDER BY id ASC`;
+		const jql = `project in (${projectIds.join(",")}) AND labels in (${jiraSplitLabels.map((label) => JSON.stringify(label)).join(", ")}) AND issuetype not in subTaskIssueTypes() AND statusCategory != Done ORDER BY id ASC`;
 		return this.#pages(`search?jql=${encodeURIComponent(jql)}&fields=*all`, "issues");
 	}
 
@@ -552,10 +552,15 @@ export function jiraTriggerLabel(value: unknown = undefined): string {
 	return value;
 }
 
+/** @internal */
+export const jiraDoneLabel = "leitwerk-done";
+/** @internal */
+export const jiraSplitLabels = ["leitwerk-issue-split", "leitwerk-epic-split"] as const;
+
 /** @public */
 export const jiraEligible = (issue: JiraIssue, triggerLabel?: string) =>
 	issue.fields.labels.includes(jiraTriggerLabel(triggerLabel)) &&
-	!issue.fields.labels.includes("leitwerk-done") &&
+	!issue.fields.labels.includes(jiraDoneLabel) &&
 	issue.fields.status.statusCategory.key !== "done";
 /** Installation context paths and immutable issue IDs define launch identity. @public */
 export const jiraIssueExternalId = (baseUrl: string, id: string) =>
@@ -570,9 +575,7 @@ export const jiraSplitEligible = (issue: JiraIssue) =>
 	Boolean(issue.fields.issuetype?.id) &&
 	issue.fields.issuetype?.subtask !== true &&
 	issue.fields.status.statusCategory.key !== "done" &&
-	issue.fields.labels.some((label) =>
-		["leitwerk-issue-split", "leitwerk-epic-split"].includes(label),
-	);
+	jiraSplitLabels.some((label) => issue.fields.labels.includes(label));
 
 /** @internal */
 export async function jiraSplitChildMatches(
