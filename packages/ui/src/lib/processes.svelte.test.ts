@@ -131,8 +131,8 @@ beforeEach(() => {
 			if (!next) throw new Error("Missing queued browse response");
 			return Response.json(next);
 		}
-		if (url === "/api/processes/overview") {
-			return Response.json({ processes: [], futureExecutions: [], truncated: false });
+		if (url === "/api/processes/sidebar") {
+			return Response.json({ types: [] });
 		}
 		throw new Error(`Unexpected request: ${url}`);
 	});

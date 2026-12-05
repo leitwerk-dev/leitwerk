@@ -15,7 +15,7 @@ Open the process and look at the latest entry in the Chronicle. If you're lookin
 
 ## Find a run and read its progress
 
-1. Open **All processes** and search by title or a phrase from the original prompt. Use **Process type** or **Status** to narrow the results.
+1. Choose a type under **Processes** in the sidebar. In the collapsed sidebar, choose **Processes** first. Search the list or filter by status. **Err** includes process errors and blocked schedules, **Wait** shows waiting runs, **Run** includes queued runs, and **Fut** shows unblocked schedules. For finished runs or to search the original prompt, use **All processes**.
 2. Open a result. The header shows the run's current status. Read the Chronicle for results and any decision that needs you.
 3. To revisit an earlier turn, choose it in the step list beside the Chronicle. On mobile, open **Quick nav**. For longer histories, **Load earlier steps** retrieves older entries.
 
@@ -62,7 +62,7 @@ For a walkthrough of an immediate run, see [Run your first process](index.md#run
 
 ### Manage scheduled launches
 
-Open the schedule from **Future** in the sidebar or filter **All processes** by **Scheduled**. Choose **Edit** to change the inputs, model, or time, then click **Save schedule**. Use **Cancel scheduled launch** to remove the schedule.
+Choose the process type under **Processes** in the sidebar, then open the scheduled start or cron job. You can also find unblocked launches by filtering **All processes** by **Scheduled**. Choose **Edit** to change the inputs, model, or time, then click **Save schedule**. Use **Cancel scheduled launch** to remove the schedule.
 
 If the schedule is marked **Blocked**, read the reason on the schedule page and fix it before the run can start.
 

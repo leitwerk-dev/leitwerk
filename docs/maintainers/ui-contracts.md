@@ -17,6 +17,10 @@ The Svelte 5 SPA (`packages/ui`) renders server-owned state from HTTP snapshots 
 | `/watchers` | Read-only configured watcher registrations. |
 | `/account/api-tokens` | Personal (or shared anonymous) API token management. |
 
+The **Processes** sidebar groups nonterminal and scheduled work by definition ID. Its counts cover the full dataset: blocked schedules share **Err** with process errors, and delayed actions replace their owner in both counts and results. **All processes** keeps its own browse semantics. Instance pages load only for the open type, apply search and status before pagination, and refresh the open query on live updates or reconnect. Current runs and delayed actions link to process detail; scheduled starts and cron jobs link to scheduled-launch detail.
+
+The rail opens the same type table before drilling into instances. Escape closes the popover before the mobile navigation drawer; it returns focus to the opener. Back in the rail returns focus to the prior type.
+
 When OIDC claims are retained, the account menu exposes **User information** (`GET /api/auth/user-information`, last-login snapshot; omitted for GitHub and anonymous mode).
 
 ## Launcher readiness and admission

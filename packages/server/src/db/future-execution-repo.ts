@@ -5,7 +5,24 @@ import type {
 	FutureExecutionKind,
 	FutureExecutionScheduleKind,
 } from "@leitwerk-dev/domain";
-import { and, asc, count, desc, eq, inArray, lte, or, type SQL, sql } from "drizzle-orm";
+import type {
+	ProcessSidebarBucket,
+	ProcessSidebarInstance,
+	ProcessSidebarInstancesResponseBody,
+} from "@leitwerk-dev/protocol/http-contracts";
+import {
+	and,
+	asc,
+	count,
+	desc,
+	eq,
+	inArray,
+	lte,
+	or,
+	type SQL,
+	type SQLWrapper,
+	sql,
+} from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, now, sqliteLikePatterns } from "./repo-helpers.js";
@@ -180,9 +197,116 @@ function rowToFutureExecution(row: typeof s.futureExecutions.$inferSelect): Futu
 	};
 }
 
+function scheduledLaunchTitle(
+	payload: SQLWrapper,
+	launcherId: SQLWrapper,
+	launcherTitles: Readonly<Record<string, string>>,
+	fallback: SQL,
+): SQL<string> {
+	return sql<string>`coalesce(
+		case when json_valid(${payload}) then coalesce(
+			nullif(trim(json_extract(${payload}, '$.launchPlan.processInput.title')), ''),
+			nullif(trim(json_extract(${payload}, '$.launchPlan.processInput.externalId')), '')) end,
+		(select value from json_each(${JSON.stringify(launcherTitles)}) where key = ${launcherId}),
+		${fallback}
+	)`;
+}
+
+// Replace an action's owner before counting or filtering, including when the action is blocked.
+const sidebarRows = sql`with sidebar_rows as (
+	select p.process_id as processId, p.id, p.id as targetId, 'process' as kind,
+		p.lifecycle_status as status, p.selected_turn_id as selectedTurnId,
+		p.updated_at as at, p.title as processTitle, p.external_id as externalId,
+		null as payload, null as launcherId, null as actionId,
+		case p.lifecycle_status when 'error' then 'error' when 'waiting' then 'waiting'
+			else 'running' end as bucket
+	from ${s.processInstances} p
+	where p.lifecycle_status not in ('completed', 'aborted')
+		and not exists (select 1 from ${s.futureExecutions} f where f.kind = 'action' and f.instance_id = p.id)
+	union all
+	select coalesce(p.process_id, f.process_id), f.id, coalesce(p.id, f.id),
+		case when f.kind = 'action' then 'action' when f.schedule_kind = 'cron' then 'cron' else 'start' end,
+		case when f.blocked_reason_json is null then 'scheduled' else 'blocked' end,
+		p.selected_turn_id, f.next_run_at, p.title, p.external_id, f.payload_json, f.launcher_id, f.action_id,
+		case when f.blocked_reason_json is null then 'future' else 'error' end
+	from ${s.futureExecutions} f
+	left join ${s.processInstances} p on f.kind = 'action' and f.instance_id = p.id
+	where f.kind = 'launch' or (f.kind = 'action' and p.lifecycle_status not in ('completed', 'aborted'))
+)`;
+
 /** @internal */
 export function createFutureExecutionRepo(db: LeitwerkDb) {
 	return {
+		/** @internal */
+		countSidebarByType() {
+			return db.all<{
+				/** @internal */
+				processId: string;
+				/** @internal */
+				bucket: ProcessSidebarBucket;
+				/** @internal */
+				value: number;
+			}>(sql`
+				${sidebarRows}
+				select processId, bucket, count(*) as value from sidebar_rows group by processId, bucket
+			`);
+		},
+
+		/** @internal */
+		listSidebarInstances(input: {
+			/** @internal */
+			processId: string;
+			/** @internal */
+			bucket?: ProcessSidebarBucket;
+			/** @internal */
+			query?: string;
+			/** @internal */
+			limit: number;
+			/** @internal */
+			offset: number;
+			/** @internal */
+			launcherTitles: Readonly<Record<string, string>>;
+		}): ProcessSidebarInstancesResponseBody {
+			const predicates = sqliteLikePatterns(input.query).map(
+				(pattern) => sql`and (
+					lower(title) like ${pattern} escape '\\'
+					or lower(id) like ${pattern} escape '\\'
+					or lower(targetId) like ${pattern} escape '\\'
+					or lower(replace(replace(selectedTurnId, '_', ' '), '-', ' ')) like ${pattern} escape '\\'
+					or lower(selectedTurnId) like ${pattern} escape '\\'
+				)`,
+			);
+			const launchTitle = scheduledLaunchTitle(
+				sql`payload`,
+				sql`launcherId`,
+				input.launcherTitles,
+				sql`coalesce(case when json_valid(payload) then
+					case when json_type(payload, '$.launchPlan.processId') = 'text' then processId end
+				end, launcherId, processId)`,
+			);
+			const items = db.all<ProcessSidebarInstance>(sql`
+				${sidebarRows}, titled as (
+					select id, kind, targetId, selectedTurnId, status, bucket, at, case kind
+						when 'process' then coalesce(processTitle, externalId, id)
+						when 'action' then coalesce(processTitle, externalId,
+							case when json_valid(payload) then nullif(trim(json_extract(payload, '$.actionLabel')), '') end,
+							actionId, targetId)
+						else ${launchTitle}
+					end as title
+					from sidebar_rows where processId = ${input.processId}
+					${input.bucket ? sql`and bucket = ${input.bucket}` : sql.empty()}
+				)
+				select id, kind, targetId, title, selectedTurnId, status, bucket, at from titled
+				where 1 = 1 ${sql.join(predicates, sql` `)}
+				order by case bucket when 'error' then 0 when 'waiting' then 1 when 'running' then 2 else 3 end,
+					case when kind = 'process' then at end desc,
+					case when kind <> 'process' then at end asc, kind, id
+				limit ${input.limit + 1} offset ${input.offset}
+			`);
+			const hasMore = items.length > input.limit;
+			if (hasMore) items.pop();
+			return { items, nextOffset: hasMore ? input.offset + input.limit : null };
+		},
 		/** @internal */
 		create(input: CreateFutureExecutionInput): FutureExecution {
 			const id = input.id ?? generateId("fut");
@@ -251,23 +375,14 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 
 		/** @internal */
 		listOverviewWindow(input: FutureExecutionOverviewWindowQuery): FutureExecution[] {
-			const fallbackCases = Object.entries(input.launcherFallbackTitles).map(
-				([launcherId, title]) => sql`when ${launcherId} then ${title}`,
+			const { payloadJson, launcherId, processId } = s.futureExecutions;
+			const title = scheduledLaunchTitle(
+				payloadJson,
+				launcherId,
+				input.launcherFallbackTitles,
+				sql`case when json_valid(${payloadJson}) then ${processId}
+					else coalesce(${launcherId}, ${processId}) end`,
 			);
-			const unknownLauncherFallback = sql<string>`case
-				when json_valid(${s.futureExecutions.payloadJson}) then ${s.futureExecutions.processId}
-				else coalesce(${s.futureExecutions.launcherId}, ${s.futureExecutions.processId}) end`;
-			const launcherFallback =
-				fallbackCases.length > 0
-					? sql<string>`case ${s.futureExecutions.launcherId} ${sql.join(fallbackCases, sql.raw(" "))} else ${unknownLauncherFallback} end`
-					: unknownLauncherFallback;
-			const title = sql<string>`coalesce(
-				case when json_valid(${s.futureExecutions.payloadJson})
-					then nullif(trim(json_extract(${s.futureExecutions.payloadJson}, '$.launchPlan.processInput.title')), '') end,
-				case when json_valid(${s.futureExecutions.payloadJson})
-					then nullif(trim(json_extract(${s.futureExecutions.payloadJson}, '$.launchPlan.processInput.externalId')), '') end,
-				${launcherFallback}
-			)`;
 			const primary = input.sortKey === "timeline" ? s.futureExecutions.nextRunAt : title;
 			return db
 				.select()

@@ -1,18 +1,17 @@
 // @vitest-environment jsdom
 
 import type { UiLauncherSummary } from "@leitwerk-dev/protocol/http-contracts";
-import { get } from "svelte/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	fetchLauncherDefaults,
 	fetchLauncherModelConfigPreview,
 	fetchLauncherOptions,
 	fetchLaunchers,
+	fetchProcessSidebar,
 	launchLauncher,
 	previewCronExpression,
 	updateScheduledLaunch,
 } from "../lib/api.js";
-import { futureExecutions } from "../lib/processes.svelte.js";
 import { consumePendingRetryConfig } from "../lib/retry-config.svelte.js";
 import { buildCreateProcessPath, navigate } from "../lib/router.svelte";
 import { mountTest, unmountTests } from "../test-support/mount.js";
@@ -119,6 +118,7 @@ const launchers: UiLauncherSummary[] = [
 
 vi.mock("../lib/api.js", () => ({
 	fetchLaunchers: vi.fn(),
+	fetchProcessSidebar: vi.fn().mockResolvedValue({ types: [] }),
 	fetchLauncherDefaults: vi.fn(),
 	fetchLauncherModelConfigPreview: vi.fn(),
 	fetchLauncherOptions: vi.fn(),
@@ -193,7 +193,6 @@ function resetDefaultMocks() {
 		status: 500,
 		error: "not implemented in test",
 	});
-	futureExecutions.set([]);
 	vi.mocked(consumePendingRetryConfig).mockReturnValue(null);
 }
 
@@ -280,11 +279,7 @@ describe("HomePage", () => {
 		expect(navigate).toHaveBeenCalledWith("/processes/new?launcher=launcher-a");
 	});
 
-	it("stores a newly scheduled launch before navigating to its detail route", async () => {
-		let storeAtNavigation: unknown;
-		vi.mocked(navigate).mockImplementation(() => {
-			storeAtNavigation = get(futureExecutions);
-		});
+	it("refreshes the sidebar and navigates to the detail route after scheduling a launch", async () => {
 		const scheduledLaunch = {
 			id: "fut_scheduled_1",
 			kind: "launch" as const,
@@ -340,21 +335,7 @@ describe("HomePage", () => {
 			?.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
 		await flush();
 
-		expect(storeAtNavigation).toContainEqual({
-			id: scheduledLaunch.id,
-			kind: scheduledLaunch.kind,
-			scheduleKind: scheduledLaunch.scheduleKind,
-			processId: scheduledLaunch.processId,
-			instanceId: null,
-			nextRunAt: scheduledLaunch.nextRunAt,
-			cronExpression: scheduledLaunch.cronExpression,
-			title: scheduledLaunch.title,
-			status: "scheduled",
-			blockedReason: null,
-			launcherId: scheduledLaunch.launcherId,
-			launcherLabel: scheduledLaunch.launcherLabel,
-			initialPromptPreview: null,
-		});
+		expect(fetchProcessSidebar).toHaveBeenCalledOnce();
 		expect(navigate).toHaveBeenCalledWith("/future-launches/fut_scheduled_1");
 	});
 

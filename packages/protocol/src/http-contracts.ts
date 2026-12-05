@@ -1167,8 +1167,55 @@ export interface ProcessesOverviewResponseBody {
 	processes: ProcessOverviewItem[];
 	/** @internal */
 	futureExecutions: FutureExecutionOverviewItem[];
-	/** True when the bounded sidebar response omitted less-recent rows. @internal */
+	/** True when the bounded overview response omitted rows. @internal */
 	truncated: boolean;
+}
+
+/** @internal */
+export type ProcessSidebarBucket = "error" | "waiting" | "running" | "future";
+
+/** @internal */
+export interface ProcessSidebarType {
+	/** @internal */
+	processId: string;
+	/** @internal */
+	displayName: string;
+	/** @internal */
+	counts: Record<ProcessSidebarBucket, number>;
+}
+
+/** @internal */
+export interface ProcessSidebarSummaryResponseBody {
+	/** @internal */
+	types: ProcessSidebarType[];
+}
+
+/** @internal */
+export interface ProcessSidebarInstance {
+	/** @internal */
+	id: string;
+	/** @internal */
+	kind: "process" | "action" | "start" | "cron";
+	/** Process instance for current work and delayed actions; schedule ID otherwise. @internal */
+	targetId: string;
+	/** @internal */
+	title: string;
+	/** @internal */
+	selectedTurnId: string | null;
+	/** @internal */
+	status: "error" | "waiting" | "active" | "discovered" | "blocked" | "scheduled";
+	/** @internal */
+	bucket: ProcessSidebarBucket;
+	/** Last update for current work; next run for scheduled work. @internal */
+	at: string;
+}
+
+/** @internal */
+export interface ProcessSidebarInstancesResponseBody {
+	/** @internal */
+	items: ProcessSidebarInstance[];
+	/** Null on the final page. @internal */
+	nextOffset: number | null;
 }
 
 /** @internal */

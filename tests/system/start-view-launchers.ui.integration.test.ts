@@ -380,7 +380,7 @@ describe("start view launcher UI", () => {
 		}
 	});
 
-	it("renders the home page with active sidebar work and the default launcher form", async () => {
+	it("renders the home page with grouped sidebar work and the default launcher form", async () => {
 		let harness: MountedUiHarness<Record<string, never>> | null = null;
 
 		try {
@@ -408,11 +408,19 @@ describe("start view launcher UI", () => {
 			await waitFor(() =>
 				expect(document.querySelector('[data-section="process-gallery"]')).not.toBeNull(),
 			);
-			await waitFor(() => expect(document.body.textContent).toContain("Future"));
-			await waitFor(() => expect(document.body.textContent).toContain("Active"));
-			await waitFor(() => expect(document.body.textContent).toContain("All processes"));
-			await waitFor(() => expect(document.body.textContent).toContain("RUN-101"));
-			expect(document.body.textContent).not.toContain("DONE-101");
+			const type = await waitFor(() => {
+				const button = document.querySelector<HTMLButtonElement>(
+					'[data-process-type="launcher_ui_test_process"]',
+				);
+				expect(button?.querySelector('[data-bucket="running"]')?.textContent).toBe("1");
+				return button;
+			});
+			type?.click();
+			await waitFor(() => {
+				const panel = document.querySelector("#processes-popover");
+				expect(panel?.textContent).toContain("RUN-101");
+				expect(panel?.textContent).not.toContain("DONE-101");
+			});
 			await waitFor(() => expect(document.body.textContent).toContain("Local Repo Flow"));
 			expect(document.querySelector('[data-section="launcher-form"]')).toBeNull();
 
