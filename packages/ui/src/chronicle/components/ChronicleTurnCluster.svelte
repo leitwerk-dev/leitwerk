@@ -1,9 +1,11 @@
 <script lang="ts">
 import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
 import type { Snippet } from "svelte";
-import { formatTurnId } from "../../lib/format.js";
 import { markdownToPlainText, truncateText } from "../../lib/markdown.js";
-import type { ChronicleTurnClusterItem } from "../lib/chronicle-projection.js";
+import type {
+	ChronicleOperatorDecisionSection,
+	ChronicleTurnClusterItem,
+} from "../lib/chronicle-projection.js";
 import type { ChronicleTicketArtifact } from "../lib/chronicle-ticket-artifact.js";
 import { formatChronicleIterationProgress } from "../lib/chronicle-view-model.js";
 import { formatChronicleCost, formatChronicleDuration } from "../lib/formatting.js";
@@ -89,6 +91,24 @@ const kind = $derived(
 				? "external"
 				: "system",
 );
+const operatorActionLabel = $derived.by(() => {
+	if (isFailed || cluster.turnPresentation !== "operator_decision") return null;
+	const label = cluster.actionLabel?.trim();
+	if (!label || label.toLowerCase() === cluster.title.trim().toLowerCase()) return null;
+	return label;
+});
+const decisionSections = $derived.by(() => {
+	if (isFailed) return [];
+	const normalizedTitle = cluster.title.trim().toLowerCase();
+	const normalizedAction = operatorActionLabel?.toLowerCase() ?? null;
+	return cluster.sections.filter((section): section is ChronicleOperatorDecisionSection => {
+		if (section.kind !== "operator_decision") return false;
+		const text = section.text.trim();
+		if (!text) return false;
+		const normalized = text.toLowerCase();
+		return normalized !== normalizedTitle && normalized !== normalizedAction;
+	});
+});
 
 function openDetails() {
 	onOpenReasoningDetails(cluster.turnRecordId);
@@ -123,11 +143,11 @@ function openDetails() {
 	<div class="turn-body" id={`turn-body-${cluster.turnRecordId}`} hidden={isFailed && !failureExpanded}>
 {#each cluster.resources ?? [] as link (link.id)}<a class="reviewed-result" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>{/each}
 	{#if cluster.reviewedTurnRecordId}<a class="reviewed-result" href={`#chronicle-turn-${cluster.reviewedTurnRecordId}`}>Reviewed result</a>{/if}
- {#if cluster.transition}<p>{cluster.transition.accepted ? "Started" : "Selected"} {formatTurnId(cluster.transition.selectedTurnId)}</p>{/if}
 
-	{#each cluster.sections as section, index (`${cluster.turnRecordId}-${index}`)}
-		{#if !isFailed && section.kind === "operator_decision" && section.text && section.text.trim() !== cluster.title.trim()}
-			<div class="decision-section" data-section="operator-decision">
+	{#if operatorActionLabel || decisionSections.length}
+		<div class="decision-section" data-section="operator-decision">
+			{#if operatorActionLabel}<p class="decision-action">{operatorActionLabel}</p>{/if}
+			{#each decisionSections as section, index (`${cluster.turnRecordId}-decision-${index}`)}
 				<dl class="decision-fields">
 					{#each section.text.split('\n\n') as block, blockIndex (`${blockIndex}-${block}`)}
 						{@const parts = block.split(':\n')}
@@ -136,9 +156,9 @@ function openDetails() {
 						</div>
 					{/each}
 				</dl>
-			</div>
-		{/if}
-	{/each}
+			{/each}
+		</div>
+	{/if}
 
 	{#if progress && !isLlm}<ChronicleTurnProgress report={progress.report} attemptStatus={progress.attemptStatus} recordedAt={progress.recordedAt} />{/if}
 
@@ -237,7 +257,8 @@ function openDetails() {
 	.support-progress { min-width: 0; }
 	.footer-actions { display: flex; align-items: center; gap: 14px; }
 	.turn-info-actions { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
-	.decision-section { padding-inline-start: 42px; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.5; }
+	.decision-section { display: grid; gap: 6px; padding-inline-start: 42px; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.5; }
+	.decision-action { margin: 0; color: var(--chronicle-text); font-size: var(--type-body); font-weight: 500; }
 	.decision-fields { display: grid; gap: 6px; margin: 0; }
 	.decision-field { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 	dt { font-weight: 600; }

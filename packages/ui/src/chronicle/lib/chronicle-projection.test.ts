@@ -272,7 +272,41 @@ describe("buildChronicleProjection", () => {
 		expect(clusters(projection)[0]).toMatchObject({
 			isOperatorDecision: false,
 			turnPresentation: "external_trigger",
+			actionLabel: null,
 		});
+	});
+
+	it("projects operator action labels while ignoring generic completion outcomes", () => {
+		const projection = buildProjection({
+			turnRecords: [
+				makeTurnRecord({
+					id: "decision-approve",
+					turnId: "plan_review",
+					displayTurn: "Review Plan",
+					turnType: "human",
+					outcome: "Approve plan",
+				}),
+				makeTurnRecord({
+					id: "decision-legacy",
+					turnId: "plan_review",
+					displayTurn: "Review Plan",
+					turnType: "human",
+					outcome: "approve",
+				}),
+				makeTurnRecord({
+					id: "decision-generic",
+					turnId: "plan_review",
+					displayTurn: "Review Plan",
+					turnType: "human",
+					outcome: "completed",
+				}),
+			],
+		});
+		expect(clusters(projection).map((item) => item.actionLabel)).toEqual([
+			"Approve plan",
+			"Approved",
+			null,
+		]);
 	});
 
 	it.each([

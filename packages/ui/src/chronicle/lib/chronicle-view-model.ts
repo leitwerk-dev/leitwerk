@@ -56,6 +56,20 @@ export function formatChronicleIterationProgress(
 	return `Item ${iteration.index + 1} of ${iteration.count}`;
 }
 
+const GENERIC_OPERATOR_OUTCOMES = new Set([
+	"completed",
+	"succeeded",
+	"superseded",
+	"failed",
+	"in_progress",
+]);
+
+export function formatOperatorDecisionLabel(outcome: string | null | undefined): string | null {
+	const decision = outcome?.trim();
+	if (!decision || GENERIC_OPERATOR_OUTCOMES.has(decision.toLowerCase())) return null;
+	return decision.toLowerCase() === "approve" ? "Approved" : decision;
+}
+
 export function getChronicleTurnPresentation(
 	turnRecord: Pick<TurnRecordView, "presentation">,
 ): ChronicleTurnPresentation {
