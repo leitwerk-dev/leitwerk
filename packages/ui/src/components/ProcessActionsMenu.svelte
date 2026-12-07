@@ -22,7 +22,7 @@ interface Props {
 	hasSessionFile?: boolean;
 	processLabel: string;
 	onDeleted?: () => void;
-	presentation?: "default" | "sheet";
+	presentation?: "default" | "list" | "sheet";
 	idSuffix?: string;
 	sessionTransfer?: SessionTransferOperationView | null;
 }
@@ -52,6 +52,12 @@ let triggerRef = $state<HTMLButtonElement | null>(null);
 let dropdownRef = $state<HTMLDivElement | null>(null);
 let transferLinkRef = $state<HTMLInputElement | null>(null);
 
+const useListPopover = $derived(
+	presentation === "list" &&
+		typeof HTMLElement !== "undefined" &&
+		typeof HTMLElement.prototype.showPopover === "function" &&
+		globalThis.CSS?.supports("position-area", "block-end span-inline-start"),
+);
 const isFinished = $derived(lifecycleStatus === "completed" || lifecycleStatus === "aborted");
 const actionTarget = $derived(processLabel.trim() || `process ${instanceId}`);
 const activeTransfer = $derived(
@@ -122,12 +128,34 @@ function toggleMenu() {
 }
 
 function closeMenu(options: { restoreFocus?: boolean } = {}) {
+	if (useListPopover) {
+		if (dropdownRef?.matches(":popover-open")) dropdownRef.hidePopover();
+	} else {
+		resetClosedMenu();
+	}
+	if (options.restoreFocus) {
+		queueMicrotask(() => triggerRef?.focus({ preventScroll: useListPopover }));
+	}
+}
+
+function resetClosedMenu() {
 	menuOpen = false;
 	confirmation = null;
 	error = null;
-	if (options.restoreFocus) {
-		queueMicrotask(() => triggerRef?.focus());
+}
+
+function handlePopoverToggle(event: Event & { currentTarget: HTMLDivElement }) {
+	if (event.currentTarget.matches(":popover-open")) {
+		menuOpen = true;
+		copyStatus = "idle";
+	} else {
+		resetClosedMenu();
 	}
+}
+
+function handlePopoverFocusOut(event: FocusEvent) {
+	const next = event.relatedTarget;
+	if (next instanceof Node && !menuRef?.contains(next)) closeMenu();
 }
 
 function handleClickOutside(event: MouseEvent) {
@@ -147,7 +175,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 function focusFirstMenuControl() {
 	const firstControl = dropdownRef?.querySelector<HTMLButtonElement>("button:not([disabled])");
-	firstControl?.focus();
+	firstControl?.focus({ preventScroll: useListPopover });
 }
 
 function handleMenuKeydown(event: KeyboardEvent) {
@@ -181,6 +209,13 @@ function handleMenuKeydown(event: KeyboardEvent) {
 $effect(() => {
 	if (menuOpen) {
 		void tick().then(focusFirstMenuControl);
+		if (useListPopover && triggerRef) {
+			const observer = new IntersectionObserver(([entry]) => {
+				if (entry && !entry.isIntersecting) closeMenu();
+			});
+			observer.observe(triggerRef);
+			return () => observer.disconnect();
+		}
 		document.addEventListener("click", handleClickOutside, true);
 		document.addEventListener("keydown", handleKeydown);
 		return () => {
@@ -307,10 +342,11 @@ function handleDownloadSession() {
 		class="ui-button menu-trigger"
 		data-pressable="true"
 		aria-haspopup="menu"
-		aria-controls={menuOpen ? menuId : undefined}
+		aria-controls={useListPopover || menuOpen ? menuId : undefined}
 		aria-expanded={menuOpen}
 		disabled={disabled || busy}
-		onclick={toggleMenu}
+		popovertarget={useListPopover ? menuId : undefined}
+		onclick={useListPopover ? undefined : toggleMenu}
 		aria-label={`Open actions for ${actionTarget}`}
 		title={`Actions for ${actionTarget}`}
 	>
@@ -320,10 +356,13 @@ function handleDownloadSession() {
 		<span class:sr-only={presentation === "sheet"} class="menu-trigger-label">More actions</span>
 	</button>
 
-	{#if menuOpen}
+	{#if useListPopover || menuOpen}
 		<div
 			id={menuId}
 			class="menu-dropdown"
+			popover={useListPopover ? "auto" : undefined}
+			ontoggle={useListPopover ? handlePopoverToggle : undefined}
+			onfocusout={useListPopover ? handlePopoverFocusOut : undefined}
 			role="menu"
 			aria-labelledby={triggerId}
 			tabindex="-1"
@@ -459,6 +498,23 @@ function handleDownloadSession() {
 		bottom: calc(100% + 8px);
 		right: 0;
 		max-width: min(320px, calc(100vw - 32px));
+	}
+
+	.menu-dropdown[popover] {
+		position: fixed;
+		inset: auto;
+		margin: 6px 0;
+		position-area: block-end span-inline-start;
+		position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+		align-self: start;
+		justify-self: end;
+	}
+
+	@media (720px < width <= 1120px) {
+		.menu-dropdown[popover] {
+			position-area: block-end span-inline-end;
+			justify-self: start;
+		}
 	}
 
 	.menu-context {

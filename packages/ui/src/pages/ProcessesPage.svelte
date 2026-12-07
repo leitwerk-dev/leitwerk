@@ -370,6 +370,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 										lifecycleStatus={item.lifecycleStatus}
 										processLabel={item.title}
 										onDeleted={refreshProcesses}
+										presentation="list"
 									/>
 								{:else}
 									<span class="future-action-note">Scheduled start</span>
