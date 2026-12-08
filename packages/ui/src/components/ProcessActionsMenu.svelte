@@ -128,14 +128,13 @@ function toggleMenu() {
 }
 
 function closeMenu(options: { restoreFocus?: boolean } = {}) {
-	if (useListPopover) {
-		if (dropdownRef?.matches(":popover-open")) dropdownRef.hidePopover();
-	} else {
+	if (!useListPopover) {
 		resetClosedMenu();
+	} else if (dropdownRef?.matches(":popover-open")) {
+		dropdownRef.hidePopover();
 	}
-	if (options.restoreFocus) {
-		queueMicrotask(() => triggerRef?.focus({ preventScroll: useListPopover }));
-	}
+	if (!options.restoreFocus) return;
+	queueMicrotask(() => triggerRef?.focus({ preventScroll: useListPopover }));
 }
 
 function resetClosedMenu() {
