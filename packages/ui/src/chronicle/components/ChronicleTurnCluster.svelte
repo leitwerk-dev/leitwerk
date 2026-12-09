@@ -258,7 +258,7 @@ function openDetails() {
 	.footer-actions { display: flex; align-items: center; gap: 14px; }
 	.turn-info-actions { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
 	.decision-section { display: grid; gap: 6px; padding-inline-start: 42px; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.5; }
-	.decision-action { margin: 0; color: var(--chronicle-text); font-size: var(--type-body); font-weight: 500; }
+	.decision-action { margin: 0; color: var(--chronicle-text); font-size: var(--type-body); font-weight: 500; overflow-wrap: anywhere; }
 	.decision-fields { display: grid; gap: 6px; margin: 0; }
 	.decision-field { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 	dt { font-weight: 600; }

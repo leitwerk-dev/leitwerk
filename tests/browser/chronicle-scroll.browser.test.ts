@@ -501,6 +501,57 @@ function emitThinkingDelta(instanceId: string, runningTurnId: string, text: stri
 	);
 }
 
+for (const width of [320, 390, 1280]) {
+	test(`keeps operator action labels readable within cards at ${width}px`, async ({ page }) => {
+		if (!ctx) throw new Error("Server context not initialized");
+		await page.setViewportSize({ width, height: 900 });
+		const process = createWaitingPoemProcess(`Action labels ${width}`);
+		for (const actionLabel of ["RequestRevision".repeat(20), "Request revision"]) {
+			const record = ctx.deps.turnRecords.create({
+				instanceId: process.id,
+				turnId: "poem_review",
+				turnType: "human",
+				status: "succeeded",
+				startedAt: new Date(Date.now() - 60_000).toISOString(),
+				endedAt: new Date(Date.now() - 30_000).toISOString(),
+			});
+			ctx.deps.turnAnnotations.create({
+				instanceId: process.id,
+				annotationType: "acceptance_state",
+				references: [{ kind: "turn_record", turnRecordId: record.id }],
+				payload: { actionLabel, description: actionLabel },
+			});
+			await page.goto(`/processes/${process.id}`);
+			const card = page.locator(
+				`[data-section="chronicle-turn"][data-turn-record-id="${record.id}"]`,
+			);
+			const decision = card.locator('[data-section="operator-decision"]');
+			const action = decision.locator(".decision-action");
+			await expect(action).toBeVisible();
+			await expect(decision).toHaveText(actionLabel);
+			await expect(decision.locator(".decision-fields")).toHaveCount(0);
+			const layout = await action.evaluate((element) => {
+				const range = document.createRange();
+				range.selectNodeContents(element);
+				const bounds = element.getBoundingClientRect();
+				const rects = Array.from(range.getClientRects());
+				return {
+					lines: new Set(rects.map((rect) => rect.top)).size,
+					textFits: rects.every(
+						(rect) => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1,
+					),
+				};
+			});
+			expect(layout.textFits).toBe(true);
+			if (actionLabel === "Request revision") expect(layout.lines).toBe(1);
+			else expect(layout.lines).toBeGreaterThan(1);
+			expect(await card.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(
+				true,
+			);
+		}
+	});
+}
+
 for (const viewport of [
 	{ width: 1280, height: 900 },
 	{ width: 390, height: 844 },
