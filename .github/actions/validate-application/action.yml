@@ -37,9 +37,9 @@ runs:
       run: npm run publish:registration
 
     - name: Install Playwright browser dependencies
-      # Cold hosted runners can spend several minutes downloading OS fonts and libraries.
+      # Slow Ubuntu mirrors can exceed 15 minutes downloading OS fonts and libraries.
       shell: bash
-      run: timeout 15m npx playwright install --with-deps chromium firefox webkit
+      run: timeout --kill-after=30s 30m npx playwright install --with-deps chromium firefox webkit
 
     - name: Install documentation dependencies
       shell: bash
