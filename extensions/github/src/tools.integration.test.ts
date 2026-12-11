@@ -80,7 +80,7 @@ it.each([
 	expect(adapter.repo("team", "one").pulls).toHaveLength(1);
 }, 30_000);
 
-it("reads issue-author feedback from the integration account on the bound code PR", async ({
+it("excludes the integration account even when it opened the source issue", async ({
 	onTestFinished,
 }) => {
 	const root = mkdtempSync(path.join(tmpdir(), "github-code-feedback-"));
@@ -105,12 +105,17 @@ it("reads issue-author feedback from the integration account on the bound code P
 	const comment = adapter.addFeedback(repo, pr.number, {
 		kind: "inline",
 		body: "Add a test example.",
+		author: "reviewer",
+	});
+	adapter.addFeedback(repo, pr.number, {
+		kind: "conversation",
+		body: "Unmarked comment from the integration account.",
 		author: login,
 	});
 	adapter.addFeedback(repo, pr.number, {
 		kind: "inline",
 		body: "Acknowledged.\n\n<!-- leitwerk-write:receipt -->",
-		author: login,
+		author: "older-integration-account",
 	});
 	const test = await createExtensionTestHarness({
 		extensions: [
@@ -137,8 +142,10 @@ it("reads issue-author feedback from the integration account on the bound code P
 			params: {},
 			projects: [project],
 		});
-	await expect(read({ ...project, externalId: String(issue.number) })).resolves.toMatchObject([
-		{ id: comment.id, body: "Add a test example." },
+	await expect(read({ ...project, externalId: String(issue.number) })).resolves.toEqual([
+		expect.objectContaining({ id: comment.id, body: "Add a test example." }),
 	]);
-	await expect(read({ ...project, externalId: null })).resolves.toEqual([]);
+	await expect(read({ ...project, externalId: null })).resolves.toEqual([
+		expect.objectContaining({ id: comment.id }),
+	]);
 }, 30_000);
