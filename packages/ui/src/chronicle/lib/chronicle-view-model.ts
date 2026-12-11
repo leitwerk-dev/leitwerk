@@ -11,7 +11,6 @@ export interface ChronicleTurnRailItem {
 	turnRecordId: string;
 	turnId: string;
 	title: string;
-	turnLabel: string;
 	status: TurnRecordView["status"];
 	createdAt: string;
 	shape: ChronicleTurnShape;
@@ -21,33 +20,11 @@ export interface ChronicleTurnRailItem {
 	iteration?: TurnRecordView["iteration"];
 }
 
-export interface ChronicleCompletedTurnSection {
-	turnRecordId: string;
-	turnId: string;
-	title: string;
-	turnLabel: string;
-	createdAt: string;
-	preview: string;
-}
-
-export interface ChronicleLiveTailModel {
-	turnRecordId: string;
-	turnId: string;
-	title: string;
-	copy: string;
-}
-
-export function formatChronicleTurnLabel(value: string): string {
-	return formatTurnId(value);
-}
-
 /** Mapped item titles carry operator-authored labels and are shown verbatim. */
 export function formatChronicleTurnTitle(
 	turnRecord: Pick<TurnRecordView, "displayTurn" | "iteration">,
 ): string {
-	return turnRecord.iteration
-		? turnRecord.displayTurn
-		: formatChronicleTurnLabel(turnRecord.displayTurn);
+	return turnRecord.iteration ? turnRecord.displayTurn : formatTurnId(turnRecord.displayTurn);
 }
 
 export function formatChronicleIterationProgress(
@@ -70,16 +47,10 @@ export function formatOperatorDecisionLabel(outcome: string | null | undefined):
 	return decision.toLowerCase() === "approve" ? "Approved" : decision;
 }
 
-export function getChronicleTurnPresentation(
-	turnRecord: Pick<TurnRecordView, "presentation">,
-): ChronicleTurnPresentation {
-	return turnRecord.presentation;
-}
-
 export function getChronicleTurnKindLabel(
 	turnRecord: Pick<TurnRecordView, "presentation">,
 ): string {
-	switch (getChronicleTurnPresentation(turnRecord)) {
+	switch (turnRecord.presentation) {
 		case "operator_decision":
 			return "Operator decision";
 		case "external_trigger":
@@ -94,7 +65,7 @@ export function getChronicleTurnKindLabel(
 export function getChronicleTurnHierarchy(
 	turnRecord: Pick<TurnRecordView, "presentation">,
 ): "primary" | "secondary" {
-	const presentation = getChronicleTurnPresentation(turnRecord);
+	const { presentation } = turnRecord;
 	return presentation === "llm_turn" || presentation === "automatic_turn" ? "primary" : "secondary";
 }
 
@@ -130,7 +101,7 @@ export function getChronicleTurnPreview(
 		turnRecord.turnResultMarkdown ||
 		turnRecord.output ||
 		turnRecord.summary ||
-		formatChronicleTurnLabel(turnRecord.displayTurn);
+		formatTurnId(turnRecord.displayTurn);
 	const plain = turnRecord.turnResultMarkdown ? markdownToPlainText(source) : source.trim();
 	return truncateText(plain, maxLength);
 }
@@ -140,11 +111,10 @@ export function buildChronicleTurnRailItem(turnRecord: TurnRecordView): Chronicl
 		turnRecordId: turnRecord.id,
 		turnId: turnRecord.turnId,
 		title: formatChronicleTurnTitle(turnRecord),
-		turnLabel: turnRecord.turnId,
 		status: turnRecord.status,
 		createdAt: turnRecord.createdAt,
 		shape: getChronicleTurnShape(turnRecord),
-		presentation: getChronicleTurnPresentation(turnRecord),
+		presentation: turnRecord.presentation,
 		hierarchy: getChronicleTurnHierarchy(turnRecord),
 		kindLabel: getChronicleTurnKindLabel(turnRecord),
 		...(turnRecord.iteration ? { iteration: turnRecord.iteration } : {}),

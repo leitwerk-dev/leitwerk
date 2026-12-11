@@ -4608,7 +4608,9 @@ describe("ProcessDetailPage", () => {
 			throw new Error("Expected operator decision and latest LLM turn sections");
 		}
 
-		expect(operatorDecision.querySelector('[data-section="operator-decision"]')).toBeTruthy();
+		const decision = operatorDecision.querySelector('[data-section="operator-decision"]');
+		expect(decision?.textContent).toContain("Tighten the implementation.");
+		expect(decision?.querySelector(".decision-action")).toBeNull();
 		expect(operatorDecision.querySelector('[data-action="open-reasoning-details"]')).toBeNull();
 		expect(operatorDecision.querySelector(".entry-metadata")).toBeNull();
 		expect(latestLlmTurn.querySelector('[data-action="open-reasoning-details"]')).toBeTruthy();

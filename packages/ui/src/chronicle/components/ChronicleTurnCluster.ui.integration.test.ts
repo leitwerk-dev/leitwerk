@@ -14,16 +14,9 @@ function cluster(overrides: Partial<ChronicleTurnClusterItem> = {}): ChronicleTu
 		anchorId: "turn-1",
 		turnRecordId: "record-1",
 		turnId: "plan",
-		turnType: "llm",
 		title: "Plan",
-		turnLabel: "plan",
-		pathLabel: null,
 		createdAt: "2026-09-10T10:00:00Z",
-		preview: "Update the garden notes.",
-		isOperatorDecision: false,
 		turnPresentation: "llm_turn",
-		turnKindLabel: "LLM turn",
-		terminalStatus: null,
 		sections: [{ kind: "turn_result", markdown: "Update the garden notes." }],
 		modelProfileId: "sandbox",
 		usage: null,
@@ -224,64 +217,35 @@ describe("result reading order", () => {
 });
 
 describe("operator decision cards", () => {
-	it("shows the action label ahead of actor and submitted fields", async () => {
+	async function renderDecision(text: string) {
 		const target = await render(
 			cluster({
 				turnId: "plan_review",
-				turnType: "human",
 				title: "Review Plan",
-				turnLabel: "plan_review",
-				isOperatorDecision: true,
 				turnPresentation: "operator_decision",
-				turnKindLabel: "Operator decision",
 				actionLabel: "Approve plan",
 				modelProfileId: null,
-				sections: [{ kind: "operator_decision", text: "Actor:\nJonas von Andrian" }],
+				sections: [{ kind: "operator_decision", text }],
 			}),
 		);
-		const decision = target.querySelector('[data-section="operator-decision"]');
-		expect(decision?.querySelector(".decision-action")?.textContent).toBe("Approve plan");
-		expect(decision?.textContent).toContain("Actor");
-		expect(decision?.textContent).toContain("Jonas von Andrian");
+		return target.querySelector('[data-section="operator-decision"]');
+	}
+
+	it("shows the action label ahead of actor and submitted fields", async () => {
+		const decision = await renderDecision("Actor:\nJonas\n\nNotes:\nLooks good");
+		const items = decision?.querySelectorAll(".decision-action, dt, dd") ?? [];
+		expect(Array.from(items, (item) => item.textContent)).toEqual([
+			"Approve plan",
+			"Actor",
+			"Jonas",
+			"Notes",
+			"Looks good",
+		]);
 	});
 
 	it("does not duplicate the action label when no extra fields were recorded", async () => {
-		const target = await render(
-			cluster({
-				turnId: "plan_review",
-				turnType: "human",
-				title: "Review Plan",
-				turnLabel: "plan_review",
-				isOperatorDecision: true,
-				turnPresentation: "operator_decision",
-				turnKindLabel: "Operator decision",
-				actionLabel: "Approve plan",
-				modelProfileId: null,
-				sections: [{ kind: "operator_decision", text: "Approve plan" }],
-			}),
-		);
-		const decision = target.querySelector('[data-section="operator-decision"]');
+		const decision = await renderDecision("Approve plan");
 		expect(decision?.textContent?.match(/Approve plan/g)).toHaveLength(1);
 		expect(decision?.querySelector(".decision-fields")).toBeNull();
-	});
-
-	it("omits the action label when it repeats the card title", async () => {
-		const target = await render(
-			cluster({
-				turnId: "plan_review",
-				turnType: "human",
-				title: "Approve Plan",
-				turnLabel: "plan_review",
-				isOperatorDecision: true,
-				turnPresentation: "operator_decision",
-				turnKindLabel: "Operator decision",
-				actionLabel: "Approve plan",
-				modelProfileId: null,
-				sections: [{ kind: "operator_decision", text: "Actor:\nJonas von Andrian" }],
-			}),
-		);
-		const decision = target.querySelector('[data-section="operator-decision"]');
-		expect(decision?.querySelector(".decision-action")).toBeNull();
-		expect(decision?.textContent).toContain("Jonas von Andrian");
 	});
 });

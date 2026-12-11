@@ -1,10 +1,9 @@
-import {
-	formatPathTypeLabel,
-	type ProcessInput,
-	type ProcessLeafOutcomeSnapshot,
-	type ProcessQuestionRequest,
-	type ProcessTurnRecord,
-	type TurnProgressReport,
+import type {
+	ProcessInput,
+	ProcessLeafOutcomeSnapshot,
+	ProcessQuestionRequest,
+	ProcessTurnRecord,
+	TurnProgressReport,
 } from "@leitwerk-dev/domain";
 import {
 	type CompactActiveTurnSnapshot,
@@ -38,8 +37,6 @@ import {
 	type ChronicleTurnRailItem,
 	formatChronicleTurnTitle,
 	formatOperatorDecisionLabel,
-	getChronicleTurnKindLabel,
-	getChronicleTurnPresentation,
 	getChronicleTurnPreview,
 } from "./chronicle-view-model.js";
 
@@ -120,17 +117,10 @@ export interface ChronicleTurnClusterItem {
 	anchorId: string;
 	turnRecordId: string;
 	turnId: string;
-	turnType?: ProcessTurnRecord["turnType"];
 	title: string;
-	turnLabel: string;
 	iteration?: TurnRecordView["iteration"];
-	pathLabel: string | null;
 	createdAt: string;
-	preview: string;
-	isOperatorDecision: boolean;
 	turnPresentation: ChronicleTurnPresentation;
-	turnKindLabel: string;
-	terminalStatus: "completed" | "aborted" | null;
 	sections: ChronicleTurnClusterSection[];
 	modelProfileId: string | null;
 	usage: TurnUsageSnapshot | null;
@@ -197,9 +187,7 @@ export interface ChronicleLiveTailItem {
 	turnId: string;
 	turnType?: ProcessTurnRecord["turnType"];
 	title: string;
-	turnLabel: string;
 	iteration?: TurnRecordView["iteration"];
-	pathLabel: string | null;
 	state: "tool_running" | "thinking" | "streaming" | "waiting";
 	stateLabel: string;
 	activitySummary?: string;
@@ -213,12 +201,6 @@ export interface ChronicleLiveTailItem {
 	triggeringInput: ChronicleTriggeringInputSummary | null;
 	piInput: ChroniclePiInputSummary | null;
 	facts: ChronicleTurnFacts;
-}
-
-function formatPiTreePathLabel(
-	turnRecord: Pick<ProcessTurnRecord, "turnType" | "pathType">,
-): string | null {
-	return turnRecord.turnType === "llm" ? formatPathTypeLabel(turnRecord.pathType) : null;
 }
 
 export type ChronicleTimelineItem =
@@ -237,7 +219,6 @@ export interface ChronicleProjection {
 	initialAnchorId: string | null;
 	initialFocusedTurnId: string | null;
 	liveTail: ChronicleLiveTailItem | null;
-	latestCompletedTurnTitle: string | null;
 }
 
 export interface BuildChronicleProjectionInput {
@@ -414,7 +395,6 @@ function shouldExposeEmptyReasoningDetails(
 function buildTurnClusterItem(input: {
 	turnRecord: TurnRecordView;
 	turnTracePreview: TurnTracePreview | undefined;
-	terminalStatus: "completed" | "aborted" | null;
 	hasRenderableLeafOutcome: boolean;
 	triggeringInput: ChronicleTriggeringInputSummary | null;
 	initialUserInputText?: string | null;
@@ -422,7 +402,7 @@ function buildTurnClusterItem(input: {
 	const { turnRecord, turnTracePreview, triggeringInput } = input;
 	const traceSource = { trace: undefined, preview: turnTracePreview };
 	const sections: ChronicleTurnClusterSection[] = [];
-	const turnPresentation = getChronicleTurnPresentation(turnRecord);
+	const { presentation: turnPresentation } = turnRecord;
 	const reasoningSection =
 		buildReasoningSection(traceSource) ??
 		(shouldExposeEmptyReasoningDetails(turnRecord, traceSource)
@@ -480,17 +460,10 @@ function buildTurnClusterItem(input: {
 		anchorId: buildTurnAnchorId(turnRecord.id),
 		turnRecordId: turnRecord.id,
 		turnId: turnRecord.turnId,
-		turnType: turnRecord.turnType,
 		title: formatChronicleTurnTitle(turnRecord),
-		turnLabel: turnRecord.turnId,
 		...(turnRecord.iteration ? { iteration: turnRecord.iteration } : {}),
-		pathLabel: formatPiTreePathLabel(turnRecord),
 		createdAt: turnRecord.createdAt,
-		preview: getChronicleTurnPreview(turnRecord, 320),
-		isOperatorDecision: turnPresentation === "operator_decision",
 		turnPresentation,
-		turnKindLabel: getChronicleTurnKindLabel(turnRecord),
-		terminalStatus: input.terminalStatus,
 		sections,
 		modelProfileId: turnRecord.modelProfileId,
 		usage: turnTracePreview?.usage ?? null,
@@ -823,9 +796,7 @@ function buildLiveTail(input: {
 		turnId: turnRecord.turnId,
 		turnType: turnRecord.turnType,
 		title: formatChronicleTurnTitle(turnRecord),
-		turnLabel: turnRecord.turnId,
 		...(turnRecord.iteration ? { iteration: turnRecord.iteration } : {}),
-		pathLabel: activeTurn ? formatPiTreePathLabel(activeTurn) : formatPiTreePathLabel(turnRecord),
 		state,
 		stateLabel,
 		activitySummary,
@@ -971,14 +942,11 @@ export function buildChronicleProjection(
 	const completedTurnRecords = input.turnRecords.filter(
 		(turnRecord) => turnRecord.status === "completed",
 	);
-	const lastCompletedId = completedTurnRecords.at(-1)?.id ?? null;
 	const completedTurnClusters = completedTurnRecords.map((turnRecord) => {
-		const isLast = turnRecord.id === lastCompletedId;
 		const triggeringInput = triggeringInputIndex.get(turnRecord.id) ?? null;
 		return buildTurnClusterItem({
 			turnRecord,
 			turnTracePreview: input.turnTracePreviewIndex?.[turnRecord.id],
-			terminalStatus: isLast ? resolvedTerminalStatus : null,
 			hasRenderableLeafOutcome: hasRenderableLeafOutcomeForTurn(
 				turnRecord.id,
 				input.leafOutcomeSnapshots,
@@ -1067,6 +1035,5 @@ export function buildChronicleProjection(
 				? latestFocusedTurnId.turnRecordId
 				: (input.turnRecords.at(-1)?.id ?? null)),
 		liveTail,
-		latestCompletedTurnTitle: completedTurnClusters.at(-1)?.title ?? null,
 	};
 }

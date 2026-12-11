@@ -164,8 +164,6 @@ export default defineConfig({
 					disableConsoleIntercept: true,
 					execArgv: sharedExecArgv,
 					setupFiles: sharedSetupFiles,
-					// Integration files start servers, workers, and resource bundlers. Scale to
-					// four workers on larger hosts while retaining two on 1-CPU delivery workers.
 					testTimeout: 15_000,
 					maxWorkers: Math.max(2, Math.min(4, availableParallelism())),
 					isolate: false,
@@ -209,8 +207,6 @@ export default defineConfig({
 					name: "e2e",
 					sequence: { groupOrder: 3 },
 					execArgv: sharedExecArgv,
-					// Scale process-heavy files on larger hosts while retaining two workers on
-					// 1-CPU delivery workers.
 					testTimeout: 15_000,
 					maxWorkers: Math.max(2, Math.min(3, availableParallelism())),
 					setupFiles: sharedSetupFiles,

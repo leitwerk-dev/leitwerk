@@ -2,10 +2,7 @@
 import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
 import type { Snippet } from "svelte";
 import { markdownToPlainText, truncateText } from "../../lib/markdown.js";
-import type {
-	ChronicleOperatorDecisionSection,
-	ChronicleTurnClusterItem,
-} from "../lib/chronicle-projection.js";
+import type { ChronicleTurnClusterItem } from "../lib/chronicle-projection.js";
 import type { ChronicleTicketArtifact } from "../lib/chronicle-ticket-artifact.js";
 import { formatChronicleIterationProgress } from "../lib/chronicle-view-model.js";
 import { formatChronicleCost, formatChronicleDuration } from "../lib/formatting.js";
@@ -91,23 +88,15 @@ const kind = $derived(
 				? "external"
 				: "system",
 );
-const operatorActionLabel = $derived.by(() => {
-	if (isFailed || cluster.turnPresentation !== "operator_decision") return null;
-	const label = cluster.actionLabel?.trim();
-	if (!label || label.toLowerCase() === cluster.title.trim().toLowerCase()) return null;
-	return label;
-});
-const decisionSections = $derived.by(() => {
-	if (isFailed) return [];
-	const normalizedTitle = cluster.title.trim().toLowerCase();
-	const normalizedAction = operatorActionLabel?.toLowerCase() ?? null;
-	return cluster.sections.filter((section): section is ChronicleOperatorDecisionSection => {
-		if (section.kind !== "operator_decision") return false;
-		const text = section.text.trim();
-		if (!text) return false;
-		const normalized = text.toLowerCase();
-		return normalized !== normalizedTitle && normalized !== normalizedAction;
-	});
+const { operatorActionLabel, decisionText } = $derived.by(() => {
+	const title = cluster.title.trim().toLowerCase();
+	const label = cluster.actionLabel?.toLowerCase();
+	const detail = cluster.sections.find((section) => section.kind === "operator_decision")?.text;
+	const text = detail?.trim().toLowerCase();
+	return {
+		operatorActionLabel: label === title ? null : cluster.actionLabel,
+		decisionText: text && text !== title && text !== label ? detail : null,
+	};
 });
 
 function openDetails() {
@@ -144,19 +133,19 @@ function openDetails() {
 {#each cluster.resources ?? [] as link (link.id)}<a class="reviewed-result" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>{/each}
 	{#if cluster.reviewedTurnRecordId}<a class="reviewed-result" href={`#chronicle-turn-${cluster.reviewedTurnRecordId}`}>Reviewed result</a>{/if}
 
-	{#if operatorActionLabel || decisionSections.length}
+	{#if !isFailed && (operatorActionLabel || decisionText)}
 		<div class="decision-section" data-section="operator-decision">
 			{#if operatorActionLabel}<p class="decision-action">{operatorActionLabel}</p>{/if}
-			{#each decisionSections as section, index (`${cluster.turnRecordId}-decision-${index}`)}
+			{#if decisionText}
 				<dl class="decision-fields">
-					{#each section.text.split('\n\n') as block, blockIndex (`${blockIndex}-${block}`)}
+					{#each decisionText.split('\n\n') as block, blockIndex (`${blockIndex}-${block}`)}
 						{@const parts = block.split(':\n')}
 						<div class="decision-field">
 							{#if parts.length === 2}<dt>{parts[0]}</dt><dd>{parts[1]}</dd>{:else}<dd>{block}</dd>{/if}
 						</div>
 					{/each}
 				</dl>
-			{/each}
+			{/if}
 		</div>
 	{/if}
 
@@ -212,12 +201,10 @@ function openDetails() {
 			<div class="support-progress">{#if progress && isLlm}<ChronicleTurnProgress report={progress.report} attemptStatus={progress.attemptStatus} recordedAt={progress.recordedAt} compact />{/if}</div>
 			<div class="footer-actions">
 				{#if compactResult && onDraftTicket}<ChronicleCreateIssueButton {onDraftTicket} artifact={{ kind: "turn_result", turnRecordId: cluster.turnRecordId }} />{/if}
-				{#if cluster.turnRecordId}
-					<div class="turn-info-actions">
-						{#if hasReasoning}<ChronicleTurnDetailsButton kind="reasoning" title={cluster.title} onClick={() => onOpenReasoningDetails(cluster.turnRecordId, "reasoning")} />{/if}
-						<ChronicleTurnDetailsButton title={cluster.title} onClick={openDetails} />
-					</div>
-				{/if}
+				<div class="turn-info-actions">
+					{#if hasReasoning}<ChronicleTurnDetailsButton kind="reasoning" title={cluster.title} onClick={() => onOpenReasoningDetails(cluster.turnRecordId, "reasoning")} />{/if}
+					<ChronicleTurnDetailsButton title={cluster.title} onClick={openDetails} />
+				</div>
 			</div>
 		</div>
 	{/if}
