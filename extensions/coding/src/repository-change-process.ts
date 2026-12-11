@@ -80,7 +80,7 @@ export interface RepositoryChangeProcessConfig<TParams extends RepositoryChangeP
 		/** @internal */
 		projects: readonly RepositoryCredentialProject[];
 	}): readonly RepositoryCredentialRequirement[];
-	/** @public */
+	/** Optional review fragment for bundled repository-change processes. @internal */
 	planReview?: {
 		/** @internal */
 		entryTurnId: string;

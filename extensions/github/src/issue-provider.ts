@@ -7,11 +7,10 @@ import {
 	parseRepositoryIssueCancelledConfig as parseIssueCancelledConfig,
 	parseRepositoryPullRequestConfig as parsePrConfig,
 	type RegisteredProcessWatcherLike,
-	repositoryFeedbackBatch,
 } from "@leitwerk-dev/process-sdk";
 import { createPollSchedule, type emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import type { GitHubIntegration } from "./capability.js";
-import type { GitHubIssue, GitHubRepository } from "./client.js";
+import { type GitHubIssue, type GitHubRepository, matchesGitHubPullRequest } from "./client.js";
 import {
 	describeGitHubEvent,
 	GITHUB_CHECKS_KIND,
@@ -19,6 +18,7 @@ import {
 	GITHUB_PR_FEEDBACK_KIND,
 	GITHUB_PR_TERMINAL_KIND,
 } from "./external.js";
+import { githubFeedbackBatch } from "./feedback-batch.js";
 import {
 	type GitHubIssueWatcherConfig,
 	type GitHubIssueWatcherEvent,
@@ -32,6 +32,13 @@ function hasLabel(issue: GitHubIssue, label: string): boolean {
 
 function externalId(repo: GitHubRepository, issue: GitHubIssue): string {
 	return `github:${repo.full_name}#${issue.number}`;
+}
+
+function expectedBranches(value: unknown) {
+	const branches = asUnknownRecord(asUnknownRecord(value)?.expectedBranches);
+	return typeof branches?.head === "string" && typeof branches.base === "string"
+		? { head: branches.head, base: branches.base }
+		: undefined;
 }
 
 export { matchesConfiguredRepository };
@@ -163,17 +170,35 @@ export function createGitHubIssuePolling(
 				}
 			}
 		}
-		await poll(GITHUB_PR_TERMINAL_KIND, parsePrConfig, async (config, armed) => {
-			const pr = await integration
-				.client(config.profile)
-				.getPullRequest(config.owner, config.repo, config.prNumber);
-			if (!pr.merged && pr.state !== "closed") return;
-			if (!report.isCurrent(GITHUB_PR_TERMINAL_KIND, armed)) return;
-			terminalInstances.add(armed.instanceId);
-			const outcome = pr.merged ? "merged" : "closed";
-			if (config.terminalOutcome && config.terminalOutcome !== outcome) return;
-			await report.fire(armed, { pullRequest: pr }, `${pr.number}:${outcome}`);
-		});
+		await poll(
+			GITHUB_PR_TERMINAL_KIND,
+			(value) => {
+				const config = parsePrConfig(value);
+				return config && { ...config, branches: expectedBranches(value) };
+			},
+			async (config, armed) => {
+				const pr = await integration
+					.client(config.profile)
+					.getPullRequest(config.owner, config.repo, config.prNumber);
+				if (
+					config.branches &&
+					!matchesGitHubPullRequest(
+						pr,
+						config.owner,
+						config.repo,
+						config.branches.head,
+						config.branches.base,
+					)
+				)
+					throw new Error("GitHub pull request does not match its bound repository and branches");
+				if (!pr.merged && pr.state !== "closed") return;
+				if (!report.isCurrent(GITHUB_PR_TERMINAL_KIND, armed)) return;
+				terminalInstances.add(armed.instanceId);
+				const outcome = pr.merged ? "merged" : "closed";
+				if (config.terminalOutcome && config.terminalOutcome !== outcome) return;
+				await report.fire(armed, { pullRequest: pr }, `${pr.number}:${outcome}`);
+			},
+		);
 
 		await poll(
 			GITHUB_CHECKS_KIND,
@@ -250,6 +275,8 @@ export function createGitHubIssuePolling(
 				const sourceIssueNumber = asUnknownRecord(value)?.sourceIssueNumber;
 				return {
 					...config,
+					feedbackVersions: asUnknownRecord(asUnknownRecord(value)?.feedbackVersions),
+					branches: expectedBranches(value),
 					sourceIssueNumber:
 						typeof sourceIssueNumber === "number" &&
 						Number.isSafeInteger(sourceIssueNumber) &&
@@ -263,22 +290,30 @@ export function createGitHubIssuePolling(
 				const pr = await client.getPullRequest(config.owner, config.repo, config.prNumber);
 				if (pr.merged || pr.state !== "open") return;
 				if (
+					config.branches &&
+					!matchesGitHubPullRequest(
+						pr,
+						config.owner,
+						config.repo,
+						config.branches.head,
+						config.branches.base,
+					)
+				)
+					throw new Error("GitHub pull request does not match its bound repository and branches");
+				if (
 					config.sourceIssueNumber &&
 					pr.head.ref !== `leitwerk/plan-${config.sourceIssueNumber}` &&
 					pr.head.ref !== `leitwerk/issue-${config.sourceIssueNumber}`
 				)
 					throw new Error("Source issue does not match the pull request branch");
-				const unseen = (
-					await client.listActionablePullRequestFeedback(
-						config.owner,
-						config.repo,
-						config.prNumber,
-						undefined,
-						config.sourceIssueNumber,
-					)
-				).filter((item) => item.id > config[`${item.kind}Cursor`]);
-
-				const batch = repositoryFeedbackBatch(unseen, config, now());
+				const versions = config.feedbackVersions;
+				const feedback = await client.listActionablePullRequestFeedback(
+					config.owner,
+					config.repo,
+					config.prNumber,
+					{ sourceIssueNumber: config.sourceIssueNumber, includeEdits: versions !== null },
+				);
+				const batch = githubFeedbackBatch(feedback, config, versions, now());
 				if (batch) await report.fire(armed, batch.event, batch.mergeKey);
 			},
 		);

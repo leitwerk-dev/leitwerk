@@ -85,11 +85,13 @@ export type { GitHubIntegration } from "./capability.js";
 export { githubIntegration } from "./capability.js";
 export type {
 	GitHubCheckSummary,
+	GitHubFeedbackItem,
 	GitHubGitIdentity,
 	GitHubIssue,
 	GitHubPullRequest,
 	GitHubRepository,
 } from "./client.js";
+export { githubFeedbackVersion, matchesGitHubPullRequest } from "./client.js";
 export {
 	GITHUB_CHECKS_KIND,
 	GITHUB_ISSUE_CANCELLED_KIND,
@@ -98,4 +100,5 @@ export {
 	GITHUB_PR_TERMINAL_KIND,
 	githubExternal,
 } from "./external.js";
+export type { GitHubFeedbackEvent } from "./feedback-batch.js";
 export { type GitHubIssueWatcherEvent, githubIssueWatcherSource } from "./issue-watcher.js";

@@ -5,7 +5,9 @@ import { GitHubClient } from "./client.js";
 import { registerGitHubTools } from "./tools.js";
 
 afterEach(() => vi.unstubAllGlobals());
-it("recovers a lost inline reply only in its original thread", async () => {
+it.each([
+	8, 9,
+])("recovers a lost acknowledgment for comment %i in its original thread", async (feedbackId) => {
 	const writes = createInMemoryExternalWriteLog();
 	const { api, tools } = createToolCollector(writes);
 
@@ -24,7 +26,10 @@ it("recovers a lost inline reply only in its original thread", async () => {
 		idempotencyKey: "key",
 		signal: new AbortController().signal,
 	} as unknown as IntegrationToolExecutionContext;
-	const replies = [{ id: 1, in_reply_to_id: 99, body: "<!-- leitwerk-write:p:key -->" }];
+	const replies = [
+		{ id: 1, in_reply_to_id: 99, body: "<!-- leitwerk-write:p:key -->" },
+		{ id: 9, in_reply_to_id: 8, body: "A follow-up reply" },
+	];
 	let posts = 0;
 	vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
 		expect(url).toContain("/repos/team/repo/pulls/7/comments");
@@ -38,7 +43,7 @@ it("recovers a lost inline reply only in its original thread", async () => {
 	});
 	const tool = tools.get("github_reply_to_pull_request_feedback");
 	if (!tool) throw new Error("missing tool");
-	const args = { pullRequestNumber: 7, feedbackKind: "inline", feedbackId: 8, body: "Fixed" };
+	const args = { pullRequestNumber: 7, feedbackKind: "inline", feedbackId, body: "Fixed" };
 	expect(await tool.execute(ctx, args)).toMatchObject({ id: 2 });
 	expect(await tool.execute(ctx, args)).toMatchObject({ id: 2 });
 	expect(posts).toBe(1);

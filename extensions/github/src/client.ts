@@ -1,16 +1,61 @@
+import { createHash } from "node:crypto";
 import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
-	type RepositoryFeedbackItem as GitHubFeedbackItem,
 	type RepositoryIssue as GitHubIssue,
 	type RepositoryPullRequest as GitHubPullRequest,
 	IntegrationHttpError,
 	normalizeRepositoryFeedback as normalize,
+	type RepositoryFeedbackItem,
 	RepositoryHttpClient,
 } from "@leitwerk-dev/process-sdk";
 
 import { actionableFeedback, authorizedTrigger } from "./authorization.js";
 
-export type { GitHubFeedbackItem, GitHubIssue, GitHubPullRequest };
+export type { GitHubIssue, GitHubPullRequest };
+
+/** @internal */
+export interface GitHubFeedbackItem extends RepositoryFeedbackItem {
+	/** @internal */
+	updatedAt?: string;
+}
+
+/** @internal */
+interface GitHubFeedbackReadOptions {
+	/** @internal */
+	signal?: AbortSignal;
+	/** @internal */
+	sourceIssueNumber?: number;
+	/** @internal */
+	includeEdits?: boolean;
+}
+
+/** @internal */
+export function githubFeedbackVersion(item: GitHubFeedbackItem): string {
+	return createHash("sha256")
+		.update(JSON.stringify([item.updatedAt, item.body]))
+		.digest("hex");
+}
+
+/** @internal */
+export function matchesGitHubPullRequest(
+	pr: GitHubPullRequest,
+	owner: string,
+	repo: string,
+	head: string,
+	base: string,
+): boolean {
+	// A fork can reuse the expected head branch name. Match the repositories too.
+	const source = pr.head.repo;
+	const target = pr.base.repo;
+	return (
+		pr.head.ref === head &&
+		pr.base.ref === base &&
+		!!source &&
+		!!target &&
+		source.id === target.id &&
+		target.full_name.toLowerCase() === `${owner}/${repo}`.toLowerCase()
+	);
+}
 
 /** @internal */
 interface GitHubLabel {
@@ -189,18 +234,25 @@ export function assertGitHubRepository(profile: GitHubProfile, owner: string, re
 
 /** @public */
 export class GitHubClient extends RepositoryHttpClient {
+	private readonly restPrefix: string;
+
 	/** @internal */
 	constructor(/** @internal */ readonly profile: GitHubProfile) {
-		super("GitHub", profile.apiBaseUrl, {
+		const apiBase = profile.apiBaseUrl.replace(/\/+$/, "");
+		const restPrefix = apiBase.endsWith("/api/v3") ? "/api/v3" : "";
+		super("GitHub", restPrefix ? apiBase.slice(0, -restPrefix.length) : apiBase, {
 			Accept: "application/vnd.github+json",
 			Authorization: `Bearer ${profile.token}`,
 			"X-GitHub-Api-Version": "2022-11-28",
 		});
+		this.restPrefix = restPrefix;
 	}
 
 	/** @internal */
 	protected override response(path: string, init: RequestInit = {}): Promise<Response> {
-		return super.response(path, {
+		// GitHub Enterprise Server serves REST under /api/v3 and GraphQL at /api/graphql.
+		const prefix = path === "/graphql" && this.restPrefix ? "/api" : this.restPrefix;
+		return super.response(`${prefix}${path}`, {
 			...init,
 			redirect: "error",
 			signal: init.signal ?? AbortSignal.timeout(30_000),
@@ -319,6 +371,29 @@ export class GitHubClient extends RepositoryHttpClient {
 		});
 	}
 	/** @internal */
+	async setIssueLabel(
+		owner: string,
+		repo: string,
+		number: number,
+		label: string,
+		present: boolean,
+	): Promise<{
+		/** @internal */
+		name: string;
+		/** @internal */
+		present: boolean;
+	}> {
+		const path = `${this.repositoryPath(owner, repo)}/issues/${number}/labels`;
+		if (present) {
+			const labels = await this.writeJson<GitHubLabel[]>(path, "POST", { labels: [label] });
+			if (!labels.some(({ name }) => name === label))
+				throw new Error("GitHub did not apply the issue label");
+		} else {
+			await this.response(`${path}/${encodeURIComponent(label)}`, { method: "DELETE" });
+		}
+		return { name: label, present };
+	}
+	/** @internal */
 	listLabels(owner: string, repo: string, signal?: AbortSignal) {
 		return this.pages<GitHubLabel>(`${this.repositoryPath(owner, repo)}/labels`, signal);
 	}
@@ -383,6 +458,7 @@ export class GitHubClient extends RepositoryHttpClient {
 		repo: string,
 		number: number,
 		signal?: AbortSignal,
+		includeEdits = false,
 	): Promise<GitHubFeedbackItem[]> {
 		const prefix = `${this.repositoryPath(owner, repo)}`;
 		const [conversation, reviews, inline] = await Promise.all([
@@ -400,15 +476,18 @@ export class GitHubClient extends RepositoryHttpClient {
 		const needsProvenance: typeof candidates = [];
 		for (const candidate of candidates) {
 			const { kind, item } = candidate;
+			if (kind === "review" && item.state === "PENDING") continue;
 			const normalized = normalize(kind, item);
 			if (!normalized) continue;
 			const createdAt = typeof item.created_at === "string" ? Date.parse(item.created_at) : NaN;
 			const updatedAt = typeof item.updated_at === "string" ? Date.parse(item.updated_at) : NaN;
 			if (
-				!this.profile.allowedOrganization ||
+				(!this.profile.allowedOrganization && !(includeEdits && kind === "review")) ||
 				(kind !== "review" && Number.isFinite(createdAt) && createdAt === updatedAt)
 			) {
-				feedback.push(normalized);
+				if (includeEdits && typeof item.updated_at === "string" && updatedAt > createdAt)
+					feedback.push({ ...normalized, updatedAt: item.updated_at });
+				else feedback.push(normalized);
 			} else if (typeof item.node_id === "string" && item.node_id) {
 				// REST attributes edited bodies to their original author. Reviews also
 				// omit edit timestamps, so obtain the body and latest editor together.
@@ -461,9 +540,14 @@ export class GitHubClient extends RepositoryHttpClient {
 					...snapshot,
 					id: item.id,
 					user: snapshot.author,
-					created_at: editedAt ?? publishedAt,
+					created_at: includeEdits ? publishedAt : (editedAt ?? publishedAt),
 				});
-				if (normalized) feedback.push(normalized);
+				if (normalized)
+					feedback.push(
+						includeEdits && typeof editedAt === "string"
+							? { ...normalized, updatedAt: editedAt }
+							: normalized,
+					);
 			}
 		}
 		return feedback;
@@ -502,16 +586,15 @@ export class GitHubClient extends RepositoryHttpClient {
 		owner: string,
 		repo: string,
 		number: number,
-		signal?: AbortSignal,
-		sourceIssueNumber?: number,
+		{ signal, sourceIssueNumber, includeEdits = false }: GitHubFeedbackReadOptions = {},
 	) {
 		const issueAuthor =
 			sourceIssueNumber === undefined
 				? undefined
-				: (await this.getIssue(owner, repo, sourceIssueNumber)).user.login;
+				: (await this.getIssue(owner, repo, sourceIssueNumber, signal)).user.login;
 		return actionableFeedback(
 			this,
-			await this.listPullRequestFeedback(owner, repo, number, signal),
+			await this.listPullRequestFeedback(owner, repo, number, signal, includeEdits),
 			issueAuthor,
 		);
 	}

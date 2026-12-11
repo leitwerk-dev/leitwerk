@@ -43,6 +43,8 @@ extensions:
 The token needs repository contents and pull-request read/write access, issue
 read/write access when issue tools are used, and Actions/checks read access. Git
 checkout credentials are configured separately through `git-ssh`.
+For GitHub Enterprise Server, set `api_base_url` to the REST base ending in
+`/api/v3`. Leitwerk uses `/api/graphql` on the same server for feedback lookups.
 
 ## Explicit integration composition
 
@@ -91,6 +93,8 @@ Import `LocalGitHubAdapter` from `@leitwerk-dev/github/testing` and supply its
 `root` directory, a local `baseUrl`, and an optional `now` clock. Provider state
 persists in `github.json`; unknown resources fail locally. Production registration
 does not import this entrypoint. The adapter never falls back to HTTP.
+The adapter fills in missing repository identities when reopening older pull
+requests in `github.json`.
 
 `seed({ owner, name, files, defaultBranch })` creates or reuses real local Git
 repositories. Reads refresh open PR heads, bases and mergeability. `merge` updates
@@ -126,6 +130,9 @@ Feedback has independent conversation, review and inline cursors and a two-minut
 default quiet period. Restricted actionable feedback requires a current member
 author; edited bodies also require verified current editor membership from the
 same GraphQL snapshot as the body. Bot delivery markers are excluded.
+Plan PRs track the version of each processed comment so a later edit can start
+another revision. Plan PR reads and reconciliation check the head and base
+repository identities as well as the branch names.
 For a tracked issue’s plan and code pull requests, the issue author can submit
 feedback when their login is the integration account. The usual membership and
 marker checks apply.

@@ -215,7 +215,11 @@ describe("GitHub feedback edit provenance", () => {
 			apiBaseUrl: "https://api.github.com",
 			allowedOrganization: "leitwerk-dev",
 		});
-		return { fetch, read: () => client.listPullRequestFeedback("leitwerk-dev", "test", 1) };
+		return {
+			fetch,
+			read: (includeEdits = false) =>
+				client.listPullRequestFeedback("leitwerk-dev", "test", 1, undefined, includeEdits),
+		};
 	}
 	function snapshot(kind: (typeof kinds)[number], overrides: Record<string, unknown> = {}) {
 		return {
@@ -267,6 +271,57 @@ describe("GitHub feedback edit provenance", () => {
 			}),
 		]);
 		expect(f.fetch.mock.calls.some(([url]) => url.includes("/members/"))).toBe(false);
+	});
+
+	it.each(kinds)("returns the verified edit timestamp for plan %s feedback", async (kind) => {
+		const f = fixture(kind, snapshot(kind));
+		expect(await f.read(true)).toMatchObject([{ kind, id: 42, createdAt, updatedAt: editedAt }]);
+	});
+
+	it.each([
+		["https://api.github.com", "https://api.github.com/graphql"],
+		["https://github.company.test/api/v3", "https://github.company.test/api/graphql"],
+	])("reads comments and submitted reviews with REST base %s", async (apiBaseUrl, graphqlUrl) => {
+		const signal = new AbortController().signal;
+		const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+			if (url === graphqlUrl) {
+				expect(init).toMatchObject({
+					method: "POST",
+					redirect: "error",
+					signal,
+					headers: { Authorization: "Bearer secret" },
+				});
+				return Response.json({ data: { nodes: [snapshot("review")] } });
+			}
+			const rest = `${apiBaseUrl}/repos/leitwerk-dev/test`;
+			if (url.startsWith(`${rest}/issues/1/comments?`)) {
+				return Response.json([
+					{ id: 41, body: "Conversation", created_at: createdAt, user: { login: "reviewer" } },
+				]);
+			}
+			if (url.startsWith(`${rest}/pulls/1/reviews?`)) {
+				return Response.json([
+					{
+						id: 42,
+						node_id: "feedback-node",
+						state: "COMMENTED",
+						body: "Submitted review",
+						submitted_at: createdAt,
+						user: { login: "reviewer" },
+					},
+				]);
+			}
+			if (url.startsWith(`${rest}/pulls/1/comments?`)) return Response.json([]);
+			return new Response(null, { status: 404 });
+		});
+		vi.stubGlobal("fetch", fetch);
+		await expect(
+			testClient({ apiBaseUrl }).listPullRequestFeedback("leitwerk-dev", "test", 1, signal, true),
+		).resolves.toMatchObject([
+			{ kind: "conversation", id: 41, body: "Conversation" },
+			{ kind: "review", id: 42, updatedAt: editedAt },
+		]);
+		expect(fetch.mock.calls.filter(([url]) => url === graphqlUrl)).toHaveLength(1);
 	});
 
 	it("reads unedited comments without a GraphQL request", async () => {

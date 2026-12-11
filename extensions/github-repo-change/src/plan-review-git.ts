@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { repositoryGitArgs, repositoryGitSubprocessEnv } from "@leitwerk-dev/process-sdk";
+import { repositoryGitArgs, repositoryGitCommitEnv } from "@leitwerk-dev/process-sdk";
 import { resolveGitBinary } from "@leitwerk-dev/process-sdk/git-binary";
 
 export class PlanBranchChangedError extends Error {}
@@ -22,7 +22,7 @@ function gitAt(cwd: string, key: string): Git {
 		execFileSync(resolveGitBinary(), repositoryGitArgs(args), {
 			cwd,
 			input,
-			env: repositoryGitSubprocessEnv(key, { GIT_TERMINAL_PROMPT: "0" }),
+			env: repositoryGitCommitEnv(key),
 			encoding: "utf8",
 			stdio: ["pipe", "pipe", "pipe"],
 			timeout: 60_000,
@@ -60,10 +60,34 @@ export function readPlan(git: Git, sha: string, path: string) {
 	return content;
 }
 
+function fetchBranchHead(git: Git, branch: string): string {
+	git(["fetch", "--no-tags", "origin", `refs/heads/${branch}`]);
+	// The branch can move between ls-remote and fetch. Check the commit Git actually fetched.
+	return git(["rev-parse", "FETCH_HEAD"]).trim();
+}
+
+function publishedPlanStatus(git: Git, branch: string, sha: string, expected?: string) {
+	const observed = planHead(git, branch);
+	if (expected === undefined || !observed || observed === sha || observed === expected)
+		return { head: observed, published: observed === sha };
+
+	// A reviewer can build on the published revision before verification runs.
+	const head = fetchBranchHead(git, branch);
+	try {
+		git(["merge-base", "--is-ancestor", sha, head]);
+		return { head, published: true };
+	} catch (error) {
+		if (error instanceof Error && "status" in error && error.status === 1)
+			return { head, published: false };
+		throw error;
+	}
+}
+
 export function publishPlanFile(input: {
 	git: Git;
 	branch: string;
 	parent: string;
+	// Only revisions of an existing plan PR have an expected remote head.
 	expected?: string;
 	path: string;
 	markdown: string;
@@ -74,7 +98,12 @@ export function publishPlanFile(input: {
 	const { git, branch, parent, expected, path, markdown, remove, identity, message } = input;
 	if (!markdown.trim()) throw new Error("Cannot publish an empty plan");
 	const ref = `refs/heads/${branch}`;
-	const current = planHead(git, branch);
+	const observed = planHead(git, branch);
+	// The temporary clone may predate the commit reported by ls-remote.
+	const current =
+		expected !== undefined && observed && observed !== expected
+			? fetchBranchHead(git, branch)
+			: observed;
 	git(["read-tree", parent]);
 	if (remove) {
 		if (git(["ls-files", "--", path]).trim())
@@ -85,6 +114,7 @@ export function publishPlanFile(input: {
 	git(["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`]);
 	const tree = git(["write-tree"]).trim();
 	if (current !== expected) {
+		// A retry may find the same plan tree published by a prior attempt on this parent.
 		if (current && git(["show", "-s", "--format=%T %P", current]).trim() === `${tree} ${parent}`)
 			return current;
 		throw new PlanBranchChangedError(`Branch ${branch} changed before plan publication`);
@@ -102,9 +132,26 @@ export function publishPlanFile(input: {
 		"-m",
 		`${message}\n\nSigned-off-by: ${identity.name} <${identity.email}>`,
 	]).trim();
-	git(["push", `--force-with-lease=${ref}:${expected ?? ""}`, "origin", `${sha}:${ref}`]);
-	if (planHead(git, branch) !== sha) throw new Error(`Could not confirm plan push to ${branch}`);
-	return sha;
+	let pushFailure: { error: unknown } | undefined;
+	try {
+		git(["push", `--force-with-lease=${ref}:${expected ?? ""}`, "origin", `${sha}:${ref}`]);
+	} catch (error) {
+		// The remote can accept the commit even when Git reports a lost response.
+		pushFailure = { error };
+	}
+	let confirmation: ReturnType<typeof publishedPlanStatus>;
+	try {
+		confirmation = publishedPlanStatus(git, branch, sha, expected);
+	} catch (error) {
+		throw pushFailure ? pushFailure.error : error;
+	}
+	if (confirmation.published) return sha;
+	if (pushFailure ? confirmation.head !== expected : expected !== undefined)
+		throw new PlanBranchChangedError(`Branch ${branch} changed during plan publication`, {
+			cause: pushFailure?.error,
+		});
+	if (pushFailure) throw pushFailure.error;
+	throw new Error(`Could not confirm plan push to ${branch}`);
 }
 
 export function syncImplementationCheckout(
@@ -119,6 +166,7 @@ export function syncImplementationCheckout(
 		throw new Error("The implementation checkout must be clean and on its work branch");
 	const ref = `refs/heads/${project.workBranch}`;
 	git(["fetch", "origin", `${ref}:refs/remotes/origin/${project.workBranch}`]);
+	// Start implementation from the exact commit that moved the merged plan into the approved folder.
 	if (git(["rev-parse", "FETCH_HEAD"]).trim() !== sha)
 		throw new Error("The implementation branch changed before the approved plan was imported");
 	git(["merge", "--ff-only", sha]);

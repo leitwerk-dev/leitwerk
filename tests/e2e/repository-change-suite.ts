@@ -39,7 +39,7 @@ import {
 	formatBranchText,
 	StubPiTreeHandleFactory,
 } from "@leitwerk-dev/test-support/worker-testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 type Provider = "github" | "gitlab";
 async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>) => void) {
@@ -103,7 +103,11 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 					{
 						name: "markdown_result",
 						arguments: {
-							markdown: "# Revised plan\nUpdate the README and document the behavior.\n",
+							markdown: prompt.includes("Include a configuration example")
+								? "# Revised plan\nDocument the behavior and include a configuration example.\n"
+								: prompt.includes("Include a usage example")
+									? "# Revised plan\nDocument the behavior and include a usage example.\n"
+									: "# Revised plan\nUpdate the README and document the behavior.\n",
 						},
 					},
 				],
@@ -669,7 +673,7 @@ export function repositoryChangeTests(provider: Provider) {
 				expect(f.git.run(f.bare, ["show", `${plan.head.ref}:${pending}`])).toContain(
 					"Update README.md",
 				);
-				f.github.addFeedback(f.repo, plan.number, {
+				const firstComment = f.github.addFeedback(f.repo, plan.number, {
 					kind: "inline",
 					body: "Document the behavior too",
 					author: issueAuthor,
@@ -686,6 +690,75 @@ export function repositoryChangeTests(provider: Provider) {
 						.filter((turn) => turn.turnId === "revise_plan_pull_request"),
 				).toHaveLength(1);
 
+				const followUp = f.github.addFeedback(f.repo, plan.number, {
+					kind: "inline",
+					body: "Include a usage example",
+					author: issueAuthor,
+				});
+				Object.assign(followUp, { in_reply_to_id: firstComment.id });
+				const conversation = f.github.addFeedback(f.repo, plan.number, {
+					kind: "conversation",
+					body: "Please keep the plan short",
+					author: issueAuthor,
+				});
+				const adapter = f.github;
+				const originalClient = adapter.client.bind(adapter);
+				const client = vi.spyOn(adapter, "client").mockImplementation(() => {
+					const api = originalClient();
+					const reply = api.replyFeedback.bind(api);
+					api.replyFeedback = async (...args) => {
+						if (args[3] === "conversation") throw new Error("GitHub rejected the acknowledgment");
+						return reply(...args);
+					};
+					return api;
+				});
+				try {
+					await f.poll();
+					await f.wait(id, "await_plan_pull_request", "waiting");
+				} finally {
+					client.mockRestore();
+				}
+				expect(f.git.run(f.bare, ["show", `${plan.head.ref}:${pending}`])).toContain(
+					"include a usage example",
+				);
+				expect(
+					f.repo.feedback[plan.number].filter(({ body }) =>
+						body.includes(`plan-feedback:inline:${followUp.id}`),
+					),
+				).toEqual([expect.objectContaining({ in_reply_to_id: firstComment.id })]);
+				expect(f.harness.ctx.deps.events.listByInstanceEventTypes(id, ["turn.progress"])).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({
+							data: expect.objectContaining({
+								report: expect.objectContaining({
+									summary: expect.stringContaining(`#${conversation.id}`),
+								}),
+							}),
+						}),
+					]),
+				);
+
+				await f.restart();
+				f.github.editFeedback(
+					f.repo,
+					plan.number,
+					"inline",
+					followUp.id,
+					"Include a configuration example",
+					issueAuthor,
+				);
+				await f.poll();
+				await f.wait(id, "await_plan_pull_request", "waiting");
+				expect(f.git.run(f.bare, ["show", `${plan.head.ref}:${pending}`])).toContain(
+					"include a configuration example",
+				);
+				await f.poll();
+				expect(
+					f.harness.ctx.deps.turnRecords
+						.listByInstance(id)
+						.filter(({ turnId }) => turnId === "revise_plan_pull_request"),
+				).toHaveLength(3);
+
 				const reviewer = path.join(path.dirname(f.bare), "plan-reviewer");
 				await mkdir(reviewer);
 				f.git.run(reviewer, ["clone", "-b", plan.head.ref, f.bare, "."]);
@@ -693,13 +766,33 @@ export function repositoryChangeTests(provider: Provider) {
 				writeFileSync(path.join(reviewer, pending), reviewed);
 				f.git.run(reviewer, ["commit", "-am", "Clarify reviewed plan"]);
 				f.git.run(reviewer, ["push", "origin", plan.head.ref]);
-				await f.restart();
 				f.github.merge(f.repo, plan.number);
-				await f.poll();
-				await f.armed(id);
+				const github = f.github;
+				const getClient = github.client.bind(github);
+				const handoffClient = vi.spyOn(github, "client").mockImplementation(() => {
+					const api = getClient();
+					const setLabel = api.setIssueLabel.bind(api);
+					api.setIssueLabel = async (...args) => {
+						if (args[3] === "use-leitwerk" && args[4]) {
+							github.setIssueLabel(f.repo, issue.number, "needs-docs", "reviewer");
+							github.failNextResponse("issue");
+						}
+						return setLabel(...args);
+					};
+					return api;
+				});
+				try {
+					await f.poll();
+					await f.armed(id);
+				} finally {
+					handoffClient.mockRestore();
+				}
 				expect(f.repo.pulls).toHaveLength(2);
 				expect(f.repo.issues[0].state).toBe("open");
-				expect(f.repo.issues[0].labels.map(({ name }) => name)).toEqual(["use-leitwerk"]);
+				expect(f.repo.issues[0].labels.map(({ name }) => name).sort()).toEqual([
+					"needs-docs",
+					"use-leitwerk",
+				]);
 				const code = f.repo.pulls.find((pr) => pr.number === f.state(id).prNumber);
 				expect(code?.head.ref).toBe(`leitwerk/issue-${issue.number}`);
 				expect(f.git.run(f.bare, ["show", `main:${pending}`])).toBe(

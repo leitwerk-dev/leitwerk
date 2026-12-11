@@ -10,7 +10,7 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { resolveGitHubProjectBinding } from "./binding.js";
 import type { GitHubIntegration } from "./capability.js";
-import { assertGitHubRepository } from "./client.js";
+import { assertGitHubRepository, matchesGitHubPullRequest } from "./client.js";
 
 const object = (value: unknown) => objectArg(value, "Expected an object");
 
@@ -92,6 +92,11 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 						input,
 						pullRequest || input.issueNumber == null ? "pullRequestNumber" : "issueNumber",
 					);
+				const inlineFeedbackId =
+					name === "github_reply_to_pull_request_feedback" && input.feedbackKind === "inline"
+						? numberArg(input, "feedbackId")
+						: undefined;
+				let inlineReplyTarget = inlineFeedbackId;
 				const findComment = async () => {
 					const replies =
 						name === "github_reply_to_pull_request_feedback"
@@ -102,13 +107,19 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 									stringArg(input, "feedbackKind"),
 								)
 							: await client.listIssueComments(t.owner, t.repo, issueNumber(), signal);
+					if (inlineFeedbackId !== undefined) {
+						const feedback = replies.find((comment) => comment.id === inlineFeedbackId);
+						const parent = feedback && object(feedback).in_reply_to_id;
+						// GitHub accepts replies only on the top-level review comment.
+						// Keep the root for reconciliation if the feedback is deleted after the write.
+						if (typeof parent === "number") inlineReplyTarget = parent;
+					}
 					return (
 						replies.find(
 							(comment) =>
 								String(comment.body).includes(marker) &&
-								(name !== "github_reply_to_pull_request_feedback" ||
-									input.feedbackKind !== "inline" ||
-									object(comment).in_reply_to_id === numberArg(input, "feedbackId")),
+								(inlineReplyTarget === undefined ||
+									object(comment).in_reply_to_id === inlineReplyTarget),
 						) ?? null
 					);
 				};
@@ -188,7 +199,7 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 											t.repo,
 											issueNumber(),
 											stringArg(input, "feedbackKind"),
-											numberArg(input, "feedbackId"),
+											inlineReplyTarget ?? numberArg(input, "feedbackId"),
 											body,
 										)),
 							);
@@ -205,6 +216,37 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 		});
 	}
 
+	api.tool<Record<string, unknown>>({
+		name: "github_set_issue_label",
+		description: "Add or remove one label on the bound GitHub issue",
+		modelVisible: false,
+		parameters: projectParameters({
+			issueNumber: { type: "integer" },
+			label: { type: "string" },
+			present: { type: "boolean" },
+		}),
+		async execute(ctx, input) {
+			const t = target(ctx);
+			const client = integration.client(t.profile);
+			const number = numberArg(input, "issueNumber");
+			const label = stringArg(input, "label");
+			const present = input.present;
+			if (String(number) !== ctx.project?.externalId || typeof present !== "boolean")
+				throw new Error("Label changes require a bound issue and a desired label state");
+			const receipt = { name: label, present };
+			return ctx.externalWrites.ensure(
+				{ writeType: "github.set_issue_label", dedupKey: ctx.idempotencyKey },
+				{
+					reconcile: async () => {
+						const issue = await client.getIssue(t.owner, t.repo, number, ctx.signal);
+						return issue.labels.some(({ name }) => name === label) === present ? receipt : null;
+					},
+					execute: () => client.setIssueLabel(t.owner, t.repo, number, label, present),
+					toMetadata: () => receipt,
+				},
+			);
+		},
+	});
 	api.tool<Record<string, unknown>>({
 		name: "github_ensure_pull_request",
 		description: "Create a GitHub pull request unless the branch pair already has one",
@@ -225,18 +267,31 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 				base !== ctx.project?.baseBranch
 			)
 				throw new Error("Pull request branches must match the process project");
-			const find = async () =>
-				(await client.listPullRequests(t.owner, t.repo, "all")).find(
-					(candidate) => candidate.head.ref === head && candidate.base.ref === base,
-				) ?? null;
+			const body = stringArg(input, "body");
+			// The marker identifies the plan PR even if it closes before a lost create is reconciled.
+			const planMarker = head === planHead ? `<!-- leitwerk-plan:${ctx.process.id} -->` : undefined;
+			const find = async () => {
+				const candidates = (await client.listPullRequests(t.owner, t.repo, "all")).filter(
+					(candidate) => matchesGitHubPullRequest(candidate, t.owner, t.repo, head, base),
+				);
+				if (!planMarker) return candidates[0] ?? null;
+				return (
+					candidates.find((candidate) => candidate.body?.includes(planMarker)) ??
+					candidates.find((candidate) => candidate.state === "open") ??
+					null
+				);
+			};
 			return ctx.externalWrites.ensure(
-				{ writeType: "github.ensure_pr", dedupKey: ctx.idempotencyKey },
+				{
+					writeType: "github.ensure_pr",
+					dedupKey: planMarker ? `github:${ctx.process.id}:plan-pr` : ctx.idempotencyKey,
+				},
 				{
 					reconcile: () => existingObject(find),
 					execute: () =>
 						client.createPullRequest(t.owner, t.repo, {
 							title: stringArg(input, "title"),
-							body: stringArg(input, "body"),
+							body: planMarker ? `${body}\n\n${planMarker}` : body,
 							head,
 							base,
 						}),
@@ -288,16 +343,15 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 				project.workBranch === `leitwerk/issue-${issueNumber}`
 			) {
 				const pr = await client.getPullRequest(t.owner, t.repo, prNumber, ctx.signal);
-				if (pr.head.ref === project.workBranch && pr.base.ref === project.baseBranch)
-					return client.listActionablePullRequestFeedback(
-						t.owner,
-						t.repo,
-						prNumber,
-						ctx.signal,
-						issueNumber,
-					);
+				if (matchesGitHubPullRequest(pr, t.owner, t.repo, project.workBranch, project.baseBranch))
+					return client.listActionablePullRequestFeedback(t.owner, t.repo, prNumber, {
+						signal: ctx.signal,
+						sourceIssueNumber: issueNumber,
+					});
 			}
-			return client.listActionablePullRequestFeedback(t.owner, t.repo, prNumber, ctx.signal);
+			return client.listActionablePullRequestFeedback(t.owner, t.repo, prNumber, {
+				signal: ctx.signal,
+			});
 		},
 	});
 	api.tool<Record<string, unknown>>({
@@ -318,15 +372,16 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 				throw new Error("GitHub plan review has no bound source issue");
 			const prNumber = numberArg(input, "pullRequestNumber");
 			const pr = await client.getPullRequest(t.owner, t.repo, prNumber, ctx.signal);
-			if (pr.head.ref !== planBranch || pr.base.ref !== ctx.project?.baseBranch)
+			if (
+				!ctx.project ||
+				!matchesGitHubPullRequest(pr, t.owner, t.repo, planBranch, ctx.project.baseBranch)
+			)
 				throw new Error("Pull request branches must match the GitHub plan review");
-			return client.listActionablePullRequestFeedback(
-				t.owner,
-				t.repo,
-				prNumber,
-				ctx.signal,
-				issueNumber,
-			);
+			return client.listActionablePullRequestFeedback(t.owner, t.repo, prNumber, {
+				signal: ctx.signal,
+				sourceIssueNumber: issueNumber,
+				includeEdits: true,
+			});
 		},
 	});
 	api.tool<Record<string, unknown>>({

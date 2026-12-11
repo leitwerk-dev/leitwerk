@@ -3,16 +3,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createProjectFixture } from "@leitwerk-dev/test-support/fixtures";
 import { createExtensionTestHarness } from "@leitwerk-dev/test-support/process";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { LocalGitHubAdapter } from "./testing.js";
 import { registerGitHubTools } from "./tools.js";
 
-it("reconciles a lost PR response and preserves the PR across provider restart", async ({
-	onTestFinished,
-}) => {
+it.each([
+	"current",
+	"legacy",
+])("reconciles a lost PR response and reopens %s provider state", async (format) => {
 	const root = mkdtempSync(path.join(tmpdir(), "github-tools-"));
 	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-	const adapter = new LocalGitHubAdapter({
+	let adapter = new LocalGitHubAdapter({
 		root,
 		baseUrl: "http://127.0.0.1:18082",
 		seeds: [{ owner: "team", name: "one" }],
@@ -64,10 +65,19 @@ it("reconciles a lost PR response and preserves the PR across provider restart",
 	]);
 	await test.callTool("github_ensure_pull_request", args, fixture);
 	expect(repo.pulls).toHaveLength(1);
-	const restarted = new LocalGitHubAdapter({ root, baseUrl: "http://127.0.0.1:18082" });
-	expect(await restarted.client().listPullRequests("team", "one", "all")).toMatchObject([
-		{ number: repo.pulls[0].number, title: "A change" },
-	]);
+	const number = repo.pulls[0].number;
+	if (format === "legacy") {
+		delete repo.pulls[0].head.repo;
+		delete repo.pulls[0].base.repo;
+		adapter.save();
+	}
+	adapter = new LocalGitHubAdapter({ root, baseUrl: "http://127.0.0.1:18082" });
+	await expect(test.callTool("github_ensure_pull_request", args, fixture)).resolves.toMatchObject({
+		number,
+		head: { repo: { id: repo.repository.id, full_name: "team/one" } },
+		base: { repo: { id: repo.repository.id, full_name: "team/one" } },
+	});
+	expect(adapter.repo("team", "one").pulls).toHaveLength(1);
 }, 30_000);
 
 it("reads issue-author feedback from the integration account on the bound code PR", async ({
