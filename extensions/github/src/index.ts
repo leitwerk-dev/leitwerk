@@ -88,11 +88,12 @@ export type {
 	GitHubPullRequest,
 	GitHubRepository,
 } from "./client.js";
-export { githubFeedbackVersion, matchesGitHubPullRequest } from "./client.js";
 export {
 	GitHubRepositoryScopeError,
 	GitHubSearchThrottle,
 	GitHubThreadResolutionForbidden,
+	githubFeedbackVersion,
+	matchesGitHubPullRequest,
 } from "./client.js";
 export {
 	GITHUB_CHECKS_KIND,
