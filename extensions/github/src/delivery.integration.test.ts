@@ -117,7 +117,13 @@ it("preserves membership, label history and editor authorization across restart"
 }) => {
 	const root = mkdtempSync(path.join(tmpdir(), "github-membership-"));
 	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-	const options = { root, baseUrl: "http://127.0.0.1:18082", allowedOrganization: "leitwerk-dev" };
+	let now = Date.UTC(2026, 0, 1);
+	const options = {
+		root,
+		baseUrl: "http://127.0.0.1:18082",
+		allowedOrganization: "leitwerk-dev",
+		now: () => now,
+	};
 	let adapter = new LocalGitHubAdapter({
 		...options,
 		seeds: [{ owner: "leitwerk-dev", name: "test" }],
@@ -144,6 +150,17 @@ it("preserves membership, label history and editor authorization across restart"
 		body: "Bot feedback must be ignored regardless of login casing",
 		author: "LEITWERK-BOT",
 	});
+	const createdAt = new Date(now).toISOString();
+	now += 60_000;
+	const updatedAt = new Date(now).toISOString();
+	adapter.editFeedback(repo, pr.number, "review", feedback.id, "Member edit", "member");
+	const client = adapter.client();
+	const args = ["leitwerk-dev", "test", pr.number] as const;
+	const [edited] = await client.listActionablePullRequestFeedback(...args, { includeEdits: true });
+	expect(edited).toMatchObject({ body: "Member edit", createdAt, updatedAt });
+	const [standard] = await client.listActionablePullRequestFeedback(...args);
+	expect(standard.createdAt).toBe(updatedAt);
+	expect(standard).not.toHaveProperty("updatedAt");
 	adapter.editFeedback(repo, pr.number, "review", feedback.id, "Unauthorized edit", "outsider");
 	adapter = new LocalGitHubAdapter(options);
 	expect(

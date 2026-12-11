@@ -80,6 +80,17 @@ export interface RepositoryChangeProcessConfig<TParams extends RepositoryChangeP
 		/** @internal */
 		projects: readonly RepositoryCredentialProject[];
 	}): readonly RepositoryCredentialRequirement[];
+	/** Optional review fragment for bundled repository-change processes. @internal */
+	planReview?: {
+		/** @internal */
+		entryTurnId: string;
+		/** @internal */
+		enabled(params: TParams): boolean;
+		/** @internal */
+		storeDraft(state: RepositoryChangeState, markdown: string): RepositoryChangeState;
+		/** @internal */
+		fragment: FlowFragmentBuilder<TParams, RepositoryChangeState>;
+	};
 	/** @public */
 	publication: {
 		/** @public */
@@ -202,6 +213,14 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 				)
 				.routeByState(
 					{
+						...(config.planReview
+							? {
+									externalReview: {
+										to: config.planReview.entryTurnId,
+										label: "Review in a pull request",
+									},
+								}
+							: {}),
 						approval: {
 							to: "plan_decision",
 							label: "Approval required",
@@ -215,7 +234,12 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 								"When the process policy skips plan approval, for example through the Skip plan approval launcher option.",
 						},
 					},
-					({ ctx }) => (ctx.state.routing?.plan?.skip ? "bypass" : "approval"),
+					({ ctx }) =>
+						config.planReview?.enabled(ctx.params)
+							? "externalReview"
+							: ctx.state.routing?.plan?.skip
+								? "bypass"
+								: "approval",
 				)
 				.effect(async ({ ctx, event }) => {
 					const planRevision = ctx.process.planRevision + 1;
@@ -233,7 +257,9 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 						: [];
 					return {
 						state: {
-							...ctx.state,
+							...(config.planReview?.enabled(ctx.params)
+								? config.planReview.storeDraft(ctx.state, ctx.output?.content ?? "")
+								: ctx.state),
 							routing: { ...ctx.state.routing, plan: { ...policy, planRevision } },
 						},
 						processPatch: { planRevision },
@@ -432,6 +458,7 @@ ${ctx.input["simplification-plan"]}`,
 		.turn(applySimplification)
 		.turn(generateCommitMessage)
 		.use(config.publication.fragment);
+	if (config.planReview) builder.use(config.planReview.fragment);
 	if (prepareDependencies) builder.runtime({ repositorySubmodules: "best_effort" });
 	if (config.repositoryCredentials) builder.repositoryCredentials(config.repositoryCredentials);
 	if (config.launcher) builder.launcher(config.launcher);

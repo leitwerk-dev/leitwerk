@@ -91,12 +91,20 @@ export interface GitHubPullRequestTerminalSourceConfig
 	extends Pick<RepositoryPullRequestSourceConfig, "profile" | "owner" | "repo" | "prNumber">,
 		Partial<
 			Pick<RepositoryPullRequestSourceConfig, "pollInterval" | "terminalOutcome" | "disabled">
-		> {}
+		> {
+	/** @internal */
+	expectedBranches?: { head: string; base: string };
+}
 
 /** @public */
 export interface GitHubFeedbackSourceConfig
 	extends GitHubPullRequestTerminalSourceConfig,
-		Omit<RepositoryFeedbackSourceConfig, keyof RepositoryPullRequestSourceConfig> {}
+		Omit<RepositoryFeedbackSourceConfig, keyof RepositoryPullRequestSourceConfig> {
+	/** Verify that the pull request branch belongs to the source issue. @internal */
+	sourceIssueNumber?: number;
+	/** Enable versioned feedback for the plan PR. @internal */
+	feedbackVersions?: Record<string, string>;
+}
 
 /** @public */
 export interface GitHubIssueCancelledSourceConfig

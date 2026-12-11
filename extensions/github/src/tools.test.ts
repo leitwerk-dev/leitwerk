@@ -77,6 +77,16 @@ it("records a receipt for an existing PR without creating another", async () => 
 	});
 });
 
+it("ignores a fork PR with the same head and base branch names", async () => {
+	const f = await toolFixture();
+	onTestFinished(() => f.test.close());
+	await f.execute(ensure, pullRequestArgs);
+	f.pulls[0].head.repo = { id: 2, full_name: "contributor/one" };
+	const ctx = { ...toolFixtureInput(), invocationId: "same-repository-pr" };
+	await expect(f.execute(ensure, pullRequestArgs, ctx)).resolves.toMatchObject({ number: 2 });
+	expect(f.pulls).toHaveLength(2);
+});
+
 it("propagates a failed create without recording success", async () => {
 	const f = await toolFixture();
 	onTestFinished(() => f.test.close());

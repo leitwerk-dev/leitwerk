@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { trimToNull, type WorkerErrorClass } from "@leitwerk-dev/domain";
-import { repositoryGitArgs, repositoryGitSubprocessEnv } from "@leitwerk-dev/process-sdk";
+import { repositoryGitArgs, repositoryGitCommitEnv } from "@leitwerk-dev/process-sdk";
 import { resolveGitBinary } from "@leitwerk-dev/process-sdk/git-binary";
 import {
 	pushWasRejected,
@@ -47,20 +47,6 @@ interface GitExecResult {
 	stderr: string;
 }
 
-function gitConfigIdentityEnv(projectKey: string): NodeJS.ProcessEnv {
-	const env = repositoryGitSubprocessEnv(projectKey, { GIT_TERMINAL_PROMPT: "0" });
-	for (const key of [
-		"GIT_AUTHOR_NAME",
-		"GIT_AUTHOR_EMAIL",
-		"GIT_AUTHOR_DATE",
-		"GIT_COMMITTER_NAME",
-		"GIT_COMMITTER_EMAIL",
-		"GIT_COMMITTER_DATE",
-	])
-		delete env[key];
-	return env;
-}
-
 function gitIdentityArgs(identity: GitIdentity): string[] {
 	const name = trimToNull(identity.name);
 	const email = trimToNull(identity.email);
@@ -77,7 +63,7 @@ function repositoryGit(projectKey: string, repoPath: string) {
 			const stdout = execFileSync(resolveGitBinary(), repositoryGitArgs(trustedArgs), {
 				cwd: repoPath,
 				encoding: "utf8",
-				env: gitConfigIdentityEnv(projectKey),
+				env: repositoryGitCommitEnv(projectKey),
 				stdio: ["ignore", "pipe", "pipe"],
 			});
 			return { ok: true, stdout, stderr: "" };

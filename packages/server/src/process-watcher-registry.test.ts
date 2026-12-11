@@ -201,6 +201,13 @@ describe("buildProcessWatcherRegistry", () => {
 		expect(() => buildProcessWatcherRegistry(catalog, createConfig())).toThrowError();
 	});
 
+	it("finds configured watchers when the provider loads another copy of the source", () => {
+		const registry = createRegistry();
+		const providerSource = defineProcessWatcherSource({ ...testWatcherSource });
+		expect(registry.listBySource(providerSource)).toEqual([configuredWatcher(registry)]);
+		expect(registry.listBySource({ ...providerSource, id: "another_source" })).toEqual([]);
+	});
+
 	it("accepts removed watcher model defaults while retaining structural validation", () => {
 		const config = createConfig();
 		config.process_configs.test_process.watchers.ticket_default.launch = {

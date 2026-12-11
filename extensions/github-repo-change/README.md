@@ -10,8 +10,8 @@ pins the bot Git identity, and uses the default branch as the base. Replaying a 
 launch generates a new work branch. The [shared workflow](../coding/README.md#streamlined-coordinated-changes)
 requires plan approval, then simplifies and publishes automatically. UI launches
 can skip plan approval or simplification; relaunch preserves both choices.
-Issue launches read `leitwerk-skip-simplification` after implementation, never use
-labels to bypass plan approval, and retain completed routing decisions on recovery.
+Issue launches read `leitwerk-skip-simplification` after implementation and retain
+completed routing decisions on recovery.
 
 ## Configuration
 
@@ -36,12 +36,43 @@ process_configs:
           include: [team/service]
         labels:
           trigger: use-leitwerk
+          # plan: use-leitwerk-plan
           done: leitwerk-done
 ```
 
 The issue watcher uses the integration's trigger-actor authorization and rechecks
 it before launch. Issue launches use `leitwerk/issue-N`. Profile mappings cannot
 be overridden through launcher input; existing instances retain resolved wiring.
+
+## Review a plan on GitHub
+
+Set the optional watcher field `labels.plan` to enable plan pull requests. Apply
+the planning label to an eligible issue. If both labels are present at discovery,
+the watcher selects the planning route and validates the planning label's actor.
+An issue with only the regular trigger follows the plan approval flow in Leitwerk.
+
+Plan commits use the pinned Git identity for the author, committer, and DCO sign-off.
+Leitwerk opens a plan PR from `leitwerk/plan-N` with
+`docs/plans/pending/N.md`. Open the PR from **Related resources** on the
+**Publish plan pull request** step in the Chronicle. Leitwerk batches eligible
+review and conversation comments for two minutes, then revises the plan on that PR.
+Editing previously processed feedback starts a new revision after the same quiet period.
+If a concurrent branch update leaves a plan revision outside the branch history,
+Leitwerk reloads the plan from the new branch head and applies the feedback again.
+A reviewer commit on top of the published revision confirms publication.
+Leitwerk acknowledges inline feedback in its original thread. If an acknowledgment
+fails, the Chronicle shows a warning and the process returns to waiting for review.
+Comments from the configured `bot_login` and marked automation replies are
+excluded from plan feedback, including when the integration account opened the
+issue. A merge approves the Markdown at the recorded merge commit. Closing the
+plan PR without merging stops the run.
+
+After merge, Leitwerk starts `leitwerk/issue-N` at the merge revision and pushes
+a commit moving the plan to `docs/plans/approved/N.md`. After confirming the
+push, Leitwerk adds the regular trigger and removes the planning label individually, then
+continues the same process using the merged plan. The code PR delivers the move
+to the target branch along with the implementation. The source issue closes
+when the code PR merges.
 
 ## Delivery and recovery
 
@@ -62,6 +93,8 @@ label, comments, and closes the issue. Unmerged closure removes the trigger and
 comments without closing the issue. Source cancellation aborts waiting delivery;
 terminal PR reconciliation takes precedence. UI-origin processes never need a
 source issue.
+
+The same `bot_login` and automation marker exclusions apply to code PR feedback.
 
 ## Composition
 

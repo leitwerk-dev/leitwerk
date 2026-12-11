@@ -241,7 +241,7 @@ export function buildProcessWatcherRegistry(
 		listAll: () => registrations.map(({ view }) => view),
 		listBySource: <TConfig, TEvent>(source: ProcessWatcherSource<TConfig, TEvent>) =>
 			registrations
-				.filter((watcher) => watcher.source === source)
+				.filter((watcher) => watcher.source.id === source.id)
 				.map(({ view }) => view) as RegisteredProcessWatcherLike<TConfig, TEvent>[],
 	};
 }

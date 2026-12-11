@@ -24,6 +24,7 @@ describe("resolveRuntimeServerConfig", () => {
 
 	it("patches the runtime config with env overrides", () => {
 		const config = getDefaultConfig();
+		config.local_worker = { ...config.local_worker, allow_host_docker: true };
 		const resolved = resolveRuntimeServerConfig(config, {
 			HOST: "0.0.0.0",
 			PORT: "9090",
@@ -44,6 +45,7 @@ describe("resolveRuntimeServerConfig", () => {
 		expect(resolved.config.server.port).toBe(9090);
 		expect(resolved.config.server.base_url).toBe("http://localhost:9090");
 		expect(resolved.config.local_worker?.command).toBe("node");
+		expect(resolved.config.local_worker?.allow_host_docker).toBe(true);
 		expect(resolved.config.local_worker?.args).toEqual([
 			"--conditions=source",
 			"--import",

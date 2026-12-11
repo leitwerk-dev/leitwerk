@@ -441,6 +441,20 @@ extensions:
 #         bot_login: YOUR_BOT_LOGIN
 #         allowed_organization: leitwerk-dev
 
+# Optional GitHub plan PR review (merge into process_configs):
+#   github_repo_change_process:
+#     watchers:
+#       use_leitwerk:
+#         enabled: true
+#         profile: public
+#         poll_interval: 30s
+#         repositories:
+#           include: [leitwerk-dev/example]
+#         labels:
+#           trigger: use-leitwerk
+#           plan: use-leitwerk-plan
+#           done: leitwerk-done
+
 # Optional Jira Data Center profile (merge into extensions, not a duplicate key):
 #   jira:
 #     profiles:

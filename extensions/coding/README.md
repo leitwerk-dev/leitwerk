@@ -13,7 +13,8 @@ fields. The model can inspect relevant files with Pi's read-only `read`, `grep`,
 the implemented change, using the plan for intent and the launch-pinned formatting
 rules. The turn uses the `coding.implementation` model purpose and persists normalized
 commit messages in `finalization.commitMessages` and request copy in
-`finalization.pullRequests`, both keyed by project. Deliver commits, pushes, and publishes.
+`finalization.pullRequests`, both keyed by project. The parser accepts plain JSON
+or JSON inside one enclosing Markdown code fence. Deliver commits, pushes, and publishes.
 Resumed processes can still use the legacy `generatedCommitMessage`.
 
 Each Git inspection command has a 60-second deadline by default. Configure

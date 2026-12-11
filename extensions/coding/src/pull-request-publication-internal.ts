@@ -41,7 +41,10 @@ export function createPullRequestChangeProcess<
 	provider: string,
 	label: string,
 	docker: boolean,
-	config: Pick<RepositoryChangeProcessConfig<P>, "paramsCodec" | "launcher" | "workflow"> & {
+	config: Pick<
+		RepositoryChangeProcessConfig<P>,
+		"paramsCodec" | "launcher" | "workflow" | "planReview"
+	> & {
 		/** @internal */ publication: RepositoryChangePublicationAdapter<P>;
 		/** @internal */ watcher: Omit<
 			ProcessWatcherDefinition<P, E, C>,
@@ -156,6 +159,7 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 	},
 	options?: {
 		/** @internal */ updatePullRequestTool?: string;
+		/** @internal */ feedbackSourceIssueNumber?(params: P): number | undefined;
 	},
 ) {
 	const remote = (state: RepositoryChangeState) =>
@@ -186,6 +190,9 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 			inlineCursor: remote(state).inlineCursor,
 			quietPeriodMs: 120000,
 			pollInterval: "30s",
+			...(options?.feedbackSourceIssueNumber
+				? { sourceIssueNumber: options.feedbackSourceIssueNumber(params) }
+				: {}),
 		})),
 		read: ({ state, event }) => readPullRequestFeedback(remote(state), event),
 	};
