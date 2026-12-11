@@ -8,8 +8,8 @@ type TurnRecordView = ProcessTimelineTurnSummary;
 
 import {
 	buildChronicleTurnRailItem,
-	formatChronicleTurnLabel,
-	getChronicleTurnPresentation,
+	formatChronicleTurnTitle,
+	formatOperatorDecisionLabel,
 	getChronicleTurnPreview,
 	getChronicleTurnShape,
 } from "./chronicle-view-model.js";
@@ -40,7 +40,8 @@ function makeTurnRecord(overrides: Partial<TurnRecordView> = {}): TurnRecordView
 
 describe("chronicle view model", () => {
 	it("formats concrete turn labels for display", () => {
-		expect(formatChronicleTurnLabel("run_single_prompt")).toBe("Run Single Prompt");
+		const title = formatChronicleTurnTitle({ displayTurn: "run_single_prompt" });
+		expect(title).toBe("Run Single Prompt");
 	});
 
 	it("maps turn records to distinct Turn Rail shapes", () => {
@@ -61,14 +62,12 @@ describe("chronicle view model", () => {
 	});
 
 	it("classifies automatic turns as orchestration automation", () => {
-		expect(getChronicleTurnPresentation(makeTurnRecord({ turnType: "automatic" }))).toBe(
-			"automatic_turn",
-		);
 		const railItem = buildChronicleTurnRailItem(
 			makeTurnRecord({ id: "trn_auto", turnId: "commit_and_merge", turnType: "automatic" }),
 		);
 		expect(railItem).toEqual(
 			expect.objectContaining({
+				presentation: "automatic_turn",
 				kindLabel: "Automation",
 				hierarchy: "primary",
 				shape: "circle",
@@ -76,15 +75,12 @@ describe("chronicle view model", () => {
 		);
 	});
 
-	it("classifies external-trigger annotations as external trigger turns", () => {
-		expect(
-			getChronicleTurnPresentation(
-				makeTurnRecord({
-					turnType: "external",
-					presentation: "external_trigger",
-				}),
-			),
-		).toBe("external_trigger");
+	it.each([
+		["Approve plan", "Approve plan"],
+		["approve", "Approved"],
+		["completed", null],
+	])("formats operator outcome %s as %s", (outcome, label) => {
+		expect(formatOperatorDecisionLabel(outcome)).toBe(label);
 	});
 
 	it("builds markdown-aware previews", () => {

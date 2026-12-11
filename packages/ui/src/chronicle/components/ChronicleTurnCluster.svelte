@@ -1,11 +1,13 @@
 <script lang="ts">
 import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
 import type { Snippet } from "svelte";
-import { formatTurnId } from "../../lib/format.js";
 import { markdownToPlainText, truncateText } from "../../lib/markdown.js";
 import type { ChronicleTurnClusterItem } from "../lib/chronicle-projection.js";
 import type { ChronicleTicketArtifact } from "../lib/chronicle-ticket-artifact.js";
-import { formatChronicleIterationProgress } from "../lib/chronicle-view-model.js";
+import {
+	formatChronicleIterationProgress,
+	formatOperatorDecisionLabel,
+} from "../lib/chronicle-view-model.js";
 import { formatChronicleCost, formatChronicleDuration } from "../lib/formatting.js";
 import { presentTurnResult } from "../lib/result-presentation.js";
 import ChronicleCreateIssueButton from "./ChronicleCreateIssueButton.svelte";
@@ -89,6 +91,17 @@ const kind = $derived(
 				? "external"
 				: "system",
 );
+const { operatorActionLabel, decisionText } = $derived.by(() => {
+	const title = cluster.title.trim().toLowerCase();
+	const label = cluster.actionLabel?.toLowerCase();
+	const detail = cluster.sections.find((section) => section.kind === "operator_decision")?.text;
+	const text = detail?.trim().toLowerCase();
+	const detailLabel = formatOperatorDecisionLabel(detail)?.toLowerCase() ?? text;
+	return {
+		operatorActionLabel: label === title ? null : cluster.actionLabel,
+		decisionText: text && text !== title && detailLabel !== label ? detail : null,
+	};
+});
 
 function openDetails() {
 	onOpenReasoningDetails(cluster.turnRecordId);
@@ -123,22 +136,22 @@ function openDetails() {
 	<div class="turn-body" id={`turn-body-${cluster.turnRecordId}`} hidden={isFailed && !failureExpanded}>
 {#each cluster.resources ?? [] as link (link.id)}<a class="reviewed-result" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>{/each}
 	{#if cluster.reviewedTurnRecordId}<a class="reviewed-result" href={`#chronicle-turn-${cluster.reviewedTurnRecordId}`}>Reviewed result</a>{/if}
- {#if cluster.transition}<p>{cluster.transition.accepted ? "Started" : "Selected"} {formatTurnId(cluster.transition.selectedTurnId)}</p>{/if}
 
-	{#each cluster.sections as section, index (`${cluster.turnRecordId}-${index}`)}
-		{#if !isFailed && section.kind === "operator_decision" && section.text && section.text.trim() !== cluster.title.trim()}
-			<div class="decision-section" data-section="operator-decision">
+	{#if !isFailed && (operatorActionLabel || decisionText)}
+		<div class="decision-section" data-section="operator-decision">
+			{#if operatorActionLabel}<p class="decision-action">{operatorActionLabel}</p>{/if}
+			{#if decisionText}
 				<dl class="decision-fields">
-					{#each section.text.split('\n\n') as block, blockIndex (`${blockIndex}-${block}`)}
+					{#each decisionText.split('\n\n') as block, blockIndex (`${blockIndex}-${block}`)}
 						{@const parts = block.split(':\n')}
 						<div class="decision-field">
 							{#if parts.length === 2}<dt>{parts[0]}</dt><dd>{parts[1]}</dd>{:else}<dd>{block}</dd>{/if}
 						</div>
 					{/each}
 				</dl>
-			</div>
-		{/if}
-	{/each}
+			{/if}
+		</div>
+	{/if}
 
 	{#if progress && !isLlm}<ChronicleTurnProgress report={progress.report} attemptStatus={progress.attemptStatus} recordedAt={progress.recordedAt} />{/if}
 
@@ -192,12 +205,10 @@ function openDetails() {
 			<div class="support-progress">{#if progress && isLlm}<ChronicleTurnProgress report={progress.report} attemptStatus={progress.attemptStatus} recordedAt={progress.recordedAt} compact />{/if}</div>
 			<div class="footer-actions">
 				{#if compactResult && onDraftTicket}<ChronicleCreateIssueButton {onDraftTicket} artifact={{ kind: "turn_result", turnRecordId: cluster.turnRecordId }} />{/if}
-				{#if cluster.turnRecordId}
-					<div class="turn-info-actions">
-						{#if hasReasoning}<ChronicleTurnDetailsButton kind="reasoning" title={cluster.title} onClick={() => onOpenReasoningDetails(cluster.turnRecordId, "reasoning")} />{/if}
-						<ChronicleTurnDetailsButton title={cluster.title} onClick={openDetails} />
-					</div>
-				{/if}
+				<div class="turn-info-actions">
+					{#if hasReasoning}<ChronicleTurnDetailsButton kind="reasoning" title={cluster.title} onClick={() => onOpenReasoningDetails(cluster.turnRecordId, "reasoning")} />{/if}
+					<ChronicleTurnDetailsButton title={cluster.title} onClick={openDetails} />
+				</div>
 			</div>
 		</div>
 	{/if}
@@ -237,7 +248,8 @@ function openDetails() {
 	.support-progress { min-width: 0; }
 	.footer-actions { display: flex; align-items: center; gap: 14px; }
 	.turn-info-actions { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
-	.decision-section { padding-inline-start: 42px; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.5; }
+	.decision-section { display: grid; gap: 6px; padding-inline-start: 42px; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.5; }
+	.decision-action { margin: 0; color: var(--chronicle-text); font-size: var(--type-body); font-weight: 500; overflow-wrap: anywhere; }
 	.decision-fields { display: grid; gap: 6px; margin: 0; }
 	.decision-field { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 	dt { font-weight: 600; }

@@ -14,16 +14,9 @@ function cluster(overrides: Partial<ChronicleTurnClusterItem> = {}): ChronicleTu
 		anchorId: "turn-1",
 		turnRecordId: "record-1",
 		turnId: "plan",
-		turnType: "llm",
 		title: "Plan",
-		turnLabel: "plan",
-		pathLabel: null,
 		createdAt: "2026-09-10T10:00:00Z",
-		preview: "Update the garden notes.",
-		isOperatorDecision: false,
 		turnPresentation: "llm_turn",
-		turnKindLabel: "LLM turn",
-		terminalStatus: null,
 		sections: [{ kind: "turn_result", markdown: "Update the garden notes." }],
 		modelProfileId: "sandbox",
 		usage: null,
@@ -220,5 +213,42 @@ describe("result reading order", () => {
 			"Full validation was not run.",
 		);
 		expect(target.querySelector(".result-outline")).toBeNull();
+	});
+});
+
+describe("operator decision cards", () => {
+	async function renderDecision(text: string, actionLabel = "Approve plan") {
+		const target = await render(
+			cluster({
+				turnId: "plan_review",
+				title: "Review Plan",
+				turnPresentation: "operator_decision",
+				actionLabel,
+				modelProfileId: null,
+				sections: [{ kind: "operator_decision", text }],
+			}),
+		);
+		return target.querySelector('[data-section="operator-decision"]');
+	}
+
+	it("shows the action label ahead of actor and submitted fields", async () => {
+		const decision = await renderDecision("Actor:\nJonas\n\nNotes:\nLooks good");
+		const items = decision?.querySelectorAll(".decision-action, dt, dd") ?? [];
+		expect(Array.from(items, (item) => item.textContent)).toEqual([
+			"Approve plan",
+			"Actor",
+			"Jonas",
+			"Notes",
+			"Looks good",
+		]);
+	});
+
+	it.each([
+		["Approve plan", "Approve plan"],
+		["Approve", "Approved"],
+	])("renders the bare decision %s once as %s", async (text, actionLabel) => {
+		const decision = await renderDecision(text, actionLabel);
+		expect(decision?.textContent?.trim()).toBe(actionLabel);
+		expect(decision?.querySelector(".decision-fields")).toBeNull();
 	});
 });

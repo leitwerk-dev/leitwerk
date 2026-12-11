@@ -232,8 +232,7 @@ describe("buildChronicleProjection", () => {
 			"live_tail",
 		]);
 		expect(clusters(projection)[0]).toMatchObject({
-			turnLabel: "run_single_prompt",
-			pathLabel: "Continuing the main path",
+			turnId: "run_single_prompt",
 			facts: { startedAt: "2026-04-18T10:00:00.000Z", endedAt: "2026-04-18T10:01:00.000Z" },
 			sections: [
 				{
@@ -259,7 +258,6 @@ describe("buildChronicleProjection", () => {
 		expect(projection.timelineItems.some((item) => item.kind === "operator_input")).toBe(false);
 		expect(clusters(projection)[0]).toMatchObject({
 			turnPresentation: "operator_decision",
-			pathLabel: null,
 		});
 		expect(clusters(projection)[1].triggeringInput).toMatchObject({
 			inputId: "inp_1",
@@ -270,9 +268,14 @@ describe("buildChronicleProjection", () => {
 	it("does not classify external-trigger turns as operator decisions", () => {
 		const projection = buildProjection({ turnRecords: [makeTurnRecord({ turnType: "external" })] });
 		expect(clusters(projection)[0]).toMatchObject({
-			isOperatorDecision: false,
 			turnPresentation: "external_trigger",
+			actionLabel: null,
 		});
+	});
+
+	it("projects the chosen action label for an operator decision", () => {
+		const turn = makeTurnRecord({ turnType: "human", outcome: "Approve plan" });
+		expect(clusters(buildProjection({ turnRecords: [turn] }))[0].actionLabel).toBe("Approve plan");
 	});
 
 	it.each([

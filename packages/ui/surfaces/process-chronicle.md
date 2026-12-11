@@ -11,6 +11,7 @@ The shared entry header establishes the sequence: icon, title and recorded metad
 ## Reading history
 
 - Initial prompts remain readable in their own quiet entry. Recorded LLM turn prompts appear as optional, single-line previews that open the full turn details.
+- Chronological order and the rail show which step ran next after a completed turn. Operator decision cards show the chosen action label once, ahead of actor attribution and submitted fields. A card title that matches the displayed action label serves as its label.
 - The latest result starts expanded. Earlier rich results start as summaries with Expand result; users can expand or collapse them in place. A historical turn result of at most 240 characters stays complete and compact when it has no recorded turn prompt, line breaks, or block Markdown prefix.
 - Result areas use the strongest text and a light accent surface. Create issue belongs to the durable result; compact sentences put it beside Turn details in the footer. Selected-leaf results retain their renderer or Markdown fallback, and capture errors keep their fallback details visible.
 - Completed and live cards place Show reasoning immediately beside Turn details in the final footer, opening execution Trace in the process inspector. Omit Show reasoning when no details exist. Live reasoning previews, open questions, answer forms, and live stop controls remain above that footer.
