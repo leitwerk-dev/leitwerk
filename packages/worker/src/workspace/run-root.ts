@@ -209,27 +209,16 @@ async function gatherAgentsAndSkills(
 	return { aggregatedAgentsMdSources, agentsMd, skillsMap };
 }
 
-async function writeAggregatedArtifacts(
+function createManifest(
 	plan: RunRootPlan,
-	git: RunRootGitOps,
 	components: ComponentManifestEntry[],
-	agentsMd?: string,
-	skillsMap?: Map<string, { content: string; source: string }>,
-): Promise<ComponentManifest> {
-	const root = plan.workspaceRoot;
-	const manifest: ComponentManifest = {
+): ComponentManifest {
+	return {
 		version: 1,
 		instanceId: plan.instanceId,
 		createdAt: new Date().toISOString(),
 		components,
 	};
-	await git.writeFile(root, MANIFEST_REL, serializeManifest(manifest));
-	if (agentsMd !== undefined) await git.writeFile(root, AGGREGATED_AGENTS_REL, agentsMd);
-	for (const [skillId, { content }] of skillsMap ?? []) {
-		const rel = path.join(SKILLS_DIR_REL, `${skillId}.md`);
-		await git.writeFile(root, rel, content);
-	}
-	return manifest;
 }
 
 async function finalizeRunRoot(
@@ -252,9 +241,12 @@ async function finalizeRunRoot(
 		: agentsMd;
 	const loadedSkills = [...skillsMap.keys()].sort((a, b) => a.localeCompare(b));
 
-	let manifest: ComponentManifest | undefined;
+	const manifest = createManifest(plan, entries);
 	try {
-		manifest = await writeAggregatedArtifacts(plan, git, entries, instructions, skillsMap);
+		await git.writeFile(plan.workspaceRoot, MANIFEST_REL, serializeManifest(manifest));
+		await git.writeFile(plan.workspaceRoot, AGGREGATED_AGENTS_REL, instructions);
+		for (const [skillId, { content }] of skillsMap)
+			await git.writeFile(plan.workspaceRoot, path.join(SKILLS_DIR_REL, `${skillId}.md`), content);
 	} catch (e) {
 		errors.push(`write: ${e instanceof Error ? e.message : String(e)}`);
 	}
@@ -262,7 +254,7 @@ async function finalizeRunRoot(
 	if (new Set(entries.map(({ key }) => key)).size !== entries.length) {
 		errors.push("Duplicate component keys");
 	}
-	if (errors.length || !manifest) throw new RunRootPreparationError(errors);
+	if (errors.length) throw new RunRootPreparationError(errors);
 	return {
 		manifest,
 		aggregatedAgentsMdSources,
@@ -323,7 +315,7 @@ export async function materializePinnedRunRoot(
 		pin,
 		retained?.repoLocator === component.repoLocator,
 	);
-	const manifest = await writeAggregatedArtifacts(plan, git, [
+	const manifest = createManifest(plan, [
 		{
 			...component,
 			clonedAt: retained?.clonedAt ?? new Date().toISOString(),
@@ -331,6 +323,7 @@ export async function materializePinnedRunRoot(
 			revision: pin.headSha,
 		},
 	]);
+	await git.writeFile(plan.workspaceRoot, MANIFEST_REL, serializeManifest(manifest));
 	return { manifest, aggregatedAgentsMdSources: [], loadedSkills: [] };
 }
 

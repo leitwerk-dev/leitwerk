@@ -1,7 +1,6 @@
 import path from "node:path";
 import { type Actor, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import {
-	type CoreServerSetupDeps,
 	coreHostCapabilities,
 	createCapabilityAccessor,
 	type ExternalSourceServiceLike,
@@ -13,6 +12,7 @@ import {
 	type ProcessQuestionServiceLike,
 	type ProgrammaticLaunchRequestLike,
 	type ProvidedCapability,
+	type RegisteredProcessWatcherLike,
 } from "@leitwerk-dev/process-sdk";
 import { createWikiIntegration, topicWikiCapability } from "@leitwerk-dev/wiki/integration";
 import type { LeitwerkConfig } from "../config/index.js";
@@ -134,13 +134,17 @@ export function buildHostCapabilities(input: {
 							actor: opts.actor ?? SYSTEM_ACTOR,
 						});
 					},
-					startWatcher(watcher, event, opts) {
+					startWatcher<TConfig, TEvent>(
+						watcher: RegisteredProcessWatcherLike<TConfig, TEvent>,
+						event: TEvent,
+						opts: { idempotencyKey: string; actor?: Actor },
+					) {
 						return input.launchCoordinator.startWatcher(watcher, event, {
-							...opts,
+							idempotencyKey: opts.idempotencyKey,
 							actor: opts.actor ?? SYSTEM_ACTOR,
 						});
 					},
-				} satisfies CoreServerSetupDeps["launchRuns"],
+				},
 				polling: input.polling,
 				processModelSelection: input.processModelSelection,
 				processQuestions: input.processQuestions,

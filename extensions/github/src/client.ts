@@ -232,6 +232,17 @@ export function assertGitHubRepository(profile: GitHubProfile, owner: string, re
 	}
 }
 
+// A 403 without rate-limit evidence may be a permission or SSO failure.
+async function rateLimited(response: Response) {
+	return (
+		response.status === 429 ||
+		(response.status === 403 &&
+			(response.headers.has("retry-after") ||
+				response.headers.get("x-ratelimit-remaining") === "0" ||
+				/\brate[ -]limit\b/i.test(await response.text())))
+	);
+}
+
 /** @public */
 export class GitHubClient extends RepositoryHttpClient {
 	/** @internal */
@@ -284,14 +295,14 @@ export class GitHubClient extends RepositoryHttpClient {
 	/** @internal */
 	async searchPullRequests(
 		label: string,
-		repositories?: readonly string[],
+		repositories: readonly string[] = [],
 	): Promise<GitHubSearchPullRequest[]> {
 		const org = this.profile.allowedOrganization;
 		const base = `is:pr is:open draft:false label:${JSON.stringify(label)}`;
 		const queries: string[] = [];
 		if (org) {
 			queries.push(`${base} org:${org}`);
-		} else if (repositories !== undefined) {
+		} else {
 			let current = base;
 			for (const repo of repositories) {
 				const qualifier = ` repo:${repo}`;
@@ -303,23 +314,13 @@ export class GitHubClient extends RepositoryHttpClient {
 				}
 			}
 			if (current !== base) queries.push(current);
-		} else {
-			queries.push(base);
 		}
-		const items: GitHubSearchPullRequest[] = [];
-		const seen = new Set<string>();
+		const items = new Map<string, GitHubSearchPullRequest>();
 		for (const q of queries) {
 			for (let page = 1; page <= 10; page++) {
 				const path = `/search/issues?${new URLSearchParams({ q, per_page: "100", page: String(page) })}`;
 				const response = await this.rawResponse(path);
-				// A 403 without rate-limit evidence may be a permission or SSO failure.
-				if (
-					response.status === 429 ||
-					(response.status === 403 &&
-						(response.headers.has("retry-after") ||
-							response.headers.get("x-ratelimit-remaining") === "0" ||
-							/\brate[ -]limit\b/i.test(await response.text())))
-				) {
+				if (await rateLimited(response)) {
 					const retry = Number(response.headers.get("retry-after")) * 1000;
 					const reset =
 						response.headers.get("x-ratelimit-remaining") === "0"
@@ -335,14 +336,12 @@ export class GitHubClient extends RepositoryHttpClient {
 				const batch = (await response.json()) as { items: GitHubSearchPullRequest[] };
 				for (const item of batch.items) {
 					const key = `${item.repository_url}#${item.number}`;
-					if (seen.has(key)) continue;
-					seen.add(key);
-					items.push(item);
+					if (!items.has(key)) items.set(key, item);
 				}
 				if (batch.items.length < 100) break;
 			}
 		}
-		return items;
+		return [...items.values()];
 	}
 	/** @internal */
 	async isRepositoryCollaborator(owner: string, repo: string, login: string) {
@@ -385,18 +384,25 @@ export class GitHubClient extends RepositoryHttpClient {
 		);
 	}
 	/** @internal */
-	createPullRequestReview(
+	async createPullRequestReview(
 		owner: string,
 		repo: string,
 		number: number,
 		input: GitHubReviewInput,
 		signal?: AbortSignal,
-	) {
-		return this.writeJson<GitHubReview>(
+	): Promise<GitHubReview> {
+		const response = await this.rawResponse(
 			`${this.repositoryPath(owner, repo)}/pulls/${number}/reviews`,
-			"POST",
-			input,
-			signal,
+			{
+				method: "POST",
+				body: JSON.stringify(input),
+				signal,
+			},
+		);
+		if (response.ok) return response.json();
+		throw new IntegrationHttpError(
+			(await rateLimited(response)) ? 429 : response.status,
+			"GitHub review creation failed",
 		);
 	}
 	/** @internal */
@@ -666,13 +672,8 @@ export class GitHubClient extends RepositoryHttpClient {
 
 	/** @public */
 	async isAncestor(owner: string, repo: string, ancestor: string, descendant: string) {
-		try {
-			const { status } = await this.compare(owner, repo, ancestor, descendant);
-			return status === "identical" || status === "ahead";
-		} catch (error) {
-			if (error instanceof IntegrationHttpError && error.status === 404) return false;
-			throw error;
-		}
+		const { status } = await this.compare(owner, repo, ancestor, descendant);
+		return status === "identical" || status === "ahead";
 	}
 
 	/** @public */

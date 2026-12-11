@@ -2629,14 +2629,6 @@ export class FlowProcessBuilder<TParams = unknown, TState = unknown> extends Flo
 		return this;
 	}
 
-	/** Pin a read-only checkout before worker turns. @internal */
-	pinnedRepositoryCheckout(
-		fn: NonNullable<ExtensionProcessDefinition<TParams, TState>["pinnedRepositoryCheckout"]>,
-	): this {
-		this.configuration.pinnedRepositoryCheckout = fn;
-		return this;
-	}
-
 	/** Declare runner-provided process runtime capabilities. @public */
 	runtime(capabilities: ProcessRuntimeCapabilities): this {
 		const runtime = {

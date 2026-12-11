@@ -18,7 +18,7 @@ const testClient = (profile: Partial<GitHubProfile> = {}) =>
 afterEach(() => vi.unstubAllGlobals());
 
 describe("GitHubClient", () => {
-	it("chunks repository-scoped Search queries within GitHub limits, classifies GraphQL forbidden errors, and treats compare 404 as non-ancestor", async () => {
+	it("chunks repository-scoped Search queries within GitHub limits, classifies GraphQL forbidden errors, and preserves compare 404", async () => {
 		const urls: string[] = [];
 		vi.stubGlobal("fetch", async (url: string) => {
 			urls.push(url);
@@ -30,7 +30,7 @@ describe("GitHubClient", () => {
 			return new Response(null, { status: 404 });
 		});
 		const client = testClient();
-		expect(await client.searchPullRequests("review", [])).toEqual([]);
+		expect(await client.searchPullRequests("review")).toEqual([]);
 		expect(urls).toEqual([]);
 		const repos = Array.from({ length: 12 }, (_, index) => `acme/repository-name-${index}`);
 		const results = await client.searchPullRequests("review", repos);
@@ -46,23 +46,31 @@ describe("GitHubClient", () => {
 		await expect(client.resolveReviewThread("thread-7")).rejects.toBeInstanceOf(
 			GitHubThreadResolutionForbidden,
 		);
-		expect(await client.isAncestor("acme", "repo", "a".repeat(40), "b".repeat(40))).toBe(false);
+		await expect(client.isAncestor("acme", "repo", "old", "new")).rejects.toMatchObject({
+			status: 404,
+		});
 	});
 
 	it("preserves Search permission failures and backs off actual rate limits", async () => {
 		vi.stubGlobal("fetch", async () =>
 			Response.json({ message: "Resource protected by SSO" }, { status: 403 }),
 		);
-		await expect(testClient().searchPullRequests("triage")).rejects.toMatchObject({ status: 403 });
+		const client = testClient({ allowedOrganization: "acme" });
+		await expect(client.searchPullRequests("triage")).rejects.toMatchObject({ status: 403 });
 		vi.stubGlobal(
 			"fetch",
 			async () => new Response(null, { status: 403, headers: { "retry-after": "90" } }),
 		);
-		const failure = await testClient()
-			.searchPullRequests("triage")
-			.catch((error: unknown) => error);
+		const failure = await client.searchPullRequests("triage").catch((error: unknown) => error);
 		expect(failure).toBeInstanceOf(GitHubSearchThrottle);
 		expect(failure).toMatchObject({ retryAfterMs: 90_000 });
+		await expect(
+			client.createPullRequestReview("acme", "repo", 1, {
+				commit_id: "sha",
+				event: "APPROVE",
+				body: "LGTM",
+			}),
+		).rejects.toMatchObject({ status: 429 });
 	});
 
 	it("cancels an in-flight label creation request with the caller's signal", async () => {

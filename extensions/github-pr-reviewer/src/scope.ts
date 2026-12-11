@@ -1,6 +1,7 @@
 import type { GitHubClientLike, GitHubPullRequest, GitHubRepository } from "@leitwerk-dev/github";
 import {
 	defineProcessWatcherSource,
+	type LaunchPreparationCheck,
 	parseProcessWatcherLaunchModelConfig,
 } from "@leitwerk-dev/process-sdk";
 import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
@@ -40,6 +41,7 @@ export interface Admission {
 	repository: GitHubRepository;
 	pr: GitHubPullRequest;
 	revision: Revision;
+	sshCheck: LaunchPreparationCheck;
 }
 
 /** @internal */
