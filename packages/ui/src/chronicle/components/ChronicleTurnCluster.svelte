@@ -4,7 +4,10 @@ import type { Snippet } from "svelte";
 import { markdownToPlainText, truncateText } from "../../lib/markdown.js";
 import type { ChronicleTurnClusterItem } from "../lib/chronicle-projection.js";
 import type { ChronicleTicketArtifact } from "../lib/chronicle-ticket-artifact.js";
-import { formatChronicleIterationProgress } from "../lib/chronicle-view-model.js";
+import {
+	formatChronicleIterationProgress,
+	formatOperatorDecisionLabel,
+} from "../lib/chronicle-view-model.js";
 import { formatChronicleCost, formatChronicleDuration } from "../lib/formatting.js";
 import { presentTurnResult } from "../lib/result-presentation.js";
 import ChronicleCreateIssueButton from "./ChronicleCreateIssueButton.svelte";
@@ -93,9 +96,10 @@ const { operatorActionLabel, decisionText } = $derived.by(() => {
 	const label = cluster.actionLabel?.toLowerCase();
 	const detail = cluster.sections.find((section) => section.kind === "operator_decision")?.text;
 	const text = detail?.trim().toLowerCase();
+	const detailLabel = formatOperatorDecisionLabel(detail)?.toLowerCase() ?? text;
 	return {
 		operatorActionLabel: label === title ? null : cluster.actionLabel,
-		decisionText: text && text !== title && text !== label ? detail : null,
+		decisionText: text && text !== title && detailLabel !== label ? detail : null,
 	};
 });
 

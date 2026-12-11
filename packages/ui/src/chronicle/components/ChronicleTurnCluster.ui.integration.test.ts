@@ -217,13 +217,13 @@ describe("result reading order", () => {
 });
 
 describe("operator decision cards", () => {
-	async function renderDecision(text: string) {
+	async function renderDecision(text: string, actionLabel = "Approve plan") {
 		const target = await render(
 			cluster({
 				turnId: "plan_review",
 				title: "Review Plan",
 				turnPresentation: "operator_decision",
-				actionLabel: "Approve plan",
+				actionLabel,
 				modelProfileId: null,
 				sections: [{ kind: "operator_decision", text }],
 			}),
@@ -243,9 +243,12 @@ describe("operator decision cards", () => {
 		]);
 	});
 
-	it("does not duplicate the action label when no extra fields were recorded", async () => {
-		const decision = await renderDecision("Approve plan");
-		expect(decision?.textContent?.match(/Approve plan/g)).toHaveLength(1);
+	it.each([
+		["Approve plan", "Approve plan"],
+		["Approve", "Approved"],
+	])("renders the bare decision %s once as %s", async (text, actionLabel) => {
+		const decision = await renderDecision(text, actionLabel);
+		expect(decision?.textContent?.trim()).toBe(actionLabel);
 		expect(decision?.querySelector(".decision-fields")).toBeNull();
 	});
 });
