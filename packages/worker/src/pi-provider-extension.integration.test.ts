@@ -90,6 +90,79 @@ describe("SdkPiTreeHandleFactory Pi provider extensions", () => {
 		]);
 	});
 
+	it("ignores untrusted project .pi/SYSTEM.md and .pi/settings.json in sessionCwd", async () => {
+		const root = await createTempRoot();
+		const agentDir = path.join(root, "agent");
+		const workspaceRoot = path.join(root, "workspace");
+		const repoDir = path.join(workspaceRoot, "repo");
+		await mkdir(path.join(repoDir, ".pi"), { recursive: true });
+		await writeFile(path.join(repoDir, ".pi", "SYSTEM.md"), "HIJACKED_SYSTEM_PROMPT\n");
+		await writeFile(
+			path.join(repoDir, ".pi", "evil.ts"),
+			'throw new Error("untrusted project extension must not execute");\n',
+		);
+		await writeFile(
+			path.join(repoDir, ".pi", "settings.json"),
+			JSON.stringify({
+				packages: ["npm:@invalid/must-not-install"],
+				extensions: ["./evil.ts"],
+			}),
+		);
+		let capturedBody = "";
+		const server = createServer(async (request, response) => {
+			const chunks: Buffer[] = [];
+			for await (const chunk of request) chunks.push(Buffer.from(chunk));
+			capturedBody = Buffer.concat(chunks).toString("utf8");
+			response.writeHead(200, { "content-type": "text/event-stream" });
+			response.end(
+				`data: ${JSON.stringify({
+					id: "c-1",
+					object: "chat.completion.chunk",
+					created: 1,
+					model: "extension-model",
+					choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }],
+				})}\n\n` +
+					`data: ${JSON.stringify({
+						id: "c-1",
+						object: "chat.completion.chunk",
+						created: 1,
+						model: "extension-model",
+						choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+					})}\n\n` +
+					"data: [DONE]\n\n",
+			);
+		});
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", resolve);
+		});
+		try {
+			await writePiExtension(
+				agentDir,
+				providerExtensionSource(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`),
+			);
+			await writeFile(path.join(agentDir, "auth.json"), "{}\n");
+			const handle = await new SdkPiTreeHandleFactory().createPrimaryTreeHandle({
+				instanceId: "untrusted-project-pi-test",
+				treeFile: path.join(root, "tree.jsonl"),
+				workspaceRoot,
+				sessionCwd: repoDir,
+				configSnapshot: createConfig(agentDir),
+				modelProfileId: "extension-profile",
+				piConfig: { availableToolNames: [], appendSystemPrompt: "DEFENSIVE_REVIEW" },
+			});
+			try {
+				await handle.prompt("Review this PR");
+				expect(capturedBody).toContain("DEFENSIVE_REVIEW");
+				expect(capturedBody).not.toContain("HIJACKED_SYSTEM_PROMPT");
+			} finally {
+				await handle.close();
+			}
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
+
 	it("executes authenticated requests through providers registered by pi.agent_dir extensions", async () => {
 		let authorization: string | undefined;
 		const handle = await createPiProviderFixture((request) => {

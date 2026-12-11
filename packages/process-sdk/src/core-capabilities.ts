@@ -711,6 +711,17 @@ export interface ProcessEngineLike {
 export interface ProcessObservationUpdate {
 	/** @internal */ expected: ProcessInstance;
 	/** @internal */ projectsJson?: string;
+	/** Update coordinates and the process URL atomically against projectsJson. @internal */
+	project?: {
+		/** @internal */
+		id: string;
+		/** @internal */
+		repoLocator: string;
+		/** @internal */
+		baseBranch: string;
+		/** @internal */
+		externalUrl: string;
+	};
 	/** @internal */ state?: unknown;
 	/** Namespaced metadata merged with current scheduling metadata. @internal */ metadata?: Record<
 		string,

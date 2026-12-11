@@ -26,8 +26,8 @@ export class IntegrationHttpClient {
 	) {}
 
 	/** @internal */
-	protected async response(path: string, init: RequestInit = {}): Promise<Response> {
-		const response = await fetch(`${this.baseUrl}${path}`, {
+	protected rawResponse(path: string, init: RequestInit = {}): Promise<Response> {
+		return fetch(`${this.baseUrl}${path}`, {
 			...init,
 			headers: {
 				...this.headers,
@@ -35,6 +35,11 @@ export class IntegrationHttpClient {
 				...init.headers,
 			},
 		});
+	}
+
+	/** @internal */
+	protected async response(path: string, init: RequestInit = {}): Promise<Response> {
+		const response = await this.rawResponse(path, init);
 		if (!response.ok)
 			throw new IntegrationHttpError(
 				response.status,
