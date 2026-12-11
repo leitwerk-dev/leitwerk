@@ -98,6 +98,29 @@ describe("commit-message generation", () => {
 		});
 	});
 
+	it("accepts one enclosing JSON fence and retains Markdown inside the description", () => {
+		const description = "Example:\n```json\n{}\n```";
+		const json = JSON.stringify(
+			{
+				repo: {
+					commitMessage: "feat: update response",
+					pullRequestTitle: "Update response",
+					pullRequestDescription: description,
+				},
+			},
+			null,
+			2,
+		);
+		const fenced = `\`\`\`json\n${json}\n\`\`\``;
+		expect(parseRepositoryFinalizationCopy(fenced, ["repo"])).toEqual({
+			commitMessages: { repo: "feat: update response" },
+			pullRequests: { repo: { title: "Update response", description } },
+		});
+		expect(() => parseRepositoryFinalizationCopy(`${fenced}\nExtra commentary`, ["repo"])).toThrow(
+			SyntaxError,
+		);
+	});
+
 	it.each([
 		["commitMessage", "```\nShip change\n```", /fences/],
 		["commitMessage", "Commit message: Ship change", /prefix/],

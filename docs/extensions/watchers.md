@@ -49,6 +49,8 @@ const queueSource = defineProcessWatcherSource<QueueConfig, QueueEvent>({
 
 Core keeps watcher YAML opaque until catalog load, then invokes `parseConfig`. Validation errors preserve the `process_configs.<processId>.watchers.<watcherId>` path.
 
+Use a stable, unique source ID for each watcher contract. `listBySource` matches that ID so provider and process extensions can load the same source independently.
+
 `presentConfig` describes the effective trigger in plain language: source objects, scope, inclusion and exclusion predicates, and replay rules where relevant. Use `details` for read-only settings such as filters or batch limits. For a multiplexed poller, include `schedulerTickMs` as well as `pollInterval`. If friendly scope names need provider I/O, resolve them outside the overview request and publish the enriched presentation with `deps.watcherChecks?.present(watcher, presentation)`.
 
 ## Bind to a process
