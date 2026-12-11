@@ -47,6 +47,8 @@ const queueSource = defineProcessWatcherSource<QueueConfig, QueueEvent>({
 
 Core keeps watcher YAML opaque until catalog load, then invokes `parseConfig`. Validation errors preserve the `process_configs.<processId>.watchers.<watcherId>` path.
 
+Use a stable, unique source ID for each watcher contract. `listBySource` matches that ID so provider and process extensions can load the same source independently.
+
 ## Bind to a process
 
 Attach watchers via `.watcher(...)` on the process builder:

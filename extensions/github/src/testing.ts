@@ -406,10 +406,13 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 				this.lostResponse("reply");
 				return structuredClone(value);
 			},
-			listActionablePullRequestFeedback: async (owner, name, number, signal) =>
+			listActionablePullRequestFeedback: async (owner, name, number, signal, sourceIssueNumber) =>
 				actionableFeedback(
 					client,
 					await client.listPullRequestFeedback(owner, name, number, signal),
+					sourceIssueNumber === undefined
+						? undefined
+						: (await client.getIssue(owner, name, sourceIssueNumber)).user.login,
 				),
 			getIssue: async (owner, name, number) => {
 				const issue = repo(owner, name).issues.find((i) => i.number === number);

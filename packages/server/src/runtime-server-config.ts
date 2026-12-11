@@ -61,6 +61,7 @@ export function resolveRuntimeServerConfig(
 				...baseConfig.workers,
 			},
 			local_worker: {
+				...baseConfig.local_worker,
 				command: workerCommand,
 				args: workerArgs,
 			},

@@ -19,7 +19,10 @@ interface GitHubRepoChangeCommonParams {
 }
 
 /** @public */
-export interface GitHubIssueOriginParams extends RepositoryIssueOriginParams {}
+export interface GitHubIssueOriginParams extends RepositoryIssueOriginParams {
+	/** @internal */
+	planLabel?: string;
+}
 
 /** @public */
 export interface GitHubUiOriginParams extends RepositoryUiOriginParams {}
@@ -40,11 +43,22 @@ export function isIssueOrigin(
 export const githubRepoChangeParamsCodec =
 	createRepositoryChangeParamsCodec<GitHubRepoChangeParams>({
 		normalize(value) {
-			return normalizeRepositoryIssueChangeParams(value, "GitHub Repo Change", [
+			const params = normalizeRepositoryIssueChangeParams(value, "GitHub Repo Change", [
 				"githubProfile",
 				"sshCredentialRef",
 				"owner",
 				"repo",
 			]);
+			const planLabel = (value as { planLabel?: unknown }).planLabel;
+			if (planLabel === undefined) return params;
+			if (
+				params.origin !== "issue" ||
+				typeof planLabel !== "string" ||
+				!planLabel.trim() ||
+				planLabel === params.triggerLabel ||
+				planLabel === params.doneLabel
+			)
+				throw new Error("Invalid GitHub plan review label");
+			return { ...params, planLabel };
 		},
 	});

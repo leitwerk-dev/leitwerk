@@ -96,7 +96,10 @@ export interface GitHubPullRequestTerminalSourceConfig
 /** @public */
 export interface GitHubFeedbackSourceConfig
 	extends GitHubPullRequestTerminalSourceConfig,
-		Omit<RepositoryFeedbackSourceConfig, keyof RepositoryPullRequestSourceConfig> {}
+		Omit<RepositoryFeedbackSourceConfig, keyof RepositoryPullRequestSourceConfig> {
+	/** Allow the source issue author to review its pull request from the integration account. @internal */
+	sourceIssueNumber?: number;
+}
 
 /** @public */
 export interface GitHubIssueCancelledSourceConfig

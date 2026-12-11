@@ -98,4 +98,4 @@ export {
 	GITHUB_PR_TERMINAL_KIND,
 	githubExternal,
 } from "./external.js";
-export { githubIssueWatcherSource } from "./issue-watcher.js";
+export { type GitHubIssueWatcherEvent, githubIssueWatcherSource } from "./issue-watcher.js";

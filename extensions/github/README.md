@@ -114,6 +114,11 @@ read access. Discovery lists enabled organization repositories and checks the
 latest trigger-label actor's current membership. A launch preparation check
 rechecks the actor and label event after repository/identity preparation.
 
+GitHub issue watchers accept an optional `labels.plan` distinct from `labels.trigger`
+and `labels.done`. When the planning label is present, its latest label event
+supplies the launch authorization. The GitHub repo-change process uses this route
+for [plan PR review](../github-repo-change/README.md#review-a-plan-on-github).
+
 `githubIssueWatcherSource` retains `@leitwerk-public/github.issue`.
 `githubExternal.checks`, `pullRequestFeedback`, `pullRequestTerminal` and
 `issueCancelled` retain their separate `@leitwerk-public/github.*` contracts.
@@ -121,6 +126,9 @@ Feedback has independent conversation, review and inline cursors and a two-minut
 default quiet period. Restricted actionable feedback requires a current member
 author; edited bodies also require verified current editor membership from the
 same GraphQL snapshot as the body. Bot delivery markers are excluded.
+For a tracked issue’s plan and code pull requests, the issue author can submit
+feedback when their login is the integration account. The usual membership and
+marker checks apply.
 
 Terminal PR reconciliation takes precedence over source issue cancellation.
 Checks correlate the captured head with a refreshed PR. Both observations and

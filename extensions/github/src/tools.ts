@@ -219,7 +219,11 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 			const client = integration.client(t.profile);
 			const head = stringArg(input, "head");
 			const base = stringArg(input, "base");
-			if (head !== ctx.project?.workBranch || base !== ctx.project?.baseBranch)
+			const planHead = ctx.project?.metadata?.["leitwerk.githubPlanBranch"];
+			if (
+				(head !== ctx.project?.workBranch && head !== planHead) ||
+				base !== ctx.project?.baseBranch
+			)
 				throw new Error("Pull request branches must match the process project");
 			const find = async () =>
 				(await client.listPullRequests(t.owner, t.repo, "all")).find(
@@ -254,12 +258,6 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 			"pullRequestNumber",
 			"getPullRequest",
 		],
-		[
-			"github_list_pull_request_feedback",
-			"Read GitHub pull request conversation, reviews, and inline comments",
-			"pullRequestNumber",
-			"listActionablePullRequestFeedback",
-		],
 	] as const) {
 		api.tool<Record<string, unknown>>({
 			name,
@@ -273,6 +271,64 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 			},
 		});
 	}
+	api.tool<Record<string, unknown>>({
+		name: "github_list_pull_request_feedback",
+		description: "Read GitHub pull request conversation, reviews, and inline comments",
+		parameters: projectParameters({ pullRequestNumber: { type: "integer" } }),
+		async execute(ctx, input) {
+			const t = target(ctx);
+			const client = integration.client(t.profile);
+			const prNumber = numberArg(input, "pullRequestNumber");
+			const project = ctx.project;
+			const issueNumber = Number(project?.externalId);
+			if (
+				project &&
+				Number.isSafeInteger(issueNumber) &&
+				issueNumber > 0 &&
+				project.workBranch === `leitwerk/issue-${issueNumber}`
+			) {
+				const pr = await client.getPullRequest(t.owner, t.repo, prNumber, ctx.signal);
+				if (pr.head.ref === project.workBranch && pr.base.ref === project.baseBranch)
+					return client.listActionablePullRequestFeedback(
+						t.owner,
+						t.repo,
+						prNumber,
+						ctx.signal,
+						issueNumber,
+					);
+			}
+			return client.listActionablePullRequestFeedback(t.owner, t.repo, prNumber, ctx.signal);
+		},
+	});
+	api.tool<Record<string, unknown>>({
+		name: "github_list_plan_pull_request_feedback",
+		description: "Read eligible feedback on the source issue's plan pull request",
+		modelVisible: false,
+		parameters: projectParameters({ pullRequestNumber: { type: "integer" } }),
+		async execute(ctx, input) {
+			const t = target(ctx);
+			const client = integration.client(t.profile);
+			const issueNumber = Number(ctx.project?.externalId);
+			const planBranch = ctx.project?.metadata?.["leitwerk.githubPlanBranch"];
+			if (
+				!Number.isSafeInteger(issueNumber) ||
+				issueNumber < 1 ||
+				planBranch !== `leitwerk/plan-${issueNumber}`
+			)
+				throw new Error("GitHub plan review has no bound source issue");
+			const prNumber = numberArg(input, "pullRequestNumber");
+			const pr = await client.getPullRequest(t.owner, t.repo, prNumber, ctx.signal);
+			if (pr.head.ref !== planBranch || pr.base.ref !== ctx.project?.baseBranch)
+				throw new Error("Pull request branches must match the GitHub plan review");
+			return client.listActionablePullRequestFeedback(
+				t.owner,
+				t.repo,
+				prNumber,
+				ctx.signal,
+				issueNumber,
+			);
+		},
+	});
 	api.tool<Record<string, unknown>>({
 		name: "github_get_ci_diagnostics",
 		description:

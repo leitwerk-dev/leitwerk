@@ -48,11 +48,16 @@ export async function authorizedTrigger(
 	};
 }
 
-export async function actionableFeedback(client: MembershipClient, feedback: GitHubFeedbackItem[]) {
+export async function actionableFeedback(
+	client: MembershipClient,
+	feedback: GitHubFeedbackItem[],
+	issueAuthor?: string,
+) {
 	const authorized: GitHubFeedbackItem[] = [];
 	for (const item of feedback) {
 		if (
-			item.author.toLowerCase() === client.profile.botLogin.toLowerCase() ||
+			(item.author.toLowerCase() === client.profile.botLogin.toLowerCase() &&
+				item.author.toLowerCase() !== issueAuthor?.toLowerCase()) ||
 			item.body.includes("<!-- leitwerk-write:")
 		)
 			continue;

@@ -6,13 +6,19 @@ import {
 	readPublicationState,
 } from "@leitwerk-dev/coding/repository-change-publication";
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
-import { githubExternal, githubIssueWatcherSource } from "@leitwerk-dev/github";
+import {
+	type GitHubIssueWatcherEvent,
+	githubExternal,
+	githubIssueWatcherSource,
+} from "@leitwerk-dev/github";
 import type { createGitHubRepoChangeLauncher } from "./launcher.js";
 import {
 	type GitHubRepoChangeParams,
 	githubRepoChangeParamsCodec,
 	isIssueOrigin,
 } from "./params.js";
+import { githubPlanReview } from "./plan-review.js";
+import { planBranch } from "./plan-review-git.js";
 
 const remote = (state: RepositoryChangeState) => readPublicationState(state, "githubRepoChange");
 
@@ -35,7 +41,13 @@ export function createGitHubRepoChangeProcess(
 			prompt: (current) =>
 				`Diagnose failed GitHub checks for request #${current.prNumber}, head ${current.headSha}. Use github_get_ci_diagnostics with pullRequestNumber and headSha to inspect failed check annotations and bounded Actions job logs before changing anything. Fix repository causes, commit history policy failures on the work branch (such as missing DCO Signed-off-by trailers, by amending or rebasing commits with --signoff), or pull request metadata (such as updating a non-conventional PR title, or refreshing the PR description when repairs materially change the diff while keeping any existing issue link and Leitwerk process footer, with github_update_pull_request). Call changes_ready for repository or branch commit changes, no_changes when only PR metadata changed or after an explicit provider restart or a justified diagnosis that no repository change is needed, or cannot_repair when operator action is required.`,
 		},
-		{ updatePullRequestTool: "github_update_pull_request" },
+		{
+			updatePullRequestTool: "github_update_pull_request",
+			feedbackSourceIssueNumber: (params) =>
+				isIssueOrigin(params) && params.workBranch === `leitwerk/issue-${params.issueNumber}`
+					? params.issueNumber
+					: undefined,
+		},
 	);
 	const { requirePr } = sharedSources;
 	const failedPipeline = githubExternal.checks<GitHubRepoChangeParams, RepositoryChangeState>(
@@ -93,11 +105,26 @@ export function createGitHubRepoChangeProcess(
 		paramsCodec: githubRepoChangeParamsCodec,
 		launcher: launcher.launcher,
 		workflow: launcher.workflow,
+		planReview: githubPlanReview(),
 		publication: { ...sharedSources.adapter, sources },
 		watcher: {
 			source: githubIssueWatcherSource,
 			preparationChecks: launcher.preparationChecks,
-			resolveLaunchConfig: launcher.launcher.resolveIssueLaunchConfig,
+			async resolveLaunchConfig(event: GitHubIssueWatcherEvent) {
+				const launch = await launcher.launcher.resolveIssueLaunchConfig(event);
+				if (!event.planLabel) return launch;
+				return {
+					...launch,
+					params: { ...launch.params, planLabel: event.planLabel },
+					projects: launch.projects?.map((project) => ({
+						...project,
+						metadata: {
+							...project.metadata,
+							"leitwerk.githubPlanBranch": planBranch(event.issue.number),
+						},
+					})),
+				};
+			},
 		},
 	});
 }

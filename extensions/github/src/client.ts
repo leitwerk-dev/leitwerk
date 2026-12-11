@@ -503,10 +503,16 @@ export class GitHubClient extends RepositoryHttpClient {
 		repo: string,
 		number: number,
 		signal?: AbortSignal,
+		sourceIssueNumber?: number,
 	) {
+		const issueAuthor =
+			sourceIssueNumber === undefined
+				? undefined
+				: (await this.getIssue(owner, repo, sourceIssueNumber)).user.login;
 		return actionableFeedback(
 			this,
 			await this.listPullRequestFeedback(owner, repo, number, signal),
+			issueAuthor,
 		);
 	}
 
