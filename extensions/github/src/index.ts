@@ -82,11 +82,13 @@ export type {
 export { githubIntegration, githubReviewIntegration } from "./capability.js";
 export type {
 	GitHubCheckSummary,
+	GitHubFeedbackItem,
 	GitHubGitIdentity,
 	GitHubIssue,
 	GitHubPullRequest,
 	GitHubRepository,
 } from "./client.js";
+export { githubFeedbackVersion, matchesGitHubPullRequest } from "./client.js";
 export {
 	GitHubRepositoryScopeError,
 	GitHubSearchThrottle,
@@ -101,6 +103,7 @@ export {
 	githubCheckEvidenceKey,
 	githubExternal,
 } from "./external.js";
+export type { GitHubFeedbackEvent } from "./feedback-batch.js";
 export { type GitHubIssueWatcherEvent, githubIssueWatcherSource } from "./issue-watcher.js";
 export type {
 	GitHubPullRequestCommit,

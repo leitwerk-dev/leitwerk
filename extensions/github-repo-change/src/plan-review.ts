@@ -1,9 +1,14 @@
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
-import { githubExternal } from "@leitwerk-dev/github";
+import {
+	type GitHubFeedbackEvent,
+	type GitHubFeedbackItem,
+	githubExternal,
+	githubFeedbackVersion,
+	matchesGitHubPullRequest,
+} from "@leitwerk-dev/github";
 import {
 	type FlowAutomaticRunContext,
 	flow,
-	type RepositoryFeedbackItem,
 	type RepositoryIssue,
 	type RepositoryPullRequest,
 } from "@leitwerk-dev/process-sdk";
@@ -22,14 +27,14 @@ import {
 type Params = GitHubRepoChangeParams;
 type State = RepositoryChangeState;
 type Context = FlowAutomaticRunContext<Params, State>;
-type FeedbackId = Pick<RepositoryFeedbackItem, "id" | "kind">;
 
 interface ReviewState {
 	draft: string;
 	parent?: string;
 	prNumber?: number;
-	feedbackIds?: FeedbackId[];
-	feedback?: RepositoryFeedbackItem[];
+	feedbackIds?: GitHubFeedbackEvent["feedbackIds"];
+	feedback?: GitHubFeedbackItem[];
+	feedbackVersions?: Record<string, string>;
 	conversationCursor?: number;
 	reviewCursor?: number;
 	inlineCursor?: number;
@@ -83,15 +88,111 @@ async function request(ctx: Context) {
 	const pr = await call<RepositoryPullRequest>(ctx, "get_pull_request", {
 		pullRequestNumber: review(ctx.state).prNumber,
 	});
-	if (pr.head.ref !== planBranch(params.issueNumber) || pr.base.ref !== params.baseBranch)
-		throw new Error("Plan pull request branches do not match the issue");
+	if (
+		!matchesGitHubPullRequest(
+			pr,
+			params.owner,
+			params.repo,
+			planBranch(params.issueNumber),
+			params.baseBranch,
+		)
+	)
+		throw new Error("Plan pull request does not match the issue repository and branches");
 	return pr;
 }
 
 function sourceConfig({ params, state }: { params: Params; state: State }) {
+	const source = issue(params);
 	const prNumber = review(state).prNumber;
 	if (!prNumber) throw new Error("Plan pull request is unavailable");
-	return { profile: params.githubProfile, owner: params.owner, repo: params.repo, prNumber };
+	return {
+		profile: source.githubProfile,
+		owner: source.owner,
+		repo: source.repo,
+		prNumber,
+		expectedBranches: { head: planBranch(source.issueNumber), base: source.baseBranch },
+	};
+}
+
+async function acknowledgePlanFeedback(
+	ctx: Context,
+	pullRequestNumber: number,
+	feedback: readonly GitHubFeedbackItem[],
+) {
+	const missedAcknowledgments: number[] = [];
+	// The plan is already published. A rejected reply must still let review resume.
+	for (const item of feedback) {
+		try {
+			await call(ctx, "reply_to_pull_request_feedback", {
+				pullRequestNumber,
+				feedbackId: item.id,
+				feedbackKind: item.kind,
+				body: "Leitwerk reviewed this feedback in the latest plan revision.",
+				writeKey: `github:${ctx.process.id}:plan-feedback:${item.kind}:${item.id}${item.updatedAt ? `:${githubFeedbackVersion(item)}` : ""}`,
+			});
+		} catch {
+			missedAcknowledgments.push(item.id);
+		}
+	}
+	return missedAcknowledgments;
+}
+
+async function publishPlanPullRequest(ctx: Context) {
+	const params = issue(ctx.params);
+	const current = review(ctx.state);
+	const head = planBranch(params.issueNumber);
+	const parent = current.parent;
+	if (!parent) throw new Error("Plan publication has no base commit");
+	const before = current.prNumber ? await request(ctx) : undefined;
+	if (before && before.state !== "open") return { outcome: "terminal" };
+	try {
+		withPlanGit(remote(ctx), (git) =>
+			publishPlanFile({
+				git,
+				branch: head,
+				parent,
+				expected: current.prNumber ? current.parent : undefined,
+				path: planPath(params.issueNumber, "pending"),
+				markdown: current.draft,
+				identity: identity(ctx),
+				message: `docs: update plan for issue #${params.issueNumber}`,
+			}),
+		);
+	} catch (error) {
+		if (current.prNumber && error instanceof PlanBranchChangedError) return { outcome: "refresh" };
+		throw error;
+	}
+	const pr =
+		before ??
+		(await call<RepositoryPullRequest>(ctx, "ensure_pull_request", {
+			title: `docs: plan for issue #${params.issueNumber}`,
+			body: `Review the implementation plan for [issue #${params.issueNumber}](${params.issueUrl}).`,
+			head,
+			base: params.baseBranch,
+		}));
+	const missedAcknowledgments = await acknowledgePlanFeedback(
+		ctx,
+		pr.number,
+		current.feedback ?? [],
+	);
+	ctx.reportProgress({
+		title: "Plan publication",
+		...(missedAcknowledgments.length
+			? {
+					summary: `The plan was published, but Leitwerk could not post acknowledgments for GitHub feedback ${missedAcknowledgments.map((id) => `#${id}`).join(", ")}.`,
+				}
+			: {}),
+		steps: [{ id: "publish_plan", label: "Publish plan pull request", status: "completed" }],
+		links: [
+			{
+				id: `plan-pr-${pr.number}`,
+				label: `Plan pull request #${pr.number}`,
+				url: pr.html_url,
+				kind: "pull_request",
+			},
+		],
+	});
+	return { outcome: "published", params: { prNumber: pr.number } };
 }
 
 export function githubPlanReview() {
@@ -131,65 +232,7 @@ export function githubPlanReview() {
 					"github_get_pull_request",
 					"github_reply_to_pull_request_feedback",
 				)
-				.run(async (ctx) => {
-					const params = issue(ctx.params);
-					const current = review(ctx.state);
-					const head = planBranch(params.issueNumber);
-					const parent = current.parent;
-					if (!parent) throw new Error("Plan publication has no base commit");
-					const before = current.prNumber ? await request(ctx) : undefined;
-					if (before && before.state !== "open") return { outcome: "terminal" };
-					try {
-						withPlanGit(remote(ctx), (git) =>
-							publishPlanFile({
-								git,
-								branch: head,
-								parent,
-								expected: current.prNumber ? current.parent : undefined,
-								path: planPath(params.issueNumber, "pending"),
-								markdown: current.draft,
-								identity: identity(ctx),
-								message: `docs: update plan for issue #${params.issueNumber}`,
-							}),
-						);
-					} catch (error) {
-						if (current.prNumber && error instanceof PlanBranchChangedError)
-							return { outcome: "refresh" };
-						throw error;
-					}
-					const pr =
-						before ??
-						(await call<RepositoryPullRequest>(ctx, "ensure_pull_request", {
-							title: `docs: plan for issue #${params.issueNumber}`,
-							body: `Review the implementation plan for [issue #${params.issueNumber}](${params.issueUrl}).`,
-							head,
-							base: params.baseBranch,
-						}));
-					ctx.reportProgress({
-						title: "Plan publication",
-						steps: [
-							{ id: "publish_plan", label: "Publish plan pull request", status: "completed" },
-						],
-						links: [
-							{
-								id: `plan-pr-${pr.number}`,
-								label: `Plan pull request #${pr.number}`,
-								url: pr.html_url,
-								kind: "pull_request",
-							},
-						],
-					});
-					for (const item of current.feedback ?? []) {
-						await call(ctx, "reply_to_pull_request_feedback", {
-							pullRequestNumber: pr.number,
-							feedbackId: item.id,
-							feedbackKind: item.kind,
-							body: "Leitwerk reviewed this feedback in the latest plan revision.",
-							writeKey: `github:${ctx.process.id}:plan-feedback:${item.kind}:${item.id}`,
-						});
-					}
-					return { outcome: "published", params: { prNumber: pr.number } };
-				})
+				.run(publishPlanPullRequest)
 				.outcome("terminal", (outcome) =>
 					outcome.description("Return to the GitHub review wait").to(wait),
 				)
@@ -273,6 +316,7 @@ export function githubPlanReview() {
 							...sourceConfig(ctx),
 							quietPeriodMs: 120_000,
 							sourceIssueNumber: issue(ctx.params).issueNumber,
+							feedbackVersions: current.feedbackVersions ?? {},
 							conversationCursor: current.conversationCursor ?? 0,
 							reviewCursor: current.reviewCursor ?? 0,
 							inlineCursor: current.inlineCursor ?? 0,
@@ -283,14 +327,13 @@ export function githubPlanReview() {
 							.label("Review GitHub plan feedback")
 							.to(load)
 							.effect(({ event, state }) => {
-								const { feedbackIds, cursors } = event as {
-									feedbackIds: FeedbackId[];
-									cursors: Pick<
-										ReviewState,
-										"conversationCursor" | "reviewCursor" | "inlineCursor"
-									>;
+								const { feedbackIds, cursors } = event as GitHubFeedbackEvent;
+								const versions = { ...review(state).feedbackVersions };
+								for (const { kind, id, version } of feedbackIds)
+									if (version) versions[`${kind}:${id}`] = version;
+								return {
+									state: patch(state, { ...cursors, feedbackIds, feedbackVersions: versions }),
 								};
-								return { state: patch(state, { ...cursors, feedbackIds }) };
 							}),
 				),
 		)
@@ -303,12 +346,18 @@ export function githubPlanReview() {
 				.run(async (ctx) => {
 					const pr = await request(ctx);
 					if (pr.state !== "open") return { outcome: "terminal" };
+					// A comment edited after polling belongs to the next feedback batch.
 					const feedback = (
-						await call<RepositoryFeedbackItem[]>(ctx, "list_plan_pull_request_feedback", {
+						await call<GitHubFeedbackItem[]>(ctx, "list_plan_pull_request_feedback", {
 							pullRequestNumber: pr.number,
 						})
-					).filter(({ id, kind }) =>
-						review(ctx.state).feedbackIds?.some((item) => item.id === id && item.kind === kind),
+					).filter((feedback) =>
+						review(ctx.state).feedbackIds?.some(
+							(item) =>
+								item.id === feedback.id &&
+								item.kind === feedback.kind &&
+								(!item.version || githubFeedbackVersion(feedback) === item.version),
+						),
 					);
 					if (!feedback.length) return { outcome: "terminal" };
 					const draft = withPlanGit(remote(ctx), (git) =>
@@ -405,7 +454,7 @@ export function githubPlanReview() {
 			flow
 				.automatic<Params, State>(relabel)
 				.description("Apply GitHub implementation label")
-				.integrationTools("github_get_issue", "github_ensure_label", "github_update_issue")
+				.integrationTools("github_get_issue", "github_ensure_label", "github_set_issue_label")
 				.run(async (ctx) => {
 					const params = issue(ctx.params);
 					const { approvedCommit, mergeSha } = review(ctx.state);
@@ -421,26 +470,22 @@ export function githubPlanReview() {
 						)
 					)
 						return { outcome: "cancelled" };
-					if (
-						source.labels.some(({ name }) => name === params.planLabel) ||
-						!source.labels.some(({ name }) => name === params.triggerLabel)
-					) {
-						const label = await call<{ name: string }>(ctx, "ensure_label", {
+					// Add the new trigger first so a retry can resume after either label write.
+					if (!source.labels.some(({ name }) => name === params.triggerLabel)) {
+						await call(ctx, "ensure_label", {
 							name: params.triggerLabel,
 						});
-						await call(ctx, "update_issue", {
+						await call(ctx, "set_issue_label", {
 							issueNumber: params.issueNumber,
-							patch: {
-								labels: [
-									...new Set([
-										...source.labels
-											.map(({ name }) => name)
-											.filter((name) => name !== params.planLabel),
-										label.name,
-									]),
-								],
-							},
-							writeKey: `github:${ctx.process.id}:approve-plan:${mergeSha}`,
+							label: params.triggerLabel,
+							present: true,
+						});
+					}
+					if (source.labels.some(({ name }) => name === params.planLabel)) {
+						await call(ctx, "set_issue_label", {
+							issueNumber: params.issueNumber,
+							label: params.planLabel,
+							present: false,
 						});
 					}
 					return { outcome: "ready" };

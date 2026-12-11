@@ -282,6 +282,7 @@ export {
 	clearRepositoryGitHttpsHelpers,
 	clearRepositoryGitSshWrappers,
 	repositoryGitArgs,
+	repositoryGitCommitEnv,
 	repositoryGitSubprocessEnv,
 	setRepositoryGitHttpsHelper,
 	setRepositoryGitSshWrapper,
