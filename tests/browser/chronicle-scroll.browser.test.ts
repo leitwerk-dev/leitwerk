@@ -527,6 +527,7 @@ for (const width of [320, 390, 1280]) {
 			);
 			const decision = card.locator('[data-section="operator-decision"]');
 			const action = decision.locator(".decision-action");
+			await expect(card.getByRole("heading", { name: "Review", exact: true })).toBeVisible();
 			await expect(action).toBeVisible();
 			await expect(decision).toHaveText(actionLabel);
 			await expect(decision.locator(".decision-fields")).toHaveCount(0);
