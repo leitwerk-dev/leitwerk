@@ -84,7 +84,10 @@ export interface GitHubPullRequestTerminalSourceConfig
 	extends Pick<RepositoryPullRequestSourceConfig, "profile" | "owner" | "repo" | "prNumber">,
 		Partial<
 			Pick<RepositoryPullRequestSourceConfig, "pollInterval" | "terminalOutcome" | "disabled">
-		> {}
+		> {
+	/** @internal */
+	expectedBranches?: { head: string; base: string };
+}
 
 /** @public */
 export interface GitHubFeedbackSourceConfig
@@ -92,6 +95,8 @@ export interface GitHubFeedbackSourceConfig
 		Omit<RepositoryFeedbackSourceConfig, keyof RepositoryPullRequestSourceConfig> {
 	/** Allow the source issue author to review its pull request from the integration account. @internal */
 	sourceIssueNumber?: number;
+	/** Enable versioned feedback for the plan PR. @internal */
+	feedbackVersions?: Record<string, string>;
 }
 
 /** @public */

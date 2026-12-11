@@ -121,6 +121,12 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			r.labelEvents ??= {};
 			r.reactions ??= {};
 			r.feedbackEditors ??= {};
+			// Older github.json files predate the repository identity required by PR matching.
+			const repository = { id: r.repository.id, full_name: r.repository.full_name };
+			for (const pr of r.pulls) {
+				if (pr.head.repo === undefined) pr.head.repo = repository;
+				if (pr.base.repo === undefined) pr.base.repo = repository;
+			}
 		}
 		for (const seed of options.seeds ?? []) this.seed(seed);
 	}
@@ -302,7 +308,7 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 		const item = repo.feedback[number]?.find((value) => value.kind === kind && value.id === id);
 		if (!item) throw new Error("Unknown local GitHub feedback");
 		item.body = body;
-		item.createdAt = this.timestamp();
+		item.updatedAt = this.timestamp();
 		repo.feedbackEditors[`${kind}:${id}`] = editor;
 		this.save();
 	}
@@ -516,6 +522,11 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 				const label = repo(owner, name).labels.find((value) => value.name === labelName);
 				return label ? structuredClone(label) : client.createLabel(owner, name, labelName);
 			},
+			setIssueLabel: async (owner, name, number, label, present) => {
+				this.setIssueLabel(repo(owner, name), number, label, profile.botLogin, present);
+				this.lostResponse("issue");
+				return { name: label, present };
+			},
 			updateIssue: async (owner, name, number, patch) => {
 				const issue = repo(owner, name).issues.find((i) => i.number === number);
 				if (!issue) throw new Error("Unknown local GitHub issue");
@@ -561,10 +572,15 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 				this.lostResponse("reply");
 				return structuredClone(value);
 			},
-			listActionablePullRequestFeedback: async (owner, name, number, signal, sourceIssueNumber) =>
+			listActionablePullRequestFeedback: async (
+				owner,
+				name,
+				number,
+				{ signal, sourceIssueNumber, includeEdits } = {},
+			) =>
 				actionableFeedback(
 					client,
-					await client.listPullRequestFeedback(owner, name, number, signal),
+					await client.listPullRequestFeedback(owner, name, number, signal, includeEdits),
 					sourceIssueNumber === undefined
 						? undefined
 						: (await client.getIssue(owner, name, sourceIssueNumber)).user.login,
@@ -605,8 +621,12 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			},
 			createPullRequest: async (owner, name, input) => {
 				const r = repo(owner, name);
+				const created = this.newPullRequest(r, input);
+				const repository = { id: r.repository.id, full_name: r.repository.full_name };
 				const pr = {
-					...this.newPullRequest(r, input),
+					...created,
+					head: { ...created.head, repo: repository },
+					base: { ...created.base, repo: repository },
 					draft: false,
 					user: { login: profile.botLogin },
 					labels: [],
@@ -635,17 +655,23 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 					]);
 				return { ...pr, draft: pr.draft ?? false, commits: pr.commits ?? commits(r, pr).length };
 			},
-			listPullRequestFeedback: async (owner, name, number) =>
+			listPullRequestFeedback: async (owner, name, number, _signal, includeEdits = false) =>
 				structuredClone([
-					...(repo(owner, name).feedback[number] ?? []).filter((item) => {
-						if (!profile.allowedOrganization) return true;
-						const editor = repo(owner, name).feedbackEditors[`${item.kind}:${item.id}`];
-						return (
-							editor === undefined ||
-							(editor !== null &&
-								this.state.members.some((m) => m.toLowerCase() === editor.toLowerCase()))
-						);
-					}),
+					...(repo(owner, name).feedback[number] ?? [])
+						.filter((item) => {
+							if (!profile.allowedOrganization) return true;
+							const editor = repo(owner, name).feedbackEditors[`${item.kind}:${item.id}`];
+							return (
+								editor === undefined ||
+								(editor !== null &&
+									this.state.members.some((m) => m.toLowerCase() === editor.toLowerCase()))
+							);
+						})
+						.map(({ updatedAt, ...item }) => {
+							if (!updatedAt) return item;
+							if (includeEdits) return { ...item, updatedAt };
+							return profile.allowedOrganization ? { ...item, createdAt: updatedAt } : item;
+						}),
 					...(repo(owner, name).comments[number] ?? []).map((c) => ({
 						kind: "conversation" as const,
 						id: c.id,

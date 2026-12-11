@@ -39,6 +39,8 @@ export interface RepositoryPullRequest {
 		ref: string;
 		/** @public */
 		sha: string;
+		/** @internal */
+		repo?: RepositoryPullRequestRepository | null;
 	};
 	/** @internal */
 	base: {
@@ -46,5 +48,15 @@ export interface RepositoryPullRequest {
 		ref: string;
 		/** @internal */
 		sha: string;
+		/** @internal */
+		repo?: RepositoryPullRequestRepository | null;
 	};
+}
+
+/** @internal */
+interface RepositoryPullRequestRepository {
+	/** @internal */
+	id: number;
+	/** @internal */
+	full_name: string;
 }

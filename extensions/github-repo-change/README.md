@@ -51,10 +51,17 @@ the planning label to an eligible issue. If both labels are present at discovery
 the watcher selects the planning route and validates the planning label's actor.
 An issue with only the regular trigger follows the plan approval flow in Leitwerk.
 
+Plan commits use the pinned Git identity for the author, committer, and DCO sign-off.
 Leitwerk opens a plan PR from `leitwerk/plan-N` with
 `docs/plans/pending/N.md`. Open the PR from **Related resources** on the
 **Publish plan pull request** step in the Chronicle. Leitwerk batches eligible
 review and conversation comments for two minutes, then revises the plan on that PR.
+Editing previously processed feedback starts a new revision after the same quiet period.
+If a concurrent branch update leaves a plan revision outside the branch history,
+Leitwerk reloads the plan from the new branch head and applies the feedback again.
+A reviewer commit on top of the published revision confirms publication.
+Leitwerk acknowledges inline feedback in its original thread. If an acknowledgment
+fails, the Chronicle shows a warning and the process returns to waiting for review.
 The source issue author can
 submit feedback even if their GitHub login is configured as the integration
 account. Marked automation replies are excluded. A merge approves the Markdown at
@@ -62,7 +69,7 @@ the recorded merge commit. Closing the plan PR without merging stops the run.
 
 After merge, Leitwerk starts `leitwerk/issue-N` at the merge revision and pushes
 a commit moving the plan to `docs/plans/approved/N.md`. After confirming the
-push, Leitwerk replaces the planning label with the regular trigger and
+push, Leitwerk adds the regular trigger and removes the planning label individually, then
 continues the same process using the merged plan. The code PR delivers the move
 to the target branch along with the implementation. The source issue closes
 when the code PR merges.
