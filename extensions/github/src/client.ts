@@ -24,8 +24,6 @@ interface GitHubFeedbackReadOptions {
 	/** @internal */
 	signal?: AbortSignal;
 	/** @internal */
-	sourceIssueNumber?: number;
-	/** @internal */
 	includeEdits?: boolean;
 }
 
@@ -586,16 +584,11 @@ export class GitHubClient extends RepositoryHttpClient {
 		owner: string,
 		repo: string,
 		number: number,
-		{ signal, sourceIssueNumber, includeEdits = false }: GitHubFeedbackReadOptions = {},
+		{ signal, includeEdits = false }: GitHubFeedbackReadOptions = {},
 	) {
-		const issueAuthor =
-			sourceIssueNumber === undefined
-				? undefined
-				: (await this.getIssue(owner, repo, sourceIssueNumber, signal)).user.login;
 		return actionableFeedback(
 			this,
 			await this.listPullRequestFeedback(owner, repo, number, signal, includeEdits),
-			issueAuthor,
 		);
 	}
 

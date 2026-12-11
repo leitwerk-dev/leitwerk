@@ -129,13 +129,12 @@ for [plan PR review](../github-repo-change/README.md#review-a-plan-on-github).
 Feedback has independent conversation, review and inline cursors and a two-minute
 default quiet period. Restricted actionable feedback requires a current member
 author; edited bodies also require verified current editor membership from the
-same GraphQL snapshot as the body. Bot delivery markers are excluded.
+same GraphQL snapshot as the body. Feedback from `bot_login` and feedback with
+Leitwerk delivery markers are excluded, including when the integration account
+opened the source issue.
 Plan PRs track the version of each processed comment so a later edit can start
 another revision. Plan PR reads and reconciliation check the head and base
 repository identities as well as the branch names.
-For a tracked issue’s plan and code pull requests, the issue author can submit
-feedback when their login is the integration account. The usual membership and
-marker checks apply.
 
 Terminal PR reconciliation takes precedence over source issue cancellation.
 Checks correlate the captured head with a refreshed PR. Both observations and

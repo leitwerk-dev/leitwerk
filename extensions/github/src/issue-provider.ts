@@ -311,7 +311,7 @@ export function createGitHubIssuePolling(
 					config.owner,
 					config.repo,
 					config.prNumber,
-					{ sourceIssueNumber: config.sourceIssueNumber, includeEdits: versions !== null },
+					{ includeEdits: versions !== null },
 				);
 				const batch = githubFeedbackBatch(feedback, config, versions, now());
 				if (batch) await report.fire(armed, batch.event, batch.mergeKey);

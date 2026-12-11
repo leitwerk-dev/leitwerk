@@ -649,6 +649,7 @@ export function repositoryChangeTests(provider: Provider) {
 			}) => {
 				const f = await fixture(provider, onTestFinished);
 				const issueAuthor = f.github.client().profile.botLogin;
+				const reviewerLogin = "developer";
 				const { id, issue, plan } = await f.launchPlanReview(issueAuthor);
 				const publication = f.harness.ctx.deps.turnRecords
 					.listByInstance(id)
@@ -673,10 +674,21 @@ export function repositoryChangeTests(provider: Provider) {
 				expect(f.git.run(f.bare, ["show", `${plan.head.ref}:${pending}`])).toContain(
 					"Update README.md",
 				);
+				f.github.addFeedback(f.repo, plan.number, {
+					kind: "conversation",
+					body: "Unmarked feedback from the integration account.",
+					author: issueAuthor,
+				});
+				await f.poll();
+				expect(
+					f.harness.ctx.deps.turnRecords
+						.listByInstance(id)
+						.some(({ turnId }) => turnId === "revise_plan_pull_request"),
+				).toBe(false);
 				const firstComment = f.github.addFeedback(f.repo, plan.number, {
 					kind: "inline",
 					body: "Document the behavior too",
-					author: issueAuthor,
+					author: reviewerLogin,
 				});
 				await f.poll();
 				await f.wait(id, "await_plan_pull_request", "waiting");
@@ -693,13 +705,13 @@ export function repositoryChangeTests(provider: Provider) {
 				const followUp = f.github.addFeedback(f.repo, plan.number, {
 					kind: "inline",
 					body: "Include a usage example",
-					author: issueAuthor,
+					author: reviewerLogin,
 				});
 				Object.assign(followUp, { in_reply_to_id: firstComment.id });
 				const conversation = f.github.addFeedback(f.repo, plan.number, {
 					kind: "conversation",
 					body: "Please keep the plan short",
-					author: issueAuthor,
+					author: reviewerLogin,
 				});
 				const adapter = f.github;
 				const originalClient = adapter.client.bind(adapter);
@@ -745,7 +757,7 @@ export function repositoryChangeTests(provider: Provider) {
 					"inline",
 					followUp.id,
 					"Include a configuration example",
-					issueAuthor,
+					reviewerLogin,
 				);
 				await f.poll();
 				await f.wait(id, "await_plan_pull_request", "waiting");
@@ -812,10 +824,21 @@ export function repositoryChangeTests(provider: Provider) {
 					expect.stringContaining(reviewed.trim()),
 				]);
 				const beforeFeedback = f.state(id).headSha;
+				f.github.addFeedback(f.repo, f.state(id).prNumber ?? 0, {
+					kind: "conversation",
+					body: "Unmarked feedback from the integration account.",
+					author: issueAuthor,
+				});
+				await f.poll();
+				expect(
+					f.harness.ctx.deps.turnRecords
+						.listByInstance(id)
+						.some(({ turnId }) => turnId === "revise_from_pull_request_feedback"),
+				).toBe(false);
 				const codeFeedback = f.github.addFeedback(f.repo, f.state(id).prNumber ?? 0, {
 					kind: "inline",
 					body: "Clarify the code change in the README",
-					author: issueAuthor,
+					author: reviewerLogin,
 				});
 				await f.poll();
 				await f.armed(id);

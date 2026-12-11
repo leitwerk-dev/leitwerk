@@ -100,7 +100,7 @@ export interface GitHubPullRequestTerminalSourceConfig
 export interface GitHubFeedbackSourceConfig
 	extends GitHubPullRequestTerminalSourceConfig,
 		Omit<RepositoryFeedbackSourceConfig, keyof RepositoryPullRequestSourceConfig> {
-	/** Allow the source issue author to review its pull request from the integration account. @internal */
+	/** Verify that the pull request branch belongs to the source issue. @internal */
 	sourceIssueNumber?: number;
 	/** Enable versioned feedback for the plan PR. @internal */
 	feedbackVersions?: Record<string, string>;

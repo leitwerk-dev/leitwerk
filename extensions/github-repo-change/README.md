@@ -62,10 +62,10 @@ Leitwerk reloads the plan from the new branch head and applies the feedback agai
 A reviewer commit on top of the published revision confirms publication.
 Leitwerk acknowledges inline feedback in its original thread. If an acknowledgment
 fails, the Chronicle shows a warning and the process returns to waiting for review.
-The source issue author can
-submit feedback even if their GitHub login is configured as the integration
-account. Marked automation replies are excluded. A merge approves the Markdown at
-the recorded merge commit. Closing the plan PR without merging stops the run.
+Comments from the configured `bot_login` and marked automation replies are
+excluded from plan feedback, including when the integration account opened the
+issue. A merge approves the Markdown at the recorded merge commit. Closing the
+plan PR without merging stops the run.
 
 After merge, Leitwerk starts `leitwerk/issue-N` at the merge revision and pushes
 a commit moving the plan to `docs/plans/approved/N.md`. After confirming the
@@ -94,8 +94,7 @@ comments without closing the issue. Source cancellation aborts waiting delivery;
 terminal PR reconciliation takes precedence. UI-origin processes never need a
 source issue.
 
-The source issue author can also review the code PR from the integration account.
-Leitwerk excludes its marked replies from feedback.
+The same `bot_login` and automation marker exclusions apply to code PR feedback.
 
 ## Composition
 

@@ -334,21 +334,6 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 			const t = target(ctx);
 			const client = integration.client(t.profile);
 			const prNumber = numberArg(input, "pullRequestNumber");
-			const project = ctx.project;
-			const issueNumber = Number(project?.externalId);
-			if (
-				project &&
-				Number.isSafeInteger(issueNumber) &&
-				issueNumber > 0 &&
-				project.workBranch === `leitwerk/issue-${issueNumber}`
-			) {
-				const pr = await client.getPullRequest(t.owner, t.repo, prNumber, ctx.signal);
-				if (matchesGitHubPullRequest(pr, t.owner, t.repo, project.workBranch, project.baseBranch))
-					return client.listActionablePullRequestFeedback(t.owner, t.repo, prNumber, {
-						signal: ctx.signal,
-						sourceIssueNumber: issueNumber,
-					});
-			}
 			return client.listActionablePullRequestFeedback(t.owner, t.repo, prNumber, {
 				signal: ctx.signal,
 			});
@@ -379,7 +364,6 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 				throw new Error("Pull request branches must match the GitHub plan review");
 			return client.listActionablePullRequestFeedback(t.owner, t.repo, prNumber, {
 				signal: ctx.signal,
-				sourceIssueNumber: issueNumber,
 				includeEdits: true,
 			});
 		},

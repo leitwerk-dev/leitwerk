@@ -421,14 +421,11 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 				owner,
 				name,
 				number,
-				{ signal, sourceIssueNumber, includeEdits } = {},
+				{ signal, includeEdits } = {},
 			) =>
 				actionableFeedback(
 					client,
 					await client.listPullRequestFeedback(owner, name, number, signal, includeEdits),
-					sourceIssueNumber === undefined
-						? undefined
-						: (await client.getIssue(owner, name, sourceIssueNumber)).user.login,
 				),
 			getIssue: async (owner, name, number) => {
 				const issue = repo(owner, name).issues.find((i) => i.number === number);
