@@ -101,7 +101,7 @@ export {
 	githubCheckEvidenceKey,
 	githubExternal,
 } from "./external.js";
-export { githubIssueWatcherSource } from "./issue-watcher.js";
+export { type GitHubIssueWatcherEvent, githubIssueWatcherSource } from "./issue-watcher.js";
 export type {
 	GitHubPullRequestCommit,
 	GitHubReview,

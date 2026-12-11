@@ -78,7 +78,7 @@ it("pins server SSH wiring, rejects unknown profiles, and generates a fresh repl
 	await expect(
 		launcher.workflow.simplification?.({ ...params, issueUrl: "https://other.test/issue/1" }),
 	).rejects.toThrow("installation changed");
-	expect(Object.keys(process.turns)).toHaveLength(10);
+	expect(first.launchConfig.startTurnId).toBe("generate_plan");
 	const repository = (await provider.client().listRepositories())[0];
 	expect(first.launchConfig.projects?.[0].settingsRepository).toMatchObject({
 		origin: "https://github.test",

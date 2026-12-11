@@ -3,7 +3,6 @@ import {
 	parseRepositoryFeedbackConfig as parseFeedbackConfig,
 	parseRepositoryIssueCancelledConfig as parseIssueCancelledConfig,
 	parseRepositoryPullRequestConfig as parsePrConfig,
-	presentRepositoryIssueWatcherConfig,
 	repositoryFeedbackBatch,
 } from "@leitwerk-dev/coding/repository-host";
 import { asUnknownRecord } from "@leitwerk-dev/domain";
@@ -30,7 +29,7 @@ import {
 	type GitHubIssueWatcherConfig,
 	type GitHubIssueWatcherEvent,
 	githubIssueWatcherSource,
-	githubPollTickMs,
+	presentGitHubIssueWatcherConfig,
 } from "./issue-watcher.js";
 import { githubPollReporter } from "./poll-report.js";
 
@@ -62,8 +61,12 @@ export function createGitHubIssuePolling(
 		for (const repo of await client.listRepositories()) {
 			if (!matchesConfiguredRepository(config, repo)) continue;
 			for (const issue of await client.listOpenIssues(repo.owner.login, repo.name)) {
-				if (!hasLabel(issue, config.labels.trigger) || hasLabel(issue, config.labels.done))
-					continue;
+				const selectTrigger = (candidate: GitHubIssue) =>
+					config.planLabel && hasLabel(candidate, config.planLabel)
+						? config.planLabel
+						: config.labels.trigger;
+				const trigger = selectTrigger(issue);
+				if (!hasLabel(issue, trigger) || hasLabel(issue, config.labels.done)) continue;
 				const id = externalId(repo, issue);
 				try {
 					const authorized = await client
@@ -71,14 +74,14 @@ export function createGitHubIssuePolling(
 							repo.owner.login,
 							repo.name,
 							issue.number,
-							config.labels.trigger,
+							trigger,
 							config.labels.done,
 						)
 						.catch((error: unknown) => {
 							check.sourceFailed(error);
 							throw error;
 						});
-					if (!authorized) {
+					if (!authorized || selectTrigger(authorized.issue) !== trigger) {
 						result.skipped.push(`${id}:unauthorized`);
 						continue;
 					}
@@ -96,6 +99,7 @@ export function createGitHubIssuePolling(
 							eventId: authorized.eventId,
 						},
 						labels: config.labels,
+						...(trigger === config.planLabel ? { planLabel: trigger } : {}),
 					};
 
 					const guardedWatcher = {
@@ -115,11 +119,12 @@ export function createGitHubIssuePolling(
 												repo.owner.login,
 												repo.name,
 												issue.number,
-												config.labels.trigger,
+												trigger,
 												config.labels.done,
 											);
 											if (
 												!rechecked ||
+												selectTrigger(rechecked.issue) !== trigger ||
 												rechecked.eventId !== authorized.eventId ||
 												rechecked.actor !== authorized.actor
 											)
@@ -251,17 +256,46 @@ export function createGitHubIssuePolling(
 			}
 			await report.fire(armed, { issue, reason }, `${issue.number}:${reason}`);
 		});
-		await poll(GITHUB_PR_FEEDBACK_KIND, parseFeedbackConfig, async (config, armed) => {
-			const client = integration.client(config.profile);
-			const pr = await client.getPullRequest(config.owner, config.repo, config.prNumber);
-			if (pr.merged || pr.state !== "open") return;
-			const unseen = (
-				await client.listActionablePullRequestFeedback(config.owner, config.repo, config.prNumber)
-			).filter((item) => item.id > config[`${item.kind}Cursor`]);
+		await poll(
+			GITHUB_PR_FEEDBACK_KIND,
+			(value) => {
+				const config = parseFeedbackConfig(value);
+				if (!config) return null;
+				const sourceIssueNumber = asUnknownRecord(value)?.sourceIssueNumber;
+				return {
+					...config,
+					sourceIssueNumber:
+						typeof sourceIssueNumber === "number" &&
+						Number.isSafeInteger(sourceIssueNumber) &&
+						sourceIssueNumber > 0
+							? sourceIssueNumber
+							: undefined,
+				};
+			},
+			async (config, armed) => {
+				const client = integration.client(config.profile);
+				const pr = await client.getPullRequest(config.owner, config.repo, config.prNumber);
+				if (pr.merged || pr.state !== "open") return;
+				if (
+					config.sourceIssueNumber &&
+					pr.head.ref !== `leitwerk/plan-${config.sourceIssueNumber}` &&
+					pr.head.ref !== `leitwerk/issue-${config.sourceIssueNumber}`
+				)
+					throw new Error("Source issue does not match the pull request branch");
+				const unseen = (
+					await client.listActionablePullRequestFeedback(
+						config.owner,
+						config.repo,
+						config.prNumber,
+						undefined,
+						config.sourceIssueNumber,
+					)
+				).filter((item) => item.id > config[`${item.kind}Cursor`]);
 
-			const batch = repositoryFeedbackBatch(unseen, config, now());
-			if (batch) await report.fire(armed, batch.event, batch.mergeKey);
-		});
+				const batch = repositoryFeedbackBatch(unseen, config, now());
+				if (batch) await report.fire(armed, batch.event, batch.mergeKey);
+			},
+		);
 	}
 
 	const watchers = deps.processWatchers?.listBySource(githubIssueWatcherSource) ?? [];
@@ -270,10 +304,10 @@ export function createGitHubIssuePolling(
 		for (const watcher of watchers) {
 			if (!profiles.has(watcher.config.profile)) continue;
 			const organization = integration.client(watcher.config.profile).profile.allowedOrganization;
-			deps.watcherChecks.present(watcher, {
-				...presentRepositoryIssueWatcherConfig(watcher.config, organization),
-				schedulerTickMs: githubPollTickMs,
-			});
+			deps.watcherChecks.present(
+				watcher,
+				presentGitHubIssueWatcherConfig(watcher.config, organization),
+			);
 		}
 	}
 	return async (result: ReturnType<typeof emptyPollResult>) => {

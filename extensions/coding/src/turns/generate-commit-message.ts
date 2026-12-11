@@ -79,7 +79,9 @@ export function parseRepositoryFinalizationCopy(
 	useInitialCommitSubject = false,
 ): Omit<RepositoryChangeFinalizationState, "generatedCommitMessage"> {
 	if (typeof raw !== "string") throw new Error("Repository commit messages are required");
-	const record = asUnknownRecord(JSON.parse(raw));
+	const text = raw.trim();
+	const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text);
+	const record = asUnknownRecord(JSON.parse(fenced?.[1] ?? text));
 	if (!record) throw new Error("Commit messages must be a JSON object");
 	if (Object.keys(record).some((key) => !keys.includes(key)))
 		throw new Error("Unknown repository in commit messages");
