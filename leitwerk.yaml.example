@@ -337,12 +337,7 @@ extensions:
   #   ticket_creation:
   #     enabled: false # Enable only with the ticket-creation process extension.
   # github: # Optional; see extensions/github/README.md for profiles.
-  #   profiles:
-  #     reviewer:
-  #       reviewer_only: true # Reserve a dedicated identity for github-pr-reviewer.
-  #       bot_login: acme-reviewer
-  #       token: env:GITHUB_REVIEW_TOKEN
-  #       allowed_organization: acme
+  #   Set reviewer_only: true on a dedicated profile; see extensions/github-pr-reviewer/README.md.
   #   ticket_creation:
   #     enabled: false # Set true with the ticket-creation process extension.
   #     default_labels: [created-by-leitwerk]

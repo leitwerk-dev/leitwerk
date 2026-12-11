@@ -1,6 +1,6 @@
 import { flow } from "@leitwerk-dev/process-sdk";
 import { prepareReviewDiff, verifyCheckout } from "./diff.js";
-import { anchorKey, type OpenFinding, parseReport } from "./report.js";
+import { anchorKey, findingProperties, type OpenFinding, parseReport } from "./report.js";
 import { AWAIT, PROCESS_ID, source } from "./scope.js";
 import { INSPECT, PUBLISH } from "./server-tools.js";
 import { initialState, type Params, paramsCodec, type State, stateCodec } from "./state.js";
@@ -70,28 +70,8 @@ ${prepared.diff}`,
 				description: "At most 8 distinct findings, max 3 MINOR; empty if none",
 				items: {
 					type: "object",
-					required: [
-						"id",
-						"category",
-						"severity",
-						"title",
-						"detail",
-						"suggestion",
-						"path",
-						"line",
-						"side",
-					],
-					properties: {
-						id: { type: "string" },
-						category: { type: "string", enum: ["Security", "Correctness", "Compatibility"] },
-						severity: { type: "string", enum: ["BLOCKER", "MAJOR", "MINOR"] },
-						title: { type: "string" },
-						detail: { type: "string" },
-						suggestion: { type: "string" },
-						path: { type: "string" },
-						line: { type: "number" },
-						side: { type: "string", enum: ["LEFT", "RIGHT"] },
-					},
+					required: Object.keys(findingProperties),
+					properties: findingProperties,
 				},
 			})
 			.array("testGaps", {
@@ -167,8 +147,7 @@ for (const turn of [announce, publish])
 			o.description("PR is not currently eligible").state(parkPending).to(AWAIT),
 		);
 
-/** @internal */
-export const process = flow
+const definition = flow
 	.process<Params, State>(PROCESS_ID)
 	.displayName("GitHub PR Reviewer")
 	.entry("announce")
@@ -178,12 +157,6 @@ export const process = flow
 	.repositoryCredentials(({ params }) => [
 		{ projectKey: "repo", kind: "git_ssh", credentialRef: params.config.sshCredentialRef },
 	])
-	.pinnedRepositoryCheckout(({ params, state }) => ({
-		projectKey: "repo",
-		ref: `refs/pull/${params.prNumber}/head`,
-		headSha: state.revision.headSha,
-		mergeBaseSha: state.revision.mergeBaseSha,
-	}))
 	.piConfig({
 		sessionCwdTemplate: "repo",
 		appendSystemPromptTemplate:
@@ -215,6 +188,7 @@ export const process = flow
 		label: "PR review",
 		description: "Review explicitly opted-in GitHub pull requests",
 		source,
+		preparationChecks: ({ sshCheck }) => [sshCheck],
 		resolveLaunchConfig({ target, id, repository, pr, revision }) {
 			return {
 				processId: PROCESS_ID,
@@ -236,3 +210,13 @@ export const process = flow
 		},
 	})
 	.define();
+
+/** @internal */
+export const process = Object.assign(definition, {
+	pinnedRepositoryCheckout: ({ params, state }) => ({
+		projectKey: "repo",
+		ref: `refs/pull/${params.prNumber}/head`,
+		headSha: state.revision.headSha,
+		mergeBaseSha: state.revision.mergeBaseSha,
+	}),
+} satisfies Pick<typeof definition, "pinnedRepositoryCheckout">);

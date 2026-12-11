@@ -1,4 +1,5 @@
 import {
+	type GitHubClientLike,
 	type GitHubIntegration,
 	GitHubRepositoryScopeError,
 	type GitHubReviewInput,
@@ -25,13 +26,20 @@ export function httpStatus(error: unknown, ...codes: number[]) {
 }
 
 /** @internal */
-export async function readTarget(integration: GitHubIntegration, target: ReviewTarget) {
-	const client = integration.client(target.config.profile);
+export function reviewerClient(integration: GitHubIntegration, profile: string) {
+	const client = integration.client(profile);
+	if (!client.profile.reviewerOnly)
+		throw new Error("GitHub reviewer requires a dedicated reviewer_only GitHub profile");
+	return client;
+}
+
+/** @internal */
+export async function readTarget(client: GitHubClientLike, target: ReviewTarget) {
 	if (client.profile.apiBaseUrl !== target.apiBaseUrl) return { status: "aborted" as const };
 	try {
 		const repo = await client.getRepositoryById(target.repositoryId);
 		const pr = await client.getPullRequest(repo.owner.login, repo.name, target.prNumber);
-		return { client, repo, pr, status: await eligibility(client, repo, pr, target) };
+		return { repo, pr, status: await eligibility(client, repo, pr, target) };
 	} catch (error) {
 		if (error instanceof GitHubRepositoryScopeError || httpStatus(error, 404, 410))
 			return { status: "aborted" as const };
@@ -39,22 +47,13 @@ export async function readTarget(integration: GitHubIntegration, target: ReviewT
 	}
 }
 
-/** @internal */
-export function transient(error: unknown) {
+function transient(error: unknown) {
 	return error instanceof IntegrationHttpError
 		? error.status === 429 || error.status >= 500
 		: error instanceof TypeError ||
 				(error instanceof Error &&
 					(/TimeoutError|AbortError/.test(error.name) ||
 						/response lost|rate limit|timed out|ECONNRESET|fetch failed/i.test(error.message)));
-}
-
-function owned(
-	item: { user: { login: string } | null; body: string | null },
-	login: string,
-	marker: string,
-) {
-	return item.user?.login.toLowerCase() === login.toLowerCase() && item.body?.includes(marker);
 }
 
 /** @internal */
@@ -102,9 +101,10 @@ async function execute(
 	const state = ctx.process.stateJson
 		? stateCodec.parse(JSON.parse(ctx.process.stateJson))
 		: initialState(target);
-	const current = await readTarget(integration, target);
+	const client = reviewerClient(integration, target.config.profile);
+	const current = await readTarget(client, target);
 	if (current.status !== "eligible") return { outcome: current.status };
-	const { client, repo, pr } = current;
+	const { repo, pr } = current;
 	const owner = repo.owner.login;
 	const number = pr.number;
 	const revision = state.revision;
@@ -129,10 +129,11 @@ async function execute(
 		throw new Error("Invalid review anchors");
 	const anchors = new Set(input.anchors);
 	const report = parseReport(state.report, state.open);
-	const identity = (key: string) => `${state.cycle}:${revision.headSha}:${key}`;
-	const marker = (key: string) => `<!-- leitwerk-review:${ctx.process.id}:${identity(key)} -->`;
-	const owns = (item: Parameters<typeof owned>[0], key: string) =>
-		owned(item, client.profile.botLogin, marker(key));
+	const identity = `${ctx.process.id}:${state.cycle}:${revision.headSha}`;
+	const marker = (key: string) => `<!-- leitwerk-review:${identity}:${key} -->`;
+	const botLogin = client.profile.botLogin.toLowerCase();
+	const owns = (item: { user: { login: string } | null; body: string | null }, key: string) =>
+		item.user?.login.toLowerCase() === botLogin && item.body?.includes(marker(key));
 	const comments = () => client.listReviewComments(owner, repo.name, number, ctx.signal);
 	const ensureWrite = <T extends object>(
 		type: string,
@@ -143,7 +144,7 @@ async function execute(
 		ctx.externalWrites.ensure(
 			{
 				writeType: `github.review.${type}`,
-				dedupKey: `github.review:${ctx.process.id}:${identity(key)}`,
+				dedupKey: `github.review:${identity}:${key}`,
 			},
 			{
 				reconcile: find,
@@ -154,31 +155,25 @@ async function execute(
 				toMetadata: () => ({}),
 			},
 		);
-	const threadPermission = (error: unknown) =>
-		error instanceof GitHubThreadResolutionForbidden || httpStatus(error, 403, 404);
 	const initialComments = state.open.some((finding) => finding.commentId && finding.commentNodeId)
 		? await comments()
 		: [];
 	const open: OpenFinding[] = [];
 	const followups: string[] = [];
-	for (const finding of state.open) {
-		const decision = report.priorFindingResolutions.find(
-			({ findingId }) => findingId === finding.id,
-		);
-		if (!decision) throw new Error("Missing prior finding resolution");
+	for (const [index, finding] of state.open.entries()) {
+		const decision = report.priorFindingResolutions[index];
 		if (!decision.resolved) open.push(finding);
 		const text = `${decision.resolved ? "Resolved" : "Still open"}: **${finding.title}** — ${decision.explanation}`;
-		if (!finding.commentId || !finding.commentNodeId) {
-			followups.push(text);
-			continue;
-		}
-		const root = initialComments.find(
-			(comment) =>
-				comment.id === finding.commentId &&
-				comment.node_id === finding.commentNodeId &&
-				comment.in_reply_to_id == null &&
-				comment.user?.login.toLowerCase() === client.profile.botLogin.toLowerCase(),
-		);
+		const root =
+			finding.commentId &&
+			finding.commentNodeId &&
+			initialComments.find(
+				(comment) =>
+					comment.id === finding.commentId &&
+					comment.node_id === finding.commentNodeId &&
+					comment.in_reply_to_id == null &&
+					comment.user?.login.toLowerCase() === botLogin,
+			);
 		if (!root) {
 			followups.push(text);
 			continue;
@@ -217,7 +212,8 @@ async function execute(
 				() => client.resolveReviewThread(thread.id, ctx.signal),
 			);
 		} catch (error) {
-			if (!threadPermission(error)) throw error;
+			if (!(error instanceof GitHubThreadResolutionForbidden) && !httpStatus(error, 403, 404))
+				throw error;
 		}
 	}
 
@@ -226,7 +222,7 @@ async function execute(
 	const blockingCount = newBlocking.length + open.length;
 	const complete = report.complete && input.complete === true;
 	const verdict = blockingCount ? "REQUEST_CHANGES" : complete ? "APPROVE" : "COMMENT";
-	const self = pr.user?.login.toLowerCase() === client.profile.botLogin.toLowerCase();
+	const self = pr.user?.login.toLowerCase() === botLogin;
 	const body = (inlined: ReadonlySet<string>) =>
 		[
 			blockingCount
@@ -250,16 +246,14 @@ async function execute(
 				event,
 				commit_id: revision.headSha,
 				body: `${body(new Set(items.map(({ id }) => id)))}\n\n${marker("review")}`,
-				...(items.length
-					? {
-							comments: items.map((f) => ({
-								path: f.path,
-								side: f.side,
-								line: f.line,
-								body: `${findingBody(f)}\n\n${marker(`finding:${f.id}`)}`,
-							})),
-						}
-					: {}),
+				comments: items.length
+					? items.map((f) => ({
+							path: f.path,
+							side: f.side,
+							line: f.line,
+							body: `${findingBody(f)}\n\n${marker(`finding:${f.id}`)}`,
+						}))
+					: undefined,
 			},
 			ctx.signal,
 		);
@@ -271,23 +265,17 @@ async function execute(
 				(review) => review.state !== "PENDING" && owns(review, "review"),
 			) ?? null,
 		async () => {
-			const preferred: GitHubReviewInput["event"] = self ? "COMMENT" : verdict;
-			const attempts: Array<[GitHubReviewInput["event"], typeof inline]> = [[preferred, inline]];
-			if (inline.length) attempts.push([preferred, []]);
-			if (preferred !== "COMMENT") {
-				if (inline.length) attempts.push(["COMMENT", inline]);
-				attempts.push(["COMMENT", []]);
-			}
-			let lastError: unknown;
-			for (const [event, items] of attempts) {
+			let event: GitHubReviewInput["event"] = self ? "COMMENT" : verdict;
+			let items = inline;
+			for (;;) {
 				try {
 					return await create(event, items);
 				} catch (error) {
-					if (!httpStatus(error, 422)) throw error;
-					lastError = error;
+					if (httpStatus(error, 422) && items.length) items = [];
+					else if (event !== "COMMENT" && httpStatus(error, 403, 422)) event = "COMMENT";
+					else throw error;
 				}
 			}
-			throw lastError;
 		},
 	);
 	const posted = inline.length ? await comments() : [];

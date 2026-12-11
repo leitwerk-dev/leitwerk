@@ -171,7 +171,6 @@ it("updates repository coordinates and rejects writes based on stale project coo
 			expected: before,
 			projectsJson,
 			project,
-			externalUrl: project.externalUrl,
 		}),
 	).toMatchObject({ ok: true });
 	expect(f.read()).toMatchObject({

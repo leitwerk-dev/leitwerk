@@ -1,74 +1,71 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, renameSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
-import { githubIntegration } from "@leitwerk-dev/github";
-import { LocalGitHubAdapter } from "@leitwerk-dev/github/testing";
-import githubPrReviewer from "@leitwerk-dev/github-pr-reviewer";
 import {
-	type CoreServerSetupDeps,
-	coreHostCapabilities,
-	type LeitwerkExtensionModule,
-} from "@leitwerk-dev/process-sdk";
+	type GitHubClientLike,
+	type GitHubPullRequest,
+	githubIntegration,
+} from "@leitwerk-dev/github";
+import githubPrReviewer from "@leitwerk-dev/github-pr-reviewer";
+import { coreHostCapabilities } from "@leitwerk-dev/process-sdk";
 import { createPersistentIntegrationFixture } from "@leitwerk-dev/test-support/integration";
 import { expect, it, onTestFinished, vi } from "vitest";
 
 it("coordinates admission, automatic startup recovery, error interruption, and rename restarts against real ProcessEngine", async () => {
-	const adapterRoot = mkdtempSync(path.join(tmpdir(), "gh-reviewer-int-"));
-	onTestFinished(() => rmSync(adapterRoot, { recursive: true, force: true }));
-	const adapter = new LocalGitHubAdapter({
-		root: adapterRoot,
-		baseUrl: "https://github.test",
-		botLogin: "reviewer",
-		reviewerOnly: true,
-		seeds: [{ owner: "acme", name: "service" }],
-	});
-	const seeded = adapter.repo("acme", "service");
-	const git = (args: string[]) => adapter.git.run(seeded.repository.ssh_url, args);
-	const commitOnFeature = (parent: string, message: string) => {
-		const tree = git(["rev-parse", `${parent}^{tree}`]);
-		const sha = git(["commit-tree", tree, "-p", parent, "-m", message]);
-		git(["update-ref", "refs/heads/feature", sha]);
-		return sha;
+	const baseUrl = "https://github.test";
+	const baseSha = "a".repeat(40);
+	const repository = {
+		id: 1,
+		name: "service",
+		full_name: "acme/service",
+		owner: { login: "acme" },
+		ssh_url: "git@github.test:acme/service.git",
+		archived: false,
 	};
-	commitOnFeature("main", "Initial feature");
-	const pr = await adapter.client().createPullRequest("acme", "service", {
+	const pr: GitHubPullRequest = {
+		number: 2,
 		title: "Add feature",
 		body: "Details",
-		head: "feature",
-		base: "main",
-	});
-	seeded.pulls[0].user = { login: "acme" };
-
-	let pollReviewer: (() => Promise<unknown>) | undefined;
-	const tappedReviewer: LeitwerkExtensionModule = {
-		...githubPrReviewer,
-		setupServer(api, config) {
-			const originalRequire = api.require.bind(api);
-			const wrappedApi = {
-				...api,
-				require(token: unknown) {
-					const value = originalRequire(token as never);
-					if (token !== coreHostCapabilities.serverSetup) return value;
-					const core = value as CoreServerSetupDeps;
-					return {
-						...core,
-						polling: {
-							...core.polling,
-							create(registration) {
-								const registered = core.polling.create(registration);
-								if (registration.id === "github-pr-reviewer") pollReviewer = registered.poll;
-								return registered;
-							},
-						},
-					} satisfies CoreServerSetupDeps;
-				},
-			} as typeof api;
-			githubPrReviewer.setupServer?.(wrappedApi, config);
-		},
+		state: "open",
+		draft: false,
+		merged: false,
+		merge_commit_sha: null,
+		html_url: `${baseUrl}/acme/service/pull/2`,
+		user: { login: "acme" },
+		head: { ref: "feature", sha: baseSha },
+		base: { ref: "main", sha: baseSha },
+		commits: 0,
 	};
+	const commits: Awaited<ReturnType<GitHubClientLike["listPullRequestCommits"]>> = [];
+	const addCommit = () => {
+		const sha = String(commits.length + 1).repeat(40);
+		commits.push({ sha, parents: [{ sha: pr.head.sha }], commit: { author: null, message: sha } });
+		pr.commits = commits.length;
+		pr.head.sha = sha;
+		return sha;
+	};
+	addCommit();
+	// Only GitHub reads are faked; process state and startup recovery use the real engine.
+	const client = {
+		profile: { apiBaseUrl: baseUrl, botLogin: "reviewer", reviewerOnly: true },
+		resolveGitIdentity: async () => ({ login: "reviewer" }),
+		getRepository: async () => repository,
+		getRepositoryById: async (id: number) => {
+			expect(id).toBe(repository.id);
+			return repository;
+		},
+		listPullRequests: async () => [pr],
+		getPullRequest: async () => pr,
+		isRepositoryCollaborator: async () => true,
+		listIssueEvents: async () => [],
+		pullRequestMergeBase: async () => baseSha,
+		listPullRequestCommits: async () => [...commits],
+	} as unknown as GitHubClientLike;
+
+	let poll: (() => Promise<unknown>) | undefined;
+	let fakeNow = Date.now();
+	const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+	onTestFinished(() => nowSpy.mockRestore());
 
 	const storage = createPersistentIntegrationFixture("leitwerk-gh-reviewer-int-", (config) => {
 		config.process_configs = {
@@ -121,7 +118,7 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 				setupServer(api) {
 					api.provide(githubIntegration, {
 						profiles: () => ["reviewer"],
-						client: () => adapter.client(),
+						client: () => client,
 					});
 				},
 			},
@@ -130,6 +127,12 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 				setupServer(api) {
 					const core = api.get(coreHostCapabilities.serverSetup);
 					if (core && !Array.isArray(core)) {
+						core.polling = {
+							create({ id, pollOnce }) {
+								if (id === "github-pr-reviewer") poll = pollOnce;
+								return { poll: pollOnce };
+							},
+						};
 						core.repositoryCredentials.register({
 							kind: "git_ssh",
 							resolve: (ref) =>
@@ -145,15 +148,11 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 					});
 				},
 			},
-			tappedReviewer,
+			githubPrReviewer,
 		]),
 	});
 	const deps = harness.ctx.deps;
-	if (!pollReviewer) throw new Error("Expected github-pr-reviewer poller");
-	const poll = async () => {
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		return pollReviewer?.();
-	};
+	if (!poll) throw new Error("Expected github-pr-reviewer poller");
 
 	// 1. Watcher admits the ready PR and creates a durable process + project.
 	expect(await poll()).toMatchObject({ errors: [] });
@@ -174,10 +173,6 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 
 	// 2. Transient startup failure (bootstrap_failed: startup_timeout) must use core automatic
 	//    startup recovery (retrySource: "automatic") and stop after MAX_STARTUP_STARTS (3).
-	let fakeNow = Date.now();
-	const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
-	onTestFinished(() => nowSpy.mockRestore());
-
 	for (let attempt = 1; attempt <= 3; attempt++) {
 		const res = await deps.processEngine.recordWorkerFailure(instanceId, {
 			errorCode: "startup_timeout",
@@ -204,7 +199,7 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 	expect(deps.processes.getById(instanceId)?.lifecycleStatus).toBe("error");
 
 	// 3. A newer PR commit while errored interrupts via applyProcessObservation to announce.
-	const secondSha = commitOnFeature("feature", "Follow-up fix");
+	const secondSha = addCommit();
 	fakeNow += 5_000;
 	await poll();
 	proc = deps.processes.getById(instanceId);
@@ -214,28 +209,29 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 		revision: { headSha: secondSha },
 	});
 
-	// 4. Waiting on await_revision: repo rename + new commit refreshes project coordinates and
-	//    restarts cleanly via CAS startProcess.
+	// Let the interrupted turn's worker start settle before simulating a completed cycle.
+	await vi.waitFor(() =>
+		expect(deps.processes.getById(instanceId)?.lifecycleStatus).toBe("active"),
+	);
+	// A rename plus new work refreshes coordinates before the waiting process restarts.
 	deps.processes.update(instanceId, {
 		selectedTurnId: "await_revision",
 		lifecycleStatus: "waiting",
 		currentExecution: null,
 	});
-	const renamedRepoPath = path.join(adapterRoot, "service-renamed.git");
-	renameSync(seeded.repository.ssh_url, renamedRepoPath);
-	seeded.repository.name = "service-renamed";
-	seeded.repository.full_name = "acme/service-renamed";
-	seeded.repository.ssh_url = renamedRepoPath;
-	seeded.pulls[0].html_url = `https://github.test/acme/service-renamed/pull/${pr.number}`;
-	const thirdSha = commitOnFeature("feature", "After rename");
+	repository.name = "service-renamed";
+	repository.full_name = "acme/service-renamed";
+	repository.ssh_url = "git@github.test:acme/service-renamed.git";
+	pr.html_url = `${baseUrl}/acme/service-renamed/pull/${pr.number}`;
+	const thirdSha = addCommit();
 	fakeNow += 5_000;
 	await poll();
 	proc = deps.processes.getById(instanceId);
 	expect(proc?.selectedTurnId).toBe("announce");
-	expect(proc?.externalUrl).toBe(seeded.pulls[0].html_url);
+	expect(proc?.externalUrl).toBe(pr.html_url);
 	expect(deps.projects.listByInstance(instanceId)[0]).toMatchObject({
-		repoLocator: seeded.repository.ssh_url,
-		externalUrl: seeded.pulls[0].html_url,
+		repoLocator: repository.ssh_url,
+		externalUrl: pr.html_url,
 	});
 	expect(JSON.parse(proc?.stateJson ?? "{}")).toMatchObject({
 		cycle: 3,

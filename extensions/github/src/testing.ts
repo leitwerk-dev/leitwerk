@@ -373,23 +373,8 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 		const client: GitHubClientLike = {
 			getRepository: async (owner, name) => structuredClone(repo(owner, name).repository),
 			listPullRequestRepositories: async () => structuredClone(allowedRepos()),
-			searchPullRequests: async (label, repositories) => {
-				const filter = repositories ? new Set(repositories.map((r) => r.toLowerCase())) : null;
-				return allowedRepos()
-					.filter((r) => !filter || filter.has(r.full_name.toLowerCase()))
-					.flatMap((r) =>
-						repo(r.owner.login, r.name)
-							.pulls.filter(
-								(pr) =>
-									pr.state === "open" &&
-									!pr.draft &&
-									pr.labels?.some(({ name }) => name.toLowerCase() === label.toLowerCase()),
-							)
-							.map(({ number }) => ({
-								number,
-								repository_url: `${profile.apiBaseUrl}/repos/${r.full_name}`,
-							})),
-					);
+			searchPullRequests: async () => {
+				throw new Error("Use a Search fixture for label discovery");
 			},
 			isRepositoryCollaborator: async (owner, name, login) => {
 				repo(owner, name);
@@ -628,31 +613,6 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 						pr.head.sha,
 					]);
 				return { ...pr, draft: pr.draft ?? false, commits: pr.commits ?? commits(r, pr).length };
-			},
-			updatePullRequest: async (owner, name, number, patch) => {
-				const r = repo(owner, name);
-				const stored = r.pulls.find((pr) => pr.number === number);
-				if (!stored) throw new IntegrationHttpError(404, "Pull request not found");
-				const event = (name: string, label?: string) => {
-					r.labelEvents[number] ??= [];
-					r.labelEvents[number].push({
-						id: this.id(),
-						event: name,
-						actor: { login: profile.botLogin },
-						...(label ? { label: { name: label } } : {}),
-					});
-				};
-				if (patch.state === "open" && stored.state === "closed") event("reopened");
-				if (typeof patch.draft === "boolean") stored.draft = patch.draft;
-				if (Array.isArray(patch.labels)) {
-					const labels = patch.labels.map(String);
-					for (const { name } of stored.labels ?? [])
-						if (!labels.includes(name)) event("unlabeled", name);
-					for (const label of labels)
-						if (!stored.labels?.some(({ name }) => name === label)) event("labeled", label);
-					stored.labels = labels.map((name) => ({ name }));
-				}
-				return pull.updatePullRequest(owner, name, number, patch);
 			},
 			listPullRequestFeedback: async (owner, name, number) =>
 				structuredClone([

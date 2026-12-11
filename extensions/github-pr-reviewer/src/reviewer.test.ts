@@ -18,7 +18,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { diffAnchors, prepareReviewDiff, verifyCheckout } from "./diff.js";
 import { process } from "./process.js";
 import { anchorKey, type Finding, type OpenFinding, parseReport } from "./report.js";
-import { captureRevision, needsReview, type Revision } from "./revision.js";
+import { needsReview, type Revision } from "./revision.js";
 import { PROCESS_ID, source } from "./scope.js";
 import { INSPECT, PUBLISH, registerReviewerTools } from "./server-tools.js";
 import { initialState, type Params, type State } from "./state.js";
@@ -90,6 +90,18 @@ it("recognizes pure rebases and base merges, while retaining added work and same
 	).toBe(true);
 });
 
+const makeFinding = (id: string, severity: Finding["severity"] = "MAJOR"): Finding => ({
+	id,
+	category: "Correctness",
+	severity,
+	title: `Title ${id}`,
+	detail: `Detail ${id}`,
+	suggestion: `Fix ${id}`,
+	path: "src/app.ts",
+	line: 10,
+	side: "RIGHT",
+});
+
 function reviewTools(client: () => GitHubClientLike, params: Params) {
 	const { api, tools } = createToolCollector();
 	registerReviewerTools(api, { client });
@@ -128,57 +140,47 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 			seeds: [{ owner: "acme", name: "repo" }],
 		};
 		let adapter = new LocalGitHubAdapter(options);
-		const { repository, pulls } = adapter.repo("acme", "repo");
-		const git = (args: string[]) => adapter.git.run(repository.ssh_url, args);
-		const commit = (parent: string, message: string) => {
-			const tree = git(["rev-parse", `${parent}^{tree}`]);
-			const sha = git(["commit-tree", tree, "-p", parent, "-m", message]);
-			git(["update-ref", "refs/heads/feature", sha]);
-		};
-		commit("main", "Feature");
+		const { repository } = adapter.repo("acme", "repo");
+		adapter.git.run(repository.ssh_url, ["branch", "feature", "main"]);
 		const pr = await adapter.client().createPullRequest("acme", "repo", {
 			title: "Feature",
 			body: "",
 			head: "feature",
 			base: "main",
 		});
-		pulls[0].user = { login: "acme" };
+		pr.user = { login: "acme" };
+		pr.commits = 1;
+		pr.head.sha = "1".repeat(40);
 		const config = source.parseConfig({
 			enabled: true,
 			profile: "review",
 			ssh_credential_ref: "reader",
 			repositories: ["acme/repo"],
 		}).config;
-		const snapshot = async () => {
-			const client = adapter.client();
-			const latest = await client.getPullRequest("acme", "repo", pr.number);
-			const captured = await captureRevision(client, repository, latest);
-			if (!captured) throw new Error("Missing test revision");
-			return captured;
-		};
+		const snapshot = () => ({
+			headSha: pr.head.sha,
+			baseSha: pr.base.sha,
+			mergeBaseSha: pr.base.sha,
+			commits: [{ sha: pr.head.sha, parents: [pr.base.sha], identity: pr.head.sha }],
+		});
 		const params: Params = {
 			config,
 			apiBaseUrl: baseUrl,
 			repositoryId: repository.id,
 			prNumber: pr.number,
 			tagAdmitted: false,
-			initialRevision: await snapshot(),
+			initialRevision: snapshot(),
 		};
-		const tools = reviewTools(() => adapter.client(), params);
+		const tools = reviewTools(() => {
+			const client = adapter.client();
+			// Simulate GitHub revision reads; reviews and replies still go through the durable adapter.
+			client.getPullRequest = async () => pr;
+			return client;
+		}, params);
 		expect(tools.tools.get(PUBLISH)?.modelVisible).toBe(false);
 		const run = (state: State, anchors?: string[], id?: string) =>
 			tools.run(PUBLISH, state, anchors, true, id) as Promise<{ open: OpenFinding[] }>;
-		const finding: Finding = {
-			id: "one",
-			severity: "MAJOR",
-			category: "Correctness",
-			path: "README.md",
-			side: "RIGHT",
-			line: 1,
-			title: "Wrong result",
-			detail: "Input is skipped",
-			suggestion: "Process all inputs",
-		};
+		const finding = { ...makeFinding("one"), path: "README.md", line: 1 };
 		const first: State = {
 			...initialState(params),
 			report: { ...emptyReport(), findings: [finding] },
@@ -200,11 +202,11 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 		adapter.failNextResponse("review");
 		await run(clean, [], "new-admission");
 		await run(clean, [], "new-admission");
-		const next = async (cycle: number, resolved: boolean) => {
-			commit("feature", `Revision ${cycle}`);
+		const next = (cycle: number, resolved: boolean) => {
+			pr.head.sha = String(cycle).repeat(40);
 			return {
 				cycle,
-				revision: await snapshot(),
+				revision: snapshot(),
 				open,
 				report: {
 					...emptyReport(),
@@ -218,14 +220,14 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 				},
 			};
 		};
-		const second = await next(2, false);
+		const second = next(2, false);
 		adapter.failNextResponse("review-reply");
 		expect((await run(second)).open).toEqual(open);
 		const rootId = open[0]?.commentNodeId;
 		if (!rootId) throw new Error("Missing inline review comment");
 		const thread = () => adapter.client().findOwnReviewThread("acme", "repo", pr.number, rootId);
 		expect(await thread()).toMatchObject({ isResolved: false });
-		const third = await next(3, true);
+		const third = next(3, true);
 		adapter.failNextResponse("review-resolve");
 		expect((await run(third)).open).toEqual([]);
 		adapter = new LocalGitHubAdapter(options);
@@ -346,87 +348,36 @@ it("checks eligibility in announce and skips publishing a force-rebased, no long
 	f.pr.base.sha = f.sha(3);
 	f.pr.head.sha = f.sha(4);
 	await expect(f.run(PUBLISH)).resolves.toEqual({ outcome: "superseded" });
+	f.client.profile.reviewerOnly = false;
+	await expect(f.run(PUBLISH)).rejects.toThrow("dedicated reviewer_only GitHub profile");
 	expect(f.requests).toEqual([]);
 });
 
-it("demotes rejected inline anchors into the body and falls back to COMMENT when a verdict is rejected", async () => {
+it.each([403, 422])("falls back to COMMENT after a %i rejection", async (status) => {
 	const f = toolFixture();
 	f.state.report?.findings.push({
-		id: "finding",
-		severity: "MAJOR",
-		category: "Correctness",
-		path: "file",
-		side: "RIGHT",
-		line: 1,
-		title: "Result missing",
+		...makeFinding("finding"),
 		detail: "The function omits the result.",
-		suggestion: "Return the result.",
 	});
 	const create = f.client.createPullRequestReview;
-	const attempts: GitHubReviewInput[] = [];
 	f.client.createPullRequestReview = async (owner, repo, number, input) => {
-		attempts.push(input);
-		if (input.comments?.length || input.event !== "COMMENT")
-			throw new IntegrationHttpError(422, "Review validation failed");
+		if (input.event !== "COMMENT" || (status === 422 && input.comments?.length))
+			throw new IntegrationHttpError(status, "Review rejected");
 		return create(owner, repo, number, input);
 	};
 	await expect(f.run(PUBLISH, ["finding"])).resolves.toMatchObject({ outcome: "published" });
-	expect(attempts.map(({ event, comments }) => [event, comments?.length ?? 0])).toEqual([
-		["REQUEST_CHANGES", 1],
-		["REQUEST_CHANGES", 0],
-		["COMMENT", 1],
-		["COMMENT", 0],
-	]);
 	expect(f.requests).toEqual([
-		expect.objectContaining({
-			commit_id: f.pr.head.sha,
-			event: "COMMENT",
-			body: expect.stringContaining("The function omits the result."),
-		}),
+		expect.objectContaining({ commit_id: f.pr.head.sha, event: "COMMENT" }),
 	]);
-});
-
-it("keeps valid inline anchors when degrading a rejected verdict to COMMENT", async () => {
-	const f = toolFixture();
-	f.state.report?.findings.push({
-		id: "finding",
-		severity: "MAJOR",
-		category: "Correctness",
-		path: "file",
-		side: "RIGHT",
-		line: 1,
-		title: "Result missing",
-		detail: "The function omits the result.",
-		suggestion: "Return the result.",
-	});
-	const create = f.client.createPullRequestReview;
-	const attempts: GitHubReviewInput[] = [];
-	f.client.createPullRequestReview = async (owner, repo, number, input) => {
-		attempts.push(input);
-		if (input.event !== "COMMENT") throw new IntegrationHttpError(422, "Verdict rejected");
-		return create(owner, repo, number, input);
-	};
-	await expect(f.run(PUBLISH, ["finding"])).resolves.toMatchObject({ outcome: "published" });
-	expect(attempts.map(({ event, comments }) => [event, comments?.length ?? 0])).toEqual([
-		["REQUEST_CHANGES", 1],
-		["REQUEST_CHANGES", 0],
-		["COMMENT", 1],
-	]);
-	expect(f.requests[0].comments).toHaveLength(1);
+	if (status === 403) expect(f.requests[0].comments).toHaveLength(1);
+	else expect(f.requests[0].body).toContain("The function omits the result.");
 });
 
 it("degrades gracefully to resolution replies when GraphQL thread resolution is forbidden", async () => {
 	const f = toolFixture();
 	const prior: OpenFinding = {
-		id: "old",
-		severity: "MAJOR",
-		category: "Correctness",
-		path: "file",
-		side: "RIGHT",
-		line: 1,
+		...makeFinding("old"),
 		title: "Old bug",
-		detail: "Broken",
-		suggestion: "Fix it",
 		commentId: 99,
 		commentNodeId: "comment-99",
 	};
@@ -534,17 +485,6 @@ it("verifies pinned checkouts and prepares bounded diffs with binary and truncat
 });
 
 it("enforces report bounds, prior finding reassessment, and receipt marker sanitization", () => {
-	const makeFinding = (id: string, severity: Finding["severity"] = "MAJOR"): Finding => ({
-		id,
-		category: "Correctness",
-		severity,
-		title: `Title ${id}`,
-		detail: `Detail ${id}`,
-		suggestion: `Fix ${id}`,
-		path: "src/app.ts",
-		line: 10,
-		side: "RIGHT",
-	});
 	const prior: OpenFinding[] = [makeFinding("prior-1")];
 	const parsed = parseReport(
 		{

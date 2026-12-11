@@ -1,4 +1,5 @@
 import type { GitHubClientLike, GitHubPullRequest, GitHubRepository } from "@leitwerk-dev/github";
+import { IntegrationHttpError } from "@leitwerk-dev/process-sdk";
 
 /** @internal */
 export interface Revision {
@@ -96,6 +97,9 @@ export function requiresReview(
 	next: Revision,
 ) {
 	return needsReview(previous, next, (sha) =>
-		client.isAncestor(repo.owner.login, repo.name, sha, next.baseSha),
+		client.isAncestor(repo.owner.login, repo.name, sha, next.baseSha).catch((error: unknown) => {
+			if (error instanceof IntegrationHttpError && error.status === 404) return false;
+			throw error;
+		}),
 	);
 }
