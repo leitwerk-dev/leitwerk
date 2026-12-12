@@ -21,6 +21,7 @@ import {
 } from "./finalization-git.js";
 import {
 	firstPublishedCommitSubject,
+	hasWorkBranchPublicationReceipt,
 	RemoteBranchChangedError,
 } from "./finalization-git-internal.js";
 import type { RepositoryChangeState } from "./repository-change-state.js";
@@ -832,6 +833,7 @@ export function createRepositoryChangePublication<P>(
 			return result("completed");
 		}
 		const origin = current.delivery.adjustment?.origin;
+		const lastPublishedHead = current.lastPublishedHeadSha ?? current.headSha;
 		const allowHistoryRewrite =
 			origin === "ci" || (origin === "feedback" && allowsFeedbackHistoryRewrite(current));
 		let publicationLease = current.headSha;
@@ -926,7 +928,11 @@ export function createRepositoryChangePublication<P>(
 					if (head !== published.headSha)
 						throw new Error("Pull request head has not caught up with rebase publication");
 				}
-				adjustmentPublished = published.headSha !== publicationLease;
+				adjustmentPublished =
+					published.headSha !== publicationLease ||
+					(adjustment.origin !== "rebase" &&
+						published.headSha !== lastPublishedHead &&
+						hasWorkBranchPublicationReceipt(target, published.headSha));
 				acknowledgePublication(published.headSha, adjustmentPublished);
 			}
 			if (adjustment.titleChange) {

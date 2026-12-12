@@ -221,6 +221,8 @@ worker started, completed an adjustment, or consumed the feedback. Comments rema
 pending until publication or a verified no-change result is acknowledged. Conflict
 resolution, validation retries and safe publication use the shared
 [Coding reconciliation contract](../coding/README.md#source-branch-reconciliation).
+If the branch push succeeds before an MR title update fails, retry verifies
+the previously published commit and includes it in the feedback reply.
 
 ## Creating repository changes
 

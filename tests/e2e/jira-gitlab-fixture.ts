@@ -109,6 +109,7 @@ esac
 		loseRemoteLink = false,
 		edits = 0;
 	let failPublication = false;
+	let failTitleUpdate = false;
 	let repairMode: "change" | "none" | "operator" = "change";
 	let titleChange: { expectedTitle: string; title: string; feedbackNoteId: number } | undefined;
 	let repairHold:
@@ -320,6 +321,13 @@ esac
 								const client = gitlab.client();
 								return {
 									...client,
+									async updateMergeRequestTitle(
+										...args: Parameters<NonNullable<typeof client.updateMergeRequestTitle>>
+									) {
+										if (failTitleUpdate || !client.updateMergeRequestTitle)
+											throw new Error("Merge request title updates unavailable");
+										return client.updateMergeRequestTitle(...args);
+									},
 									async createMergeRequest(...args: Parameters<typeof client.createMergeRequest>) {
 										if (failPublication && args[0] === 2)
 											throw new Error("Second repository publication unavailable");
@@ -483,7 +491,7 @@ esac
 			timeout,
 			lifecycle === "error",
 		);
-	const poll = async () => {
+	const poll = async ({ allowError = false } = {}) => {
 		clock += 180000;
 		for (const run of polls) {
 			const result = await run();
@@ -497,6 +505,7 @@ esac
 				"settled provider observation",
 				// Match the fixture's delivery budget: discovery may immediately start publication.
 				30000,
+				allowError,
 			);
 	};
 	const state = (id: string) =>
@@ -570,6 +579,9 @@ esac
 		},
 		setPublicationFailure(value: boolean) {
 			failPublication = value;
+		},
+		setTitleUpdateFailure(value: boolean) {
+			failTitleUpdate = value;
 		},
 		setUnavailable(value: boolean) {
 			issueUnavailable = value;

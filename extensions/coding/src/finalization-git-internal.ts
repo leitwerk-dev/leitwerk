@@ -180,7 +180,11 @@ function repositoryGit(projectKey: string, repoPath: string) {
 		};
 		// Recover a successful push whose acknowledgement was lost.
 		if (observed === expectedHeadSha) {
-			savePublicationReceipt(directory, { ...receipt, status: "accepted" });
+			const recovered =
+				previous?.candidate === expectedHeadSha && previous.status !== "rejected"
+					? previous
+					: receipt;
+			savePublicationReceipt(directory, { ...recovered, status: "accepted" });
 			return pushTarget;
 		}
 		if (previous?.status === "attempting")
@@ -262,6 +266,21 @@ export function firstPublishedCommitSubject(
 	if (!first)
 		throw new DeterministicGitError("No published change commit to title the merge request");
 	return git("show", "-s", "--format=%s", first);
+}
+
+/** Identify a verified push from an earlier delivery attempt. @internal */
+export function hasWorkBranchPublicationReceipt(
+	input: { projectKey: string; repoPath: string; workBranch: string },
+	headSha: string,
+): boolean {
+	const { git } = repositoryGit(input.projectKey, input.repoPath);
+	const receipt = readPublicationReceipt(git("rev-parse", "--absolute-git-dir"));
+	return (
+		receipt?.status === "accepted" &&
+		receipt.candidate === headSha &&
+		receipt.expectedHead !== headSha &&
+		repositoryBindingMatches(receipt, readRepositoryBinding(git, input.workBranch))
+	);
 }
 
 /** Commit the current workspace change and non-force push only the feature branch. */

@@ -249,6 +249,51 @@ describe("Jira coordinated GitLab change", () => {
 		);
 	}, 60000);
 
+	it("retains the verified commit when delivery retries a failed title update", async ({
+		onTestFinished,
+	}) => {
+		const f = await jiraFixture(onTestFinished, { skipPlan: true, skipSimplification: true });
+		const id = await f.launch();
+		const [mr] = f.gitlab.state.mrs;
+		const head = () => f.git.head(f.remotes[0], mr.source_branch);
+		const before = head();
+		const key = `${mr.project_id}:${mr.iid}`;
+		const title = "Clarify the service guide";
+		f.setTitleChange({ expectedTitle: mr.title, title, feedbackNoteId: 42 });
+		f.setTitleUpdateFailure(true);
+		f.gitlab.state.feedback ??= {};
+		f.gitlab.state.feedback[key] = [
+			{
+				id: 42,
+				discussionId: "code-and-title",
+				body: "Clarify the guide and update the title",
+				author: "reviewer",
+				createdAt: new Date(0).toISOString(),
+			},
+		];
+		f.gitlab.save();
+		await f.poll({ allowError: true });
+		await f.wait(id, "deliver_change", "error");
+		const published = head();
+		expect(published).not.toBe(before);
+		expect(mr.title).not.toBe(title);
+		f.setTitleUpdateFailure(false);
+		await f.post(`/api/processes/${id}/retry`);
+		await f.waitForProcess(
+			id,
+			() => f.remote(id, "repo_1").delivery.feedbackResult?.published === true,
+			"publication verified on retry",
+		);
+		await f.poll();
+		expect(head()).toBe(published);
+		expect(mr.title).toBe(title);
+		expect(f.gitlab.state.discussionNotes?.[`${key}:code-and-title`]).toEqual([
+			expect.objectContaining({
+				body: expect.stringContaining(`Published in [${published.slice(0, 8)}]`),
+			}),
+		]);
+	}, 60000);
+
 	it("bypasses the current plan from its Jira label and skips both simplification turns", async ({
 		onTestFinished,
 	}) => {
