@@ -8,10 +8,18 @@ import {
 	type GitHubSearchCursor,
 	GitHubSearchThrottle,
 } from "@leitwerk-dev/github";
-import type { CoreServerSetupDeps } from "@leitwerk-dev/process-sdk";
+import { type CoreServerSetupDeps, runProcessWatcherCheck } from "@leitwerk-dev/process-sdk";
 import { createPollSchedule, emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import { captureRevision, requiresReview } from "./revision.js";
-import { AWAIT, admissionId, PROCESS_ID, RETRY, type ReviewTarget, source } from "./scope.js";
+import {
+	AWAIT,
+	admissionId,
+	PROCESS_ID,
+	RETRY,
+	type ReviewTarget,
+	source,
+	WATCHER_TICK_MS,
+} from "./scope.js";
 import { httpStatus, readTarget, recoverPublishedReview, reviewerClient } from "./server-tools.js";
 import { initialState, paramsCodec, stateCodec } from "./state.js";
 
@@ -38,7 +46,7 @@ export function registerReviewerWatcher(
 	now = Date.now,
 ) {
 	const due = createPollSchedule(now);
-	const searchBackoff = new Map<string, { until: number; failures: number }>();
+	const searchBackoff = new Map<string, { until: number; failures: number; error: unknown }>();
 	const searchProgress = new Map<
 		string,
 		{ scope: string; tag: number; cursor?: GitHubSearchCursor }
@@ -46,8 +54,8 @@ export function registerReviewerWatcher(
 	const verified = new Set<string>();
 	return deps.polling.create({
 		id: "github-pr-reviewer",
-		defaultIntervalMs: 5_000,
-		pollInterval: () => "5s",
+		defaultIntervalMs: WATCHER_TICK_MS,
+		pollInterval: () => `${WATCHER_TICK_MS}ms`,
 		isEnabled: () => true,
 		async pollOnce() {
 			const result = emptyPollResult();
@@ -57,31 +65,48 @@ export function registerReviewerWatcher(
 				const config = watcher.config;
 				const watcherKey = `${watcher.processId}:${watcher.watcherId}`;
 				if (!due(watcherKey, config.pollInterval)) continue;
+				let client: GitHubClientLike;
 				try {
 					if (!ssh.isReadOnly?.(config.sshCredentialRef))
 						throw new Error("GitHub reviewer requires a dedicated read_only git-ssh credential");
-					const client = reviewerClient(github, config.profile);
+					client = reviewerClient(github, config.profile);
 					if (!verified.has(config.profile)) {
 						await client.resolveGitIdentity(config.profile);
 						verified.add(config.profile);
 					}
-					const admitted = new Set<string | null>();
-					const blocked = new Set<string>();
-					for (const process of deps.processes.listAll()) {
-						if (process.processId !== PROCESS_ID) continue;
-						admitted.add(process.externalId);
-						if (!process.paramsJson || !live(process)) continue;
+				} catch (error) {
+					await runProcessWatcherCheck(deps, watcher, result, async () => {
+						throw error;
+					});
+					continue;
+				}
+
+				const admitted = new Set<string | null>();
+				const blocked = new Set<string>();
+				const observed = new Map<
+					string,
+					{ target: ReviewTarget; current: Awaited<ReturnType<typeof readTarget>> }
+				>();
+				for (const process of deps.processes.listAll()) {
+					if (process.processId !== PROCESS_ID) continue;
+					admitted.add(process.externalId);
+					if (!process.paramsJson || !live(process)) continue;
+					try {
 						const target = paramsCodec.parse(JSON.parse(process.paramsJson));
 						if (target.apiBaseUrl !== client.profile.apiBaseUrl) continue;
 						const id = admissionId(target, 0);
 						blocked.add(id);
 						if (target.config.profile !== config.profile) continue;
-						try {
-							if (await reconcile(deps, client, process, target, now)) blocked.delete(id);
-						} catch (error) {
-							result.errors.push(`${id}: ${errorText(error)}`);
-						}
+						const current = await readTarget(client, target);
+						observed.set(id, { target, current });
+						if (await reconcile(deps, client, process, target, current, now)) blocked.delete(id);
+					} catch (error) {
+						result.errors.push(`${process.externalId}: ${errorText(error)}`);
 					}
+				}
+
+				await runProcessWatcherCheck(deps, watcher, result, async (check, result) => {
+					const seen = new Set<string>();
 					const admit = async (repository: GitHubRepository, number: number) => {
 						if (!repository.id || repository.archived) return;
 						const target = {
@@ -92,15 +117,28 @@ export function registerReviewerWatcher(
 							tagAdmitted: !config.repositories.includes(repository.full_name.toLowerCase()),
 						};
 						const key = admissionId(target, 0);
-						if (blocked.has(key)) return;
-						blocked.add(key);
+						if (seen.has(key)) return;
+						seen.add(key);
 						try {
-							const current = await readTarget(client, target);
+							const prior = observed.get(key);
+							const current =
+								prior?.target.tagAdmitted === target.tagAdmitted &&
+								JSON.stringify(prior.target.config) === JSON.stringify(config)
+									? prior.current
+									: await readTarget(client, target);
 							if (current.status !== "eligible") return;
+							check.matched(key);
+							if (blocked.has(key)) {
+								result.skipped.push(key);
+								return;
+							}
 							const { repo, pr } = current;
 							const epoch = await admissionEpoch(client, repo, target);
 							const id = admissionId(target, epoch);
-							if (admitted.has(id)) return;
+							if (admitted.has(id)) {
+								result.skipped.push(id);
+								return;
+							}
 							const revision = await captureRevision(client, repo, pr);
 							if (!revision) return;
 							const sshCheck = createGitSshPreparationCheck(
@@ -114,17 +152,17 @@ export function registerReviewerWatcher(
 								},
 								() => ssh,
 							);
-							const launched = await deps.launchRuns.startWatcher(
-								watcher,
-								{ target, id, repository: repo, pr, revision, sshCheck },
-								{ idempotencyKey: id },
-							);
-							if (launched.error) result.errors.push(`${id}: ${launched.error}`);
-							else if (launched.process) {
-								admitted.add(id);
-								result.created.push(id);
-							}
+							await check
+								.launchAndRecord(
+									watcher,
+									{ target, id, repository: repo, pr, revision, sshCheck },
+									id,
+								)
+								.catch((error: unknown) => {
+									result.errors.push(`${id}: ${errorText(error)}`);
+								});
 						} catch (error) {
+							check.sourceFailed(error);
 							result.errors.push(`${key}: ${errorText(error)}`);
 						}
 					};
@@ -137,10 +175,15 @@ export function registerReviewerWatcher(
 							for (const pr of await client.listPullRequests(repo.owner.login, repo.name))
 								await admit(repo, pr.number);
 						} catch (error) {
-							if (!httpStatus(error, 404)) result.errors.push(`${coords}: ${errorText(error)}`);
+							if (!httpStatus(error, 404)) {
+								check.sourceFailed(error);
+								result.errors.push(`${coords}: ${errorText(error)}`);
+							}
 						}
 					}
 					const search = searchBackoff.get(config.profile);
+					if (config.tags.length && search && search.until > now())
+						check.sourceFailed(search.error);
 					if (config.tags.length && (!search || search.until <= now())) {
 						try {
 							// Without an org qualifier, Search also returns unrelated public repos.
@@ -189,6 +232,7 @@ export function registerReviewerWatcher(
 							const failures = (search?.failures ?? 0) + 1;
 							searchBackoff.set(config.profile, {
 								failures,
+								error,
 								until:
 									now() +
 									Math.max(
@@ -196,12 +240,11 @@ export function registerReviewerWatcher(
 										error instanceof GitHubSearchThrottle ? error.retryAfterMs : 0,
 									),
 							});
+							check.sourceFailed(error);
 							result.errors.push(errorText(error));
 						}
 					}
-				} catch (error) {
-					result.errors.push(errorText(error));
-				}
+				});
 			}
 			return result;
 		},
@@ -231,11 +274,11 @@ async function reconcile(
 	client: GitHubClientLike,
 	process: ProcessInstance,
 	target: ReturnType<typeof paramsCodec.parse>,
+	current: Awaited<ReturnType<typeof readTarget>>,
 	now: () => number,
 ) {
 	const projects = deps.projects.listByInstance(process.id);
 	const project = projects.find(({ key }) => key === "repo");
-	const current = await readTarget(client, target);
 	if (current.status === "completed" || current.status === "aborted") {
 		return (
 			await deps.commands.applyProcessObservation(process.id, {

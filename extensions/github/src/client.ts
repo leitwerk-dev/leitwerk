@@ -30,6 +30,8 @@ export class GitHubRepositoryScopeError extends Error {}
 /** @internal */
 export class GitHubSearchThrottle extends Error {
 	/** @internal */
+	readonly status = 429;
+	/** @internal */
 	constructor(/** @internal */ readonly retryAfterMs: number) {
 		super("GitHub Search rate limited");
 	}

@@ -164,6 +164,17 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 		selectedTurnId: "announce",
 	});
 	expect(deps.projects.listByInstance(instanceId)).toHaveLength(1);
+	const watchersResponse = await harness.ctx.app.inject({ url: "/api/watchers" });
+	expect(watchersResponse.statusCode).toBe(200);
+	expect(watchersResponse.json().watchers).toContainEqual(
+		expect.objectContaining({
+			processId: "github_pr_reviewer_process",
+			watcherId: "review",
+			status: "healthy",
+			targetSummary: expect.stringContaining("acme/service"),
+			recentChecks: [expect.objectContaining({ matched: 1, started: 1, error: null })],
+		}),
+	);
 
 	// Resolve the initial waitFor(() => true) on announce so a real worker_start is reserved.
 	await deps.turnWaitService?.evaluateAll();

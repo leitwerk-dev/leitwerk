@@ -13,6 +13,8 @@ export const PROCESS_ID = "github_pr_reviewer_process";
 export const AWAIT = "await_revision";
 /** @internal */
 export const RETRY = "githubPrReviewerRetry";
+/** @internal */
+export const WATCHER_TICK_MS = 5_000;
 
 /** @internal */
 export interface ReviewerConfig {
@@ -105,13 +107,25 @@ export const source = defineProcessWatcherSource<ReviewerConfig, Admission>({
 			},
 		};
 	},
-	presentConfig: (config) => ({
-		targetSummary: [
-			config.profile,
-			...config.repositories,
-			...config.tags.map((tag) => `label:${tag}`),
-		].join(" · "),
-	}),
+	presentConfig(config) {
+		const scope = [
+			...(config.repositories.length ? [`in ${config.repositories.join(", ")}`] : []),
+			...(config.tags.length ? [`with any of the labels ${config.tags.join(", ")}`] : []),
+		].join(" or ");
+		const authors = config.reviewExternalContributors ? "" : " from authorized contributors";
+		return {
+			targetSummary:
+				`Open, ready pull requests ${scope || "in the configured scope"}${authors}, up to 250 commits, excluding Renovate. ` +
+				"Reopening a PR or restoring opt-in after a review ends can start a new process.",
+			pollInterval: config.pollInterval,
+			schedulerTickMs: WATCHER_TICK_MS,
+			details: [
+				{ label: "GitHub profile", value: config.profile, format: "code" },
+				{ label: "Read-only SSH profile", value: config.sshCredentialRef, format: "code" },
+				{ label: "Excluded authors", value: config.renovateLogins.join(", "), format: "code" },
+			],
+		};
+	},
 });
 
 /** @internal */
