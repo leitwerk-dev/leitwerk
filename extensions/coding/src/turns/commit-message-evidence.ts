@@ -283,17 +283,24 @@ export async function prepareRepositoryCommitMessageEvidence(ctx: {
 		repo.untrackedFiles,
 	]);
 	while (Buffer.byteLength(JSON.stringify(prepared), "utf8") > MAX_SNAPSHOT_BYTES) {
+		const history = repositories.reduce<RepositoryChanges | undefined>(
+			(current, repo) =>
+				(repo.targetSubjects?.length ?? 0) > (current?.targetSubjects?.length ?? 0)
+					? repo
+					: current,
+			undefined,
+		);
+		if (history?.targetSubjects) {
+			history.targetSubjects.pop();
+			if (!history.targetSubjects.length) delete history.targetSubjects;
+			continue;
+		}
 		const largest = outputs.reduce<GitOutput | undefined>(
 			(current, output) =>
 				!current || output.text.length > current.text.length ? output : current,
 			undefined,
 		);
-		if (!largest?.text.length) {
-			const repo = repositories.find(({ targetSubjects }) => targetSubjects?.length);
-			if (!repo) throw new Error("Repository identities exceed the evidence limit");
-			repo.targetSubjects?.pop();
-			continue;
-		}
+		if (!largest?.text.length) throw new Error("Repository identities exceed the evidence limit");
 		largest.text = largest.text.slice(0, Math.floor(largest.text.length / 2));
 		largest.truncated = true;
 	}

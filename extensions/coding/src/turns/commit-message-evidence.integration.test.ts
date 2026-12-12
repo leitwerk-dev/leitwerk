@@ -413,6 +413,34 @@ describe("commit-message repository evidence", () => {
 		expect(existsSync(path.join(repo, ".git/inspection-helper-ran"))).toBe(false);
 	});
 
+	it("trims lower-priority history before shortening a complete diff", async () => {
+		const dir = repository();
+		const subjects = Array.from({ length: 12 }, (_, index) =>
+			`Update behavior ${index}`.padEnd(180, "x"),
+		);
+		const release = "release: 1.0.0".padEnd(180, "x");
+		for (const subject of [...subjects, release])
+			git(dir, "commit", "--allow-empty", "-m", subject);
+		git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+		writeFileSync(
+			path.join(dir, "feature.txt"),
+			`${"x".repeat(60_000)} retained tail
+`,
+		);
+
+		const {
+			repositories: [evidence],
+		} = await prepareRepositoryCommitMessageEvidence({
+			projects: [{ key: "repo" }],
+			repo: { get: () => ({ fsPath: dir, baseBranch: "main" }) },
+		});
+
+		expect(evidence.unstagedDiff.truncated).toBe(false);
+		expect(evidence.unstagedDiff.text).toContain("retained tail");
+		expect(evidence.targetSubjects?.[0]).toBe(subjects.at(-1));
+		expect(evidence.targetSubjects).not.toContain(release);
+	});
+
 	it("bounds the entire multi-repository checkpoint and marks incomplete diffs", async () => {
 		const first = repository();
 		const second = repository();

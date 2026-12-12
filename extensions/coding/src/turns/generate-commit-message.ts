@@ -82,12 +82,15 @@ export function parseRepositoryFinalizationCopy(
 	raw: unknown,
 	keys: string[],
 	useInitialCommitSubject = false,
+	prepared?: unknown,
 ): Omit<RepositoryChangeFinalizationState, "generatedCommitMessage"> {
 	if (typeof raw !== "string") throw new Error("Repository commit messages are required");
 	const record = asUnknownRecord(JSON.parse(raw));
 	if (!record) throw new Error("Commit messages must be a JSON object");
 	if (Object.keys(record).some((key) => !keys.includes(key)))
 		throw new Error("Unknown repository in commit messages");
+	const repositories = asUnknownRecord(prepared)?.repositories;
+	const evidence = Array.isArray(repositories) ? repositories.map(asUnknownRecord) : [];
 	const commitMessages: Record<string, string> = Object.create(null);
 	const commitConventions: NonNullable<RepositoryChangeFinalizationState["commitConventions"]> =
 		Object.create(null);
@@ -101,8 +104,16 @@ export function parseRepositoryFinalizationCopy(
 		}
 		const { commitMessage, pullRequestDescription: description } = entry;
 		const title = useInitialCommitSubject ? undefined : entry.pullRequestTitle;
-		const convention = parseCommitConvention(entry.commitConvention);
-		if (convention) commitConventions[key] = convention;
+		const reportedConvention = asUnknownRecord(entry.commitConvention);
+		if (reportedConvention) {
+			const targetSubjects = evidence.find((repo) => repo?.key === key)?.targetSubjects;
+			const examples =
+				Array.isArray(reportedConvention.examples) && Array.isArray(targetSubjects)
+					? reportedConvention.examples.filter((example) => targetSubjects.includes(example))
+					: [];
+			const convention = parseCommitConvention({ summary: reportedConvention.summary, examples });
+			if (convention) commitConventions[key] = convention;
+		}
 		if (title !== undefined || description !== undefined)
 			pullRequests[key] = {
 				title: title === undefined ? undefined : normalizeGeneratedPullRequestTitle(title),
