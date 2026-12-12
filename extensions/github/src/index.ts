@@ -109,4 +109,6 @@ export type {
 	GitHubReview,
 	GitHubReviewComment,
 	GitHubReviewInput,
+	GitHubSearchCursor,
+	GitHubTreeEntry,
 } from "./review-api.js";

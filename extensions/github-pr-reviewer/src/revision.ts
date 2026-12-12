@@ -1,4 +1,9 @@
-import type { GitHubClientLike, GitHubPullRequest, GitHubRepository } from "@leitwerk-dev/github";
+import type {
+	GitHubClientLike,
+	GitHubPullRequest,
+	GitHubRepository,
+	GitHubTreeEntry,
+} from "@leitwerk-dev/github";
 import { IntegrationHttpError } from "@leitwerk-dev/process-sdk";
 
 /** @internal */
@@ -14,13 +19,14 @@ export async function captureRevision(
 	client: GitHubClientLike,
 	repo: GitHubRepository,
 	pr: GitHubPullRequest,
+	signal?: AbortSignal,
 ): Promise<Revision | null> {
 	const owner = repo.owner.login;
 	const [mergeBaseSha, commits] = await Promise.all([
-		client.pullRequestMergeBase(owner, repo.name, pr.base.sha, pr.head.sha),
-		client.listPullRequestCommits(owner, repo.name, pr.number),
+		client.pullRequestMergeBase(owner, repo.name, pr.base.sha, pr.head.sha, signal),
+		client.listPullRequestCommits(owner, repo.name, pr.number, signal),
 	]);
-	const latest = await client.getPullRequest(owner, repo.name, pr.number);
+	const latest = await client.getPullRequest(owner, repo.name, pr.number, signal);
 	if (
 		latest.head.sha !== pr.head.sha ||
 		latest.base.sha !== pr.base.sha ||
@@ -47,11 +53,11 @@ export async function captureRevision(
 	};
 }
 
-/** @internal */
-export async function needsReview(
+async function needsReview(
 	previous: Revision,
 	next: Revision,
 	isBaseAncestor: (sha: string) => Promise<boolean>,
+	sameChange: () => Promise<boolean>,
 ): Promise<boolean> {
 	if (previous.headSha === next.headSha) return false;
 	const old = new Set(previous.commits.map(({ sha }) => sha));
@@ -70,23 +76,52 @@ export async function needsReview(
 	if (cursor === previous.headSha && additions.every(({ sha }) => chain.has(sha))) {
 		const incoming = new Set(additions.flatMap(({ parents }) => parents.slice(1)));
 		const ancestry = await Promise.all([...incoming].map(isBaseAncestor));
-		if (ancestry.every(Boolean)) return false;
+		if (ancestry.every(Boolean)) return !(await sameChange());
 	}
 	if (
 		next.mergeBaseSha === previous.mergeBaseSha ||
 		next.commits.some(({ sha }) => sha === previous.headSha)
 	)
 		return true;
-	// A rebase preserves author identity, date and message even when applying a
-	// commit needs minor conflict resolution. Count occurrences, not just keys.
+	// Author identity, date and message identify candidates for content comparison.
+	// Count occurrences so a repeated commit consumes a separate match.
 	const identities = new Map<string, number>();
 	for (const { identity } of previous.commits)
 		identities.set(identity, (identities.get(identity) ?? 0) + 1);
-	return next.commits.some(({ identity }) => {
+	const changedIdentities = next.commits.some(({ identity }) => {
 		const count = identities.get(identity) ?? 0;
 		identities.set(identity, count - 1);
 		return count <= 0;
 	});
+	return changedIdentities || !(await sameChange());
+}
+
+function treeDelta(base: GitHubTreeEntry[], head: GitHubTreeEntry[]) {
+	// Object IDs and modes include binary changes and executable bits.
+	const files = (entries: GitHubTreeEntry[]) =>
+		new Map(
+			entries
+				.filter(({ type }) => type !== "tree")
+				.map(({ path, mode, sha }) => [path, `${mode} ${sha}`]),
+		);
+	const before = files(base);
+	const after = files(head);
+	const changes = new Map<string, string>();
+	for (const path of new Set([...before.keys(), ...after.keys()])) {
+		const old = before.get(path);
+		const current = after.get(path);
+		if (old !== current) changes.set(path, JSON.stringify([old, current]));
+	}
+	return changes;
+}
+
+function unavailableEvidence(error: unknown, signal?: AbortSignal) {
+	signal?.throwIfAborted();
+	return (
+		error instanceof IntegrationHttpError ||
+		error instanceof TypeError ||
+		(error instanceof Error && error.name === "TimeoutError")
+	);
 }
 
 /** @internal */
@@ -95,11 +130,34 @@ export function requiresReview(
 	repo: GitHubRepository,
 	previous: Revision,
 	next: Revision,
+	signal?: AbortSignal,
 ) {
-	return needsReview(previous, next, (sha) =>
-		client.isAncestor(repo.owner.login, repo.name, sha, next.baseSha).catch((error: unknown) => {
-			if (error instanceof IntegrationHttpError && error.status === 404) return false;
+	const owner = repo.owner.login;
+	const name = repo.name;
+	const isBaseAncestor = (sha: string) =>
+		client.isAncestor(owner, name, sha, next.baseSha, signal).catch((error: unknown) => {
+			if (unavailableEvidence(error, signal)) return false;
 			throw error;
-		}),
-	);
+		});
+	return needsReview(previous, next, isBaseAncestor, async () => {
+		const shas = [previous.mergeBaseSha, previous.headSha, next.mergeBaseSha, next.headSha];
+		const reads = new Map(
+			[...new Set(shas)].map((sha) => [sha, client.getCommitTree(owner, name, sha, signal)]),
+		);
+		try {
+			const [oldBase, oldHead, newBase, newHead] = await Promise.all(
+				shas.map((sha) => reads.get(sha)),
+			);
+			if (!oldBase || !oldHead || !newBase || !newHead) return false;
+			const before = treeDelta(oldBase, oldHead);
+			const after = treeDelta(newBase, newHead);
+			return (
+				before.size === after.size &&
+				[...before].every(([path, delta]) => after.get(path) === delta)
+			);
+		} catch (error) {
+			if (unavailableEvidence(error, signal)) return false;
+			throw error;
+		}
+	});
 }

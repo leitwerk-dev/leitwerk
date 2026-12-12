@@ -5,8 +5,10 @@ import { join } from "node:path";
 import {
 	type GitHubClientLike,
 	type GitHubPullRequest,
+	type GitHubRepository,
 	type GitHubReviewInput,
 	GitHubThreadResolutionForbidden,
+	type GitHubTreeEntry,
 } from "@leitwerk-dev/github";
 import { LocalGitHubAdapter } from "@leitwerk-dev/github/testing";
 import {
@@ -18,7 +20,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { diffAnchors, prepareReviewDiff, verifyCheckout } from "./diff.js";
 import { process } from "./process.js";
 import { anchorKey, type Finding, type OpenFinding, parseReport } from "./report.js";
-import { needsReview, type Revision } from "./revision.js";
+import { type Revision, requiresReview } from "./revision.js";
 import { PROCESS_ID, source } from "./scope.js";
 import { INSPECT, PUBLISH, registerReviewerTools } from "./server-tools.js";
 import { initialState, type Params, type State } from "./state.js";
@@ -72,21 +74,47 @@ it("recognizes pure rebases and base merges, while retaining added work and same
 			{ sha: "merge", parents: ["original", "new-base"], identity: "merge" },
 		],
 	};
-	const ancestor = async (sha: string) => sha === "new-base";
-	expect(await needsReview(original, rebased, ancestor)).toBe(false);
-	expect(await needsReview(original, merged, ancestor)).toBe(false);
-	expect(await needsReview(original, merged, async () => false)).toBe(true);
-	expect(await needsReview(original, { ...rebased, mergeBaseSha: "base" }, ancestor)).toBe(true);
+	const file = (path: string, sha: string): GitHubTreeEntry => ({
+		path,
+		type: "blob",
+		mode: "100644",
+		sha,
+	});
+	const baseChange = file("README.md", "updated docs");
+	const work = file("src/app.ts", "original work");
+	const trees: Record<string, GitHubTreeEntry[] | null> = {
+		base: [],
+		"new-base": [baseChange],
+		original: [work],
+		rebased: [baseChange, work],
+		merge: [baseChange, work],
+	};
+	let ancestor = true;
+	const client = {
+		getCommitTree: async (_owner: string, _name: string, commit: string) => trees[commit],
+		isAncestor: async (_owner: string, _name: string, sha: string) =>
+			ancestor && sha === "new-base",
+	} as GitHubClientLike;
+	const repo = { name: "repo", owner: { login: "acme" } } as GitHubRepository;
+	const review = (next: Revision) => requiresReview(client, repo, original, next);
+	expect(await review(rebased)).toBe(false);
+	expect(await review(merged)).toBe(false);
+	ancestor = false;
+	expect(await review(merged)).toBe(true);
+	ancestor = true;
+	trees.merge = [baseChange, work, file("src/added.ts", "added during merge")];
+	expect(await review(merged)).toBe(true);
+	trees.rebased = [baseChange, file("src/app.ts", "amended work with unchanged author metadata")];
+	expect(await review(rebased)).toBe(true);
+	trees.rebased = null;
+	expect(await review(rebased)).toBe(true);
+	expect(await review({ ...rebased, mergeBaseSha: "base" })).toBe(true);
 	expect(
-		await needsReview(
-			merged,
-			{
-				...merged,
-				headSha: "added",
-				commits: [...merged.commits, { sha: "added", identity: "addition", parents: ["merge"] }],
-			},
-			ancestor,
-		),
+		await review({
+			...merged,
+			headSha: "added",
+			commits: [...merged.commits, { sha: "added", identity: "addition", parents: ["merge"] }],
+		}),
 	).toBe(true);
 });
 
@@ -107,7 +135,14 @@ function reviewTools(client: () => GitHubClientLike, params: Params) {
 	registerReviewerTools(api, { client });
 	return {
 		tools,
-		run(name: string, state: State, anchors: string[] = [], complete = true, id = "p") {
+		run(
+			name: string,
+			state: State,
+			anchors: string[] = [],
+			complete = true,
+			id = "p",
+			signal = AbortSignal.timeout(10_000),
+		) {
 			const tool = tools.get(name);
 			if (!tool) throw new Error(`Missing tool ${name}`);
 			return tool.execute(
@@ -120,7 +155,7 @@ function reviewTools(client: () => GitHubClientLike, params: Params) {
 					},
 					project: { key: "repo" },
 					turn: { turnId: name === INSPECT ? "announce" : "publish" },
-					signal: AbortSignal.timeout(10_000),
+					signal,
 				} as unknown as IntegrationToolExecutionContext,
 				{ projectKey: "repo", anchors, complete },
 			);
@@ -244,7 +279,15 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 		expect(reviews[1].user?.login).toBe("reviewer");
 		expect(reviews[2].body).toContain("<!-- leitwerk-review:new-admission:");
 		expect(reviews[4].body).toMatch(/^LGTM\n/);
-		const comments = await adapter.client().listReviewComments("acme", "repo", pr.number);
+		const client = adapter.client();
+		expect(
+			await client.addIssueComment("acme", "repo", pr.number, "Reviewer conversation"),
+		).toMatchObject({
+			user: { login: "reviewer" },
+		});
+		const actionable = await client.listActionablePullRequestFeedback("acme", "repo", pr.number);
+		expect(actionable.map(({ body }) => body)).not.toContain("Reviewer conversation");
+		const comments = await client.listReviewComments("acme", "repo", pr.number);
 		expect(comments).toHaveLength(3);
 		expect(comments[1]).toMatchObject({
 			in_reply_to_id: comments[0].id,
@@ -330,8 +373,8 @@ function toolFixture() {
 		},
 	} as unknown as GitHubClientLike;
 	const tools = reviewTools(() => client, params);
-	const run = (name: string, anchors?: string[], complete?: boolean) =>
-		tools.run(name, state, anchors, complete);
+	const run = (name: string, anchors?: string[], complete?: boolean, signal?: AbortSignal) =>
+		tools.run(name, state, anchors, complete, "p", signal);
 	return { pr, run, sha, requests, client, state };
 }
 
@@ -583,4 +626,132 @@ it("forwards cancellation signals on reconciliation reads and matches bot login 
 	await expect(f.run(PUBLISH)).resolves.toMatchObject({ outcome: "published", open: [] });
 	expect(signals).toHaveLength(2);
 	expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+});
+
+it("validates normalized text at its published length and preserves paths through publication", async () => {
+	const f = toolFixture();
+	const marker = "<!-- leitwerk-review:spoof -->";
+	const title = marker.padEnd(137, "a");
+	const path = ` leading ${marker} trailing `;
+	const finding = { ...makeFinding("exact-path"), path, title };
+	const parsed = parseReport({ ...emptyReport(), findings: [finding] }, []);
+	expect(parseReport(parsed, [])).toEqual(parsed);
+	expect(parsed.findings[0].path).toBe(path);
+	expect(() =>
+		parseReport({ ...emptyReport(), findings: [{ ...finding, title: `${title}a` }] }, []),
+	).toThrow("at most 140");
+	f.state.report = parsed;
+	await expect(f.run(PUBLISH, [finding.id])).resolves.toMatchObject({ outcome: "published" });
+	expect(f.requests[0].comments?.[0].path).toBe(path);
+	expect(f.requests[0].body).toContain('" leading &lt;!-- leitwerk-review:spoof --> trailing "');
+	expect(f.requests[0].body).not.toContain(marker);
+});
+
+it.each([
+	503, 401,
+])("keeps the write's retry classification when recovery also fails (HTTP %i)", async (status) => {
+	const f = toolFixture();
+	const writeError = new IntegrationHttpError(status, "GitHub write failed");
+	const readError = new IntegrationHttpError(503, "GitHub recovery failed");
+	let reads = 0;
+	f.client.listPullRequestReviews = async () => {
+		if (++reads === 2) throw readError;
+		return [];
+	};
+	f.client.createPullRequestReview = async () => {
+		throw writeError;
+	};
+	const error = await f.run(PUBLISH).catch((failure: unknown) => failure);
+	if (status === 503)
+		expect(error).toMatchObject({
+			message: "Transient GitHub PR reviewer failure",
+			cause: { errors: [writeError, readError], cause: writeError },
+		});
+	else
+		expect(error).toMatchObject({
+			message: "External write execution and recovery failed",
+			errors: [writeError, readError],
+			cause: writeError,
+		});
+});
+
+it("cancels the initial repository read without asking GitHub for the PR", async () => {
+	const f = toolFixture();
+	const controller = new AbortController();
+	let prReads = 0;
+	f.client.getRepositoryById = async (_id, signal) => {
+		expect(signal).toBe(controller.signal);
+		controller.abort();
+		signal?.throwIfAborted();
+		throw new Error("Expected cancellation");
+	};
+	f.client.getPullRequest = async () => {
+		prReads++;
+		return f.pr;
+	};
+	await expect(f.run(PUBLISH, [], true, controller.signal)).rejects.toMatchObject({
+		cause: { name: "AbortError" },
+	});
+	expect(prReads).toBe(0);
+});
+
+it("moves follow-up text into the review when a thread disappears before reply", async () => {
+	const f = toolFixture();
+	const prior = { ...makeFinding("prior"), commentId: 7, commentNodeId: "comment-7" };
+	f.state.open.push(prior);
+	f.state.report = {
+		...emptyReport(),
+		priorFindingResolutions: [
+			{ findingId: prior.id, resolved: true, explanation: "Fixed in head." },
+		],
+	};
+	let reads = 0;
+	f.client.listReviewComments = async () =>
+		++reads === 1
+			? [
+					{
+						...prior,
+						id: 7,
+						node_id: "comment-7",
+						user: { login: "reviewer" },
+						body: "Prior finding",
+					},
+				]
+			: [];
+	f.client.addReviewReply = async () => {
+		throw new IntegrationHttpError(404, "Thread removed");
+	};
+	await expect(f.run(PUBLISH)).resolves.toMatchObject({ outcome: "published", open: [] });
+	expect(f.requests[0].body).toContain("Resolved: **Title prior** — Fixed in head.");
+});
+
+it("recovers an accepted review when a later retry sees superseding work", async () => {
+	const f = toolFixture();
+	const finding = makeFinding("published");
+	f.state.report?.findings.push(finding);
+	const create = f.client.createPullRequestReview;
+	const reviews: Awaited<ReturnType<GitHubClientLike["listPullRequestReviews"]>> = [];
+	f.client.listPullRequestReviews = async () => reviews;
+	f.client.createPullRequestReview = async (...args) => {
+		const review = await create(...args);
+		reviews.push(review);
+		return review;
+	};
+	f.client.listReviewComments = async () => {
+		throw new IntegrationHttpError(503, "GitHub unavailable");
+	};
+	await expect(f.run(PUBLISH, [finding.id])).rejects.toThrow(
+		"Transient GitHub PR reviewer failure",
+	);
+	f.pr.head.sha = f.sha(3);
+	const comment = f.requests[0].comments?.[0];
+	if (!comment) throw new Error("Expected inline finding");
+	f.client.listReviewComments = async () => [
+		{ ...comment, id: 8, node_id: "comment-8", user: { login: "reviewer" } },
+	];
+	await expect(f.run(PUBLISH, [finding.id])).resolves.toMatchObject({
+		outcome: "published",
+		open: [{ ...finding, commentId: 8, commentNodeId: "comment-8" }],
+	});
+	expect(f.requests).toHaveLength(1);
 });

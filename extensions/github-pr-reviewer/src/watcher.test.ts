@@ -5,8 +5,13 @@ import {
 	type GitHubPullRequest,
 	type GitHubRepository,
 	GitHubRepositoryScopeError,
+	GitHubSearchThrottle,
 } from "@leitwerk-dev/github";
-import { buildProcessWatchers, type CoreServerSetupDeps } from "@leitwerk-dev/process-sdk";
+import {
+	buildProcessWatchers,
+	type CoreServerSetupDeps,
+	IntegrationHttpError,
+} from "@leitwerk-dev/process-sdk";
 import { createTestServerSetupCapability } from "@leitwerk-dev/test-support";
 import { expect, it } from "vitest";
 import { process as reviewProcess } from "./process.js";
@@ -79,11 +84,16 @@ function fixture() {
 		},
 		listPullRequestRepositories: async () => [direct, tagged],
 		listPullRequests: async () => list,
-		searchPullRequests: async () =>
-			[labeled, unlabeled, archivedPr].map(({ number }) => ({
+		searchPullRequests: async () => ({
+			items: [labeled, unlabeled, archivedPr].map(({ number }) => ({
 				number,
 				repository_url: `${apiBaseUrl}/repos/acme/${number === 9 ? "archived" : "tagged"}`,
 			})),
+		}),
+		getCommitTree: async (_owner: string, _name: string, commit: string) =>
+			[sha(2), sha(5)].includes(commit)
+				? [{ path: "feature.ts", type: "blob", mode: "100644", sha: sha(8) }]
+				: [],
 		getPullRequest: async (_owner: string, _name: string, number: number) =>
 			[...list, labeled, unlabeled, archivedPr, unrelatedPr].find((pr) => pr.number === number),
 		listIssueEvents: async (_owner: string, _name: string, number: number) => {
@@ -159,6 +169,9 @@ function fixture() {
 		processes.push(process);
 		return { launchRunId: id, process, error: null };
 	};
+	let retryResult: Awaited<ReturnType<CoreServerSetupDeps["commands"]["retryProcess"]>> = {
+		ok: true,
+	};
 	const deps = createTestServerSetupCapability({
 		processWatchers: { listBySource: () => [watcher] },
 		processes: {
@@ -195,7 +208,7 @@ function fixture() {
 			},
 			retryProcess: async (id: string) => {
 				retries.push(id);
-				return { ok: true };
+				return retryResult;
 			},
 			startProcess: async (id, turn, opts) => {
 				const restart = opts?.restart;
@@ -212,9 +225,12 @@ function fixture() {
 	const ssh = { isReadOnly: () => true } as unknown as GitSshIntegration;
 	let now = 0;
 	const poller = registerReviewerWatcher(deps, { client: () => client }, ssh, () => now);
-	const poll = async (advance = 60_000) => {
+	const pollWithErrors = async (advance = 60_000) => {
 		now += advance;
-		const result = await poller.poll();
+		return poller.poll();
+	};
+	const poll = async (advance = 60_000) => {
+		const result = await pollWithErrors(advance);
 		expect(result).toMatchObject({ errors: [] });
 		return result;
 	};
@@ -247,11 +263,15 @@ function fixture() {
 		labeled,
 		list,
 		poll,
+		pollWithErrors,
 		poller,
 		processes,
 		projects,
 		restarts,
 		retries,
+		setRetryResult: (result: typeof retryResult) => {
+			retryResult = result;
+		},
 		startupRetries,
 		setStartupRecovery: (fn: typeof startupRecovery = missingStartup) => {
 			startupRecovery = fn;
@@ -335,7 +355,12 @@ it("filters unrestricted label searches to listed repositories even when externa
 	const searchCalls: Array<readonly string[] | undefined> = [];
 	f.client.searchPullRequests = async (_tag, repositories) => {
 		searchCalls.push(repositories);
-		return [...search, { number: 10, repository_url: `${f.apiBaseUrl}/repos/acme/unrelated` }];
+		return {
+			items: [
+				...search.items,
+				{ number: 10, repository_url: `${f.apiBaseUrl}/repos/acme/unrelated` },
+			],
+		};
 	};
 	await f.poll();
 	expect(searchCalls).toEqual([["acme/direct", "acme/tagged"]]);
@@ -487,4 +512,106 @@ it("restarts a superseded review and interrupts an errored process after a pure 
 		revision: { headSha: f.sha(7) },
 	});
 	expect(f.retries).toEqual([]);
+});
+
+it("admits results before a rate limit and resumes at the throttled Search page", async () => {
+	const f = fixture();
+	const cursor = { chunk: 1, page: 1 };
+	const requests: unknown[] = [];
+	f.client.searchPullRequests = async (_label, _repos, from) => {
+		requests.push(from);
+		if (!from)
+			return {
+				items: [{ number: 7, repository_url: `${f.apiBaseUrl}/repos/acme/tagged` }],
+				next: cursor,
+			};
+		if (requests.length === 2) throw new GitHubSearchThrottle(60_000);
+		return { items: [] };
+	};
+	await f.poller.poll();
+	expect(f.admissions).toContain(`github-pr:${f.apiBaseUrl}:12:7:100`);
+	await f.poll();
+	expect(requests).toEqual([undefined, cursor, cursor]);
+});
+
+it("recovers accepted blocking findings before replacing a failed publication", async () => {
+	const f = fixture();
+	await f.poll();
+	const process = f.processes[0];
+	const state = stateCodec.parse(JSON.parse(process.stateJson ?? "null"));
+	const finding = {
+		id: "finding",
+		category: "Correctness",
+		severity: "MAJOR",
+		title: "Missing result",
+		detail: "The function has a branch without a result.",
+		suggestion: "Return the computed value.",
+		path: "app.ts",
+		line: 1,
+		side: "RIGHT",
+	};
+	process.stateJson = JSON.stringify({
+		...state,
+		report: { complete: true, findings: [finding], testGaps: [], priorFindingResolutions: [] },
+	});
+	process.selectedTurnId = "publish";
+	process.lifecycleStatus = "error";
+	const receipt = `<!-- leitwerk-review:${process.id}:1:${state.revision.headSha}:`;
+	let reads = 0;
+	f.client.listPullRequestReviews = async () => {
+		if (++reads === 1) throw new IntegrationHttpError(503, "GitHub unavailable");
+		return [
+			{
+				id: 8,
+				state: "CHANGES_REQUESTED",
+				user: { login: "reviewer" },
+				body: `${receipt}review -->`,
+			},
+		];
+	};
+	f.client.listReviewComments = async () => [
+		{
+			id: 9,
+			node_id: "comment-9",
+			path: finding.path,
+			line: finding.line,
+			side: "RIGHT",
+			user: { login: "reviewer" },
+			body: `${receipt}finding:finding -->`,
+		},
+	];
+	f.client.createPullRequestReview = async () => {
+		throw new Error("Supersession performs no review writes");
+	};
+	f.forceRebase(4, 5);
+	expect(await f.pollWithErrors()).toMatchObject({
+		errors: [expect.stringContaining("GitHub unavailable")],
+	});
+	expect(f.processes[0].stateJson).toBe(process.stateJson);
+	await f.poll();
+	expect(JSON.parse(f.processes[0].stateJson ?? "null")).toMatchObject({
+		cycle: 2,
+		open: [{ ...finding, commentId: 9, commentNodeId: "comment-9" }],
+	});
+});
+
+it("leaves retry budget available when the engine rejects the restart", async () => {
+	const f = fixture();
+	await f.poll();
+	const process = f.processes[0];
+	process.lifecycleStatus = "error";
+	process.selectedTurnId = "publish";
+	f.events.unshift({
+		eventType: "turn_failed",
+		data: { errorSummary: "Transient GitHub PR reviewer failure", turnId: "publish" },
+		createdAt: new Date(f.now()).toISOString(),
+	} as ProcessEvent);
+	f.setRetryResult({ ok: false, code: "retry_target_missing" });
+	await f.poll();
+	expect(f.retries).toHaveLength(1);
+	expect(f.processes[0].metadata?.[RETRY]).toBeNull();
+	f.setRetryResult({ ok: true });
+	await f.poll();
+	expect(f.retries).toHaveLength(2);
+	expect(f.processes[0].metadata?.[RETRY]).toMatchObject({ count: 1, turnId: "publish" });
 });

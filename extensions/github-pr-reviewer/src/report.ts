@@ -43,13 +43,17 @@ export interface Report {
 }
 
 /** @internal */
+export const escapeReviewMarkers = (text: string) =>
+	text.replace(/<!--\s*leitwerk-/gi, "&lt;!-- leitwerk-");
+
+/** @internal */
 export function parseReport(input: unknown, prior: OpenFinding[]): Report {
 	const value = record(input);
 	function text(value: unknown, limit: number): string {
-		if (typeof value !== "string" || !value.trim() || value.length > limit)
+		const normalized = typeof value === "string" ? escapeReviewMarkers(value.trim()) : "";
+		if (!normalized || normalized.length > limit)
 			throw new Error(`Use nonempty review text of at most ${limit} characters`);
-		// Marker namespaces are reserved for server-authored receipts.
-		return value.trim().replace(/<!--\s*leitwerk-/gi, "&lt;!-- leitwerk-");
+		return normalized;
 	}
 	if (
 		typeof value.complete !== "boolean" ||
@@ -76,13 +80,20 @@ export function parseReport(input: unknown, prior: OpenFinding[]): Report {
 		if (!category || !severity) throw new Error("Unknown finding category or severity");
 		if (!side || typeof f.line !== "number" || !Number.isSafeInteger(f.line) || f.line <= 0)
 			throw new Error("Use a LEFT/RIGHT side and a positive line number");
+		if (
+			typeof f.path !== "string" ||
+			!f.path.length ||
+			f.path.length > 1024 ||
+			f.path.includes("\0")
+		)
+			throw new Error("Use a nonempty repository path of at most 1024 characters");
 		return {
 			id,
 			category,
 			severity,
 			side,
 			line: f.line,
-			path: text(f.path, 1024),
+			path: f.path,
 			title: text(f.title, 140),
 			detail: text(f.detail, 1000),
 			suggestion: text(f.suggestion, 600),

@@ -567,6 +567,16 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			getCommit: async (owner, name, ref) => ({
 				sha: this.git.head(repo(owner, name).repository.ssh_url, ref),
 			}),
+			getCommitTree: async (owner, name, sha) =>
+				this.git
+					.run(repo(owner, name).repository.ssh_url, ["ls-tree", "-rz", sha])
+					.split("\0")
+					.filter(Boolean)
+					.map((entry) => {
+						const separator = entry.indexOf("\t");
+						const [mode, type, sha] = entry.slice(0, separator).split(" ");
+						return { mode, type, sha, path: entry.slice(separator + 1) };
+					}),
 			isAncestor: async (owner, name, ancestor, descendant) =>
 				this.git.isAncestor(repo(owner, name).repository.ssh_url, ancestor, descendant),
 			listIssueComments: async (owner, name, number) =>
@@ -576,6 +586,7 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 				if (!r.pulls.some((p) => p.number === number) && !r.issues.some((i) => i.number === number))
 					throw new Error("Unknown local GitHub issue or PR");
 				const value = this.newComment(body);
+				value.user.login = profile.botLogin;
 				r.comments[number] ??= [];
 				r.comments[number].push(value);
 				this.save();

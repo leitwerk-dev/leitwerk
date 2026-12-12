@@ -30,14 +30,16 @@ describe("GitHubClient", () => {
 			return new Response(null, { status: 404 });
 		});
 		const client = testClient();
-		expect(await client.searchPullRequests("review")).toEqual([]);
+		expect(await client.searchPullRequests("review")).toMatchObject({ items: [] });
 		expect(urls).toEqual([]);
 		const repos = Array.from({ length: 12 }, (_, index) => `acme/repository-name-${index}`);
-		const results = await client.searchPullRequests("review", repos);
-		expect(results).toEqual([
+		const { items, next } = await client.searchPullRequests("review", repos);
+		expect(items).toEqual([
 			{ number: 1, repository_url: "https://api.github.test/repos/acme/repo-0" },
 		]);
-		expect(urls.length).toBeGreaterThan(1);
+		expect(next).toEqual({ chunk: 1, page: 1 });
+		await client.searchPullRequests("review", repos, next);
+		expect(urls).toHaveLength(2);
 		for (const url of urls) {
 			const q = new URL(url).searchParams.get("q") ?? "";
 			expect(q.length).toBeLessThanOrEqual(256);
@@ -71,6 +73,10 @@ describe("GitHubClient", () => {
 				body: "LGTM",
 			}),
 		).rejects.toMatchObject({ status: 429 });
+		await expect(client.addReviewReply("acme", "repo", 1, 2, "Reply")).rejects.toMatchObject({
+			status: 429,
+		});
+		await expect(client.resolveReviewThread("thread-7")).rejects.toMatchObject({ status: 429 });
 	});
 
 	it("cancels an in-flight label creation request with the caller's signal", async () => {

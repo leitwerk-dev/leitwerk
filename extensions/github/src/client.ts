@@ -17,7 +17,9 @@ import type {
 	GitHubReviewInput,
 	GitHubReviewThread,
 	GitHubReviewThreadResolution,
+	GitHubSearchCursor,
 	GitHubSearchPullRequest,
+	GitHubTreeEntry,
 } from "./review-api.js";
 
 export type { GitHubFeedbackItem, GitHubIssue, GitHubPullRequest };
@@ -296,7 +298,8 @@ export class GitHubClient extends RepositoryHttpClient {
 	async searchPullRequests(
 		label: string,
 		repositories: readonly string[] = [],
-	): Promise<GitHubSearchPullRequest[]> {
+		cursor: GitHubSearchCursor = { chunk: 0, page: 1 },
+	): Promise<{ items: GitHubSearchPullRequest[]; next?: GitHubSearchCursor }> {
 		const org = this.profile.allowedOrganization;
 		const base = `is:pr is:open draft:false label:${JSON.stringify(label)}`;
 		const queries: string[] = [];
@@ -315,36 +318,35 @@ export class GitHubClient extends RepositoryHttpClient {
 			}
 			if (current !== base) queries.push(current);
 		}
-		const items = new Map<string, GitHubSearchPullRequest>();
-		for (const q of queries) {
-			for (let page = 1; page <= 10; page++) {
-				const path = `/search/issues?${new URLSearchParams({ q, per_page: "100", page: String(page) })}`;
-				const response = await this.rawResponse(path);
-				if (await rateLimited(response)) {
-					const retry = Number(response.headers.get("retry-after")) * 1000;
-					const reset =
-						response.headers.get("x-ratelimit-remaining") === "0"
-							? Number(response.headers.get("x-ratelimit-reset")) * 1000 - Date.now()
-							: 0;
-					throw new GitHubSearchThrottle(Math.max(retry || 0, reset || 0, 60_000));
-				}
-				if (!response.ok)
-					throw new IntegrationHttpError(
-						response.status,
-						`GitHub Search failed with ${response.status}`,
-					);
-				const batch = (await response.json()) as { items: GitHubSearchPullRequest[] };
-				for (const item of batch.items) {
-					const key = `${item.repository_url}#${item.number}`;
-					if (!items.has(key)) items.set(key, item);
-				}
-				if (batch.items.length < 100) break;
-			}
+		const q = queries[cursor.chunk];
+		if (!q) return { items: [] };
+		const page = String(cursor.page);
+		const path = `/search/issues?${new URLSearchParams({ q, per_page: "100", page })}`;
+		const response = await this.rawResponse(path);
+		if (await rateLimited(response)) {
+			const retry = Number(response.headers.get("retry-after")) * 1000;
+			const reset =
+				response.headers.get("x-ratelimit-remaining") === "0"
+					? Number(response.headers.get("x-ratelimit-reset")) * 1000 - Date.now()
+					: 0;
+			throw new GitHubSearchThrottle(Math.max(retry || 0, reset || 0, 60_000));
 		}
-		return [...items.values()];
+		if (!response.ok)
+			throw new IntegrationHttpError(
+				response.status,
+				`GitHub Search failed with ${response.status}`,
+			);
+		const { items } = (await response.json()) as { items: GitHubSearchPullRequest[] };
+		const next =
+			items.length === 100 && cursor.page < 10
+				? { chunk: cursor.chunk, page: cursor.page + 1 }
+				: queries[cursor.chunk + 1]
+					? { chunk: cursor.chunk + 1, page: 1 }
+					: undefined;
+		return { items, next };
 	}
 	/** @internal */
-	async isRepositoryCollaborator(owner: string, repo: string, login: string) {
+	async isRepositoryCollaborator(owner: string, repo: string, login: string, signal?: AbortSignal) {
 		if (owner.toLowerCase() === login.toLowerCase()) return true;
 		if (!/^[a-z0-9_-]+$/i.test(login)) return false;
 		try {
@@ -352,6 +354,7 @@ export class GitHubClient extends RepositoryHttpClient {
 				(
 					await this.response(
 						`${this.repositoryPath(owner, repo)}/collaborators/${encodeURIComponent(login)}`,
+						{ signal },
 					)
 				).status === 204
 			);
@@ -367,14 +370,21 @@ export class GitHubClient extends RepositoryHttpClient {
 		});
 	}
 	/** @internal */
-	listPullRequestCommits(owner: string, repo: string, number: number) {
+	listPullRequestCommits(owner: string, repo: string, number: number, signal?: AbortSignal) {
 		return this.pages<GitHubPullRequestCommit>(
 			`${this.repositoryPath(owner, repo)}/pulls/${number}/commits`,
+			signal,
 		);
 	}
 	/** @internal */
-	async pullRequestMergeBase(owner: string, repo: string, base: string, head: string) {
-		return (await this.compare(owner, repo, base, head)).merge_base_commit.sha;
+	async pullRequestMergeBase(
+		owner: string,
+		repo: string,
+		base: string,
+		head: string,
+		signal?: AbortSignal,
+	) {
+		return (await this.compare(owner, repo, base, head, signal)).merge_base_commit.sha;
 	}
 	/** @internal */
 	listPullRequestReviews(owner: string, repo: string, number: number, signal?: AbortSignal) {
@@ -391,18 +401,10 @@ export class GitHubClient extends RepositoryHttpClient {
 		input: GitHubReviewInput,
 		signal?: AbortSignal,
 	): Promise<GitHubReview> {
-		const response = await this.rawResponse(
+		return this.reviewWrite<GitHubReview>(
 			`${this.repositoryPath(owner, repo)}/pulls/${number}/reviews`,
-			{
-				method: "POST",
-				body: JSON.stringify(input),
-				signal,
-			},
-		);
-		if (response.ok) return response.json();
-		throw new IntegrationHttpError(
-			(await rateLimited(response)) ? 429 : response.status,
-			"GitHub review creation failed",
+			input,
+			signal,
 		);
 	}
 	/** @internal */
@@ -488,16 +490,27 @@ export class GitHubClient extends RepositoryHttpClient {
 		return thread;
 	}
 
+	private async reviewWrite<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+		const response = await this.rawResponse(path, {
+			method: "POST",
+			body: JSON.stringify(body),
+			signal,
+		});
+		if (response.ok) return response.json();
+		const status = (await rateLimited(response)) ? 429 : response.status;
+		throw new IntegrationHttpError(status, `GitHub review request failed with HTTP ${status}`);
+	}
+
 	private async reviewThreadGraphQL<T>(
 		query: string,
 		variables: Record<string, unknown>,
 		signal?: AbortSignal,
 	): Promise<T> {
 		const path = this.profile.apiBaseUrl.endsWith("/api/v3") ? "/../graphql" : "/graphql";
-		const response = await this.writeJson<{
+		const response = await this.reviewWrite<{
 			data?: T;
 			errors?: Array<{ type?: string; extensions?: { code?: string } }>;
-		}>(path, "POST", { query, variables }, signal);
+		}>(path, { query, variables }, signal);
 		const codes = (response.errors ?? []).flatMap(({ type, extensions }) =>
 			[type, extensions?.code].filter((code): code is string => typeof code === "string"),
 		);
@@ -519,9 +532,8 @@ export class GitHubClient extends RepositoryHttpClient {
 		body: string,
 		signal?: AbortSignal,
 	) {
-		return this.writeJson<GitHubReviewComment>(
+		return this.reviewWrite<GitHubReviewComment>(
 			`${this.repositoryPath(owner, repo)}/pulls/${number}/comments/${commentId}/replies`,
-			"POST",
 			{ body },
 			signal,
 		);
@@ -569,12 +581,13 @@ export class GitHubClient extends RepositoryHttpClient {
 		);
 	}
 	/** @internal */
-	async isOrganizationMember(login: string): Promise<boolean> {
+	async isOrganizationMember(login: string, signal?: AbortSignal): Promise<boolean> {
 		if (!this.profile.allowedOrganization) return true;
 		if (!/^[a-z0-9_-]+$/i.test(login)) return false;
 		try {
 			const response = await this.response(
 				`/orgs/${this.profile.allowedOrganization}/members/${encodeURIComponent(login)}`,
+				{ signal },
 			);
 			return response.status === 204;
 		} catch (error) {
@@ -664,15 +677,36 @@ export class GitHubClient extends RepositoryHttpClient {
 		}>(`${this.repositoryPath(owner, repo)}/commits/${encodeURIComponent(ref)}`);
 	}
 
-	private compare(owner: string, repo: string, base: string, head: string) {
+	/** @internal */
+	async getCommitTree(owner: string, repo: string, sha: string, signal?: AbortSignal) {
+		const path = this.repositoryPath(owner, repo);
+		const { tree } = await this.request<{ tree: { sha: string } }>(
+			`${path}/git/commits/${encodeURIComponent(sha)}`,
+			{ signal },
+		);
+		const result = await this.request<{ tree: GitHubTreeEntry[]; truncated: boolean }>(
+			`${path}/git/trees/${encodeURIComponent(tree.sha)}?recursive=1`,
+			{ signal },
+		);
+		return result.truncated ? null : result.tree;
+	}
+
+	private compare(owner: string, repo: string, base: string, head: string, signal?: AbortSignal) {
 		return this.request<{ status: string; merge_base_commit: { sha: string } }>(
 			`${this.repositoryPath(owner, repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`,
+			{ signal },
 		);
 	}
 
 	/** @public */
-	async isAncestor(owner: string, repo: string, ancestor: string, descendant: string) {
-		const { status } = await this.compare(owner, repo, ancestor, descendant);
+	async isAncestor(
+		owner: string,
+		repo: string,
+		ancestor: string,
+		descendant: string,
+		signal?: AbortSignal,
+	) {
+		const { status } = await this.compare(owner, repo, ancestor, descendant, signal);
 		return status === "identical" || status === "ahead";
 	}
 

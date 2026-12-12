@@ -83,3 +83,17 @@ export interface GitHubSearchPullRequest {
 	/** @internal */ number: number;
 	/** @internal */ repository_url: string;
 }
+
+/** @internal */
+export interface GitHubSearchCursor {
+	/** @internal */ chunk: number;
+	/** @internal */ page: number;
+}
+
+/** @internal */
+export interface GitHubTreeEntry {
+	/** @internal */ path: string;
+	/** @internal */ mode: string;
+	/** @internal */ sha: string;
+	/** @internal */ type: string;
+}

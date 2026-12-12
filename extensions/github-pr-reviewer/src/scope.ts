@@ -132,6 +132,7 @@ export async function eligibility(
 	repo: GitHubRepository,
 	pr: GitHubPullRequest,
 	target: ReviewTarget,
+	signal?: AbortSignal,
 ) {
 	if (pr.merged) return "completed";
 	if (
@@ -151,8 +152,8 @@ export async function eligibility(
 		return "paused";
 	if (!target.config.reviewExternalContributors) {
 		const allowed = client.profile.allowedOrganization
-			? await client.isOrganizationMember(login)
-			: await client.isRepositoryCollaborator(repo.owner.login, repo.name, login);
+			? await client.isOrganizationMember(login, signal)
+			: await client.isRepositoryCollaborator(repo.owner.login, repo.name, login, signal);
 		if (!allowed) return "paused";
 	}
 	return "eligible";

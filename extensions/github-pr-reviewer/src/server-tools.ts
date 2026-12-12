@@ -1,7 +1,9 @@
 import {
 	type GitHubClientLike,
 	type GitHubIntegration,
+	type GitHubRepository,
 	GitHubRepositoryScopeError,
+	type GitHubReviewComment,
 	type GitHubReviewInput,
 	GitHubThreadResolutionForbidden,
 } from "@leitwerk-dev/github";
@@ -10,10 +12,17 @@ import {
 	type IntegrationToolExecutionContext,
 	type ServerExtensionAPI,
 } from "@leitwerk-dev/process-sdk";
-import { blocking, findingBody, type OpenFinding, parseReport } from "./report.js";
+import {
+	blocking,
+	escapeReviewMarkers,
+	findingBody,
+	type OpenFinding,
+	parseReport,
+	type Report,
+} from "./report.js";
 import { captureRevision, requiresReview } from "./revision.js";
 import { eligibility, PROCESS_ID, type ReviewTarget, record } from "./scope.js";
-import { initialState, paramsCodec, stateCodec } from "./state.js";
+import { initialState, paramsCodec, type State, stateCodec } from "./state.js";
 
 /** @internal */
 export const INSPECT = "github_pr_reviewer_inspect";
@@ -34,12 +43,16 @@ export function reviewerClient(integration: GitHubIntegration, profile: string) 
 }
 
 /** @internal */
-export async function readTarget(client: GitHubClientLike, target: ReviewTarget) {
+export async function readTarget(
+	client: GitHubClientLike,
+	target: ReviewTarget,
+	signal?: AbortSignal,
+) {
 	if (client.profile.apiBaseUrl !== target.apiBaseUrl) return { status: "aborted" as const };
 	try {
-		const repo = await client.getRepositoryById(target.repositoryId);
-		const pr = await client.getPullRequest(repo.owner.login, repo.name, target.prNumber);
-		return { repo, pr, status: await eligibility(client, repo, pr, target) };
+		const repo = await client.getRepositoryById(target.repositoryId, signal);
+		const pr = await client.getPullRequest(repo.owner.login, repo.name, target.prNumber, signal);
+		return { repo, pr, status: await eligibility(client, repo, pr, target, signal) };
 	} catch (error) {
 		if (error instanceof GitHubRepositoryScopeError || httpStatus(error, 404, 410))
 			return { status: "aborted" as const };
@@ -47,7 +60,12 @@ export async function readTarget(client: GitHubClientLike, target: ReviewTarget)
 	}
 }
 
-function transient(error: unknown) {
+function executionError(error: unknown): unknown {
+	return error instanceof AggregateError && error.cause !== undefined ? error.cause : error;
+}
+
+function transient(failure: unknown) {
+	const error = executionError(failure);
 	return error instanceof IntegrationHttpError
 		? error.status === 429 || error.status >= 500
 		: error instanceof TypeError ||
@@ -85,6 +103,78 @@ export function registerReviewerTools(api: ServerExtensionAPI, integration: GitH
 		});
 }
 
+function reviewReceipts(
+	client: GitHubClientLike,
+	repo: GitHubRepository,
+	number: number,
+	instanceId: string,
+	state: State,
+	signal?: AbortSignal,
+) {
+	const identity = `${instanceId}:${state.cycle}:${state.revision.headSha}`;
+	const marker = (key: string) => `<!-- leitwerk-review:${identity}:${key} -->`;
+	const botLogin = client.profile.botLogin.toLowerCase();
+	const owns = (item: { user: { login: string } | null; body: string | null }, key: string) =>
+		item.user?.login.toLowerCase() === botLogin && item.body?.includes(marker(key));
+	return {
+		identity,
+		marker,
+		botLogin,
+		owns,
+		comments: () => client.listReviewComments(repo.owner.login, repo.name, number, signal),
+		findReview: async () =>
+			(await client.listPullRequestReviews(repo.owner.login, repo.name, number, signal)).find(
+				(review) => review.state !== "PENDING" && owns(review, "review"),
+			) ?? null,
+	};
+}
+
+function publishedOpenFindings(
+	state: State,
+	report: Report,
+	posted: GitHubReviewComment[],
+	owns: ReturnType<typeof reviewReceipts>["owns"],
+): OpenFinding[] {
+	const open = state.open.filter((_, index) => !report.priorFindingResolutions[index].resolved);
+	for (const finding of report.findings.filter(blocking)) {
+		const comment = posted.find(
+			(value) => value.in_reply_to_id == null && owns(value, `finding:${finding.id}`),
+		);
+		open.push(
+			comment ? { ...finding, commentId: comment.id, commentNodeId: comment.node_id } : finding,
+		);
+	}
+	return open;
+}
+
+/** Recover accepted publication without performing any external writes. @internal */
+export async function recoverPublishedReview(
+	client: GitHubClientLike,
+	repo: GitHubRepository,
+	number: number,
+	instanceId: string,
+	state: State,
+	signal?: AbortSignal,
+) {
+	const { findReview, comments, owns } = reviewReceipts(
+		client,
+		repo,
+		number,
+		instanceId,
+		state,
+		signal,
+	);
+	const review = await findReview();
+	if (!review) return null;
+	const report = parseReport(state.report, state.open);
+	const posted = report.findings.some(blocking) ? await comments() : [];
+	return {
+		outcome: "published",
+		open: publishedOpenFindings(state, report, posted, owns),
+		markdown: `Recovered GitHub review ${review.id}`,
+	};
+}
+
 async function execute(
 	integration: GitHubIntegration,
 	ctx: IntegrationToolExecutionContext,
@@ -102,21 +192,36 @@ async function execute(
 		? stateCodec.parse(JSON.parse(ctx.process.stateJson))
 		: initialState(target);
 	const client = reviewerClient(integration, target.config.profile);
-	const current = await readTarget(client, target);
+	const current = await readTarget(client, target, ctx.signal);
+	const obsolete = async (outcome: "paused" | "superseded") => {
+		const recovered =
+			name === PUBLISH && current.repo
+				? await recoverPublishedReview(
+						client,
+						current.repo,
+						target.prNumber,
+						ctx.process.id,
+						state,
+						ctx.signal,
+					)
+				: null;
+		return recovered ?? { outcome };
+	};
+	if (current.status === "paused") return obsolete("paused");
 	if (current.status !== "eligible") return { outcome: current.status };
 	const { repo, pr } = current;
 	const owner = repo.owner.login;
 	const number = pr.number;
 	const revision = state.revision;
 	if (pr.head.sha !== revision.headSha) {
-		const latest = await captureRevision(client, repo, pr);
+		const latest = await captureRevision(client, repo, pr, ctx.signal);
 		if (!latest)
 			throw new Error("Transient GitHub PR reviewer failure: PR changed during snapshot");
 		if (
 			!latest.commits.some(({ sha }) => sha === revision.headSha) ||
-			(await requiresReview(client, repo, state.baseline ?? revision, latest))
+			(await requiresReview(client, repo, state.baseline ?? revision, latest, ctx.signal))
 		)
-			return { outcome: "superseded" };
+			return obsolete("superseded");
 	}
 	if (name === INSPECT)
 		return {
@@ -129,12 +234,14 @@ async function execute(
 		throw new Error("Invalid review anchors");
 	const anchors = new Set(input.anchors);
 	const report = parseReport(state.report, state.open);
-	const identity = `${ctx.process.id}:${state.cycle}:${revision.headSha}`;
-	const marker = (key: string) => `<!-- leitwerk-review:${identity}:${key} -->`;
-	const botLogin = client.profile.botLogin.toLowerCase();
-	const owns = (item: { user: { login: string } | null; body: string | null }, key: string) =>
-		item.user?.login.toLowerCase() === botLogin && item.body?.includes(marker(key));
-	const comments = () => client.listReviewComments(owner, repo.name, number, ctx.signal);
+	const { identity, marker, botLogin, owns, comments, findReview } = reviewReceipts(
+		client,
+		repo,
+		number,
+		ctx.process.id,
+		state,
+		ctx.signal,
+	);
 	const ensureWrite = <T extends object>(
 		type: string,
 		key: string,
@@ -158,11 +265,9 @@ async function execute(
 	const initialComments = state.open.some((finding) => finding.commentId && finding.commentNodeId)
 		? await comments()
 		: [];
-	const open: OpenFinding[] = [];
 	const followups: string[] = [];
 	for (const [index, finding] of state.open.entries()) {
 		const decision = report.priorFindingResolutions[index];
-		if (!decision.resolved) open.push(finding);
 		const text = `${decision.resolved ? "Resolved" : "Still open"}: **${finding.title}** — ${decision.explanation}`;
 		const root =
 			finding.commentId &&
@@ -179,23 +284,29 @@ async function execute(
 			continue;
 		}
 		const key = `reply:${finding.id}`;
-		await ensureWrite(
-			"reply",
-			key,
-			async () =>
-				(await comments()).find(
-					(comment) => comment.in_reply_to_id === root.id && owns(comment, key),
-				) ?? null,
-			() =>
-				client.addReviewReply(
-					owner,
-					repo.name,
-					number,
-					root.id,
-					`${text}\n\n${marker(key)}`,
-					ctx.signal,
-				),
-		);
+		try {
+			await ensureWrite(
+				"reply",
+				key,
+				async () =>
+					(await comments()).find(
+						(comment) => comment.in_reply_to_id === root.id && owns(comment, key),
+					) ?? null,
+				() =>
+					client.addReviewReply(
+						owner,
+						repo.name,
+						number,
+						root.id,
+						`${text}\n\n${marker(key)}`,
+						ctx.signal,
+					),
+			);
+		} catch (error) {
+			if (!httpStatus(executionError(error), 404)) throw error;
+			followups.push(text);
+			continue;
+		}
 		if (!decision.resolved) continue;
 		const findThread = () =>
 			client.findOwnReviewThread(owner, repo.name, number, root.node_id, ctx.signal);
@@ -212,14 +323,16 @@ async function execute(
 				() => client.resolveReviewThread(thread.id, ctx.signal),
 			);
 		} catch (error) {
-			if (!(error instanceof GitHubThreadResolutionForbidden) && !httpStatus(error, 403, 404))
+			const cause = executionError(error);
+			if (!(cause instanceof GitHubThreadResolutionForbidden) && !httpStatus(cause, 403, 404))
 				throw error;
 		}
 	}
 
 	const newBlocking = report.findings.filter(blocking);
 	const inline = newBlocking.filter(({ id }) => anchors.has(id));
-	const blockingCount = newBlocking.length + open.length;
+	const blockingCount =
+		newBlocking.length + report.priorFindingResolutions.filter(({ resolved }) => !resolved).length;
 	const complete = report.complete && input.complete === true;
 	const verdict = blockingCount ? "REQUEST_CHANGES" : complete ? "APPROVE" : "COMMENT";
 	const self = pr.user?.login.toLowerCase() === botLogin;
@@ -232,7 +345,7 @@ async function execute(
 					: "Review coverage incomplete.",
 			...report.findings.map(
 				(f) =>
-					`- ${f.path}:${f.line} — ${inlined.has(f.id) ? `**${f.severity}** ${f.title}` : findingBody(f)}`,
+					`- ${escapeReviewMarkers(JSON.stringify(f.path))}:${f.line} — ${inlined.has(f.id) ? `**${f.severity}** ${f.title}` : findingBody(f)}`,
 			),
 			...followups.map((text) => `- ${text}`),
 			...report.testGaps.map((gap) => `- Test gap: ${gap}`),
@@ -257,37 +370,23 @@ async function execute(
 			},
 			ctx.signal,
 		);
-	const review = await ensureWrite(
-		"create",
-		"review",
-		async () =>
-			(await client.listPullRequestReviews(owner, repo.name, number, ctx.signal)).find(
-				(review) => review.state !== "PENDING" && owns(review, "review"),
-			) ?? null,
-		async () => {
-			let event: GitHubReviewInput["event"] = self ? "COMMENT" : verdict;
-			let items = inline;
-			for (;;) {
-				try {
-					return await create(event, items);
-				} catch (error) {
-					if (httpStatus(error, 422) && items.length) items = [];
-					else if (event !== "COMMENT" && httpStatus(error, 403, 422)) event = "COMMENT";
-					else throw error;
-				}
+	const review = await ensureWrite("create", "review", findReview, async () => {
+		let event: GitHubReviewInput["event"] = self ? "COMMENT" : verdict;
+		let items = inline;
+		for (;;) {
+			try {
+				return await create(event, items);
+			} catch (error) {
+				if (httpStatus(error, 422) && items.length) items = [];
+				else if (event !== "COMMENT" && httpStatus(error, 403, 422)) event = "COMMENT";
+				else throw error;
 			}
-		},
-	);
+		}
+	});
 	const posted = inline.length ? await comments() : [];
-	for (const finding of newBlocking) {
-		const comment = posted.find((value) => owns(value, `finding:${finding.id}`));
-		open.push(
-			comment ? { ...finding, commentId: comment.id, commentNodeId: comment.node_id } : finding,
-		);
-	}
 	return {
 		outcome: "published",
-		open,
+		open: publishedOpenFindings(state, report, posted, owns),
 		markdown: `${review.state}: ${blockingCount ? `${blockingCount} blocking findings` : complete ? "LGTM" : "incomplete coverage"}`,
 	};
 }

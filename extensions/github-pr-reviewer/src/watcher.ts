@@ -5,13 +5,14 @@ import {
 	type GitHubIntegration,
 	type GitHubRepository,
 	GitHubRepositoryScopeError,
+	type GitHubSearchCursor,
 	GitHubSearchThrottle,
 } from "@leitwerk-dev/github";
 import type { CoreServerSetupDeps } from "@leitwerk-dev/process-sdk";
 import { createPollSchedule, emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import { captureRevision, requiresReview } from "./revision.js";
 import { AWAIT, admissionId, PROCESS_ID, RETRY, type ReviewTarget, source } from "./scope.js";
-import { httpStatus, readTarget, reviewerClient } from "./server-tools.js";
+import { httpStatus, readTarget, recoverPublishedReview, reviewerClient } from "./server-tools.js";
 import { initialState, paramsCodec, stateCodec } from "./state.js";
 
 const live = (process: ProcessInstance) =>
@@ -38,6 +39,10 @@ export function registerReviewerWatcher(
 ) {
 	const due = createPollSchedule(now);
 	const searchBackoff = new Map<string, { until: number; failures: number }>();
+	const searchProgress = new Map<
+		string,
+		{ scope: string; tag: number; cursor?: GitHubSearchCursor }
+	>();
 	const verified = new Set<string>();
 	return deps.polling.create({
 		id: "github-pr-reviewer",
@@ -145,10 +150,26 @@ export function registerReviewerWatcher(
 								for (const repo of await client.listPullRequestRepositories())
 									if (repo.id && !repo.archived) repos.set(repo.full_name.toLowerCase(), repo);
 							}
-							const repoNames = scoped ? [...repos.keys()] : [];
+							const repoNames = scoped ? [...repos.keys()].sort() : [];
+							const scope = JSON.stringify([
+								config.profile,
+								client.profile.apiBaseUrl,
+								client.profile.allowedOrganization,
+								config.tags,
+								repoNames,
+							]);
+							const saved = searchProgress.get(watcherKey);
+							const progress =
+								saved?.scope === scope ? saved : { scope, tag: 0, cursor: undefined };
+							searchProgress.set(watcherKey, progress);
 							const prefix = `${client.profile.apiBaseUrl}/repos/`;
-							for (const tag of config.tags)
-								for (const pr of await client.searchPullRequests(tag, repoNames)) {
+							while (progress.tag < config.tags.length) {
+								const { items, next } = await client.searchPullRequests(
+									config.tags[progress.tag],
+									repoNames,
+									progress.cursor,
+								);
+								for (const pr of items) {
 									if (!pr.repository_url.startsWith(prefix)) continue;
 									const coords = pr.repository_url.slice(prefix.length).toLowerCase();
 									if (!/^[a-z\d-]+\/[a-z\d._-]+$/.test(coords)) continue;
@@ -159,6 +180,10 @@ export function registerReviewerWatcher(
 									repos.set(coords, repo);
 									await admit(repo, pr.number);
 								}
+								progress.cursor = next;
+								if (!next) progress.tag++;
+							}
+							searchProgress.delete(watcherKey);
 							searchBackoff.delete(config.profile);
 						} catch (error) {
 							const failures = (search?.failures ?? 0) + 1;
@@ -255,7 +280,15 @@ async function reconcile(
 		if (!next) return false;
 		const orphanedError = errored && !next.commits.some(({ sha }) => sha === previous.headSha);
 		if (state.pending || orphanedError || (await requiresReview(client, repo, previous, next))) {
-			const nextState = { cycle: state.cycle + 1, revision: next, open: state.open };
+			const accepted =
+				errored && process.selectedTurnId === "publish" && state.report
+					? await recoverPublishedReview(client, repo, pr.number, process.id, state)
+					: null;
+			const nextState = {
+				cycle: state.cycle + 1,
+				revision: next,
+				open: accepted?.open ?? state.open,
+			};
 			if (waiting)
 				await deps.commands.startProcess(process.id, "announce", {
 					restart: {
@@ -361,5 +394,12 @@ async function retry(
 		},
 		preserveUpdatedAt: true,
 	});
-	if (observed.ok) await deps.commands.retryProcess(process.id);
+	if (!observed.ok || !observed.process) return;
+	const restarted = await deps.commands.retryProcess(process.id);
+	if (!restarted.ok && restarted.stage !== "post_commit")
+		await deps.commands.applyProcessObservation(process.id, {
+			expected: observed.process,
+			metadata: { [RETRY]: saved ?? null },
+			preserveUpdatedAt: true,
+		});
 }
