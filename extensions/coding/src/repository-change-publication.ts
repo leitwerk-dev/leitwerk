@@ -1463,7 +1463,8 @@ export function createRepositoryChangePublication<P>(
 						if (canRequestHistoryRewrite(state, name))
 							parameters.historyRewriteNoteId = {
 								type: "number",
-								description: "Active note explicitly requesting a published commit-message or trailer rewrite",
+								description:
+									"Active note explicitly requesting a published commit-message or trailer rewrite",
 							};
 						if (ids.length)
 							parameters.discussionReplies = {

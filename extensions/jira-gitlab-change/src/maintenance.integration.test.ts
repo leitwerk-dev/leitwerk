@@ -436,6 +436,18 @@ describe("Jira change completion maintenance", { timeout: 60_000 }, () => {
 		await f.provider.poll();
 		const attempts = f.stageCiFailure({ legacy: true });
 		f.gitlab.state.pipelines = [f.pipeline(0, 101, "success"), f.pipeline(1, 201, "running")];
+		const mr = f.gitlab.state.mrs[0];
+		f.gitlab.state.feedback = {
+			[`${mr.project_id}:${mr.iid}`]: [
+				{
+					id: 10,
+					discussionId: "review",
+					author: "reviewer",
+					body: "Please clarify the guide",
+					createdAt: "2026-10-09T09:00:00Z",
+				},
+			],
+		};
 		const remoteBefore = structuredClone(f.gitlab.state);
 
 		f.advance();
@@ -459,6 +471,8 @@ describe("Jira change completion maintenance", { timeout: 60_000 }, () => {
 			...attempts.map(({ id }) => [id, "failed"]),
 		]);
 		expect(f.gitlab.state).toEqual(remoteBefore);
+		expect((await f.provider.poll()).errors).toEqual([]);
+		expect(f.gitlab.state.reactions?.[`${mr.project_id}:${mr.iid}:10`]).toHaveLength(1);
 	});
 
 	it("never revives an aborted process", async () => {
