@@ -420,7 +420,10 @@ describe("process detail HTTP route", () => {
 		const { processes, futureExecutions } = harness.ctx.deps;
 		const processId = "sidebar_detail_process";
 		const otherType = "alternate_detail_process";
-		const startsAt = "2026-12-02T00:00:00.000Z";
+		const dayMs = 24 * 60 * 60 * 1000;
+		const now = Date.now();
+		const cronAt = new Date(now + dayMs).toISOString();
+		const startsAt = new Date(now + 2 * dayMs).toISOString();
 		const blockedReason = {
 			code: "model_unavailable" as const,
 			selection: null,
@@ -479,14 +482,14 @@ describe("process detail HTTP route", () => {
 								startTurnId: null,
 							},
 						}),
-				nextRunAt: cron ? "2026-12-01T00:00:00.000Z" : startsAt,
+				nextRunAt: cron ? cronAt : startsAt,
 				blockedReason: blocked ? blockedReason : null,
 			});
 			if (!owner) launchIds.push(id);
 			return execution;
 		}
 
-		const delayedOwner = current("active", "Deferred owner");
+		const delayedOwner = current("waiting", "Deferred owner");
 		const blockedOwner = current("waiting", "Blocked owner");
 		for (const id of [delayedOwner, blockedOwner]) {
 			harness.ctx.db.run(

@@ -291,12 +291,19 @@ function openInstance(event: MouseEvent, href: string) {
 async function nextPage(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
 	const trigger = event.currentTarget;
 	const hadFocus = document.activeElement === trigger;
+	const processId = selectedType?.processId;
 	const previousCount = $sidebarInstances.items.length;
-	await loadMoreProcessSidebarInstances();
+	const loaded = await loadMoreProcessSidebarInstances();
+	if (!loaded || !hadFocus) return;
 	await tick();
-	if (!hadFocus || (document.activeElement !== trigger && document.activeElement !== document.body))
+	if (
+		selectedType?.processId !== processId ||
+		(document.activeElement !== trigger && document.activeElement !== document.body)
+	)
 		return;
-	scrollPanel?.querySelectorAll<HTMLAnchorElement>(".instance-row")[previousCount]?.focus();
+	const rows = scrollPanel?.querySelectorAll<HTMLAnchorElement>(".instance-row");
+	const destination = rows?.[previousCount] ?? (trigger.isConnected ? null : searchInput);
+	destination?.focus();
 }
 
 async function toggleSidebar() {
@@ -492,14 +499,15 @@ async function logOut() {
 		</a>
 	{/each}
 	{#if $sidebarInstances.error}
-		<p class="group-error" role="status">{$sidebarInstances.error} <button class="small-action" type="button" onclick={loadMoreProcessSidebarInstances}>Retry</button></p>
+		<p class="group-error" role="status">{$sidebarInstances.error}</p>
 	{:else if $sidebarInstances.loading && $sidebarInstances.items.length === 0}
 		<p class="empty-state" role="status">Loading process instances…</p>
 	{:else if $sidebarInstances.items.length === 0}
 		<p class="empty-state" role="status">{search.trim() || bucket ? "No matching processes." : "No current or scheduled processes of this type."}</p>
-	{:else if $sidebarInstances.nextOffset !== null}
+	{/if}
+	{#if $sidebarInstances.error || $sidebarInstances.nextOffset !== null}
 		<button class="small-action load-more" type="button" aria-disabled={$sidebarInstances.loading} onclick={nextPage}>
-			{$sidebarInstances.loading ? "Loading…" : "Load more"}
+			{$sidebarInstances.loading ? "Loading…" : $sidebarInstances.error ? "Retry" : "Load more"}
 		</button>
 	{/if}
 {/snippet}

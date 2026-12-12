@@ -15,7 +15,7 @@ Open the process and look at the latest entry in the Chronicle. If you're lookin
 
 ## Find a run and read its progress
 
-1. Choose a type under **Processes** in the sidebar. In the collapsed sidebar, choose **Processes** first. Search the list or filter by status. **Err** includes process errors and blocked schedules, **Wait** shows waiting runs, **Run** includes queued runs, and **Fut** shows unblocked schedules. For finished runs or to search the original prompt, use **All processes**.
+1. Choose a type under **Processes** in the sidebar. In the collapsed sidebar, choose **Processes** first. Search the list or filter by status. **Err** includes process errors and blocked schedules, **Wait** shows waiting runs, **Run** includes queued runs, and **Fut** shows unblocked schedules. If a waiting run has an unblocked scheduled action, look for the action under **Fut**. It replaces the run in the sidebar results. For finished runs or to search the original prompt, use **All processes**.
 2. Open a result. The header shows the run's current status. Read the Chronicle for results and any decision that needs you.
 3. To revisit an earlier turn, choose it in the step list beside the Chronicle. On mobile, open **Quick nav**. For longer histories, **Load earlier steps** retrieves older entries.
 

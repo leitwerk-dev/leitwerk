@@ -73,7 +73,8 @@ let browseActive = false;
 let activeBrowseRequest: ProcessBrowseRequest | null = null;
 const sidebarReload = createReloadScheduler();
 let activeSidebarQuery: ProcessSidebarQuery | null = null;
-let sidebarPageOffset = 0;
+let failedSidebarRequest: { offset: number; windowEnd: number } | null = null;
+let refreshSidebarAfterPage = false;
 const browseReload = createReloadScheduler();
 let detailInstanceId: string | null = null;
 const detailReload = createReloadScheduler();
@@ -186,47 +187,77 @@ export async function loadProcessSidebarSummary() {
 
 export function setProcessSidebarQuery(query: ProcessSidebarQuery | null) {
 	activeSidebarQuery = query;
+	failedSidebarRequest = null;
+	refreshSidebarAfterPage = false;
 	sidebarPageGuard.invalidate();
 	sidebarInstances.set(query ? { ...emptySidebarPage, loading: true } : emptySidebarPage);
 	if (query) void loadSidebarPage(0);
 }
 
-async function loadSidebarPage(offset: number) {
-	if (!activeSidebarQuery) return;
+const sidebarInstanceKey = (item: ProcessSidebarInstance) => `${item.kind}:${item.id}`;
+
+async function loadSidebarPage(offset: number, windowEnd = 0): Promise<boolean> {
+	const query = activeSidebarQuery;
+	if (!query) return false;
 	const gen = sidebarPageGuard.next();
-	sidebarPageOffset = offset;
-	sidebarInstances.update((state) => ({ ...state, loading: true, error: null }));
+	sidebarInstances.update((state) => ({ ...state, loading: true }));
 	try {
-		const page = await fetchProcessSidebarInstances(activeSidebarQuery, offset);
-		if (sidebarPageGuard.isStale(gen)) return;
-		sidebarInstances.update(({ items }) => ({
-			...emptySidebarPage,
-			...page,
-			items:
-				offset > 0
-					? mergeUniqueBy(items, page.items, (item) => `${item.kind}:${item.id}`)
-					: page.items,
+		let nextOffset: number | null = offset;
+		const incoming: ProcessSidebarInstance[] = [];
+		do {
+			const page = await fetchProcessSidebarInstances(query, nextOffset);
+			if (sidebarPageGuard.isStale(gen)) return false;
+			incoming.push(...page.items);
+			nextOffset = page.nextOffset;
+		} while (nextOffset !== null && nextOffset < windowEnd);
+		failedSidebarRequest = null;
+		sidebarInstances.update((state) => ({
+			items: mergeUniqueBy(offset > 0 ? state.items : [], incoming, sidebarInstanceKey),
+			nextOffset,
+			loading: false,
+			error: null,
 		}));
+		if (refreshSidebarAfterPage) {
+			refreshSidebarAfterPage = false;
+			void refreshSidebarInstances();
+		}
+		return true;
 	} catch (error) {
-		if (sidebarPageGuard.isStale(gen)) return;
+		if (sidebarPageGuard.isStale(gen)) return false;
+		refreshSidebarAfterPage = false;
+		failedSidebarRequest = { offset, windowEnd };
 		sidebarInstances.update((state) => ({
 			...state,
 			loading: false,
 			error: error instanceof Error ? error.message : "Couldn't load process instances",
 		}));
+		return false;
 	}
 }
 
 export function loadMoreProcessSidebarInstances() {
 	const state = get(sidebarInstances);
 	if (state.loading) return;
-	const offset = state.error ? sidebarPageOffset : state.nextOffset;
-	if (offset !== null) return loadSidebarPage(offset);
+	if (failedSidebarRequest) {
+		const { offset, windowEnd } = failedSidebarRequest;
+		return loadSidebarPage(offset, windowEnd);
+	}
+	if (state.nextOffset !== null) return loadSidebarPage(state.nextOffset);
+}
+
+function refreshSidebarInstances() {
+	if (!activeSidebarQuery) return;
+	const state = get(sidebarInstances);
+	if (state.loading) {
+		refreshSidebarAfterPage = true;
+		return;
+	}
+	return loadSidebarPage(0, state.nextOffset ?? state.items.length);
 }
 
 export async function refreshProcessSidebar() {
 	sidebarReload.clear();
-	await Promise.all([loadProcessSidebarSummary(), loadSidebarPage(0)]);
+	await Promise.all([loadProcessSidebarSummary(), refreshSidebarInstances()]);
 }
 
 export async function loadProcessBrowse(

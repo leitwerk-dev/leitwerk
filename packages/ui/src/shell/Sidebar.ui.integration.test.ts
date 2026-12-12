@@ -6,7 +6,7 @@ import type {
 } from "@leitwerk-dev/protocol/http-contracts";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sidebarInstances } from "../lib/processes.svelte.js";
+import { refreshProcessSidebar, sidebarInstances } from "../lib/processes.svelte.js";
 import { navigate, type Route } from "../lib/router.svelte";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import { flushUi as flush } from "../test-support/wait.js";
@@ -369,7 +369,7 @@ describe("Sidebar", () => {
 		expect(mocks.fetchProcessSidebarInstances).toHaveBeenCalledTimes(2);
 	});
 
-	it("guards filter and type switches against stale pages and stops loading when closed", async () => {
+	it("keeps the active type and focus when pages from earlier queries arrive", async () => {
 		const firstPage = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
 		const firstFilter = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
 		const nextPage = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
@@ -382,7 +382,10 @@ describe("Sidebar", () => {
 				nextOffset: 40,
 			})
 			.mockReturnValueOnce(nextPage.promise)
-			.mockResolvedValueOnce({ items: [row("Different type")], nextOffset: null });
+			.mockResolvedValueOnce({
+				items: [row("Build first"), row("Build second")],
+				nextOffset: null,
+			});
 		const { target } = mountSubject();
 		await flush();
 		click(target.querySelector('[data-process-type="review"]'));
@@ -410,18 +413,116 @@ describe("Sidebar", () => {
 		await flush();
 		expect(target.querySelector("#processes-popover")?.textContent).toContain("Wanted build");
 		expect(target.querySelector("#processes-popover")?.textContent).not.toContain("Stale");
-		click(target.querySelector(".load-more"));
+		const loadMore = target.querySelector<HTMLButtonElement>(".load-more");
+		loadMore?.focus();
+		click(loadMore);
 		expect(mocks.fetchProcessSidebarInstances).toHaveBeenLastCalledWith(
 			{ processId: "review", query: "wanted", bucket: "waiting" },
 			40,
 		);
 		click(target.querySelector('[data-process-type="build"]'));
 		await flush();
-		click(document.body);
+		const panel = target.querySelector("#processes-popover");
+		expect(mocks.fetchProcessSidebarInstances).toHaveBeenLastCalledWith(
+			{ processId: "build", query: "", bucket: undefined },
+			0,
+		);
+		expect(panel?.querySelector("h2")?.textContent).toBe("Build");
+		expect(panel?.textContent).toContain("Build second");
+		expect(document.activeElement).toBe(panel?.querySelector('[aria-label="Search instances"]'));
+		(document.activeElement as HTMLElement).blur();
 		nextPage.resolve({ items: [row("Stale next page")], nextOffset: null });
+		await flush();
+		expect(panel?.textContent).toContain("Build second");
+		expect(panel?.textContent).not.toContain("Stale");
+		expect(document.activeElement).toBe(document.body);
+	});
+
+	it("discards a pending response when the popover closes", async () => {
+		const firstPage = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
+		mocks.fetchProcessSidebarInstances.mockReturnValueOnce(firstPage.promise);
+		const { target } = mountSubject();
+		await flush();
+		click(target.querySelector('[data-process-type="review"]'));
+		await flush();
+		expect(target.querySelector("#processes-popover")?.textContent).toContain(
+			"Loading process instances",
+		);
+		click(document.body);
+		firstPage.resolve({ items: [row("Stale closed page")], nextOffset: null });
 		await flush();
 		expect(target.querySelector("#processes-popover")).toBeNull();
 		expect(get(sidebarInstances).items).toEqual([]);
+	});
+
+	it("refreshes more than 100 loaded rows together and keeps focus on a retained row", async () => {
+		const refreshedTail = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
+		const items = Array.from({ length: 160 }, (_, index) => row(`review-${index}`));
+		let refreshing = false;
+		mocks.fetchProcessSidebarInstances.mockImplementation((_query, offset: number) => {
+			if (refreshing && offset === 80) return refreshedTail.promise;
+			const rows = items.slice(offset, offset + 40);
+			const first = rows[0];
+			if (refreshing && offset === 0 && first) rows[0] = { ...first, title: "Refreshed first row" };
+			return Promise.resolve({ items: rows, nextOffset: offset + 40 });
+		});
+		const { target } = mountSubject();
+		await flush();
+		click(target.querySelector('[data-process-type="review"]'));
+		await flush();
+		for (let page = 0; page < 2; page++) {
+			click(target.querySelector(".load-more"));
+			await flush();
+		}
+		const panel = target.querySelector("#processes-popover");
+		const selected = panel?.querySelector<HTMLElement>('[href="/processes/review-118"]');
+		if (!selected) throw new Error("Missing row from the third page");
+		selected.focus();
+		refreshing = true;
+		const refreshed = refreshProcessSidebar();
+		await flush();
+		expect(mocks.fetchProcessSidebarInstances.mock.calls.slice(-3).map((call) => call[1])).toEqual([
+			0, 40, 80,
+		]);
+		expect(panel?.querySelectorAll(".instance-row")).toHaveLength(120);
+		expect(panel?.textContent).not.toContain("Refreshed first row");
+		expect(document.activeElement).toBe(selected);
+
+		refreshedTail.resolve({ items: items.slice(80, 120), nextOffset: 120 });
+		await refreshed;
+		await flush();
+		expect(panel?.querySelectorAll(".instance-row")).toHaveLength(120);
+		expect(panel?.textContent).toContain("Refreshed first row");
+		expect(document.activeElement).toBe(selected);
+		expect(get(sidebarInstances).nextOffset).toBe(120);
+	});
+
+	it("preserves focus on Retry after a pagination error and moves it to the appended row on success", async () => {
+		const failedPage = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
+		mocks.fetchProcessSidebarInstances
+			.mockResolvedValueOnce({ items: [row("First review")], nextOffset: 40 })
+			.mockReturnValueOnce(failedPage.promise)
+			.mockResolvedValueOnce({ items: [row("Second review")], nextOffset: null });
+		const { target } = mountSubject();
+		await flush();
+		click(target.querySelector('[data-process-type="review"]'));
+		await flush();
+		const loadMore = target.querySelector<HTMLButtonElement>(".load-more");
+		if (!loadMore) throw new Error("Missing pagination button");
+		loadMore.focus();
+		click(loadMore);
+		await flush();
+		failedPage.reject(new Error("Service unavailable"));
+		await flush();
+		expect(document.activeElement).toBe(loadMore);
+		expect(loadMore.textContent).toContain("Retry");
+		click(loadMore);
+		await flush();
+		expect(mocks.fetchProcessSidebarInstances).toHaveBeenLastCalledWith(
+			{ processId: "review", query: "", bucket: undefined },
+			40,
+		);
+		expect(document.activeElement?.textContent).toContain("Second review");
 	});
 
 	it("returns focus on Escape or Back, but leaves click-away focus alone", async () => {
@@ -466,7 +567,7 @@ describe("Sidebar", () => {
 		expect(target.querySelector('#processes-popover [role="status"]')?.textContent).toContain(
 			"Service unavailable",
 		);
-		click(target.querySelector('#processes-popover [role="status"] button'));
+		click(target.querySelector("#processes-popover .load-more"));
 		await flush();
 		expect(target.querySelector('#processes-popover [role="status"]')?.textContent).toContain(
 			"No current or scheduled processes of this type",
