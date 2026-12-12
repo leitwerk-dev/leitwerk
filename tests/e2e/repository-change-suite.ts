@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -92,7 +92,12 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 								: repairMode === "none"
 									? "no_changes"
 									: "changes_ready",
-						arguments: { markdown: "Verified repository adjustment" },
+						arguments: {
+							markdown: "Verified repository adjustment",
+							...(repairMode === "change" && prompt.includes("supply a descriptive commitMessage")
+								? { commitMessage: "docs: clarify the readme" }
+								: {}),
+						},
 					},
 				],
 			};
@@ -128,6 +133,32 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 				toolName: c.name,
 				args: c.arguments,
 			}));
+			if (
+				provider === "gitlab" &&
+				instanceId &&
+				names.includes("gitlab_list_merge_request_feedback")
+			) {
+				const outcome = calls.find(({ toolName }) =>
+					["changes_ready", "no_changes"].includes(toolName),
+				);
+				if (outcome) {
+					const replies = {
+						"discussion-101":
+							repairMode === "none"
+								? "The README already documents the setup step."
+								: "I documented the setup step in the README.",
+						"discussion-102": "I added the expected output to the README example.",
+					};
+					outcome.args = {
+						...outcome.args,
+						discussionReplies: Object.fromEntries(
+							Object.entries(replies).filter(([id]) =>
+								state(instanceId).feedbackIds.some((note) => note.discussionId === id),
+							),
+						),
+					};
+				}
+			}
 			if (names.includes("github_get_ci_diagnostics") && instanceId) {
 				const s = state(instanceId);
 				calls.unshift({
@@ -135,12 +166,22 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 					args: { projectKey: "repo", pullRequestNumber: s.prNumber, headSha: s.headSha },
 				});
 			}
-			if (names.includes("gitlab_list_failed_jobs") && instanceId) {
-				const s = state(instanceId);
-				calls.unshift({
-					toolName: "gitlab_list_failed_jobs",
-					args: { projectKey: "repo", pipelineId: s.pipeline?.number },
-				});
+			if (provider === "gitlab" && promptText.includes("Diagnose GitLab pipeline") && instanceId) {
+				expect(names).toContain("read");
+				expect(names.filter((name) => name.startsWith("gitlab_"))).toEqual([]);
+				const pipeline = state(instanceId).pipeline?.number;
+				const evidence = path.join(
+					workspaceRoot ?? "",
+					"ci-failure",
+					"project-repo",
+					String(pipeline),
+				);
+				const manifest = JSON.parse(readFileSync(path.join(evidence, "manifest.json"), "utf8"));
+				expect(promptText).toContain(path.join(evidence, "manifest.json"));
+				expect(manifest.headSha).toBe(state(instanceId).headSha);
+				expect(readFileSync(path.join(evidence, manifest.jobs[0].trace), "utf8")).toBe(
+					"Expected new dependency API; test failed",
+				);
 			}
 			return { calls };
 		},
@@ -543,7 +584,7 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 				});
 			else gitlab.pipeline(gitlab.state.mrs[0], "failed");
 		},
-		feedback(id: string) {
+		feedback(id: string, multipleDiscussions = false) {
 			if (provider === "github")
 				github.addFeedback(github.repo("team", "repo"), state(id).prNumber ?? 0, {
 					kind: "conversation",
@@ -561,6 +602,23 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 						createdAt: new Date(clock).toISOString(),
 					},
 				];
+				if (multipleDiscussions)
+					gitlab.state.feedback[`1:${state(id).prNumber}`].push(
+						{
+							id: 102,
+							discussionId: "discussion-102",
+							body: "Show the expected output",
+							author: "developer",
+							createdAt: new Date(clock).toISOString(),
+						},
+						{
+							id: 103,
+							discussionId: "discussion-101",
+							body: "Please include the setup step",
+							author: "developer",
+							createdAt: new Date(clock).toISOString(),
+						},
+					);
 				gitlab.save();
 			}
 		},
@@ -599,12 +657,23 @@ export function repositoryChangeTests(provider: Provider) {
 				f.git.run(developer, ["commit", "-m", "Developer source change"]);
 				const developerHead = f.git.run(developer, ["rev-parse", "HEAD"]);
 				f.git.run(developer, ["push", "origin", branch]);
-				f.feedback(id);
+				f.feedback(id, true);
 				await f.poll();
 				// Source reconciliation adds a validation turn before publication and acknowledgement.
 				await f.armed(id, 30000);
-				expect(f.state(id).conversationCursor).toBe(101);
-				expect(f.state(id).feedbackIds).toEqual([]);
+				const { conversationCursor, feedbackIds, headSha, prNumber, prUrl } = f.state(id);
+				expect(conversationCursor).toBe(103);
+				expect(feedbackIds).toEqual([]);
+				const link = `[${headSha?.slice(0, 8)}](${prUrl?.split("/-/merge_requests/")[0]}/-/commit/${headSha})`;
+				for (const [discussionId, reply] of [
+					["discussion-101", "I documented the setup step in the README."],
+					["discussion-102", "I added the expected output to the README example."],
+				]) {
+					const notes = f.gitlab.state.discussionNotes?.[`1:${prNumber}:${discussionId}`];
+					expect(notes?.map((note) => note.body.split("\n\n<!--")[0])).toEqual([
+						`Published in ${link}.\n\n${reply}`,
+					]);
+				}
 				expect(f.git.run(f.bare, ["show", `${branch}:developer.txt`])).toBe(
 					"Developer source change",
 				);
@@ -697,10 +766,18 @@ export function repositoryChangeTests(provider: Provider) {
 					.listByInstance(id)
 					.filter((turn) => turn.turnId === "deliver_change");
 			const before = deliveries().length;
+			const originalHead = f.state(id).headSha;
 			await f.action(id, "retry_repair");
 			await f.armed(id);
 			expect(f.state(id).feedbackIds).toEqual([]);
-			if (provider === "gitlab") expect(deliveries()).toHaveLength(before + 1);
+			if (provider === "gitlab") {
+				expect(deliveries()).toHaveLength(before + 1);
+				expect(f.state(id).headSha).toBe(originalHead);
+				const notes = f.gitlab.state.discussionNotes?.[`1:${f.state(id).prNumber}:discussion-101`];
+				expect(notes?.map((note) => note.body.split("\n\n<!--")[0])).toEqual([
+					"No repository change was published.\n\nThe README already documents the setup step.",
+				]);
+			}
 			f.closeRequest(id);
 			await f.poll();
 			await f.wait(id, null, "aborted");

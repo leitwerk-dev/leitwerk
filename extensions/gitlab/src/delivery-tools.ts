@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { MergeRequestTitleUpdate } from "@leitwerk-dev/coding/repository-change-publication";
 import {
 	numberArg,
 	type ProcessProjectRepoLike,
@@ -7,12 +8,18 @@ import {
 	stringArg,
 } from "@leitwerk-dev/process-sdk";
 import type { GitLabIntegration } from "./capability.js";
+import { GitLabError } from "./client.js";
 import { mergeRequestBody } from "./merge-request-template.js";
 import {
 	ensureGitLabSeenReaction,
 	resolveGitLabBinding,
 	resolveGitLabRepositoryBinding,
 } from "./tools.js";
+
+class TitleUpdateSkipped extends Error {}
+
+const TITLE_CONFLICT =
+	"The merge request title or description changed. Review it before applying the proposed title.";
 
 export function registerGitLabDeliveryTools(
 	api: ServerExtensionAPI,
@@ -57,7 +64,11 @@ export function registerGitLabDeliveryTools(
 			const request = await ctx.externalWrites.ensure(identity, {
 				reconcile: async () => (await find()) ?? null,
 				execute: async () => {
-					const title = stringArg(args, "title");
+					const subject = stringArg(args, "title");
+					const title = Array.from(subject.replace(/[\r\n\0]/g, " ").trim())
+						.slice(0, 255)
+						.join("")
+						.trimEnd();
 					const body = await mergeRequestBody(
 						client,
 						binding.projectId,
@@ -94,6 +105,103 @@ export function registerGitLabDeliveryTools(
 				externalUrl: request.web_url,
 			});
 			return request;
+		},
+	});
+	api.tool<Record<string, unknown>>({
+		name: "gitlab_update_bound_merge_request_title",
+		modelVisible: false,
+		description: "Apply and verify an explicitly requested title change on the bound merge request",
+		parameters: projectParameters(
+			{
+				title: { type: "string" },
+				expectedTitle: { type: "string" },
+				headSha: { type: "string" },
+				feedbackNoteId: { type: "integer" },
+			},
+			["title", "expectedTitle", "headSha"],
+		),
+		async execute(ctx, args) {
+			const binding = resolveGitLabBinding(ctx, integration);
+			const client = integration.client(binding.profile);
+			const { projectId, iid } = binding;
+			const title = stringArg(args, "title");
+			const expectedTitle = stringArg(args, "expectedTitle");
+			const headSha = stringArg(args, "headSha");
+			const noteId = args.feedbackNoteId === undefined ? null : numberArg(args, "feedbackNoteId");
+			const dedupKey = createHash("sha256")
+				.update(
+					JSON.stringify([
+						client.baseUrl,
+						projectId,
+						iid,
+						ctx.process.id,
+						noteId ?? ctx.idempotencyKey,
+						title,
+					]),
+				)
+				.digest("hex");
+			if (
+				!title ||
+				title !== title.trim() ||
+				/[\r\n\0]/.test(title) ||
+				Array.from(title).length > 255
+			)
+				throw new Error("Expected a single-line GitLab title of at most 255 characters");
+			const read = async () => {
+				const mr = await client.getMergeRequest(projectId, iid, ctx.signal);
+				if (
+					mr.state !== "opened" ||
+					mr.source_project_id !== projectId ||
+					mr.target_project_id !== projectId ||
+					mr.source_branch !== ctx.project?.workBranch ||
+					mr.target_branch !== ctx.project?.baseBranch ||
+					mr.sha !== headSha
+				)
+					throw new Error(
+						"Bound merge request or source revision changed before title verification",
+					);
+				return mr;
+			};
+			try {
+				await ctx.externalWrites.ensure(
+					{ writeType: "gitlab.update_mr_title", dedupKey },
+					{
+						reconcile: async (phase) => {
+							const current = await read();
+							if (current.title === title) return current;
+							if (phase === "already_recorded") throw new TitleUpdateSkipped(TITLE_CONFLICT);
+							return null;
+						},
+						execute: async () => {
+							const current = await read();
+							if (current.title === title) return current;
+							if (current.title !== expectedTitle) throw new TitleUpdateSkipped(TITLE_CONFLICT);
+							const lock = current.lock_version;
+							if (
+								!client.updateMergeRequestTitle ||
+								typeof lock !== "number" ||
+								!Number.isSafeInteger(lock) ||
+								lock < 0
+							)
+								throw new TitleUpdateSkipped(
+									"This GitLab installation lacks versioned title updates. Review and apply the proposed title manually.",
+								);
+							await client.updateMergeRequestTitle(projectId, iid, title, lock, ctx.signal);
+							const updated = await read();
+							if (updated.title !== title) throw new TitleUpdateSkipped(TITLE_CONFLICT);
+							return updated;
+						},
+						toMetadata: (updated) => ({ iid: updated.iid, title: updated.title }),
+					},
+				);
+				return { skippedReason: null } satisfies MergeRequestTitleUpdate;
+			} catch (error) {
+				if (error instanceof GitLabError && error.status === 409)
+					return { skippedReason: TITLE_CONFLICT } satisfies MergeRequestTitleUpdate;
+				if (error instanceof TitleUpdateSkipped)
+					return { skippedReason: error.message } satisfies MergeRequestTitleUpdate;
+				throw error;
+			}
 		},
 	});
 	api.tool({

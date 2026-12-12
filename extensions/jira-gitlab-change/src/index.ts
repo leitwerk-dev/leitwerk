@@ -55,7 +55,8 @@ export function createJiraGitLabChange(options: {
 	let verificationStatus = options.verificationStatus ?? "In Verification";
 	const launcher = createJiraGitLabLauncher();
 	const adapter = createGitLabPublicationAdapter<JiraGitLabParams>([], namespace);
-	adapter.ensureRequest = async (ctx) => {
+	adapter.ensureRequest = async (ctx, initialSubject) => {
+		if (!initialSubject) throw new Error("Initial commit subject is required for the MR title");
 		const { url } = (await ctx.callIntegrationTool("jira_ensure_remote_link", {
 			projectKey: "repo",
 			kind: "process",
@@ -65,7 +66,7 @@ export function createJiraGitLabChange(options: {
 		const footer = `Implements [${ctx.params.issueKey}](${ctx.params.issueUrl})\n\n[Leitwerk process](${url})`;
 		const mr = (await ctx.callIntegrationTool("gitlab_ensure_merge_request", {
 			projectKey: "repo",
-			title: `${ctx.params.issueKey}: ${ctx.params.issue.fields.summary}`,
+			title: initialSubject,
 			body: description ? `${description}\n\n${footer}` : footer,
 		})) as GitLabMergeRequest;
 		return gitlabPublicationRequest(mr);
