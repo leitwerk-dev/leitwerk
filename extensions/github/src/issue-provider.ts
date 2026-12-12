@@ -6,8 +6,11 @@ import {
 	parseRepositoryFeedbackConfig as parseFeedbackConfig,
 	parseRepositoryIssueCancelledConfig as parseIssueCancelledConfig,
 	parseRepositoryPullRequestConfig as parsePrConfig,
+	presentRepositoryIssueWatcherConfig,
 	type RegisteredProcessWatcherLike,
 	repositoryFeedbackBatch,
+	runDueProcessWatcherChecks,
+	type WatcherCheck,
 } from "@leitwerk-dev/process-sdk";
 import { createPollSchedule, type emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import type { GitHubIntegration } from "./capability.js";
@@ -23,6 +26,7 @@ import {
 	type GitHubIssueWatcherConfig,
 	type GitHubIssueWatcherEvent,
 	githubIssueWatcherSource,
+	githubPollTickMs,
 } from "./issue-watcher.js";
 import { githubPollReporter } from "./poll-report.js";
 
@@ -46,6 +50,7 @@ export function createGitHubIssuePolling(
 
 	async function discover(
 		watcher: RegisteredProcessWatcherLike<GitHubIssueWatcherConfig, GitHubIssueWatcherEvent>,
+		check: WatcherCheck,
 		result: ReturnType<typeof emptyPollResult>,
 	) {
 		const config = watcher.config;
@@ -57,19 +62,25 @@ export function createGitHubIssuePolling(
 					continue;
 				const id = externalId(repo, issue);
 				try {
-					if (deps.processes.listAll().some((process) => process.externalId === id)) {
-						result.skipped.push(id);
-						continue;
-					}
-					const authorized = await client.authorizedTrigger(
-						repo.owner.login,
-						repo.name,
-						issue.number,
-						config.labels.trigger,
-						config.labels.done,
-					);
+					const authorized = await client
+						.authorizedTrigger(
+							repo.owner.login,
+							repo.name,
+							issue.number,
+							config.labels.trigger,
+							config.labels.done,
+						)
+						.catch((error: unknown) => {
+							check.sourceFailed(error);
+							throw error;
+						});
 					if (!authorized) {
 						result.skipped.push(`${id}:unauthorized`);
+						continue;
+					}
+					check.matched(id);
+					if (deps.processes.listAll().some((process) => process.externalId === id)) {
+						result.skipped.push(id);
 						continue;
 					}
 					const event: GitHubIssueWatcherEvent = {
@@ -115,12 +126,12 @@ export function createGitHubIssuePolling(
 							};
 						},
 					};
-					const launched = await deps.launchRuns.startWatcher(guardedWatcher, event, {
-						idempotencyKey: id,
-					});
-					if (launched.error) result.errors.push(`${id}:launch_failed:${launched.error}`);
-					else if (launched.process) result.created.push(id);
-					else result.skipped.push(id);
+					await check.launchAndRecord(
+						guardedWatcher,
+						event,
+						id,
+						(error) => `${id}:launch_failed:${error}`,
+					);
 				} catch (error) {
 					result.errors.push(
 						`${id}:${error instanceof Error ? error.message : "discovery_failed"}`,
@@ -249,22 +260,20 @@ export function createGitHubIssuePolling(
 		});
 	}
 
-	return async (result: ReturnType<typeof emptyPollResult>) => {
-		const watchers = deps.processWatchers?.listBySource(githubIssueWatcherSource) ?? [];
+	const watchers = deps.processWatchers?.listBySource(githubIssueWatcherSource) ?? [];
+	if (deps.watcherChecks) {
+		const profiles = new Set(integration.profiles?.() ?? []);
 		for (const watcher of watchers) {
-			if (
-				!watcher.enabled ||
-				!due(`${watcher.processId}:${watcher.watcherId}`, watcher.config.pollInterval)
-			)
-				continue;
-			try {
-				await discover(watcher, result);
-			} catch (error) {
-				result.errors.push(
-					`${watcher.processId}:${watcher.watcherId}:${error instanceof Error ? error.message : "discovery_failed"}`,
-				);
-			}
+			if (!profiles.has(watcher.config.profile)) continue;
+			const organization = integration.client(watcher.config.profile).profile.allowedOrganization;
+			deps.watcherChecks.present(watcher, {
+				...presentRepositoryIssueWatcherConfig(watcher.config, organization),
+				schedulerTickMs: githubPollTickMs,
+			});
 		}
+	}
+	return async (result: ReturnType<typeof emptyPollResult>) => {
+		await runDueProcessWatcherChecks(deps, watchers, due, result, discover);
 		await pollExternal(result);
 	};
 }

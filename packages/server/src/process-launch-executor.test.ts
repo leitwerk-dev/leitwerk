@@ -284,10 +284,11 @@ describe("process launch durable boundary", () => {
 		const first = commitProcessLaunch(deps, launchPlan);
 		const second = commitProcessLaunch(deps, launchPlan);
 
+		expect(first.reused).toBe(false);
 		expect(second).toMatchObject({
 			process: first.process,
 			projects: first.projects,
-			dedupReused: true,
+			reused: true,
 		});
 		expect(deps.processes.listAll()).toHaveLength(1);
 		expect(deps.handoffDedupKeys.getByKey(launchPlan.handoffDedupKey)).toMatchObject({
@@ -310,6 +311,7 @@ describe("process launch durable boundary", () => {
 			ok: false,
 			stage: "post_commit",
 			status: 500,
+			reused: true,
 			body: expect.objectContaining({ code: "operation_failed" }),
 		});
 		expect(deps.processes.listAll()).toHaveLength(1);

@@ -38,6 +38,7 @@ import {
 	type LeitwerkDb,
 } from "./db/database.js";
 import { createAllRepos, createCredentialCipherFromEnvironment } from "./db/repositories.js";
+import { createWatcherCheckRepo } from "./db/watcher-check-repo.js";
 import { buildExtensionUiCatalog, type ExtensionUiCatalog } from "./extension-ui/catalog.js";
 import { createExtensionHost, type ExtensionHost } from "./extensions/extension-host.js";
 import { createExternalSourceService } from "./external-source-service.js";
@@ -132,6 +133,7 @@ import {
 import { createToolApprovalGate } from "./tool-approval-gate.js";
 import { recordTurnProgress } from "./turn-progress.js";
 import { createTurnWaitService } from "./turn-wait-service.js";
+import { createWatcherCheckService } from "./watcher-check-service.js";
 import { defaultWorkerRuntimeProfile } from "./worker-runtime-profile-selection.js";
 import { type Broadcaster, createBroadcaster } from "./ws/broadcast.js";
 
@@ -577,6 +579,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			commitMessages: config.commit_messages,
 			getModelProfilesForProcess,
 		});
+		const watcherChecks = createWatcherCheckService(createWatcherCheckRepo(db));
 		const processWatcherService = buildProcessWatcherRegistry(extensionCatalog, config, {
 			modelProfiles: launcherModelProfiles,
 			getModelProfilesForProcess,
@@ -1339,6 +1342,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			launcherModelConfigs,
 			launchPlans,
 			processWatcherService,
+			watcherChecks: watcherChecks.reporter,
 			polling,
 			externalSourceService,
 			processModelSelection,
@@ -1395,7 +1399,10 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			(id: string) => config.extensions?.[id],
 		);
 		integrationTools.validateTicketProcesses(extensionCatalog.processes);
-		startHooks.push(() => polling.start());
+		startHooks.push(() => {
+			watcherChecks.pollingStarted();
+			polling.start();
+		});
 		stopHooks.push(async () => {
 			await turnWaitService.stop();
 			await polling.stop();
@@ -1457,6 +1464,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			deps,
 			authService,
 			processWatcherService,
+			watcherChecks,
 			extensionUiCatalog,
 			integrationTools,
 			sessionSnapshots,

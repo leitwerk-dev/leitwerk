@@ -20,22 +20,18 @@ import { type LaunchSkillDefaults, resolveLaunchSkills } from "./skills/launch-s
 import type { WorkerSupervisor } from "./supervisor/worker-supervisor.js";
 import type { Broadcaster } from "./ws/broadcast.js";
 
+export interface ProcessLaunchCommit {
+	process: ProcessInstance;
+	projects: ProcessProject[];
+	reused: boolean;
+}
+
+type LaunchFailure = { ok: false; status: number; body: Record<string, unknown> };
+
 export type ProcessLaunchExecutionResult =
-	| { ok: true; process: ProcessInstance; projects: ProcessProject[]; reused: boolean }
-	| {
-			ok: false;
-			stage: "pre_commit";
-			status: number;
-			body: Record<string, unknown>;
-	  }
-	| {
-			ok: false;
-			stage: "post_commit";
-			status: number;
-			body: Record<string, unknown>;
-			process: ProcessInstance;
-			projects: ProcessProject[];
-	  };
+	| ({ ok: true } & ProcessLaunchCommit)
+	| (LaunchFailure & { stage: "pre_commit" })
+	| (LaunchFailure & { stage: "post_commit" } & ProcessLaunchCommit);
 
 export interface ProcessLaunchExecutorDeps
 	extends Pick<
@@ -79,12 +75,6 @@ export type ProcessLaunchPlanExecutor = (
 	launchPlan: ProcessLaunchPlan,
 	opts?: ProcessLaunchOptions,
 ) => Promise<ProcessLaunchExecutionResult>;
-
-export interface ProcessLaunchCommit {
-	process: ProcessInstance;
-	projects: ProcessProject[];
-	dedupReused?: boolean;
-}
 
 export interface CommittedLaunchReplay {
 	kind: "committed_start";
@@ -162,25 +152,8 @@ function isSqliteConstraintError(error: unknown): boolean {
 	);
 }
 
-function toLaunchFailureBody(
-	error: unknown,
-	context: {
-		createdProcess: ProcessInstance | null;
-		projects: ProcessProject[];
-	},
-): { ok: false; status: number; body: Record<string, unknown> } {
-	const message =
-		error instanceof Error ? error.message : "Failed to create process from launch plan";
-	return {
-		ok: false,
-		status: 500,
-		body: {
-			error: message,
-			...(context.createdProcess
-				? { process: context.createdProcess, projects: context.projects }
-				: {}),
-		},
-	};
+function launchFailureMessage(error: unknown): string {
+	return error instanceof Error ? error.message : "Failed to create process from launch plan";
 }
 
 export function commitProcessLaunch(
@@ -255,7 +228,7 @@ function reuseDeduplicatedCommit(
 	return {
 		process,
 		projects: repos.projects.listByInstance(process.id),
-		dedupReused: true,
+		reused: true,
 	};
 }
 
@@ -299,7 +272,7 @@ function createProcessLaunchCommit(
 			},
 		});
 	}
-	return { process, projects };
+	return { process, projects, reused: false };
 }
 
 export function buildProcessLaunchPostCommitEffects(
@@ -360,23 +333,17 @@ function recoverDeduplicatedCommit(
 	return deps.transaction((repos) => reuseDeduplicatedCommit(repos, dedupKey, futureExecutionPlan));
 }
 
-function launchStartFailure(
+function postCommitFailure(
 	commit: ProcessLaunchCommit,
-	result: EngineFailure<unknown>,
+	status: number,
+	body: Record<string, unknown>,
 ): ProcessLaunchExecutionResult {
-	const failure = mapLaunchStartFailure(result);
-	const process = result.process ?? commit.process;
 	return {
+		...commit,
 		ok: false,
 		stage: "post_commit",
-		status: failure.status,
-		body: {
-			...failure.body,
-			process: failure.body.process ?? process,
-			projects: commit.projects,
-		},
-		process,
-		projects: commit.projects,
+		status,
+		body: { ...body, process: body.process ?? commit.process, projects: commit.projects },
 	};
 }
 
@@ -446,15 +413,17 @@ async function createProcessFromLaunchPlanWithDisposition(
 				: null;
 		if (!recovered) {
 			return {
-				...toLaunchFailureBody(error, { createdProcess: null, projects: [] }),
+				ok: false,
 				stage: "pre_commit",
+				status: 500,
+				body: { error: launchFailureMessage(error) },
 			};
 		}
 		commit = recovered;
 	}
 
 	try {
-		if (!commit.dedupReused) {
+		if (!commit.reused) {
 			const postCommit = await runPostCommitEffectList(
 				{
 					broadcaster: deps.broadcaster,
@@ -468,53 +437,35 @@ async function createProcessFromLaunchPlanWithDisposition(
 				{ reportBestEffortFailures: futureExecutionPlan !== undefined },
 			);
 			if (!postCommit.ok) {
-				return {
-					ok: false,
-					stage: "post_commit",
-					status: postCommit.code === "worker_reconcile_failed" ? 503 : 500,
-					body: { error: postCommit.message, process: commit.process, projects: commit.projects },
-					process: commit.process,
-					projects: commit.projects,
-				};
+				return postCommitFailure(
+					commit,
+					postCommit.code === "worker_reconcile_failed" ? 503 : 500,
+					{
+						error: postCommit.message,
+					},
+				);
 			}
 		}
 
-		const shouldStart =
-			Boolean(launchPlan.startTurnId) &&
-			(!commit.dedupReused ||
-				(commit.process.lifecycleStatus === "discovered" &&
-					commit.process.selectedTurnId === null));
-		if (!shouldStart || !launchPlan.startTurnId) {
-			return {
-				ok: true,
-				process: commit.process,
-				projects: commit.projects,
-				reused: commit.dedupReused === true,
-			};
-		}
+		const canStart =
+			!commit.reused ||
+			(commit.process.lifecycleStatus === "discovered" && commit.process.selectedTurnId === null);
+		if (!canStart || !launchPlan.startTurnId) return { ...commit, ok: true };
+
 		const started = await deps.commands.startProcess(
 			commit.process.id,
 			launchPlan.startTurnId,
 			opts,
 		);
-		return started.ok
-			? {
-					ok: true,
-					process: started.process,
-					projects: commit.projects,
-					reused: commit.dedupReused === true,
-				}
-			: launchStartFailure(commit, started);
+		if (started.ok) return { ...commit, ok: true, process: started.process };
+
+		const failure = mapLaunchStartFailure(started);
+		return postCommitFailure(
+			{ ...commit, process: started.process ?? commit.process },
+			failure.status,
+			failure.body,
+		);
 	} catch (error) {
-		const failure = toLaunchFailureBody(error, {
-			createdProcess: commit.process,
-			projects: commit.projects,
-		});
-		return {
-			...failure,
-			stage: "post_commit",
-			process: commit.process,
-			projects: commit.projects,
-		};
+		return postCommitFailure(commit, 500, { error: launchFailureMessage(error) });
 	}
 }

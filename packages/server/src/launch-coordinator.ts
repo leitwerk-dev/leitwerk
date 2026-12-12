@@ -157,6 +157,8 @@ export interface LaunchCoordinator {
 		process: ProcessInstance | null;
 		/** @internal */
 		error: string | null;
+		/** @internal */
+		committedNewProcess: boolean;
 	}>;
 	/** @internal */
 	retryStartup(
@@ -599,7 +601,11 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 			const existing = deps.launchRuns.getByIdempotencyKey(admissionKey);
 			if (existing && (existing.instanceId || !["failed", "cancelled"].includes(existing.status))) {
 				const presented = existingLaunchResult(existing);
-				return { ...presented, error: existing.status === "failed" ? presented.error : null };
+				return {
+					...presented,
+					committedNewProcess: false,
+					error: existing.status === "failed" ? presented.error : null,
+				};
 			}
 			if (existing) deps.launchRuns.archiveIdempotencyKey(existing.id, admissionKey);
 			const opened = deps.launchPipeline.open({
@@ -658,7 +664,10 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 					}),
 			});
 			if (result.kind === "skipped" || result.kind === "failed")
-				return presentPipelineResult(opened.launchRunId, result, null);
+				return {
+					...presentPipelineResult(opened.launchRunId, result, null),
+					committedNewProcess: false,
+				};
 			if (result.kind === "committed" && result.reused) {
 				const hasTurn = deps.turnRecords.listByInstance(result.process.id).length > 0;
 				const lease = deps.leases.getByInstance(result.process.id);
@@ -673,9 +682,18 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 					);
 				}
 			}
-			const projected = deps.launchRuns.getById(opened.launchRunId);
-			if (projected) persistProjection(projected);
-			return presentPipelineResult(opened.launchRunId, result, null);
+			const run = deps.launchRuns.getById(opened.launchRunId);
+			const projected = run && persistProjection(run);
+			const presented = presentPipelineResult(opened.launchRunId, result, null);
+			return {
+				...presented,
+				error:
+					presented.error ??
+					(!result.reused && projected?.status === "failed"
+						? "Process was created, but worker startup failed. Review the process and retry startup."
+						: null),
+				committedNewProcess: !result.reused,
+			};
 		},
 
 		async retryStartup(instanceId) {

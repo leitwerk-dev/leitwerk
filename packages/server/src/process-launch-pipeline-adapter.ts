@@ -38,20 +38,13 @@ export function toLaunchPipelineCommit<TFailure, TResult = ProcessLaunchExecutio
 			} satisfies LaunchStageFailure<TFailure>,
 		};
 	}
-	if (!created.ok) {
-		return {
-			kind: "committed_with_reaction_error",
-			result: mapResult(created),
-			process: created.process,
-			startTurnId: input.startTurnId,
-			safeSummary: input.postCommitSummary,
-		};
-	}
-	return {
-		kind: "committed",
+	const committed = {
 		result: mapResult(created),
 		process: created.process,
 		startTurnId: input.startTurnId,
 		reused: created.reused,
 	};
+	return created.ok
+		? { ...committed, kind: "committed" }
+		: { ...committed, kind: "committed_with_reaction_error", safeSummary: input.postCommitSummary };
 }

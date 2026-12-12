@@ -25,6 +25,7 @@ export function registerHttp(input: {
 	isReady: () => boolean;
 	deps: RouteDeps;
 	processWatcherService: Parameters<typeof registerWatcherRoutes>[1]["processWatchers"];
+	watcherChecks: Parameters<typeof registerWatcherRoutes>[1]["watcherChecks"];
 	extensionUiCatalog: ExtensionUiCatalog;
 	integrationTools: Pick<
 		IntegrationToolRegistry,
@@ -85,7 +86,10 @@ export function registerHttp(input: {
 		registerTopicWikiRoutes(input.app, input.deps.topicWiki, actorForRequest);
 	if (input.deps.scopedSettingsService)
 		registerSettingsRoutes(input.app, input.deps.scopedSettingsService, input.deps);
-	registerWatcherRoutes(input.app, { processWatchers: input.processWatcherService });
+	registerWatcherRoutes(input.app, {
+		processWatchers: input.processWatcherService,
+		watcherChecks: input.watcherChecks,
+	});
 	registerTicketCreationRoutes(input.app, input.deps, input.integrationTools);
 	if (input.deps.skillCatalog) {
 		registerSkillRoutes(input.app, { skillCatalog: input.deps.skillCatalog });

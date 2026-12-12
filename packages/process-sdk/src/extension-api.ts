@@ -277,8 +277,12 @@ export interface UiLauncherDefinition<TParams = unknown> {
 
 /** @public */
 export interface ProcessWatcherPresentation {
-	/** @public */
+	/** Plain-language criteria for starting this watcher’s process. @public */
 	readonly targetSummary: string;
+	/** Effective configured interval, using a duration such as "30s". @public */
+	readonly pollInterval?: string;
+	/** Outer scheduler tick for a multiplexed poller, in milliseconds. @public */
+	readonly schedulerTickMs?: number;
 	/** @public */
 	readonly details?: readonly WatcherPresentationField[];
 }

@@ -106,6 +106,8 @@ export type LaunchCommit<TResult, TFailure> =
 			startTurnId: string | null;
 			/** @internal */
 			safeSummary: string;
+			/** @internal */
+			reused?: boolean;
 	  }
 	| {
 			/** @internal */
@@ -444,7 +446,7 @@ export function createLaunchPipeline(deps: {
 					kind: committed.kind,
 					result: committed.result,
 					process: committed.process,
-					reused: committed.kind === "committed" ? committed.reused : false,
+					reused: committed.reused ?? false,
 				};
 			} catch (error) {
 				logger.warn(`Unexpected launch failure; correlationId=${launchRunId}`);

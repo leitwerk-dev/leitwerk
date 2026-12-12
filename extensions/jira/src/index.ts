@@ -8,6 +8,7 @@ import {
 	type LeitwerkExtensionModule,
 	parseProcessWatcherLaunchModelConfig,
 	parseTicketCreationConfig,
+	runDueProcessWatcherChecks,
 	type ServerExtensionAPI,
 	scopedSettingsCapability,
 	type TicketCreationConfig,
@@ -17,6 +18,8 @@ import {
 	JiraClient,
 	type JiraClientLike,
 	type JiraIssue,
+	type JiraProject,
+	jiraDoneLabel,
 	jiraEligible,
 	jiraIssueExternalId,
 	jiraTriggerLabel,
@@ -88,6 +91,98 @@ export interface JiraWatcherEvent {
 	projects: string[];
 }
 
+/** @internal */
+export const jiraWatcherTickMs = 5_000;
+
+/** Refresh project names independently of discovery and cancel pending lookups on shutdown. @internal */
+export function createJiraWatcherProjectLookup(api: Pick<ServerExtensionAPI, "onStop">) {
+	const lifetime = new AbortController();
+	const projectCache = new WeakMap<
+		JiraClientLike,
+		{ expiresAt: number; projects: Promise<JiraProject[]> }
+	>();
+	api.onStop(() => lifetime.abort());
+
+	function cachedProjects(client: JiraClientLike): Promise<JiraProject[]> {
+		const now = Date.now();
+		const cached = projectCache.get(client);
+		if (cached && cached.expiresAt > now) return cached.projects;
+		const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
+		const entry = {
+			expiresAt: now + 300_000,
+			projects: Promise.resolve()
+				.then(() => client.listProjects(signal))
+				.catch(() => {
+					entry.expiresAt = now + 30_000;
+					return [];
+				}),
+		};
+		projectCache.set(client, entry);
+		return entry.projects;
+	}
+
+	return (
+		client: JiraClientLike,
+		issues: readonly JiraIssue[],
+		present: (projects: readonly JiraProject[]) => void,
+	): void => {
+		if (lifetime.signal.aborted) return;
+		const observed = issues.map((issue) => issue.fields.project);
+		void cachedProjects(client)
+			.then((projects) => {
+				if (!lifetime.signal.aborted) present([...projects, ...observed]);
+			})
+			.catch(() => {
+				// Display metadata is optional. Keep the existing presentation if it cannot be updated.
+			});
+	};
+}
+
+/** @internal */
+interface JiraWatcherScopePresentation {
+	/** @internal */
+	summary: string;
+	/** @internal */
+	value: string;
+}
+
+/** @internal */
+export function presentJiraWatcherScope(
+	ids: readonly string[],
+	projects: readonly JiraProject[] = [],
+): JiraWatcherScopePresentation {
+	const names = new Map(projects.map(({ id, name, key }) => [id, `${name} (${key})`]));
+	const resolved = [...new Set(ids)].flatMap((id) => {
+		const name = names.get(id);
+		return name ? [name] : [];
+	});
+	const unresolved = [...new Set(ids.filter((id) => !names.has(id)))];
+	return {
+		summary: [
+			...resolved,
+			...(unresolved.length ? ["configured projects whose names are unavailable"] : []),
+		].join(", "),
+		value: [...resolved, ...unresolved.map((id) => `Unresolved project ${id}`)].join(", "),
+	};
+}
+
+function presentJiraIssueWatcher(c: JiraWatcherConfig, projects?: readonly JiraProject[]) {
+	const scope = presentJiraWatcherScope(c.projects, projects);
+	const label = jiraTriggerLabel(c.label);
+	return {
+		targetSummary: `Issues not in Done in ${scope.summary}, labeled “${label}” without “${jiraDoneLabel}”`,
+		pollInterval: c.pollInterval,
+		schedulerTickMs: jiraWatcherTickMs,
+		details: [
+			{ label: "Profile", value: c.profile },
+			{ label: "Projects", value: scope.value },
+			{ label: "Trigger label", value: label },
+			{ label: "Excluded label", value: jiraDoneLabel },
+			{ label: "Status", value: "Outside the Done category" },
+		],
+	};
+}
+
 /** @public */
 export const jiraIssueWatcherSource = defineProcessWatcherSource<
 	JiraWatcherConfig,
@@ -120,10 +215,7 @@ export const jiraIssueWatcherSource = defineProcessWatcherSource<
 			launchModelConfig: parseProcessWatcherLaunchModelConfig(c.launch),
 		};
 	},
-	presentConfig: (c) => ({
-		targetSummary: `Jira ${c.profile} · ${c.projects.join(", ")}`,
-		details: [{ label: "Trigger", value: jiraTriggerLabel(c.label) }],
-	}),
+	presentConfig: presentJiraIssueWatcher,
 });
 
 /** @public */
@@ -268,29 +360,32 @@ export function setupJiraIntegration(
 	}
 	if (!deps || Array.isArray(deps)) return;
 	const shouldPoll = createPollSchedule(now);
+	const watcherChecks = deps.watcherChecks;
+	const refreshProjects = watcherChecks && createJiraWatcherProjectLookup(api);
 	return deps.polling.create({
 		id: "jira",
-		pollInterval: () => "5s",
-		defaultIntervalMs: 5000,
+		pollInterval: () => `${jiraWatcherTickMs}ms`,
+		defaultIntervalMs: jiraWatcherTickMs,
 		isEnabled: () => true,
 		async pollOnce() {
 			const result = emptyPollResult();
-			for (const watcher of deps.processWatchers?.listBySource(jiraIssueWatcherSource) ?? []) {
-				const key = `${watcher.processId}:${watcher.watcherId}`;
-				if (!watcher.enabled || !shouldPoll(key, watcher.config.pollInterval)) continue;
-				try {
+			await runDueProcessWatcherChecks(
+				deps,
+				deps.processWatchers?.listBySource(jiraIssueWatcherSource) ?? [],
+				shouldPoll,
+				result,
+				async (watcher, check) => {
 					const client = integration.client(watcher.config.profile);
-					for (const issue of await client.searchIssues(
-						watcher.config.projects,
-						watcher.config.label,
-					)) {
+					const issues = await client.searchIssues(watcher.config.projects, watcher.config.label);
+					for (const issue of issues) {
 						if (
 							!jiraEligible(issue, watcher.config.label) ||
 							!watcher.config.projects.includes(issue.fields.project.id)
 						)
 							continue;
 						const id = jiraIssueExternalId(client.baseUrl, issue.id);
-						const launch = await deps.launchRuns.startWatcher(
+						check.matched(id);
+						await check.launchAndRecord(
 							watcher,
 							{
 								profile: watcher.config.profile,
@@ -298,19 +393,18 @@ export function setupJiraIntegration(
 								projects: watcher.config.projects,
 								triggerLabel: jiraTriggerLabel(watcher.config.label),
 							},
-							{ idempotencyKey: id },
-						);
-						if (launch.error)
-							result.errors.push(
+							id,
+							() =>
 								`${issue.key}: admission failed; inspect launch diagnostics and component mappings`,
-							);
-						else if (launch.process) result.created.push(id);
-						else result.skipped.push(id);
+						);
 					}
-				} catch (error) {
-					result.errors.push(error instanceof Error ? error.message : "Jira discovery unavailable");
-				}
-			}
+					if (watcherChecks && refreshProjects) {
+						refreshProjects(client, issues, (projects) => {
+							watcherChecks.present(watcher, presentJiraIssueWatcher(watcher.config, projects));
+						});
+					}
+				},
+			);
 			const report = createExternalSourcePollReporter(deps.externalSources, result, {
 				forwardGeneration: true,
 				currentKinds: [ISSUE_POLICY],
