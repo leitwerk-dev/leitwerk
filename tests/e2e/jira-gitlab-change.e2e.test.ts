@@ -292,6 +292,30 @@ describe("Jira coordinated GitLab change", () => {
 				body: expect.stringContaining(`Published in [${published.slice(0, 8)}]`),
 			}),
 		]);
+
+		mr.title = "Human title";
+		f.setTitleChange({ expectedTitle: title, title: "Proposed title", feedbackNoteId: 43 });
+		f.gitlab.state.feedback[key].push({
+			id: 43,
+			discussionId: "stale-title",
+			body: "Update the guide and correct the MR title",
+			author: "reviewer",
+			createdAt: new Date(0).toISOString(),
+		});
+		f.gitlab.save();
+		await f.poll();
+		await f.waitForProcess(
+			id,
+			() => f.remote(id, "repo_1").delivery.feedbackResult?.skippedTitle?.noteId === 43,
+			"stale title proposal recorded alongside publication",
+		);
+		await f.poll();
+		await f.wait(id, "deliver_change");
+		expect(mr.title).toBe("Human title");
+		const reply = f.gitlab.state.discussionNotes?.[`${key}:stale-title`]?.[0].body;
+		expect(reply).toContain("The proposed title is Proposed title.");
+		expect(reply).toContain(`Published in [${head().slice(0, 8)}]`);
+		expect(reply).toContain("I updated the README to address the review.");
 	}, 60000);
 
 	it("requires explicit feedback to publish rewritten history", async ({ onTestFinished }) => {
@@ -317,7 +341,7 @@ describe("Jira coordinated GitLab change", () => {
 		};
 		f.setRepair("history");
 		f.setHistoryRewrite({ message: "docs: clarify the service guide", noteId: 42 });
-		addFeedback(42, "Reword the published commit message");
+		addFeedback(42, "Leitwerk: allow commit rewrite\nReword the published commit message");
 		await f.poll();
 		await f.waitForProcess(
 			id,

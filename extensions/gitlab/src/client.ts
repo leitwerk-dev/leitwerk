@@ -80,6 +80,8 @@ export interface GitLabIssue {
 }
 /** @public */
 export interface GitLabMergeRequest {
+	/** Version of the MR title and description when supported by GitLab. @internal */
+	lock_version?: number;
 	/** @public */
 	detailed_merge_status?: string;
 	/** @public */
@@ -797,9 +799,10 @@ export class GitLabClient {
 		id: number,
 		iid: number,
 		title: string,
+		lockVersion: number,
 		signal?: AbortSignal,
 	): Promise<GitLabMergeRequest> {
-		return this.request(mrPath(id, iid), signal, { title }, "PUT");
+		return this.request(mrPath(id, iid), signal, { title, lock_version: lockVersion }, "PUT");
 	}
 	/** Apply label deltas without replacing unrelated labels. @public */
 	updateMergeRequestLabels(

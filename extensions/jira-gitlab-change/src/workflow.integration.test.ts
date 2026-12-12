@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	createPublicationSelection,
 	patchPublicationState,
 	readPublicationState,
 } from "@leitwerk-dev/coding/repository-change-publication";
@@ -37,7 +38,12 @@ afterAll(() => gitSeeds.close());
 
 async function fixture(
 	changes = [true, true],
-	{ checkout = true, published = false, templates = false } = {},
+	{
+		checkout = true,
+		published = false,
+		templates = false,
+		commitSubject = "feat: update repository",
+	} = {},
 ) {
 	const root = mkdtempSync(join(tmpdir(), "jira-workflow-"));
 	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -158,9 +164,7 @@ async function fixture(
 	};
 	let state = process.stateCodec.parse({
 		finalization: {
-			commitMessages: Object.fromEntries(
-				repositories.map(({ key }) => [key, "feat: update repository"]),
-			),
+			commitMessages: Object.fromEntries(repositories.map(({ key }) => [key, commitSubject])),
 		},
 	});
 	const context = (turnId: string) => ({
@@ -289,11 +293,14 @@ async function fixture(
 				delivery: { adjustment: { origin: "feedback", publishRequired: true } },
 			});
 		},
-		stagePolicyFeedback() {
+		stagePolicyFeedback(requestsHistoryRewrite = true) {
+			state = createPublicationSelection(() => "jiraGitLabChange").select(state, "repo_1");
 			state = patchPublicationState(state, "jiraGitLabChange:repo_1", {
 				repairReason: "feedback",
 				repairPending: true,
-				feedbackIds: [{ kind: "conversation", id: 42, discussionId: "policy-feedback" }],
+				feedbackIds: [
+					{ kind: "conversation", id: 42, discussionId: "policy-feedback", requestsHistoryRewrite },
+				],
 			});
 		},
 		stageTargetRepair(headSha: string) {
@@ -321,6 +328,15 @@ async function fixture(
 				event: { params: { resultSummary: "Already correct", historyRewriteNoteId } },
 			} as never);
 			state = process.stateCodec.parse(effect?.state);
+		},
+		async validateFeedbackReply(reply: string) {
+			return llmTurn(revision).validateOutcome?.(context(revision), {
+				outcome: "no_changes",
+				params: {
+					commitMessage: "docs: update the guide",
+					discussionReplies: { "policy-feedback": reply },
+				},
+			});
 		},
 		async validateAndDeliver(expectedPrompt?: string) {
 			const prepared = await prepare(revision);
@@ -428,6 +444,27 @@ describe("Jira-backed change workflow", { timeout: 60_000 }, () => {
 		expect(rewritten).not.toBe(original);
 		expect(f.git.run(bare, ["rev-parse", "feature"])).toBe(rewritten);
 		expect(f.git.run(bare, ["diff", original, rewritten])).toBe("");
+	});
+
+	it("requires a rewrite authorization and a nonblank discussion reply", async () => {
+		const f = await fixture([true], { published: true });
+		f.stagePolicyFeedback(false);
+		await expect(f.finishRevision("changes_ready", 42)).rejects.toThrow(
+			"Cite an active feedback note",
+		);
+		await expect(f.validateFeedbackReply(" \t ")).resolves.toEqual([
+			"Provide a nonblank reply for discussion policy-feedback",
+		]);
+		await expect(f.validateFeedbackReply("Verified and addressed.")).resolves.toEqual([]);
+	});
+
+	it("limits the initial MR title without changing the commit subject", async () => {
+		const commitSubject = `docs: ${"é".repeat(260)}`;
+		const f = await fixture([true], { commitSubject });
+		await f.deliver();
+		expect(f.gitlab.state.mrs[0].title).toBe(commitSubject.slice(0, 255));
+		const bare = f.params.repositories[0].repoLocator;
+		expect(f.git.run(bare, ["show", "-s", "--format=%s", "feature"])).toBe(commitSubject);
 	});
 
 	it("retains a requested local rewrite without overwriting a concurrent developer push", async () => {

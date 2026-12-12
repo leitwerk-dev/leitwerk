@@ -1,4 +1,5 @@
 import {
+	type MergeRequestTitleUpdate,
 	type PublicationContext,
 	type PublicationEvidence,
 	type PublicationParams,
@@ -16,6 +17,8 @@ import type { GitLabMergeRequest } from "./client.js";
 import type { GitLabDeliveryObservation, GitLabSourceConfig } from "./external.js";
 import { gitlabMaintenanceSource } from "./maintenance.js";
 import { registerGitLabPublicationMaintenance } from "./publication-maintenance.js";
+
+const HISTORY_REWRITE_AUTHORIZATION = "Leitwerk: allow commit rewrite";
 
 /** @public */
 export interface GitLabPublicationParams extends PublicationParams {
@@ -117,6 +120,9 @@ export function gitlabPublicationEvidenceForRequest(
 				kind: "inline",
 				id: n.id,
 				discussionId: n.discussionId,
+				...(n.body.split(/\r?\n/, 1)[0].trim() === HISTORY_REWRITE_AUTHORIZATION
+					? { requestsHistoryRewrite: true }
+					: {}),
 			})),
 			conversationCursor: Math.max(current.conversationCursor, ...event.feedback.map((n) => n.id)),
 			reviewCursor: 0,
@@ -222,7 +228,9 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 			);
 		},
 		async updateTitle(ctx, input) {
-			await callFor(ctx)("gitlab_update_bound_merge_request_title", { ...input });
+			return callFor(ctx)<MergeRequestTitleUpdate>("gitlab_update_bound_merge_request_title", {
+				...input,
+			});
 		},
 		async observeTerminal(ctx, current) {
 			const project = ctx.projects.find((project) => project.key === ctx.repo.get("repo").key);

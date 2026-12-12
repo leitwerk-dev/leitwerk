@@ -61,12 +61,15 @@ it("does not acknowledge feedback authored by an ignored user", async () => {
 	).rejects.toThrow("not actionable feedback");
 });
 
-it("reconciles an ambiguous title update but never replays over a later human edit", async () => {
+it("updates titles conditionally, reconciles a lost response and preserves human edits", async () => {
 	let title = "Old title";
+	let lockVersion: number | undefined;
+	let concurrentEdit = false;
 	let puts = 0;
 	const mr = () => ({
 		iid: 1,
 		title,
+		lock_version: lockVersion,
 		state: "opened",
 		sha: "head",
 		source_project_id: 7,
@@ -80,7 +83,16 @@ it("reconciles an ambiguous title update but never replays over a later human ed
 			async fetch(_url, init) {
 				if (init?.method === "PUT") {
 					puts++;
-					title = JSON.parse(String(init.body)).title;
+					const request = JSON.parse(String(init.body));
+					expect(request.lock_version).toBe(lockVersion);
+					if (lockVersion === undefined) throw new Error("Unversioned title update");
+					if (concurrentEdit) {
+						title = "Concurrent human edit";
+						lockVersion++;
+						return new Response(null, { status: 409 });
+					}
+					title = request.title;
+					lockVersion++;
 					throw new Error("Response lost after title update");
 				}
 				return Response.json(mr());
@@ -117,13 +129,27 @@ it("reconciles an ambiguous title update but never replays over a later human ed
 			...args,
 		});
 	await expect(execute({ headSha: "stale" })).rejects.toThrow("source revision changed");
-	await expect(execute({ expectedTitle: "Other snapshot" })).rejects.toThrow("title changed");
+	await expect(execute({ expectedTitle: "Other snapshot" })).resolves.toMatchObject({
+		skippedReason: expect.any(String),
+	});
+	await expect(execute({})).resolves.toMatchObject({
+		skippedReason: expect.stringContaining("lacks versioned title updates"),
+	});
 	expect(puts).toBe(0);
-	await expect(execute({})).resolves.toEqual({ title: "New title" });
+	lockVersion = 0;
+	concurrentEdit = true;
+	await expect(execute({})).resolves.toMatchObject({
+		skippedReason: expect.stringContaining("title or description changed"),
+	});
 	expect(puts).toBe(1);
+	expect(title).toBe("Concurrent human edit");
+	concurrentEdit = false;
+	await expect(execute({ expectedTitle: title })).resolves.toEqual({ skippedReason: null });
+	expect(title).toBe("New title");
+	expect(puts).toBe(2);
 	title = "Later human edit";
-	await expect(execute({})).rejects.toThrow("no longer matches");
-	expect(puts).toBe(1);
+	await expect(execute({})).resolves.toMatchObject({ skippedReason: expect.any(String) });
+	expect(puts).toBe(2);
 	expect(title).toBe("Later human edit");
 });
 
@@ -150,6 +176,7 @@ it("updates titles independently when GitLab installations reuse numeric IDs", a
 								titles.set(requestOrigin, JSON.parse(String(init.body)).title);
 							return Response.json({
 								iid: 1,
+								lock_version: 0,
 								title: titles.get(requestOrigin),
 								state: "opened",
 								sha: "head",
@@ -187,7 +214,7 @@ it("updates titles independently when GitLab installations reuse numeric IDs", a
 				headSha: "head",
 				feedbackNoteId: 42,
 			}),
-		).resolves.toEqual({ title: "New title" });
+		).resolves.toEqual({ skippedReason: null });
 	}
 	expect([...titles.values()]).toEqual(["New title", "New title"]);
 });

@@ -179,8 +179,8 @@ combined result is validated before publication. See the
 
 ## Delivery and recovery
 
-The first published change commit supplies the MR title. Later commits do not
-rename it. Without a configured template, Leitwerk uses repository guidance and
+The first published change commit supplies the MR title, up to 255 characters.
+Later commits do not rename it. Without a configured template, Leitwerk uses repository guidance and
 a bounded sample of target-branch subjects to infer the format. Review and CI
 commits reuse the inferred style from that repository. Where the style calls
 for an issue key, Leitwerk uses the bound Jira issue rather than a key from
@@ -190,8 +190,9 @@ Review feedback and CI repairs can propose a title correction without creating
 a commit. Delivery checks the bound open MR, source head and observed title before
 writing, then verifies the resulting title. See the [GitLab title update and
 concurrency rules](../gitlab/README.md#shared-mr-maintenance). An explicit comment
-or CI policy failure can also request a local commit reword. Feedback delivery
-requires the requesting note ID and a lease against the unchanged remote baseline.
+or CI policy failure can also request a local commit reword. Start a feedback note
+with `Leitwerk: allow commit rewrite` on its own line to authorize a rewrite.
+Delivery requires the requesting note ID and a lease against the unchanged remote baseline.
 
 Only changed repositories publish MRs. Interrupted publication reconciles committed
 branches, pinned MR identities, and durable external writes. MR observations correlate

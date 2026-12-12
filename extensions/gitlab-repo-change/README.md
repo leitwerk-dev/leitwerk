@@ -50,8 +50,8 @@ origin, project ID, and issue IID.
 
 ## Delivery and recovery
 
-The first published change commit supplies the MR title. Later commits keep that
-title unless review explicitly requests a title correction. Leitwerk uses
+The first published change commit supplies the MR title, up to 255 characters.
+Later commits keep that title unless review explicitly requests a correction. Leitwerk uses
 repository guidance and recent target-branch subjects to infer how to write
 initial, review, and CI commits. Configured commit-message templates override inference.
 

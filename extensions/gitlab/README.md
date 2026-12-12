@@ -224,10 +224,13 @@ resolution, validation retries and safe publication use the shared
 If the branch push succeeds before an MR title update fails, retry verifies
 the previously published commit and includes it in the feedback reply.
 Title correction checks the observed title, branch binding and source head before
-the update and verifies them after it. GitLab's update API has no conditional
-title write, so an edit between the check and update can still be overwritten.
-Feedback can rewrite a published commit message or trailer when the adjustment
-cites the active note requesting the rewrite and the source-head lease still matches.
+the update and verifies them after it. GitLab 19.7 and later support `lock_version`,
+which protects the title and description from concurrent edits. If the version
+is unavailable or GitLab reports a conflict, delivery leaves the title alone and
+includes the proposed title in the discussion reply or delivery diagnostic.
+To authorize a rewrite of a published commit message or trailer, start the feedback
+note with `Leitwerk: allow commit rewrite` on its own line. Delivery checks the
+cited note and requires the source-head lease to match before rewriting.
 A failed feedback turn retains its local reword for retry while the source head
 remains unchanged.
 

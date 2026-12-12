@@ -135,6 +135,7 @@ export class LocalGitLabAdapter {
 	): GitLabMergeRequest {
 		const mr: GitLabMergeRequest = {
 			iid: this.state.mrs.length + 1,
+			lock_version: 0,
 			project_id: project.id,
 			target_project_id: project.id,
 			source_project_id: project.id,
@@ -405,9 +406,11 @@ export class LocalGitLabAdapter {
 				mr(id, iid);
 				return structuredClone(this.state.labelEvents?.[`${id}:${iid}`] ?? []);
 			},
-			updateMergeRequestTitle: async (id, iid, title) => {
+			updateMergeRequestTitle: async (id, iid, title, lockVersion) => {
 				const request = mr(id, iid);
+				if (request.lock_version !== lockVersion) throw new GitLabError(409, false);
 				request.title = title;
+				request.lock_version++;
 				this.save();
 				return structuredClone(request);
 			},

@@ -316,7 +316,10 @@ export interface RepositoryChangePublicationAdapter<P> {
 	/** Allow request-specific history rewrites for settled reviewer feedback. @internal */
 	allowFeedbackHistoryRewrite?: boolean;
 	/** Apply and verify an explicitly requested title change on a bound request. @internal */
-	updateTitle?(ctx: PublicationContext<P>, input: BoundMergeRequestTitleChange): Promise<void>;
+	updateTitle?(
+		ctx: PublicationContext<P>,
+		input: BoundMergeRequestTitleChange,
+	): Promise<MergeRequestTitleUpdate>;
 
 	/** @public */
 	reconcileTerminal(
@@ -366,6 +369,12 @@ export interface FeedbackDeliveryResult {
 		/** @internal */ noteId?: number;
 		/** @internal */ title: string;
 	};
+	/** Proposed title that requires manual follow-up. @internal */
+	skippedTitle?: {
+		/** @internal */ noteId?: number;
+		/** @internal */ title: string;
+		/** @internal */ reason: string;
+	};
 }
 
 /** @public */
@@ -378,6 +387,8 @@ export type PublicationFeedbackId = {
 
 	/** @public */
 	discussionId?: string;
+	/** Provider verified the note explicitly authorizes a history rewrite. @internal */
+	requestsHistoryRewrite?: boolean;
 };
 
 /** @public */
@@ -410,6 +421,12 @@ interface MergeRequestTitleChange {
 interface BoundMergeRequestTitleChange extends MergeRequestTitleChange {
 	/** @internal */
 	headSha: string;
+}
+
+/** @internal */
+export interface MergeRequestTitleUpdate {
+	/** Reason the proposed title requires manual review, or null after verification. @internal */
+	skippedReason: string | null;
 }
 
 /** @public */
@@ -760,9 +777,12 @@ export function createRepositoryChangePublication<P>(
 		!!current.prNumber &&
 		!current.reconciliationRequired &&
 		current.repairReason === "feedback" &&
-		current.feedbackIds.length > 0;
+		current.feedbackIds.some(({ requestsHistoryRewrite }) => requestsHistoryRewrite === true);
 	const matchesHistoryRewriteNote = (current: PublicationState, noteId: unknown) =>
-		allowsFeedbackHistoryRewrite(current) && current.feedbackIds.some(({ id }) => id === noteId);
+		allowsFeedbackHistoryRewrite(current) &&
+		current.feedbackIds.some(
+			({ id, requestsHistoryRewrite }) => id === noteId && requestsHistoryRewrite === true,
+		);
 	const runRepository = async (ctx: PublicationContext<P>) => {
 		const repo = ctx.repo.get("repo");
 		const target = repositoryTarget(repo);
@@ -897,6 +917,7 @@ export function createRepositoryChangePublication<P>(
 				return reconcileAgain();
 			let adjustmentPublished = false;
 			let updatedTitle: FeedbackDeliveryResult["updatedTitle"];
+			let skippedTitle: FeedbackDeliveryResult["skippedTitle"];
 			if (adjustment.publishRequired || adjustment.origin === "rebase" || adapter.maintenance) {
 				ctx.reportProgress(deliveryProgress(current, adapter.label, "publish_adjustment"));
 				if (adjustment.origin === "rebase" && adapter.maintenance)
@@ -953,8 +974,18 @@ export function createRepositoryChangePublication<P>(
 							!current.feedbackIds.some(({ id }) => id === change.feedbackNoteId))
 				)
 					throw new Error("Merge request title change is not bound to an active adjustment");
-				await adapter.updateTitle(ctx, { ...change, headSha: current.headSha });
-				updatedTitle = { noteId: change.feedbackNoteId, title: change.title };
+				const titleUpdate = await adapter.updateTitle(ctx, { ...change, headSha: current.headSha });
+				const title = { noteId: change.feedbackNoteId, title: change.title };
+				if (titleUpdate.skippedReason === null) updatedTitle = title;
+				else {
+					skippedTitle = { ...title, reason: titleUpdate.skippedReason };
+					ctx.reportDiagnostic({
+						level: "warn",
+						code: "publication.title_update_skipped",
+						message: titleUpdate.skippedReason,
+						details: { proposedTitle: title.title },
+					});
+				}
 			}
 			if (adjustment.origin === "rebase") await adapter.afterRebase(ctx, current);
 			if (adjustment.origin === "feedback" && !adapter.maintenance) {
@@ -977,6 +1008,7 @@ export function createRepositoryChangePublication<P>(
 											: "No repository change was required"),
 									discussionReplies: adjustment.discussionReplies,
 									updatedTitle,
+									skippedTitle,
 								},
 							}
 						: {}),
@@ -1380,7 +1412,7 @@ export function createRepositoryChangePublication<P>(
 						].join("\n"),
 					canChangeTitle(ctx.state) &&
 						(kind === "feedback"
-							? "For an explicitly requested title correction, read the current MR and propose titleChange with expectedTitle, title, and the requesting feedbackNoteId. Use no_changes when only the title needs changing."
+							? "For an explicitly requested title correction, read the current MR and propose titleChange with expectedTitle, title, and the requesting feedbackNoteId. Use no_changes when only the title needs changing. Refer to the proposed title without claiming it was applied."
 							: "If CI evidence requires a title correction, read the current MR and propose titleChange with expectedTitle and title. Use no_changes when only the title needs changing."),
 					adapter.allowFeedbackHistoryRewrite &&
 						(kind === "ci" || allowsFeedbackHistoryRewrite(current)) &&
@@ -1399,6 +1431,12 @@ export function createRepositoryChangePublication<P>(
 					asUnknownRecord(submission.params)?.historyRewriteNoteId,
 				);
 				const { commitMessage } = readMetadata(ctx.state, submission.params);
+				const replies = asUnknownRecord(asUnknownRecord(submission.params)?.discussionReplies);
+				for (const id of discussions(ctx.state)) {
+					const reply = replies?.[id];
+					if (typeof reply !== "string" || !reply.trim())
+						return [`Provide a nonblank reply for discussion ${id}`];
+				}
 				if (
 					usesGeneratedRepairMessage(ctx.state) &&
 					!commitMessage &&

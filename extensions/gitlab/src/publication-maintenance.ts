@@ -230,7 +230,7 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 			const commit =
 				head && projectUrl ? `[${revision}](${projectUrl}/-/commit/${head})` : revision;
 			const titleDiscussion = value.feedbackIds.find(
-				({ id }) => id === outcome.updatedTitle?.noteId,
+				({ id }) => id === (outcome.updatedTitle ?? outcome.skippedTitle)?.noteId,
 			)?.discussionId;
 			return [
 				...new Map(
@@ -249,11 +249,14 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 									outcome.updatedTitle &&
 										titleDiscussion === note.discussionId &&
 										`Verified merge request title: ${outcome.updatedTitle.title}.`,
+									outcome.skippedTitle &&
+										titleDiscussion === note.discussionId &&
+										`${outcome.skippedTitle.reason} The proposed title is ${outcome.skippedTitle.title}.`,
 									outcome.published
 										? reply
 											? `Published in ${commit}.`
 											: `Addressed in ${commit}.`
-										: reply || outcome.updatedTitle
+										: reply || outcome.updatedTitle || outcome.skippedTitle
 											? "No repository change was published."
 											: "No repository change was needed.",
 									reply ??

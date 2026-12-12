@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { MergeRequestTitleUpdate } from "@leitwerk-dev/coding/repository-change-publication";
 import {
 	numberArg,
 	type ProcessProjectRepoLike,
@@ -7,12 +8,18 @@ import {
 	stringArg,
 } from "@leitwerk-dev/process-sdk";
 import type { GitLabIntegration } from "./capability.js";
+import { GitLabError } from "./client.js";
 import { mergeRequestBody } from "./merge-request-template.js";
 import {
 	ensureGitLabSeenReaction,
 	resolveGitLabBinding,
 	resolveGitLabRepositoryBinding,
 } from "./tools.js";
+
+class TitleUpdateSkipped extends Error {}
+
+const TITLE_CONFLICT =
+	"The merge request title or description changed. Review it before applying the proposed title.";
 
 export function registerGitLabDeliveryTools(
 	api: ServerExtensionAPI,
@@ -57,7 +64,11 @@ export function registerGitLabDeliveryTools(
 			const request = await ctx.externalWrites.ensure(identity, {
 				reconcile: async () => (await find()) ?? null,
 				execute: async () => {
-					const title = stringArg(args, "title");
+					const subject = stringArg(args, "title");
+					const title = Array.from(subject.replace(/[\r\n\0]/g, " ").trim())
+						.slice(0, 255)
+						.join("")
+						.trimEnd();
 					const body = await mergeRequestBody(
 						client,
 						binding.projectId,
@@ -151,35 +162,46 @@ export function registerGitLabDeliveryTools(
 					);
 				return mr;
 			};
-			const mr = await ctx.externalWrites.ensure(
-				{
-					writeType: "gitlab.update_mr_title",
-					dedupKey,
-				},
-				{
-					reconcile: async (phase) => {
-						const current = await read();
-						return phase === "already_recorded" || current.title === title ? current : null;
+			try {
+				await ctx.externalWrites.ensure(
+					{ writeType: "gitlab.update_mr_title", dedupKey },
+					{
+						reconcile: async (phase) => {
+							const current = await read();
+							if (current.title === title) return current;
+							if (phase === "already_recorded") throw new TitleUpdateSkipped(TITLE_CONFLICT);
+							return null;
+						},
+						execute: async () => {
+							const current = await read();
+							if (current.title === title) return current;
+							if (current.title !== expectedTitle) throw new TitleUpdateSkipped(TITLE_CONFLICT);
+							const lock = current.lock_version;
+							if (
+								!client.updateMergeRequestTitle ||
+								typeof lock !== "number" ||
+								!Number.isSafeInteger(lock) ||
+								lock < 0
+							)
+								throw new TitleUpdateSkipped(
+									"This GitLab installation lacks versioned title updates. Review and apply the proposed title manually.",
+								);
+							await client.updateMergeRequestTitle(projectId, iid, title, lock, ctx.signal);
+							const updated = await read();
+							if (updated.title !== title) throw new TitleUpdateSkipped(TITLE_CONFLICT);
+							return updated;
+						},
+						toMetadata: (updated) => ({ iid: updated.iid, title: updated.title }),
 					},
-					execute: async () => {
-						const current = await read();
-						if (current.title === title) return current;
-						if (current.title !== expectedTitle)
-							throw new Error("Merge request title changed since review; do not overwrite it");
-						if (!client.updateMergeRequestTitle)
-							throw new Error("The GitLab client does not support title updates");
-						await client.updateMergeRequestTitle(projectId, iid, title, ctx.signal);
-						const updated = await read();
-						if (updated.title !== title)
-							throw new Error("Merge request title change could not be verified");
-						return updated;
-					},
-					toMetadata: (updated) => ({ iid: updated.iid, title: updated.title }),
-				},
-			);
-			if (mr.title !== title)
-				throw new Error("Merge request title no longer matches the verified update");
-			return { title: mr.title };
+				);
+				return { skippedReason: null } satisfies MergeRequestTitleUpdate;
+			} catch (error) {
+				if (error instanceof GitLabError && error.status === 409)
+					return { skippedReason: TITLE_CONFLICT } satisfies MergeRequestTitleUpdate;
+				if (error instanceof TitleUpdateSkipped)
+					return { skippedReason: error.message } satisfies MergeRequestTitleUpdate;
+				throw error;
+			}
 		},
 	});
 	api.tool({
