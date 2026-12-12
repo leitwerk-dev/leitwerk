@@ -219,9 +219,12 @@ esac
 				return {
 					calls: [
 						{
-							toolName: { operator: "cannot_repair", none: "no_changes", change: "changes_ready" }[
-								repairMode
-							],
+							toolName: {
+								operator: "cannot_repair",
+								none: "no_changes",
+								change: "changes_ready",
+								history: "changes_ready",
+							}[repairMode],
 							args: {
 								markdown: "Repair checked",
 								...(repairMode !== "operator" && feedbackIds.length > 0
