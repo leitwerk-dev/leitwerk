@@ -213,6 +213,30 @@ describe("createForgejoProvider", () => {
 		]);
 	});
 
+	it("reports a startup error on an existing process with zero new starts", async () => {
+		const finish = vi.fn();
+		const started = vi.fn();
+		const { provider, startWatcher } = providerFixture({
+			watchers: [watcher],
+			watcherChecks: { begin: () => ({ finish, started }), present() {} },
+			armedByKind: {},
+			client: { listRepositories: async () => [repository], listOpenIssues: async () => [issue] },
+		});
+		startWatcher.mockResolvedValueOnce({
+			...watcherLaunchResult("Startup error"),
+			committedNewProcess: false,
+		});
+
+		await provider.poll();
+
+		expect(finish).toHaveBeenCalledExactlyOnceWith({
+			matched: 1,
+			started: 0,
+			error: "Process startup failed. Review the process and retry startup.",
+		});
+		expect(started).not.toHaveBeenCalled();
+	});
+
 	it("preserves process launch failure details in the poll result", async () => {
 		const { provider, startWatcher } = discoveryFixture({ include: ["team/service"], exclude: [] });
 		startWatcher.mockResolvedValueOnce(watcherLaunchResult("Process startup failed."));

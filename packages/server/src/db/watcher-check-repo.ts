@@ -7,6 +7,15 @@ import { watcherChecks } from "./schema.js";
 export type WatcherCheckState = typeof watcherChecks.$inferSelect;
 
 /** @internal */
+export function completedWatcherCheckFields(state: WatcherCheckState, check: WatcherCheckSummary) {
+	return {
+		activeAt: null,
+		recent: [check, ...state.recent.slice(0, 2)],
+		lastSuccessfulAt: check.error === null ? check.finishedAt : state.lastSuccessfulAt,
+	};
+}
+
+/** @internal */
 export function createWatcherCheckRepo(db: LeitwerkDb) {
 	const byKey = (key: string) => eq(watcherChecks.watcherKey, key);
 	return {
@@ -31,11 +40,7 @@ export function createWatcherCheckRepo(db: LeitwerkDb) {
 		},
 		finish(state: WatcherCheckState, check: WatcherCheckSummary) {
 			db.update(watcherChecks)
-				.set({
-					activeAt: null,
-					recent: [check, ...state.recent.slice(0, 2)],
-					lastSuccessfulAt: check.error === null ? check.finishedAt : state.lastSuccessfulAt,
-				})
+				.set(completedWatcherCheckFields(state, check))
 				.where(byKey(state.watcherKey))
 				.run();
 		},

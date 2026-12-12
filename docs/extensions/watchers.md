@@ -135,7 +135,7 @@ Report each eligible item before deduplication. `check.launch` tracks new commit
 
 Acknowledge or consume an event only once `admission.process` is present, including on replay or after a post-commit startup error. Leave uncommitted events retryable. Route remote acknowledgements through [Typed external writes](external-writes-and-adapters.md#typed-external-writes).
 
-Health precedence is Disabled, Checking, latest completion failed, Overdue, Pending, then Healthy. The overdue threshold is two effective intervals from the latest attempt or polling startup, whichever is later. On a shared timer the effective interval rounds up to a whole scheduler tick. Lack of telemetry is not success.
+Health precedence is Disabled, Checking, latest completion failed, Overdue, Pending, then Healthy. The overdue threshold is two effective intervals from the latest attempt or polling startup, whichever is later. On a shared timer the effective interval rounds up to a whole scheduler tick. After a temporary storage write failure, the server retries recording the completed check before starting the next one. Lack of telemetry is not success.
 
 A watcher may set `defaultModelProfileId` from trusted event data. This preference overrides the watcher default; per-turn overrides retain precedence. Invalid choices that can be represented are retained with diagnostics, not silently omitted. Malformed configuration still fails parsing.
 

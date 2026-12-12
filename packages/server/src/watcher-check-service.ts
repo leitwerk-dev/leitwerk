@@ -3,9 +3,17 @@ import type {
 	RegisteredProcessWatcherLike,
 	WatcherCheckReporter,
 } from "@leitwerk-dev/process-sdk";
-import type { WatcherStatus, WatcherTelemetry } from "@leitwerk-dev/protocol/http-contracts";
+import type {
+	WatcherCheckSummary,
+	WatcherStatus,
+	WatcherTelemetry,
+} from "@leitwerk-dev/protocol/http-contracts";
 import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
-import type { createWatcherCheckRepo, WatcherCheckState } from "./db/watcher-check-repo.js";
+import {
+	completedWatcherCheckFields,
+	type createWatcherCheckRepo,
+	type WatcherCheckState,
+} from "./db/watcher-check-repo.js";
 
 function keyOf(watcher: Pick<RegisteredProcessWatcherLike, "processId" | "watcherId">): string {
 	return JSON.stringify([watcher.processId, watcher.watcherId]);
@@ -46,6 +54,15 @@ export function createWatcherCheckService(
 ) {
 	const timestamp = () => new Date(now()).toISOString();
 	const presentations = new Map<string, ProcessWatcherPresentation>();
+	const pendingCompletions = new Map<string, WatcherCheckSummary>();
+	function persistCompletion(key: string) {
+		const check = pendingCompletions.get(key);
+		if (!check) return;
+		const state = repo.get(key);
+		if (state?.activeAt === check.startedAt) repo.finish(state, check);
+		pendingCompletions.delete(key);
+	}
+
 	let pollingSince: number | null = null;
 	const interruptedAt = timestamp();
 	for (const state of repo.listActive()) {
@@ -62,6 +79,8 @@ export function createWatcherCheckService(
 	const reporter: WatcherCheckReporter = {
 		begin(watcher) {
 			const key = keyOf(watcher);
+			// A temporary write failure leaves the completed attempt queued for the next poll.
+			persistCompletion(key);
 			if (repo.get(key)?.activeAt) return null;
 			const startedAt = timestamp();
 			const start = monotonicNow();
@@ -79,10 +98,7 @@ export function createWatcherCheckService(
 				},
 				finish(result) {
 					if (finished) return;
-					finished = true;
-					const state = current();
-					if (!state) return;
-					repo.finish(state, {
+					pendingCompletions.set(key, {
 						...result,
 						startedAt,
 						finishedAt: timestamp(),
@@ -92,6 +108,8 @@ export function createWatcherCheckService(
 								? null
 								: result.error.trim() || "Check failed. Review integration logs.",
 					});
+					finished = true;
+					persistCompletion(key);
 				},
 			};
 		},
@@ -109,7 +127,12 @@ export function createWatcherCheckService(
 		): WatcherTelemetry & { presentation: ProcessWatcherPresentation } {
 			const key = keyOf(watcher);
 			const presentation = presentations.get(key) ?? watcher.presentation;
-			const state = repo.get(key);
+			const persisted = repo.get(key);
+			const check = pendingCompletions.get(key);
+			const state =
+				persisted && check?.startedAt === persisted.activeAt
+					? { ...persisted, ...completedWatcherCheckFields(persisted, check) }
+					: persisted;
 			const recentChecks = state?.recent ?? [];
 			return {
 				presentation,

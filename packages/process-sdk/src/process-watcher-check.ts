@@ -77,10 +77,14 @@ export async function runProcessWatcherCheck(
 			} else if (launch.committedNewProcess === undefined && launch.process) {
 				startedKnown = false;
 			}
-			if (launch.error) {
-				failure ??= launch.committedNewProcess
-					? "Process created, but startup failed. Review the process and retry startup."
-					: "Process admission failed. Review launch diagnostics.";
+			if (launch.error && failure === null) {
+				if (!launch.process) {
+					failure = "Process admission failed. Review launch diagnostics.";
+				} else if (launch.committedNewProcess) {
+					failure = "Process created, but startup failed. Review the process and retry startup.";
+				} else {
+					failure = "Process startup failed. Review the process and retry startup.";
+				}
 			}
 			return launch;
 		},

@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RegisteredProcessWatcherLike } from "@leitwerk-dev/process-sdk";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { closeDatabase, createDatabase, createInMemoryDatabase } from "./db/database.js";
 import { createAllRepos } from "./db/repositories.js";
 import { createWatcherCheckRepo } from "./db/watcher-check-repo.js";
@@ -79,6 +79,51 @@ it("derives all watcher statuses from real attempts and the effective scheduler 
 	expect(view().status).toBe("checking");
 	retry?.finish(zeroMatches);
 	expect(view().status).toBe("healthy");
+});
+
+it("retries saving a completed check before starting the next one after storage recovers", () => {
+	const db = createInMemoryDatabase();
+	onTestFinished(() => closeDatabase(db));
+	const repo = createWatcherCheckRepo(db);
+	const unavailable = () => {
+		throw new Error("Temporary storage failure");
+	};
+	vi.spyOn(repo, "finish").mockImplementationOnce(unavailable).mockImplementationOnce(unavailable);
+	let now = 1000;
+	const open = () =>
+		createWatcherCheckService(
+			repo,
+			() => now,
+			() => now,
+		);
+	const service = open();
+	const first = service.reporter.begin(watcher);
+	if (!first) throw new Error("Expected first check");
+	now = 1320;
+	expect(() => first.finish(zeroMatches)).toThrow("Temporary storage failure");
+	const completed = {
+		...zeroMatches,
+		startedAt: new Date(1000).toISOString(),
+		finishedAt: new Date(1320).toISOString(),
+		durationMs: 320,
+	};
+	expect(service.view(watcher)).toMatchObject({ status: "healthy", recentChecks: [completed] });
+
+	now = 2000;
+	expect(() => service.reporter.begin(watcher)).toThrow("Temporary storage failure");
+	now = 3000;
+	const second = service.reporter.begin(watcher);
+	if (!second) throw new Error("Expected discovery to resume after storage recovered");
+	expect(service.view(watcher)).toMatchObject({ status: "checking", recentChecks: [completed] });
+	expect(service.reporter.begin(watcher)).toBeNull();
+	first.finish(failed);
+	second.finish(failed);
+
+	expect(open().view(watcher)).toMatchObject({
+		status: "failing",
+		lastSuccessfulCheckAt: completed.finishedAt,
+		recentChecks: [failed, completed],
+	});
 });
 
 it("backs up an existing SQLite database and retains bounded check history across restart", () => {
