@@ -222,6 +222,7 @@ describe("LLM turn preparation execution", () => {
 				failure: {
 					errorClass: "infrastructure",
 					failureCode: "preparation_superseded",
+					message: "Turn 'analyze' preparation failed: CI failure is no longer current",
 					failureDetails: { reason: "pipeline_not_failed", pipelineId: 42 },
 				},
 			},

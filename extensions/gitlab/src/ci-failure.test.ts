@@ -142,14 +142,17 @@ it("does not publish a partial trace or a manifest after a download fails mid-st
 it("replays a chunk without skipping bytes and binds the stream to the owning turn", async () => {
 	const f = await fixture();
 	f.traces.set(50, () => new Response("failure"));
-	await expect(f.call("open", { headSha: "stale", jobId: 50 })).resolves.toMatchObject({
+	await expect(f.call("open", { headSha: "stale", jobId: 50 })).rejects.toThrow(
+		"GitLab CI failure is no longer current for the bound merge request",
+	);
+	await expect(
+		f.call("open", { headSha: "stale", jobId: 50, typedSupersession: true }),
+	).resolves.toMatchObject({
 		status: "superseded",
 		reason: "head_changed",
 	});
 	await expect(f.call("open", { jobId: 51 })).rejects.toThrow("not a failed job");
-	const opened = (await f.call("open", { jobId: 50 })) as { status: "ready"; handle: string };
-	expect(opened.status).toBe("ready");
-	const { handle } = opened;
+	const { handle } = (await f.call("open", { jobId: 50 })) as { handle: string };
 	await expect(
 		f.call(
 			"read",

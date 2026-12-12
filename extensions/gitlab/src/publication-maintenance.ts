@@ -13,6 +13,7 @@ import {
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
 import { conflictKey } from "@leitwerk-dev/coding/repository-rebase";
 import type { ExtensionProcessDefinition, ServerExtensionAPI } from "@leitwerk-dev/process-sdk";
+import { CI_FAILURE_SUPERSEDED_MESSAGE } from "./ci-failure-transfer.js";
 import { assertGitLabBranchBinding } from "./client.js";
 import { type GitLabMaintenanceContext, registerGitLabMaintainedProcess } from "./maintenance.js";
 import {
@@ -22,9 +23,6 @@ import {
 	gitlabPublicationPipeline,
 	gitlabPublicationRequest,
 } from "./publication.js";
-
-const LEGACY_SUPERSEDED_CI_PREPARATION_ERROR =
-	"Turn 'repair_gitlab_pipeline' preparation failed: GitLab CI failure is no longer current for the bound merge request";
 
 type Pipeline = PublicationState["pipeline"];
 function matchesFailedPipeline(a: Pipeline, b: Pipeline, projectId: number) {
@@ -205,7 +203,8 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 			const isSupersededFailure =
 				failure.failureCode === "preparation_superseded" ||
 				(failure.failureCode === null &&
-					failure.errorSummary === LEGACY_SUPERSEDED_CI_PREPARATION_ERROR);
+					failure.errorSummary ===
+						`Turn '${failure.turnId}' preparation failed: ${CI_FAILURE_SUPERSEDED_MESSAGE}`);
 			if (!isSupersededFailure) return null;
 
 			const key = binding.projectKey;

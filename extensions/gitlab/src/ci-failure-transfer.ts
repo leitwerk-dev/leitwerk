@@ -34,7 +34,7 @@ export interface CiFailureSupersededResult {
 export interface CiFailureResponses {
 	list:
 		| {
-				status: "ready";
+				status?: never;
 				pipelineId: number;
 				pipelineUrl: string;
 				pipelineSha: string;
@@ -42,7 +42,7 @@ export interface CiFailureResponses {
 				jobs: GitLabJob[];
 		  }
 		| CiFailureSupersededResult;
-	open: { status: "ready"; handle: string } | CiFailureSupersededResult;
+	open: { status?: never; handle: string } | CiFailureSupersededResult;
 	read: { done: true } | { done: false; base64: string };
 	close: Record<string, never>;
 }
@@ -93,6 +93,7 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 		parameters: projectParameters(
 			{
 				operation: { type: "string", enum: ["list", "open", "read", "close"] },
+				typedSupersession: { type: "boolean" },
 				pipelineId: { type: "integer" },
 				headSha: { type: "string" },
 				jobId: { type: "integer" },
@@ -169,19 +170,20 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 							: pipeline.status !== "failed"
 								? "pipeline_not_failed"
 								: null;
-			if (supersededReason)
+			if (supersededReason) {
+				// Older workers expect the tool to reject a superseded request.
+				if (args.typedSupersession !== true) throw new Error(CI_FAILURE_SUPERSEDED_MESSAGE);
 				return {
 					status: "superseded",
 					reason: supersededReason,
 				} satisfies CiFailureSupersededResult;
-			if (!pipeline)
-				throw new Error("GitLab CI failure is no longer current for the bound merge request");
+			}
+			if (!pipeline) throw new Error(CI_FAILURE_SUPERSEDED_MESSAGE);
 			const jobs = (
 				await client.listFailedJobs(pipeline.project_id, pipeline.id, ctx.signal)
 			).filter((job) => job.status === "failed");
 			if (operation === "list")
 				return {
-					status: "ready",
 					pipelineId: pipeline.id,
 					pipelineUrl: pipeline.web_url,
 					pipelineSha: pipeline.sha,
@@ -217,7 +219,7 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 				reading: false,
 				position: 0,
 			});
-			return { status: "ready", handle } satisfies CiFailureResponses["open"];
+			return { handle } satisfies CiFailureResponses["open"];
 		},
 	});
 }
