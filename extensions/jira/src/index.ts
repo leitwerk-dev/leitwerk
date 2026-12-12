@@ -94,34 +94,48 @@ export interface JiraWatcherEvent {
 /** @internal */
 export const jiraWatcherTickMs = 5_000;
 
-const projectCache = new WeakMap<
-	JiraClientLike,
-	{ expiresAt: number; projects: Promise<JiraProject[]> }
->();
+/** Refresh project names independently of discovery and cancel pending lookups on shutdown. @internal */
+export function createJiraWatcherProjectLookup(api: Pick<ServerExtensionAPI, "onStop">) {
+	const lifetime = new AbortController();
+	const projectCache = new WeakMap<
+		JiraClientLike,
+		{ expiresAt: number; projects: Promise<JiraProject[]> }
+	>();
+	api.onStop(() => lifetime.abort());
 
-function cachedJiraProjects(client: JiraClientLike): Promise<JiraProject[]> {
-	const now = Date.now();
-	const cached = projectCache.get(client);
-	if (cached && cached.expiresAt > now) return cached.projects;
-	const entry = {
-		expiresAt: now + 300_000,
-		projects: Promise.resolve()
-			.then(() => client.listProjects())
+	function cachedProjects(client: JiraClientLike): Promise<JiraProject[]> {
+		const now = Date.now();
+		const cached = projectCache.get(client);
+		if (cached && cached.expiresAt > now) return cached.projects;
+		const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
+		const entry = {
+			expiresAt: now + 300_000,
+			projects: Promise.resolve()
+				.then(() => client.listProjects(signal))
+				.catch(() => {
+					entry.expiresAt = now + 30_000;
+					return [];
+				}),
+		};
+		projectCache.set(client, entry);
+		return entry.projects;
+	}
+
+	return (
+		client: JiraClientLike,
+		issues: readonly JiraIssue[],
+		present: (projects: readonly JiraProject[]) => void,
+	): void => {
+		if (lifetime.signal.aborted) return;
+		const observed = issues.map((issue) => issue.fields.project);
+		void cachedProjects(client)
+			.then((projects) => {
+				if (!lifetime.signal.aborted) present([...projects, ...observed]);
+			})
 			.catch(() => {
-				entry.expiresAt = now + 30_000;
-				return [];
-			}),
+				// Display metadata is optional. Keep the existing presentation if it cannot be updated.
+			});
 	};
-	projectCache.set(client, entry);
-	return entry.projects;
-}
-
-/** Resolve display names off the Watchers request path; metadata failure does not fail discovery. @internal */
-export async function jiraWatcherProjects(
-	client: JiraClientLike,
-	issues: readonly JiraIssue[],
-): Promise<JiraProject[]> {
-	return [...(await cachedJiraProjects(client)), ...issues.map((issue) => issue.fields.project)];
 }
 
 /** @internal */
@@ -346,6 +360,8 @@ export function setupJiraIntegration(
 	}
 	if (!deps || Array.isArray(deps)) return;
 	const shouldPoll = createPollSchedule(now);
+	const watcherChecks = deps.watcherChecks;
+	const refreshProjects = watcherChecks && createJiraWatcherProjectLookup(api);
 	return deps.polling.create({
 		id: "jira",
 		pollInterval: () => `${jiraWatcherTickMs}ms`,
@@ -382,9 +398,10 @@ export function setupJiraIntegration(
 								`${issue.key}: admission failed; inspect launch diagnostics and component mappings`,
 						);
 					}
-					if (deps.watcherChecks) {
-						const projects = await jiraWatcherProjects(client, issues);
-						deps.watcherChecks.present(watcher, presentJiraIssueWatcher(watcher.config, projects));
+					if (watcherChecks && refreshProjects) {
+						refreshProjects(client, issues, (projects) => {
+							watcherChecks.present(watcher, presentJiraIssueWatcher(watcher.config, projects));
+						});
 					}
 				},
 			);

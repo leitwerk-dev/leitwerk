@@ -8,8 +8,57 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { createTestServerSetupCapability, createToolCollector } from "@leitwerk-dev/test-support";
 import { expect, it, vi } from "vitest";
-import type { JiraClientLike } from "./client.js";
+import type { JiraClientLike, JiraProject } from "./client.js";
 import { jiraSubjectIdentity, setupJiraIntegration } from "./index.js";
+
+it("completes issue checks while Jira project names load and aborts the lookup on shutdown", async () => {
+	const metadata = Promise.withResolvers<JiraProject[]>();
+	const listProjects = vi.fn((_signal?: AbortSignal) => metadata.promise);
+	const client = { listProjects, searchIssues: async () => [] } as unknown as JiraClientLike;
+	const hooks: Array<() => void | Promise<void>> = [];
+	const finish = vi.fn();
+	const present = vi.fn();
+	const { api } = createToolCollector();
+	const deps = createTestServerSetupCapability({
+		processWatchers: {
+			listBySource: () => [
+				{
+					processId: "change",
+					watcherId: "incoming",
+					enabled: true,
+					config: { profile: "team", projects: ["10100"], pollInterval: "30s" },
+				},
+			],
+		} as CoreServerSetupDeps["processWatchers"],
+		watcherChecks: { begin: () => ({ started() {}, finish }), present },
+	});
+	const poller = setupJiraIntegration(
+		{
+			...api,
+			provide() {},
+			get<T>(token: CapabilityToken<T>): T | undefined {
+				return token === coreHostCapabilities.serverSetup ? (deps as T) : undefined;
+			},
+			onStop: (hook) => {
+				hooks.push(hook);
+			},
+		},
+		{ profiles: () => ["team"], client: () => client },
+	);
+	if (!poller) throw new Error("Missing Jira poller");
+
+	expect((await poller.poll()).errors).toEqual([]);
+	expect(finish).toHaveBeenCalledExactlyOnceWith({ matched: 0, started: 0, error: null });
+	expect(listProjects).toHaveBeenCalledTimes(1);
+	expect(present).not.toHaveBeenCalled();
+
+	for (const stop of hooks) await stop();
+	expect(listProjects.mock.calls[0]?.[0]?.aborted).toBe(true);
+	metadata.resolve([{ id: "10100", key: "CLD", name: "Cloud" }]);
+	await metadata.promise;
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	expect(present).not.toHaveBeenCalled();
+});
 
 it.each([
 	"watcher",

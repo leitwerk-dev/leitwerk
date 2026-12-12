@@ -77,6 +77,8 @@ Only issues with the configured watcher `label` (default `use-leitwerk`), withou
 category qualify. Installation URL (including context path) and immutable issue ID
 form the launch deduplication key. Skip labels never launch a process by themselves.
 The consuming process rechecks source eligibility and component mappings at admission.
+The Watchers overview fills in project names as Jira returns them. Project-name
+lookups run separately from issue discovery and leave check status and duration alone.
 
 `jiraIssuePolicy` observes plan-bypass and cancellation labels with subscription
 and plan-revision correlation. An unavailable read retains the current policy and

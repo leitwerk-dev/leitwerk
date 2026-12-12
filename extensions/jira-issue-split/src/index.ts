@@ -2,13 +2,13 @@ import { asUnknownRecord } from "@leitwerk-dev/domain";
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
 import { gitlabIntegration } from "@leitwerk-dev/gitlab";
 import {
+	createJiraWatcherProjectLookup,
 	type JiraIssue,
 	type JiraProject,
 	jiraIntegration,
 	jiraIssueExternalId,
 	jiraSplitEligible,
 	jiraSplitLabels,
-	jiraWatcherProjects,
 	jiraWatcherTickMs,
 	jiraWikiSource,
 	presentJiraWatcherScope,
@@ -238,6 +238,8 @@ const extension: LeitwerkExtensionModule = {
 		wiki.registerProcessSource(jiraIssueSplitProcess.id, jiraWikiSource(wiki, jira));
 		registerSplitTools(api, services);
 		const shouldPoll = createPollSchedule();
+		const watcherChecks = host.watcherChecks;
+		const refreshProjects = watcherChecks && createJiraWatcherProjectLookup(api);
 		host.polling.create({
 			id: "jira-issue-split",
 			pollInterval: () => `${jiraWatcherTickMs}ms`,
@@ -267,9 +269,10 @@ const extension: LeitwerkExtensionModule = {
 								() => `${issue.key}: issue split admission failed`,
 							);
 						}
-						if (host.watcherChecks) {
-							const projects = await jiraWatcherProjects(client, issues);
-							host.watcherChecks.present(watcher, presentSplitWatcher(watcher.config, projects));
+						if (watcherChecks && refreshProjects) {
+							refreshProjects(client, issues, (projects) => {
+								watcherChecks.present(watcher, presentSplitWatcher(watcher.config, projects));
+							});
 						}
 					},
 				);
