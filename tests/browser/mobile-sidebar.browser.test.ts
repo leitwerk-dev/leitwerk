@@ -53,6 +53,7 @@ test("keeps mobile navigation reachable and hides the drawer until requested", a
 });
 
 test("clamps the expanded and rail popovers, keeping filters above the scrolling list", async ({
+	browserName,
 	page,
 	leitwerk,
 }, testInfo) => {
@@ -167,7 +168,10 @@ test("clamps the expanded and rail popovers, keeping filters above the scrolling
 	await expect(panel.getByRole("link")).toHaveCount(1);
 	await page.keyboard.press("Tab");
 	await expect(status).toBeFocused();
-	await page.keyboard.press("Tab");
+	// macOS WebKit requires Option+Tab to include links in keyboard traversal.
+	await page.keyboard.press(
+		browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab",
+	);
 	await expect(panel.getByRole("link")).toBeFocused();
 	await page.keyboard.press("Enter");
 	await expect(page).toHaveURL(`/processes/${target.id}`);
