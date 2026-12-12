@@ -103,6 +103,33 @@ afterEach(() => {
 });
 
 describe("commit-message repository evidence", () => {
+	it("samples the target branch, prioritizes ordinary changes, and tolerates a missing ref", async () => {
+		const dir = repository();
+		for (const subject of [
+			"Fix: APP-2 Describe behavior",
+			"New: APP-3 Show defaults",
+			"release: 1.0.0",
+			"release: 1.1.0",
+			"release: 1.2.0",
+		])
+			git(dir, "commit", "--allow-empty", "-m", subject);
+		git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+		git(dir, "switch", "-c", "feature");
+		git(dir, "commit", "--allow-empty", "-m", "fix: generic feature branch follow-up");
+		const evidence = await prepareRepositoryCommitMessageEvidence({
+			projects: [{ key: "project" }, { key: "no-target" }],
+			repo: { get: (key) => ({ fsPath: dir, baseBranch: key === "project" ? "main" : "missing" }) },
+		});
+		expect(evidence.repositories[0].targetSubjects).toEqual([
+			"New: APP-3 Show defaults",
+			"Fix: APP-2 Describe behavior",
+			"Initial behavior",
+			"release: 1.2.0",
+			"release: 1.1.0",
+		]);
+		expect(evidence.repositories[1].targetSubjects).toBeUndefined();
+	});
+
 	it("uses a 60-second deadline for every Git command without changing the checkout", async () => {
 		const repo = repository();
 		const index = readFileSync(path.join(repo, ".git/index"));
@@ -384,6 +411,34 @@ describe("commit-message repository evidence", () => {
 		const evidence = await prepareRepositoryCommitMessageEvidence(context({ repo }));
 		expect(evidence.repositories[0].unstagedDiff.text).toContain("+Changed behavior");
 		expect(existsSync(path.join(repo, ".git/inspection-helper-ran"))).toBe(false);
+	});
+
+	it("trims lower-priority history before shortening a complete diff", async () => {
+		const dir = repository();
+		const subjects = Array.from({ length: 12 }, (_, index) =>
+			`Update behavior ${index}`.padEnd(180, "x"),
+		);
+		const release = "release: 1.0.0".padEnd(180, "x");
+		for (const subject of [...subjects, release])
+			git(dir, "commit", "--allow-empty", "-m", subject);
+		git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+		writeFileSync(
+			path.join(dir, "feature.txt"),
+			`${"x".repeat(60_000)} retained tail
+`,
+		);
+
+		const {
+			repositories: [evidence],
+		} = await prepareRepositoryCommitMessageEvidence({
+			projects: [{ key: "repo" }],
+			repo: { get: () => ({ fsPath: dir, baseBranch: "main" }) },
+		});
+
+		expect(evidence.unstagedDiff.truncated).toBe(false);
+		expect(evidence.unstagedDiff.text).toContain("retained tail");
+		expect(evidence.targetSubjects?.[0]).toBe(subjects.at(-1));
+		expect(evidence.targetSubjects).not.toContain(release);
 	});
 
 	it("bounds the entire multi-repository checkpoint and marks incomplete diffs", async () => {

@@ -61,6 +61,164 @@ it("does not acknowledge feedback authored by an ignored user", async () => {
 	).rejects.toThrow("not actionable feedback");
 });
 
+it("updates titles conditionally, reconciles a lost response and preserves human edits", async () => {
+	let title = "Old title";
+	let lockVersion: number | undefined;
+	let concurrentEdit = false;
+	let puts = 0;
+	const mr = () => ({
+		iid: 1,
+		title,
+		lock_version: lockVersion,
+		state: "opened",
+		sha: "head",
+		source_project_id: 7,
+		target_project_id: 7,
+		source_branch: "feature",
+		target_branch: "main",
+	});
+	const client = new GitLabClient(
+		{ baseUrl: "https://forge.test", token: "test" },
+		{
+			async fetch(_url, init) {
+				if (init?.method === "PUT") {
+					puts++;
+					const request = JSON.parse(String(init.body));
+					expect(request.lock_version).toBe(lockVersion);
+					if (lockVersion === undefined) throw new Error("Unversioned title update");
+					if (concurrentEdit) {
+						title = "Concurrent human edit";
+						lockVersion++;
+						return new Response(null, { status: 409 });
+					}
+					title = request.title;
+					lockVersion++;
+					throw new Error("Response lost after title update");
+				}
+				return Response.json(mr());
+			},
+		},
+	);
+	const writes = createInMemoryExternalWriteLog();
+	const { api, tools } = createToolCollector(writes);
+	registerGitLabDeliveryTools(
+		api,
+		{ profiles: () => ["test"], client: () => client },
+		{} as ProcessProjectRepoLike,
+	);
+	const project = {
+		instanceId: "process",
+		key: "repo",
+		workBranch: "feature",
+		baseBranch: "main",
+		metadata: { gitlab: { profile: "test", projectId: 7, iid: 1 } },
+	};
+	const ctx = {
+		process: { id: "process" },
+		project,
+		projects: [project],
+		signal: new AbortController().signal,
+	} as unknown as IntegrationToolExecutionContext;
+	const execute = (args: Record<string, unknown>) =>
+		tools.get("gitlab_update_bound_merge_request_title")?.execute(ctx, {
+			projectKey: "repo",
+			title: "New title",
+			expectedTitle: "Old title",
+			headSha: "head",
+			feedbackNoteId: 42,
+			...args,
+		});
+	await expect(execute({ headSha: "stale" })).rejects.toThrow("source revision changed");
+	await expect(execute({ expectedTitle: "Other snapshot" })).resolves.toMatchObject({
+		skippedReason: expect.any(String),
+	});
+	await expect(execute({})).resolves.toMatchObject({
+		skippedReason: expect.stringContaining("lacks versioned title updates"),
+	});
+	expect(puts).toBe(0);
+	lockVersion = 0;
+	concurrentEdit = true;
+	await expect(execute({})).resolves.toMatchObject({
+		skippedReason: expect.stringContaining("title or description changed"),
+	});
+	expect(puts).toBe(1);
+	expect(title).toBe("Concurrent human edit");
+	concurrentEdit = false;
+	await expect(execute({ expectedTitle: title })).resolves.toEqual({ skippedReason: null });
+	expect(title).toBe("New title");
+	expect(puts).toBe(2);
+	title = "Later human edit";
+	await expect(execute({})).resolves.toMatchObject({ skippedReason: expect.any(String) });
+	expect(puts).toBe(2);
+	expect(title).toBe("Later human edit");
+});
+
+it("updates titles independently when GitLab installations reuse numeric IDs", async () => {
+	const firstOrigin = "https://first.test";
+	const secondOrigin = "https://second.test";
+	const titles = new Map([
+		[firstOrigin, "Old title"],
+		[secondOrigin, "Old title"],
+	]);
+	let origin = firstOrigin;
+	const { api, tools } = createToolCollector();
+	registerGitLabDeliveryTools(
+		api,
+		{
+			profiles: () => ["test"],
+			client: () =>
+				new GitLabClient(
+					{ baseUrl: origin, token: "test" },
+					{
+						async fetch(url, init) {
+							const requestOrigin = new URL(String(url)).origin;
+							if (init?.method === "PUT")
+								titles.set(requestOrigin, JSON.parse(String(init.body)).title);
+							return Response.json({
+								iid: 1,
+								lock_version: 0,
+								title: titles.get(requestOrigin),
+								state: "opened",
+								sha: "head",
+								source_project_id: 7,
+								target_project_id: 7,
+								source_branch: "feature",
+								target_branch: "main",
+							});
+						},
+					},
+				),
+		},
+		{} as ProcessProjectRepoLike,
+	);
+	const tool = tools.get("gitlab_update_bound_merge_request_title");
+	const project = {
+		instanceId: "process",
+		key: "repo",
+		workBranch: "feature",
+		baseBranch: "main",
+		metadata: { gitlab: { profile: "test", projectId: 7, iid: 1 } },
+	};
+	const ctx = {
+		process: { id: "process" },
+		project,
+		projects: [project],
+		signal: new AbortController().signal,
+	} as unknown as IntegrationToolExecutionContext;
+	for (origin of [firstOrigin, secondOrigin]) {
+		await expect(
+			tool?.execute(ctx, {
+				projectKey: "repo",
+				title: "New title",
+				expectedTitle: "Old title",
+				headSha: "head",
+				feedbackNoteId: 42,
+			}),
+		).resolves.toEqual({ skippedReason: null });
+	}
+	expect([...titles.values()]).toEqual(["New title", "New title"]);
+});
+
 it("recovers remote MR creation before local binding and preserves existing MR-bound tools", async ({
 	onTestFinished,
 }) => {
