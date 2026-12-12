@@ -1311,7 +1311,7 @@ export function createRepositoryChangePublication<P>(
 						repositoryContext(ctx),
 						current,
 						target,
-						kind === "ci",
+						kind === "ci" || allowsFeedbackHistoryRewrite(current),
 					);
 					if (kind === "ci") {
 						ciFailureManifest = await adapter.prepareCiFailure?.(

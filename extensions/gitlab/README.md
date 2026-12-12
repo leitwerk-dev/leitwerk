@@ -228,6 +228,8 @@ the update and verifies them after it. GitLab's update API has no conditional
 title write, so an edit between the check and update can still be overwritten.
 Feedback can rewrite a published commit message or trailer when the adjustment
 cites the active note requesting the rewrite and the source-head lease still matches.
+A failed feedback turn retains its local reword for retry while the source head
+remains unchanged.
 
 ## Creating repository changes
 

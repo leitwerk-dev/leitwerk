@@ -315,10 +315,10 @@ async function fixture(
 				},
 			});
 		},
-		async finishRevision(name: "changes_ready" | "no_changes") {
+		async finishRevision(name: "changes_ready" | "no_changes", historyRewriteNoteId?: number) {
 			const effect = await llmTurn(revision).outcomes?.[name]?.effect?.({
 				ctx: context(revision),
-				event: { params: { resultSummary: "Already correct" } },
+				event: { params: { resultSummary: "Already correct", historyRewriteNoteId } },
 			} as never);
 			state = process.stateCodec.parse(effect?.state);
 		},
@@ -409,7 +409,7 @@ describe("Jira-backed change workflow", { timeout: 60_000 }, () => {
 		});
 	});
 
-	it("publishes a commit reword requested in ordinary review feedback", async () => {
+	it("retains and publishes a requested commit reword when revision preparation retries", async () => {
 		const f = await fixture([true]);
 		await f.deliver();
 		f.stagePolicyFeedback();
@@ -420,7 +420,10 @@ describe("Jira-backed change workflow", { timeout: 60_000 }, () => {
 		const original = f.git.run(bare, ["rev-parse", "feature"]);
 		f.git.run(local, ["commit", "--amend", "-s", "-m", "fix: correct the published subject"]);
 		const rewritten = f.git.run(local, ["rev-parse", "HEAD"]);
-		await f.finishRevision("changes_ready");
+		await f.prepare(revision);
+		expect(f.git.run(local, ["rev-parse", "HEAD"])).toBe(rewritten);
+		expect(f.git.run(bare, ["rev-parse", "feature"])).toBe(original);
+		await f.finishRevision("changes_ready", 42);
 		expect((await f.deliver()).outcome).toBe("awaiting");
 		expect(rewritten).not.toBe(original);
 		expect(f.git.run(bare, ["rev-parse", "feature"])).toBe(rewritten);
@@ -437,7 +440,7 @@ describe("Jira-backed change workflow", { timeout: 60_000 }, () => {
 		f.git.run(local, ["commit", "--amend", "-s", "-m", "fix: reword the commit"]);
 		const rewritten = f.git.run(local, ["rev-parse", "HEAD"]);
 		const developer = f.pushFile("feature", "developer.txt", "concurrent work\n");
-		await f.finishRevision("changes_ready");
+		await f.finishRevision("changes_ready", 42);
 		await expect(f.deliver()).rejects.toThrow("local work was retained");
 		expect(f.git.run(local, ["rev-parse", "HEAD"])).toBe(rewritten);
 		expect(f.git.run(bare, ["rev-parse", "feature"])).toBe(developer);
