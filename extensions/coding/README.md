@@ -13,8 +13,8 @@ fields. The model can inspect relevant files with Pi's read-only `read`, `grep`,
 the implemented change, using the plan for intent. An explicit launch-pinned
 template overrides inference. Otherwise the prompt uses repository commit guidance
 and a bounded sample of recent target-branch subjects, keeping merge commits out
-and de-emphasizing common automation, release, and revert subjects. A learned
-style and representative subjects are saved per repository for GitLab follow-ups.
+and de-emphasizing common automation, release, and revert subjects. GitLab
+follow-ups sample the local target-branch history again for the active repository.
 Mixed or missing evidence falls back to a plain descriptive subject. The turn uses the `coding.implementation` model purpose and persists normalized
 commit messages in `finalization.commitMessages` and request copy in
 `finalization.pullRequests`, both keyed by project. Deliver commits, pushes, and publishes.
@@ -187,6 +187,8 @@ The following exported declarations are `@public`:
 See the [SDK compatibility policy](../../docs/extensions/process-sdk.md#api-compatibility) for member classifications and support guarantees.
 
 Pre-launch repository lookup uses `sanitizeWorkerSubprocessEnv` without project credentials. Trusted project Git operations use `repositoryGitSubprocessEnv(projectKey)`.
+
+Automatically generated work branches use a 16-character random hex suffix to reduce collisions between launches. Explicit suffixes passed to `buildAutoWorkBranchFromSeed` still use three hex characters.
 
 ## Scoped settings
 

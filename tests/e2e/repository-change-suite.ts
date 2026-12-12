@@ -86,18 +86,10 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 				content: "",
 				toolCalls: [
 					{
-						name:
-							repairMode === "operator"
-								? "cannot_repair"
-								: repairMode === "none"
-									? "no_changes"
-									: "changes_ready",
-						arguments: {
-							markdown: "Verified repository adjustment",
-							...(repairMode === "change" && prompt.includes("supply a descriptive commitMessage")
-								? { commitMessage: "docs: clarify the readme" }
-								: {}),
-						},
+						name: { operator: "cannot_repair", none: "no_changes", change: "changes_ready" }[
+							repairMode
+						],
+						arguments: { markdown: "Verified repository adjustment" },
 					},
 				],
 			};
@@ -121,6 +113,9 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 			const treeText = formatBranchText(pi.sessions.at(-1)?.getBranch());
 			const prompt = `${treeText}\n${promptText}`;
 			const response = model.respond(JSON.stringify({ tools: names, prompt }));
+			const parameters = tools.find(({ name }) => name === "changes_ready")?.parameters;
+			const writesCommit = (parameters?.properties as Record<string, unknown> | undefined)
+				?.commitMessage;
 			const cwd = sessionCwd ?? workspaceRoot;
 			if (!cwd) throw new Error("Missing checkout");
 			if (
@@ -131,7 +126,10 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 				writeFileSync(path.join(cwd, "README.md"), `Repository revision ${++edit}\n`);
 			const calls = (response.toolCalls ?? []).map((c) => ({
 				toolName: c.name,
-				args: c.arguments,
+				args:
+					writesCommit && c.name === "changes_ready"
+						? { ...c.arguments, commitMessage: "docs: clarify the readme" }
+						: c.arguments,
 			}));
 			if (
 				provider === "gitlab" &&

@@ -6,6 +6,7 @@ import {
 	type ExternalActionSource,
 	type FlowAutomaticRunContext,
 	flow,
+	type OutcomeToolArrayItemSpec,
 	type OutcomeToolParameterSpec,
 	type ServerExtensionAPI,
 } from "@leitwerk-dev/process-sdk";
@@ -313,6 +314,8 @@ export interface RepositoryChangePublicationAdapter<P> {
 	ensureRequest(ctx: PublicationContext<P>, initialSubject?: string): Promise<PublicationRequest>;
 	/** Read the initial subject from the published branch for request creation. @internal */
 	useInitialCommitSubject?: boolean;
+	/** Ask revision turns to supply the message for delivery-owned commits. @internal */
+	generateRepairCommitMessage?: boolean;
 	/** Allow request-specific history rewrites for settled reviewer feedback. @internal */
 	allowFeedbackHistoryRewrite?: boolean;
 	/** Apply and verify an explicitly requested title change on a bound request. @internal */
@@ -331,10 +334,10 @@ export interface RepositoryChangePublicationAdapter<P> {
 	/** @public */
 	linkIssue(ctx: PublicationContext<P>, current: PublicationState): Promise<void>;
 
-	/** @public */
+	/** Acknowledge feedback when server maintenance is not configured. @public */
 	acknowledge(ctx: PublicationContext<P>, current: PublicationState): Promise<void>;
 
-	/** @public */
+	/** Reply to feedback when server maintenance is not configured. @public */
 	reply(ctx: PublicationContext<P>, current: PublicationState): Promise<void>;
 
 	/** @public */
@@ -415,6 +418,18 @@ interface MergeRequestTitleChange {
 	/** @internal */ expectedTitle: string;
 	/** @internal */ title: string;
 	/** @internal */ feedbackNoteId?: number;
+}
+
+/** @internal */
+export function isValidMergeRequestTitle(title: unknown): title is string {
+	if (typeof title !== "string" || !title || title !== title.trim()) return false;
+	return !/[\r\n\0]/.test(title) && Array.from(title).length <= 255;
+}
+
+function titleChangeMatches(current: PublicationState, origin: string, noteId: unknown) {
+	return origin === "ci"
+		? noteId === undefined
+		: origin === "feedback" && current.feedbackIds.some(({ id }) => id === noteId);
 }
 
 /** @internal */
@@ -968,10 +983,7 @@ export function createRepositoryChangePublication<P>(
 				if (
 					!adapter.updateTitle ||
 					!current.headSha ||
-					(adjustment.origin === "ci"
-						? change.feedbackNoteId !== undefined
-						: adjustment.origin !== "feedback" ||
-							!current.feedbackIds.some(({ id }) => id === change.feedbackNoteId))
+					!titleChangeMatches(current, adjustment.origin, change.feedbackNoteId)
 				)
 					throw new Error("Merge request title change is not bound to an active adjustment");
 				const titleUpdate = await adapter.updateTitle(ctx, { ...change, headSha: current.headSha });
@@ -1241,14 +1253,8 @@ export function createRepositoryChangePublication<P>(
 			if (
 				!canChangeTitle(state) ||
 				typeof value?.expectedTitle !== "string" ||
-				typeof value.title !== "string" ||
-				(kind === "feedback"
-					? !remote(state).feedbackIds.some(({ id }) => id === value.feedbackNoteId)
-					: value.feedbackNoteId !== undefined) ||
-				!value.title.trim() ||
-				value.title !== value.title.trim() ||
-				/[\r\n\0]/.test(value.title) ||
-				Array.from(value.title).length > 255
+				!isValidMergeRequestTitle(value.title) ||
+				!titleChangeMatches(remote(state), kind, value.feedbackNoteId)
 			)
 				throw new Error(
 					"Provide a valid single-line title and, for review feedback, the note requesting it",
@@ -1260,7 +1266,7 @@ export function createRepositoryChangePublication<P>(
 			};
 		};
 		const usesGeneratedRepairMessage = (state: RepositoryChangeState) =>
-			!!adapter.useInitialCommitSubject && originFor(state) !== "rebase";
+			adapter.generateRepairCommitMessage && originFor(state) !== "rebase";
 		const canRequestHistoryRewrite = (state: RepositoryChangeState, outcome: string) =>
 			kind === "feedback" &&
 			outcome === "changes_ready" &&
@@ -1321,9 +1327,8 @@ export function createRepositoryChangePublication<P>(
 					!current.reconciliationRequired && repairReason(ctx.state, kind) === "rebase";
 				const repair = targetRebase ? rebaseInput(ctx) : null;
 				const binding = ctx.projects.find(({ key }) => key === project.key);
-				const learned = ctx.state.finalization.commitConventions?.[project.key];
 				const targetSubjects = async () =>
-					usesGeneratedRepairMessage(ctx.state) && !learned && !hasExplicitCommitTemplate(binding)
+					usesGeneratedRepairMessage(ctx.state) && !hasExplicitCommitTemplate(binding)
 						? readTargetCommitSubjects(
 								{ key: project.key, cwd: project.fsPath, reportDiagnostic: ctx.reportDiagnostic },
 								project.baseBranch,
@@ -1407,7 +1412,6 @@ export function createRepositoryChangePublication<P>(
 							commitConventionGuidance(
 								ctx.projects.find((project) => project.key === key),
 								ctx.prepared?.targetSubjects ?? [],
-								ctx.state.finalization.commitConventions?.[key],
 							),
 						].join("\n"),
 					canChangeTitle(ctx.state) &&
@@ -1453,61 +1457,46 @@ export function createRepositoryChangePublication<P>(
 				tool
 					.resultSummary(summaryParameter)
 					.description(description)
-					.resolveParameters((ctx): Record<string, OutcomeToolParameterSpec> => {
-						const ids = discussions(ctx.state);
-						return {
-							...(canRequestHistoryRewrite(ctx.state, name)
-								? {
-										historyRewriteNoteId: {
-											type: "number",
-											description:
-												"Active note explicitly requesting a published commit-message or trailer rewrite",
-										},
-									}
-								: {}),
-							...(ids.length
-								? {
-										discussionReplies: {
-											type: "object",
-											description: "One reviewer-facing answer per discussion ID.",
-											required: true,
-											properties: Object.fromEntries(
-												ids.map((id) => [id, { type: "string", minLength: 1 }]),
-											),
-											requiredProperties: ids,
-											additionalProperties: false,
-										},
-									}
-								: {}),
-							...(usesGeneratedRepairMessage(ctx.state)
-								? {
-										commitMessage: {
-											type: "string",
-											description: "Repository commit message for delivery-owned commits",
-										},
-									}
-								: {}),
-							...(canChangeTitle(ctx.state)
-								? {
-										titleChange: {
-											type: "object",
-											description: "Explicitly requested change to the current MR title",
-											properties: {
-												expectedTitle: { type: "string" },
-												title: { type: "string" },
-												...(kind === "feedback"
-													? { feedbackNoteId: { type: "number" as const } }
-													: {}),
-											},
-											requiredProperties:
-												kind === "feedback"
-													? ["expectedTitle", "title", "feedbackNoteId"]
-													: ["expectedTitle", "title"],
-											additionalProperties: false,
-										},
-									}
-								: {}),
-						};
+					.resolveParameters(({ state }) => {
+						const ids = discussions(state);
+						const parameters: Record<string, OutcomeToolParameterSpec> = {};
+						if (canRequestHistoryRewrite(state, name))
+							parameters.historyRewriteNoteId = {
+								type: "number",
+								description:
+									"Active note explicitly requesting a published commit-message or trailer rewrite",
+							};
+						if (ids.length)
+							parameters.discussionReplies = {
+								type: "object",
+								description: "One reviewer-facing answer per discussion ID.",
+								required: true,
+								properties: Object.fromEntries(
+									ids.map((id) => [id, { type: "string", minLength: 1 }]),
+								),
+								requiredProperties: ids,
+								additionalProperties: false,
+							};
+						if (usesGeneratedRepairMessage(state))
+							parameters.commitMessage = {
+								type: "string",
+								description: "Repository commit message for delivery-owned commits",
+							};
+						if (canChangeTitle(state)) {
+							const properties: Record<string, OutcomeToolArrayItemSpec> = {
+								expectedTitle: { type: "string" },
+								title: { type: "string" },
+							};
+							if (kind === "feedback") properties.feedbackNoteId = { type: "number" };
+							parameters.titleChange = {
+								type: "object",
+								description: "Explicitly requested change to the current MR title",
+								properties,
+								requiredProperties: Object.keys(properties),
+								additionalProperties: false,
+							};
+						}
+						return parameters;
 					})
 					.to(ids.deliver)
 					.state(({ ctx, event }) => {

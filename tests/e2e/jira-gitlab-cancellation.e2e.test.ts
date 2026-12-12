@@ -35,8 +35,8 @@ it.each([
 it("deleting a linked MR fences an in-flight repair and aborts the process", async ({
 	onTestFinished,
 }) => {
-	const f = await jiraFixture(onTestFinished, { skipSimplification: true });
-	const id = await f.launch();
+	const f = await jiraFixture(onTestFinished, { listen: false });
+	const id = await f.seedDelivery(0);
 	const first = f.gitlab.state.mrs[0];
 	const before = f.remote(id, "repo_1").headSha;
 	const hold = f.holdRepair();

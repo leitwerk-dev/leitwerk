@@ -7,7 +7,10 @@ import {
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
 import { bindExternalWrites } from "@leitwerk-dev/external-writes/internal";
-import { createCapabilityAccessor } from "@leitwerk-dev/process-sdk";
+import {
+	type CurrentTurnFailureEvidence,
+	createCapabilityAccessor,
+} from "@leitwerk-dev/process-sdk";
 import { createInMemoryExternalWriteLog, createToolCollector } from "@leitwerk-dev/test-support";
 import { describe, expect, it } from "vitest";
 import type { GitLabDeliveryObservation } from "./external.js";
@@ -124,6 +127,12 @@ function fixture({
 		pipeline,
 		observation,
 		otherPublication: () => readPublicationState(state, `${namespace}:${otherKey}`),
+		setRepairPending(repairPending: boolean) {
+			state = patchPublicationState(state, selectedNamespace, {
+				repairPending,
+				repairReason: "ci",
+			});
+		},
 		observe(observed: GitLabDeliveryObservation) {
 			const decision = policy.observe({ ...context, state }, binding, observed);
 			state = decision.state;
@@ -132,6 +141,19 @@ function fixture({
 				publication: readPublicationState(state, selectedNamespace),
 				selectedRepository: policy.currentBinding?.({ ...context, state }),
 			};
+		},
+		recoverParked(
+			observed: GitLabDeliveryObservation,
+			failure: Partial<CurrentTurnFailureEvidence> = {},
+		) {
+			const evidence: CurrentTurnFailureEvidence = {
+				startRecordId: "tsr_1",
+				turnId: "repair_gitlab_pipeline",
+				errorSummary: "Turn 'repair_gitlab_pipeline' preparation superseded: stale",
+				failureCode: "preparation_superseded",
+				...failure,
+			};
+			return policy.recoverParked?.({ ...context, state }, binding, observed, evidence);
 		},
 	};
 }
@@ -202,4 +224,16 @@ describe.each(["repo_1", "repo_2"] as const)("coordinated CI budget for %s", (pr
 		// Routing one repository cannot consume another's feedback or repair budget.
 		expect(f.otherPublication()).toEqual(other);
 	});
+});
+
+it("leaves the attempt parked when the same pipeline is still failed or the failure is unrelated", () => {
+	const f = fixture({ cycles: 1 });
+	f.setRepairPending(true);
+	expect(f.recoverParked(f.observation)).toBeNull();
+	expect(
+		f.recoverParked(
+			{ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "success" } },
+			{ failureCode: null, errorSummary: "Preparation failed: 503 Service Unavailable" },
+		),
+	).toBeNull();
 });

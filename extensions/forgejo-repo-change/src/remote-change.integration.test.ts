@@ -128,7 +128,7 @@ describe("Forgejo repository-change composed integration", () => {
 			prompt: "Update the service image",
 		});
 		expect(String(params.workBranch)).toMatch(
-			/^update-the-service-image-[0-9a-f]{3}-[0-9a-f]{12}$/,
+			/^update-the-service-image-[0-9a-f]{16}-[0-9a-f]{12}$/,
 		);
 
 		await fixture.approvePlan(instanceId);

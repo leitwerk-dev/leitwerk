@@ -123,6 +123,11 @@ in the workspace. Raw traces are untrusted and may contain sensitive output.
 They follow normal workspace retention and export, so do not commit them or
 share a workspace export without reviewing its contents.
 
+A CI repair superseded before prompting returns to watching after maintenance
+confirms the MR head or pipeline changed. During an upgrade, workers can still
+transfer traces through the previous server version, and maintenance can recover
+parked repairs recorded with the previous preparation diagnostic.
+
 ## Merge request templates
 
 When creating a new merge request, Leitwerk reads
@@ -167,9 +172,10 @@ different MR's label preserves that business position. Interrupted repairs on
 remaining MRs retain their staged work and repair budgets.
 
 `messages` supplies retry-safe discussion replies or comments. `settled` advances
-business acknowledgement state after those writes succeed. `completion` determines
-the terminal lifecycle without remote writes. `complete` delivers process-specific
-terminal writes and retries them after the process ends.
+business acknowledgement state after those writes succeed. The GitLab publication
+adapter handles replies and reactions through maintenance, not delivery workers.
+`completion` determines the terminal lifecycle without remote writes. `complete`
+delivers process-specific terminal writes and retries them after the process ends.
 
 Eligible, owned bindings request server-managed recovery for failed unaccepted
 worker starts. The server allows three starts per episode, with 30/60 second

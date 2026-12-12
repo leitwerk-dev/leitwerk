@@ -1,5 +1,6 @@
 import coding from "@leitwerk-dev/coding";
 import {
+	createPublicationSelection,
 	patchPublicationState,
 	readPublicationState,
 } from "@leitwerk-dev/coding/repository-change-publication";
@@ -138,12 +139,14 @@ async function fixture(changes = [true, true], verificationOnMerge = true) {
 		startedAt: new Date(clock).toISOString(),
 		endedAt: new Date(clock).toISOString(),
 	});
+	const process = () => harness.ctx.deps.processes.getById(instance.id);
+	const ctxState = () => JSON.parse(process()?.stateJson ?? "{}");
 	return {
 		jira,
 		gitlab,
 		provider,
 		publicationTurn,
-		process: () => harness.ctx.deps.processes.getById(instance.id),
+		process,
 		pushDeveloper(message = "Developer push") {
 			const mr = gitlab.state.mrs[0];
 			const bare = gitlab.state.projects[0].http_url_to_repo;
@@ -180,6 +183,77 @@ async function fixture(changes = [true, true], verificationOnMerge = true) {
 			});
 		},
 		turns: () => harness.ctx.deps.turnRecords.listByInstance(instance.id),
+		pipeline(index: number, id: number, status: string) {
+			const { project_id, sha, source_branch: ref } = gitlab.state.mrs[index];
+			return { id, project_id, sha, ref, status, web_url: `https://gitlab.test/pipelines/${id}` };
+		},
+		stageCiFailure({ legacy = false, aborted = false } = {}) {
+			const { ctx } = harness;
+			const mr = gitlab.state.mrs[0];
+			const turnId = "repair_gitlab_pipeline";
+			const selection = createPublicationSelection(() => "jiraGitLabChange");
+			const state = selection.select(ctxState(), "repo_1");
+			const failed = patchPublicationState(state, "jiraGitLabChange:repo_1", {
+				repairPending: true,
+				repairReason: "ci",
+				ciRecoveryCycles: 1,
+				pipeline: {
+					id: 100,
+					number: 100,
+					project_id: mr.project_id,
+					sha: mr.sha,
+					status: "failed",
+				},
+			});
+			ctx.deps.processes.update(instance.id, {
+				selectedTurnId: turnId,
+				lifecycleStatus: aborted ? "aborted" : "error",
+				stateJson: JSON.stringify(
+					legacy
+						? patchPublicationState(failed, "jiraGitLabChange:repo_2", {
+								conversationCursor: 55,
+								ciRecoveryCycles: 2,
+							})
+						: failed,
+				),
+			});
+			const errorSummary = legacy
+				? "Turn 'repair_gitlab_pipeline' preparation failed: GitLab CI failure is no longer current for the bound merge request"
+				: "Turn 'repair_gitlab_pipeline' preparation superseded: stale";
+			const attempts = Array.from({ length: legacy ? 2 : 1 }, (_, index) => {
+				const current = !legacy || index === 1;
+				return createAcceptedWorkerTurn(
+					ctx,
+					{
+						id: `ci_failed_${index + 1}_${instance.id}`,
+						instanceId: instance.id,
+						turnId,
+						turnType: "llm",
+						status: "failed",
+						attemptNumber: index + 1,
+						errorSummary,
+						errorClass: "infrastructure",
+					},
+					{ current },
+				);
+			});
+			ctx.deps.events.create({
+				instanceId: instance.id,
+				eventType: "turn_failed",
+				data: {
+					turnRecordId: attempts.at(-1)?.id,
+					turnId,
+					turnType: "llm",
+					errorSummary,
+					errorClass: "infrastructure",
+					...(legacy ? {} : { failureCode: "preparation_superseded" }),
+				},
+			});
+			return attempts;
+		},
+		publication(key = "repo_1") {
+			return readPublicationState(ctxState(), `jiraGitLabChange:${key}`);
+		},
 		status: async () => (await jira.getIssue(issue.id)).fields.status.name,
 		advance() {
 			clock += 30_000;
@@ -355,5 +429,86 @@ describe("Jira change completion maintenance", { timeout: 60_000 }, () => {
 		expect(await f.status()).toBe("In Review");
 		expect((await f.jira.getIssue("501")).fields.labels).not.toContain("leitwerk-done");
 		expect(f.turns()).toEqual([f.publicationTurn]);
+	});
+
+	it("recovers a parked legacy CI repair when the MR pipeline turns green while preserving failed history and other repos", async () => {
+		const f = await fixture([true, true]);
+		await f.provider.poll();
+		const attempts = f.stageCiFailure({ legacy: true });
+		f.gitlab.state.pipelines = [f.pipeline(0, 101, "success"), f.pipeline(1, 201, "running")];
+		const mr = f.gitlab.state.mrs[0];
+		f.gitlab.state.feedback = {
+			[`${mr.project_id}:${mr.iid}`]: [
+				{
+					id: 10,
+					discussionId: "review",
+					author: "reviewer",
+					body: "Please clarify the guide",
+					createdAt: "2026-10-09T09:00:00Z",
+				},
+			],
+		};
+		const remoteBefore = structuredClone(f.gitlab.state);
+
+		f.advance();
+		expect((await f.provider.poll()).errors).toEqual([]);
+
+		const recovered = f.process();
+		expect(recovered).toMatchObject({
+			selectedTurnId: "deliver_change",
+			lifecycleStatus: "waiting",
+			currentExecution: null,
+		});
+		expect(f.publication()).toMatchObject({
+			repairPending: false,
+			ciRecoveryCycles: 0,
+			pipeline: { number: 101, status: "success" },
+		});
+		expect(f.publication("repo_2")).toMatchObject({ conversationCursor: 55, ciRecoveryCycles: 2 });
+		// Both failed attempts remain intact and no new turn record or GitLab write occurred.
+		expect(f.turns().map((t) => [t.id, t.status])).toEqual([
+			[f.publicationTurn.id, "succeeded"],
+			...attempts.map(({ id }) => [id, "failed"]),
+		]);
+		expect(f.gitlab.state).toEqual(remoteBefore);
+		expect((await f.provider.poll()).errors).toEqual([]);
+		expect(f.gitlab.state.reactions?.[`${mr.project_id}:${mr.iid}:10`]).toHaveLength(1);
+	});
+
+	it("never revives an aborted process", async () => {
+		const f = await fixture([true]);
+		await f.provider.poll();
+		f.stageCiFailure({ aborted: true });
+		f.gitlab.state.pipelines = [f.pipeline(0, 101, "success")];
+
+		f.advance();
+		expect((await f.provider.poll()).errors).toEqual([]);
+		expect(f.process()?.lifecycleStatus).toBe("aborted");
+	});
+
+	it("retires a superseded CI repair and dispatches a newer failed pipeline once on the next poll", async () => {
+		const f = await fixture([true]);
+		await f.provider.poll();
+		f.stageCiFailure();
+		f.gitlab.state.pipelines = [f.pipeline(0, 102, "failed")];
+
+		// First poll retires the old attempt and returns to deliver_change (waiting) with refunded budget.
+		f.advance();
+		expect((await f.provider.poll()).errors).toEqual([]);
+		expect(f.process()).toMatchObject({
+			selectedTurnId: "deliver_change",
+			lifecycleStatus: "waiting",
+			currentExecution: null,
+		});
+		expect(f.publication()).toMatchObject({ repairPending: false, ciRecoveryCycles: 0 });
+
+		// Second poll evaluates the replacement failure once under the existing budget.
+		expect((await f.provider.poll()).errors).toEqual([]);
+		expect(f.process()?.selectedTurnId).toBe("repair_gitlab_pipeline");
+		expect(f.publication()).toMatchObject({
+			repairPending: true,
+			ciRecoveryCycles: 1,
+			pipeline: { number: 102, status: "failed" },
+		});
 	});
 });

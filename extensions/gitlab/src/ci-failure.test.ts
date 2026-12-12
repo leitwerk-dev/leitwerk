@@ -109,7 +109,7 @@ it("retains complete raw traces past the former limit and refreshes the manifest
 
 	f.traces.delete(50);
 	f.traces.set(52, () => new Response("retry failure"));
-	await f.prepare();
+	expect(await f.prepare()).toBe(manifest);
 	expect(
 		JSON.parse(await readFile(manifest, "utf8")).jobs.map((job: { id: number }) => job.id),
 	).toEqual([51, 52]);
@@ -143,8 +143,14 @@ it("replays a chunk without skipping bytes and binds the stream to the owning tu
 	const f = await fixture();
 	f.traces.set(50, () => new Response("failure"));
 	await expect(f.call("open", { headSha: "stale", jobId: 50 })).rejects.toThrow(
-		"no longer current",
+		"GitLab CI failure is no longer current for the bound merge request",
 	);
+	await expect(
+		f.call("open", { headSha: "stale", jobId: 50, typedSupersession: true }),
+	).resolves.toMatchObject({
+		status: "superseded",
+		reason: "head_changed",
+	});
 	await expect(f.call("open", { jobId: 51 })).rejects.toThrow("not a failed job");
 	const { handle } = (await f.call("open", { jobId: 50 })) as { handle: string };
 	await expect(
@@ -165,11 +171,20 @@ it("replays a chunk without skipping bytes and binds the stream to the owning tu
 	await f.call("close", { handle });
 });
 
-it("keeps the supersession diagnostic when the pipeline changes before opening a trace", async () => {
-	const f = await fixture(2);
+it.each([
+	"initial_list",
+	"during_open",
+	"final_recheck",
+] as const)("throws typed superseded without writing a manifest when pipeline turns green at %s", async (stage) => {
+	const f = await fixture({ initial_list: 1, during_open: 2, final_recheck: 3 }[stage]);
 	f.traces.set(50, () => new Response("failure trace"));
-	await expect(f.prepare()).rejects.toThrow(
-		"GitLab CI failure is no longer current for the bound merge request",
-	);
-	expect(await readdir(f.dir)).not.toContain("manifest.json");
+	await expect(f.prepare()).rejects.toMatchObject({
+		failureCode: "preparation_superseded",
+		details: {
+			projectKey: "repo",
+			pipelineId: 42,
+			reason: "pipeline_not_failed",
+		},
+	});
+	expect(await readdir(f.dir).catch(() => [])).not.toContain("manifest.json");
 });

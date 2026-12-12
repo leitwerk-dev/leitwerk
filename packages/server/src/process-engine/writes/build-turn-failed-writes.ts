@@ -50,7 +50,9 @@ export function buildTurnFailedWrites(input: TurnFailedWritesInput): Writes {
 	applyProcessPatchField(plan, process, "lifecycleStatus", "error");
 	updateProcessMetadata(plan, process, ["retry", "continuation"], (metadata) => {
 		const failedTurnRecovery =
-			payload.turnType === "llm" && payload.failureCode !== "branch_drift"
+			payload.turnType === "llm" &&
+			payload.failureCode !== "branch_drift" &&
+			payload.failureCode !== "preparation_superseded"
 				? (payload.recoveryContext ?? null)
 				: null;
 		if (failedTurnRecovery) {
