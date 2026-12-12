@@ -167,12 +167,17 @@ function fixture() {
 			(launch.projects ?? []).map((p) => ({ ...p, id }) as ProcessProject),
 		);
 		processes.push(process);
-		return { launchRunId: id, process, error: null };
+		return { launchRunId: id, process, error: null, committedNewProcess: true };
 	};
 	let retryResult: Awaited<ReturnType<CoreServerSetupDeps["commands"]["retryProcess"]>> = {
 		ok: true,
 	};
+	const checks: Array<{ matched: number | null; started: number | null; error: string | null }> =
+		[];
 	const deps = createTestServerSetupCapability({
+		watcherChecks: {
+			begin: () => ({ started: () => {}, finish: (check) => checks.push(check) }),
+		},
 		processWatchers: { listBySource: () => [watcher] },
 		processes: {
 			listAll: () => processes,
@@ -254,6 +259,7 @@ function fixture() {
 	return {
 		admissions,
 		apiBaseUrl,
+		checks,
 		forceRebase,
 		archived,
 		client,
@@ -514,8 +520,9 @@ it("restarts a superseded review and interrupts an errored process after a pure 
 	expect(f.retries).toEqual([]);
 });
 
-it("admits results before a rate limit and resumes at the throttled Search page", async () => {
+it("admits results before a rate limit and includes them in the completed Search check", async () => {
 	const f = fixture();
+	f.config.repositories = [];
 	const cursor = { chunk: 1, page: 1 };
 	const requests: unknown[] = [];
 	f.client.searchPullRequests = async (_label, _repos, from) => {
@@ -529,9 +536,34 @@ it("admits results before a rate limit and resumes at the throttled Search page"
 		return { items: [] };
 	};
 	await f.poller.poll();
-	expect(f.admissions).toContain(`github-pr:${f.apiBaseUrl}:12:7:100`);
+	expect(f.admissions).toEqual([`github-pr:${f.apiBaseUrl}:12:7:100`]);
+	expect(f.checks.at(-1)).toMatchObject({
+		matched: null,
+		started: 1,
+		error: expect.stringContaining("rate limit"),
+	});
 	await f.poll();
 	expect(requests).toEqual([undefined, cursor, cursor]);
+	expect(f.checks.at(-1)).toEqual({ matched: 1, started: 0, error: null });
+});
+
+it.each([
+	"getRepository",
+	"listPullRequests",
+] as const)("reports an unavailable configured repository when %s returns 404", async (method) => {
+	const f = fixture();
+	f.config.tags = [];
+	f.client[method] = async () => {
+		throw new IntegrationHttpError(404, "private source diagnostic");
+	};
+	await f.pollWithErrors();
+	expect(f.admissions).toEqual([]);
+	expect(f.checks.at(-1)).toMatchObject({
+		matched: null,
+		started: null,
+		error: expect.stringContaining("Source not found"),
+	});
+	expect(f.checks.at(-1)?.error).not.toContain("private source diagnostic");
 });
 
 it("recovers accepted blocking findings before replacing a failed publication", async () => {

@@ -39,7 +39,7 @@ process_configs:
 - **SSH:** Use a dedicated key authorized for **read only on GitHub**, with pinned host keys. `read_only: true` declares that intent to Leitwerk and prevents use in write preflights; it does not change the remote key's permissions. Grant access to the base repositories, not contributor forks.
 - **Scope:** Specify `repositories`, `tags`, or both. Repository matching is case-insensitive. Ready PRs in listed repositories do not need a label. Elsewhere the PR must have at least one watched label. Label discovery uses GitHub Search, subject to its indexing delay, result cap, and rate limits. The watcher processes each result page as it arrives and resumes a throttled search on a later poll. With no `allowed_organization`, results are limited to repositories GitHub lists for the authenticated account, not all public repositories. Drafts, archived repositories, PRs over 250 commits, and Renovate authors are skipped. Additional Renovate login matches are case-insensitive. Set `review_external_contributors: true` only if external contributions are in scope. This exposes their changes to the selected review model.
 
-The Watchers page shows the configured scope and cadence, discovery health, and recent counts of matching pull requests and newly started reviews. A later revision of an existing review uses its current process.
+The Watchers page shows the configured scope and cadence, discovery health, and recent counts of matching pull requests and newly started reviews. A completed Search scan includes matches from pages read before throttling. A later revision of an existing review uses its current process.
 
 ## Review lifecycle
 

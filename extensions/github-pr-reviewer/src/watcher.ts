@@ -8,7 +8,11 @@ import {
 	type GitHubSearchCursor,
 	GitHubSearchThrottle,
 } from "@leitwerk-dev/github";
-import { type CoreServerSetupDeps, runProcessWatcherCheck } from "@leitwerk-dev/process-sdk";
+import {
+	type CoreServerSetupDeps,
+	IntegrationHttpError,
+	runProcessWatcherCheck,
+} from "@leitwerk-dev/process-sdk";
 import { createPollSchedule, emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import { captureRevision, requiresReview } from "./revision.js";
 import {
@@ -38,6 +42,14 @@ async function findRepository(client: GitHubClientLike, coords: string) {
 	}
 }
 
+interface SearchProgress {
+	scope: string;
+	tag: number;
+	cursor?: GitHubSearchCursor;
+	matches: Set<string>;
+	matchError?: unknown;
+}
+
 /** @internal */
 export function registerReviewerWatcher(
 	deps: CoreServerSetupDeps,
@@ -47,10 +59,7 @@ export function registerReviewerWatcher(
 ) {
 	const due = createPollSchedule(now);
 	const searchBackoff = new Map<string, { until: number; failures: number; error: unknown }>();
-	const searchProgress = new Map<
-		string,
-		{ scope: string; tag: number; cursor?: GitHubSearchCursor }
-	>();
+	const searchProgress = new Map<string, SearchProgress>();
 	const verified = new Set<string>();
 	return deps.polling.create({
 		id: "github-pr-reviewer",
@@ -106,8 +115,12 @@ export function registerReviewerWatcher(
 				}
 
 				await runProcessWatcherCheck(deps, watcher, result, async (check, result) => {
-					const seen = new Set<string>();
-					const admit = async (repository: GitHubRepository, number: number) => {
+					const seen = new Map<string, boolean>();
+					const admit = async (
+						repository: GitHubRepository,
+						number: number,
+						search?: SearchProgress,
+					) => {
 						if (!repository.id || repository.archived) return;
 						const target = {
 							config,
@@ -117,8 +130,11 @@ export function registerReviewerWatcher(
 							tagAdmitted: !config.repositories.includes(repository.full_name.toLowerCase()),
 						};
 						const key = admissionId(target, 0);
-						if (seen.has(key)) return;
-						seen.add(key);
+						if (seen.has(key)) {
+							if (seen.get(key)) search?.matches.add(key);
+							return;
+						}
+						seen.set(key, false);
 						try {
 							const prior = observed.get(key);
 							const current =
@@ -127,6 +143,8 @@ export function registerReviewerWatcher(
 									? prior.current
 									: await readTarget(client, target);
 							if (current.status !== "eligible") return;
+							seen.set(key, true);
+							search?.matches.add(key);
 							check.matched(key);
 							if (blocked.has(key)) {
 								result.skipped.push(key);
@@ -162,6 +180,7 @@ export function registerReviewerWatcher(
 									result.errors.push(`${id}: ${errorText(error)}`);
 								});
 						} catch (error) {
+							if (search) search.matchError ??= error;
 							check.sourceFailed(error);
 							result.errors.push(`${key}: ${errorText(error)}`);
 						}
@@ -169,16 +188,19 @@ export function registerReviewerWatcher(
 					const explicit = new Map<string, GitHubRepository>();
 					for (const coords of config.repositories) {
 						try {
-							const repo = await findRepository(client, coords);
-							if (repo?.full_name.toLowerCase() !== coords || repo.archived) continue;
+							const [owner, name] = coords.split("/");
+							const repo = await client.getRepository(owner, name);
+							if (repo.full_name.toLowerCase() !== coords) {
+								check.sourceFailed(new IntegrationHttpError(404, "Configured repository moved"));
+								continue;
+							}
+							if (repo.archived) continue;
 							explicit.set(coords, repo);
 							for (const pr of await client.listPullRequests(repo.owner.login, repo.name))
 								await admit(repo, pr.number);
 						} catch (error) {
-							if (!httpStatus(error, 404)) {
-								check.sourceFailed(error);
-								result.errors.push(`${coords}: ${errorText(error)}`);
-							}
+							check.sourceFailed(error);
+							result.errors.push(`${coords}: ${errorText(error)}`);
 						}
 					}
 					const search = searchBackoff.get(config.profile);
@@ -195,15 +217,14 @@ export function registerReviewerWatcher(
 							}
 							const repoNames = scoped ? [...repos.keys()].sort() : [];
 							const scope = JSON.stringify([
-								config.profile,
+								config,
 								client.profile.apiBaseUrl,
 								client.profile.allowedOrganization,
-								config.tags,
 								repoNames,
 							]);
 							const saved = searchProgress.get(watcherKey);
-							const progress =
-								saved?.scope === scope ? saved : { scope, tag: 0, cursor: undefined };
+							const progress: SearchProgress =
+								saved?.scope === scope ? saved : { scope, tag: 0, matches: new Set() };
 							searchProgress.set(watcherKey, progress);
 							const prefix = `${client.profile.apiBaseUrl}/repos/`;
 							while (progress.tag < config.tags.length) {
@@ -221,11 +242,13 @@ export function registerReviewerWatcher(
 										(scoped ? undefined : await findRepository(client, coords));
 									if (!repo) continue;
 									repos.set(coords, repo);
-									await admit(repo, pr.number);
+									await admit(repo, pr.number, progress);
 								}
 								progress.cursor = next;
 								if (!next) progress.tag++;
 							}
+							for (const key of progress.matches) check.matched(key);
+							if (progress.matchError !== undefined) check.sourceFailed(progress.matchError);
 							searchProgress.delete(watcherKey);
 							searchBackoff.delete(config.profile);
 						} catch (error) {
