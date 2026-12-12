@@ -18,7 +18,8 @@ const pipeline = {
 	web_url: "https://gitlab.test/pipelines/42",
 };
 
-async function fixture() {
+async function fixture(greenAt = Infinity) {
+	let observeCalls = 0;
 	const workspaceRoot = await mkdtemp(join(tmpdir(), "ci-evidence-"));
 	onTestFinished(() => rm(workspaceRoot, { recursive: true, force: true }));
 	const traces = new Map<number, () => Response>();
@@ -27,18 +28,21 @@ async function fixture() {
 		{
 			fetch: async (url) => {
 				const path = new URL(String(url)).pathname;
-				if (path.endsWith("/merge_requests/6"))
+				if (path.endsWith("/merge_requests/6")) {
+					observeCalls++;
 					return Response.json({
 						state: "opened",
 						sha: headSha,
 						target_project_id: 7,
 						target_branch: "main",
 					});
+				}
+				const current = observeCalls >= greenAt ? { ...pipeline, status: "success" } : pipeline;
 				if (path.endsWith("/branches/main")) return Response.json({ commit: { id: "main" } });
-				if (path.endsWith("/merge_requests/6/pipelines")) return Response.json([pipeline]);
+				if (path.endsWith("/merge_requests/6/pipelines")) return Response.json([current]);
 				if (path.endsWith(`/commits/${pipeline.sha}`))
 					return Response.json({ parent_ids: [headSha] });
-				if (path.endsWith("/pipelines/42")) return Response.json(pipeline);
+				if (path.endsWith("/pipelines/42")) return Response.json(current);
 				if (path.endsWith("/pipelines/42/jobs"))
 					return Response.json(
 						[...traces.keys()].map((id) => ({ id, name: "test", status: "failed" })),
@@ -159,4 +163,13 @@ it("replays a chunk without skipping bytes and binds the stream to the owning tu
 	await expect(f.call("read", { handle, offset: 7 })).resolves.toEqual({ done: true });
 	await expect(f.call("read", { handle, offset: 7 })).resolves.toEqual({ done: true });
 	await f.call("close", { handle });
+});
+
+it("keeps the supersession diagnostic when the pipeline changes before opening a trace", async () => {
+	const f = await fixture(2);
+	f.traces.set(50, () => new Response("failure trace"));
+	await expect(f.prepare()).rejects.toThrow(
+		"GitLab CI failure is no longer current for the bound merge request",
+	);
+	expect(await readdir(f.dir)).not.toContain("manifest.json");
 });

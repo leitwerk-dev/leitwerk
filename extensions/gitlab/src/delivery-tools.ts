@@ -117,6 +117,18 @@ export function registerGitLabDeliveryTools(
 			const expectedTitle = stringArg(args, "expectedTitle");
 			const headSha = stringArg(args, "headSha");
 			const noteId = args.feedbackNoteId === undefined ? null : numberArg(args, "feedbackNoteId");
+			const dedupKey = createHash("sha256")
+				.update(
+					JSON.stringify([
+						client.baseUrl,
+						projectId,
+						iid,
+						ctx.process.id,
+						noteId ?? ctx.idempotencyKey,
+						title,
+					]),
+				)
+				.digest("hex");
 			if (
 				!title ||
 				title !== title.trim() ||
@@ -142,7 +154,7 @@ export function registerGitLabDeliveryTools(
 			const mr = await ctx.externalWrites.ensure(
 				{
 					writeType: "gitlab.update_mr_title",
-					dedupKey: `${projectId}:${iid}:${noteId ?? ctx.idempotencyKey}:${createHash("sha256").update(title).digest("hex")}`,
+					dedupKey,
 				},
 				{
 					reconcile: async (phase) => {

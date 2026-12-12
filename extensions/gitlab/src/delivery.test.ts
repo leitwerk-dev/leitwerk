@@ -127,6 +127,71 @@ it("reconciles an ambiguous title update but never replays over a later human ed
 	expect(title).toBe("Later human edit");
 });
 
+it("updates titles independently when GitLab installations reuse numeric IDs", async () => {
+	const firstOrigin = "https://first.test";
+	const secondOrigin = "https://second.test";
+	const titles = new Map([
+		[firstOrigin, "Old title"],
+		[secondOrigin, "Old title"],
+	]);
+	let origin = firstOrigin;
+	const { api, tools } = createToolCollector();
+	registerGitLabDeliveryTools(
+		api,
+		{
+			profiles: () => ["test"],
+			client: () =>
+				new GitLabClient(
+					{ baseUrl: origin, token: "test" },
+					{
+						async fetch(url, init) {
+							const requestOrigin = new URL(String(url)).origin;
+							if (init?.method === "PUT")
+								titles.set(requestOrigin, JSON.parse(String(init.body)).title);
+							return Response.json({
+								iid: 1,
+								title: titles.get(requestOrigin),
+								state: "opened",
+								sha: "head",
+								source_project_id: 7,
+								target_project_id: 7,
+								source_branch: "feature",
+								target_branch: "main",
+							});
+						},
+					},
+				),
+		},
+		{} as ProcessProjectRepoLike,
+	);
+	const tool = tools.get("gitlab_update_bound_merge_request_title");
+	const project = {
+		instanceId: "process",
+		key: "repo",
+		workBranch: "feature",
+		baseBranch: "main",
+		metadata: { gitlab: { profile: "test", projectId: 7, iid: 1 } },
+	};
+	const ctx = {
+		process: { id: "process" },
+		project,
+		projects: [project],
+		signal: new AbortController().signal,
+	} as unknown as IntegrationToolExecutionContext;
+	for (origin of [firstOrigin, secondOrigin]) {
+		await expect(
+			tool?.execute(ctx, {
+				projectKey: "repo",
+				title: "New title",
+				expectedTitle: "Old title",
+				headSha: "head",
+				feedbackNoteId: 42,
+			}),
+		).resolves.toEqual({ title: "New title" });
+	}
+	expect([...titles.values()]).toEqual(["New title", "New title"]);
+});
+
 it("recovers remote MR creation before local binding and preserves existing MR-bound tools", async ({
 	onTestFinished,
 }) => {

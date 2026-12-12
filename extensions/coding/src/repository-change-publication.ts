@@ -241,6 +241,7 @@ export interface RepositoryChangePublicationAdapter<P> {
 		ctx: PublicationContext<P>,
 		current: PublicationState,
 		projectKey: string,
+		reconciledHead: string | null,
 	): Promise<string>;
 	/** Reconcile a single-repository no-change outcome. @public */
 	unchanged?(ctx: PublicationContext<P>): Promise<void>;
@@ -394,6 +395,8 @@ type AdjustmentInvocation = {
 	commitMessage?: string;
 	/** A title correction does not itself authorize a history rewrite. @internal */
 	titleChange?: MergeRequestTitleChange;
+	/** Active feedback note explicitly requesting a commit-message rewrite. @internal */
+	historyRewriteNoteId?: number;
 };
 
 /** @internal */
@@ -758,6 +761,8 @@ export function createRepositoryChangePublication<P>(
 		!current.reconciliationRequired &&
 		current.repairReason === "feedback" &&
 		current.feedbackIds.length > 0;
+	const matchesHistoryRewriteNote = (current: PublicationState, noteId: unknown) =>
+		allowsFeedbackHistoryRewrite(current) && current.feedbackIds.some(({ id }) => id === noteId);
 	const runRepository = async (ctx: PublicationContext<P>) => {
 		const repo = ctx.repo.get("repo");
 		const target = repositoryTarget(repo);
@@ -832,10 +837,13 @@ export function createRepositoryChangePublication<P>(
 			await adapter.unchanged?.(ctx);
 			return result("completed");
 		}
-		const origin = current.delivery.adjustment?.origin;
+		const adjustment = current.delivery.adjustment;
 		const lastPublishedHead = current.lastPublishedHeadSha ?? current.headSha;
 		const allowHistoryRewrite =
-			origin === "ci" || (origin === "feedback" && allowsFeedbackHistoryRewrite(current));
+			adjustment?.publishRequired === true &&
+			(adjustment.origin === "ci" ||
+				(adjustment.origin === "feedback" &&
+					matchesHistoryRewriteNote(current, adjustment.historyRewriteNoteId)));
 		let publicationLease = current.headSha;
 		if (
 			(!current.headSha || current.delivery.adjustment) &&
@@ -884,8 +892,7 @@ export function createRepositoryChangePublication<P>(
 			update({ delivery: { issueLinked: true } });
 		}
 
-		if (current.delivery.adjustment) {
-			const adjustment = current.delivery.adjustment;
+		if (adjustment) {
 			if (adjustment.origin === "rebase" && !hasPreparedRebase(rebaseInput(ctx)))
 				return reconcileAgain();
 			let adjustmentPublished = false;
@@ -1222,6 +1229,24 @@ export function createRepositoryChangePublication<P>(
 		};
 		const usesGeneratedRepairMessage = (state: RepositoryChangeState) =>
 			!!adapter.useInitialCommitSubject && originFor(state) !== "rebase";
+		const canRequestHistoryRewrite = (state: RepositoryChangeState, outcome: string) =>
+			kind === "feedback" &&
+			outcome === "changes_ready" &&
+			allowsFeedbackHistoryRewrite(remote(state));
+		const readHistoryRewriteNote = (
+			state: RepositoryChangeState,
+			outcome: string,
+			value: unknown,
+		) => {
+			if (value === undefined) return undefined;
+			if (
+				!canRequestHistoryRewrite(state, outcome) ||
+				typeof value !== "number" ||
+				!matchesHistoryRewriteNote(remote(state), value)
+			)
+				throw new Error("Cite an active feedback note requesting the commit-message rewrite");
+			return value;
+		};
 		const readMetadata = (state: RepositoryChangeState, raw: unknown) => {
 			const args = asUnknownRecord(raw);
 			const value = args?.commitMessage;
@@ -1259,8 +1284,7 @@ export function createRepositoryChangePublication<P>(
 				const project = ctx.repo.get(activeKey(ctx.state) ?? "repo");
 				const target = repositoryTarget(project);
 				const current = remote(ctx.state);
-				const ciFailureManifest =
-					kind === "ci" ? await adapter.prepareCiFailure?.(ctx, current, project.key) : undefined;
+				let ciFailureManifest: string | undefined;
 				const targetRebase =
 					!current.reconciliationRequired && repairReason(ctx.state, kind) === "rebase";
 				const repair = targetRebase ? rebaseInput(ctx) : null;
@@ -1283,12 +1307,20 @@ export function createRepositoryChangePublication<P>(
 							steps: [{ id: "reconcile_source", label, status }],
 						});
 					report("Reconcile remote changes and retained local work", "in_progress");
-					const { status, headSha } = await reconcile(
+					const { status, headSha, remoteHead } = await reconcile(
 						repositoryContext(ctx),
 						current,
 						target,
-						kind === "ci" || allowsFeedbackHistoryRewrite(current),
+						kind === "ci",
 					);
+					if (kind === "ci") {
+						ciFailureManifest = await adapter.prepareCiFailure?.(
+							ctx,
+							current,
+							project.key,
+							remoteHead,
+						);
+					}
 					if (status === "conflicts") {
 						report("Resolve reconciliation conflicts", "in_progress");
 						return {
@@ -1352,7 +1384,7 @@ export function createRepositoryChangePublication<P>(
 							: "If CI evidence requires a title correction, read the current MR and propose titleChange with expectedTitle and title. Use no_changes when only the title needs changing."),
 					adapter.allowFeedbackHistoryRewrite &&
 						(kind === "ci" || allowsFeedbackHistoryRewrite(current)) &&
-						"If CI evidence or explicit reviewer feedback requires a published commit-message or trailer correction, and no reconciliation or rebase is in progress, amend or reword only the affected local work-branch commits. Preserve authorship, unrelated changes, and sign-offs. Call changes_ready for any local history change. Never push; Deliver verifies the exact source-head lease. Use cannot_repair with an explanation if publication cannot safely proceed.",
+						`If ${kind === "ci" ? "CI evidence" : "an active feedback note explicitly"} requires a published commit-message or trailer correction, and no reconciliation or rebase is in progress, amend or reword only the affected local work-branch commits. Preserve authorship, unrelated changes, and sign-offs. Call changes_ready for any local history change.${kind === "feedback" ? " Include the requesting note ID in historyRewriteNoteId." : ""} Never push; Deliver verifies the exact source-head lease. Use cannot_repair with an explanation if publication cannot safely proceed.`,
 					ctx.prepared?.submoduleWarning,
 				]
 					.filter(Boolean)
@@ -1361,6 +1393,11 @@ export function createRepositoryChangePublication<P>(
 			.validateOutcome((ctx, submission) => {
 				if (submission.outcome !== "changes_ready" && submission.outcome !== "no_changes")
 					return [];
+				readHistoryRewriteNote(
+					ctx.state,
+					submission.outcome,
+					asUnknownRecord(submission.params)?.historyRewriteNoteId,
+				);
 				const { commitMessage } = readMetadata(ctx.state, submission.params);
 				if (
 					usesGeneratedRepairMessage(ctx.state) &&
@@ -1381,6 +1418,15 @@ export function createRepositoryChangePublication<P>(
 					.resolveParameters((ctx): Record<string, OutcomeToolParameterSpec> => {
 						const ids = discussions(ctx.state);
 						return {
+							...(canRequestHistoryRewrite(ctx.state, name)
+								? {
+										historyRewriteNoteId: {
+											type: "number",
+											description:
+												"Active note explicitly requesting a published commit-message or trailer rewrite",
+										},
+									}
+								: {}),
 							...(ids.length
 								? {
 										discussionReplies: {
@@ -1436,6 +1482,11 @@ export function createRepositoryChangePublication<P>(
 								adjustment: {
 									origin: originFor(ctx.state),
 									...readMetadata(ctx.state, event.params),
+									historyRewriteNoteId: readHistoryRewriteNote(
+										ctx.state,
+										name,
+										event.params?.historyRewriteNoteId,
+									),
 									publishRequired:
 										name === "changes_ready" || !!remote(ctx.state).reconciliationRequired,
 									summary:

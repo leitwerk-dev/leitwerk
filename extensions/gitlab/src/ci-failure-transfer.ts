@@ -12,6 +12,9 @@ import { resolveGitLabBinding } from "./tools.js";
 
 /** @internal */
 export const CI_FAILURE_TOOL = "gitlab_prepare_ci_failure";
+/** @internal */
+export const CI_FAILURE_SUPERSEDED_MESSAGE =
+	"GitLab CI failure is no longer current for the bound merge request";
 const CHUNK_BYTES = 64 * 1024;
 const IDLE_TIMEOUT_MS = 60_000;
 
@@ -132,7 +135,7 @@ export function registerCiFailureTransfer(api: ServerExtensionAPI, integration: 
 				pipeline?.id !== numberArg(args, "pipelineId") ||
 				pipeline.status !== "failed"
 			)
-				throw new Error("GitLab CI failure is no longer current for the bound merge request");
+				throw new Error(CI_FAILURE_SUPERSEDED_MESSAGE);
 			const jobs = (await client.listFailedJobs(pipeline.project_id, pipeline.id, ctx.signal))
 				.filter((job) => job.status === "failed")
 				.map(({ id, name, status, web_url, failure_reason }) => ({

@@ -294,6 +294,58 @@ describe("Jira coordinated GitLab change", () => {
 		]);
 	}, 60000);
 
+	it("requires explicit feedback to publish rewritten history", async ({ onTestFinished }) => {
+		const f = await jiraFixture(onTestFinished, { skipPlan: true, skipSimplification: true });
+		const id = await f.launch();
+		const [mr] = f.gitlab.state.mrs;
+		const head = () => f.git.head(f.remotes[0], mr.source_branch);
+		const before = head();
+		const key = `${mr.project_id}:${mr.iid}`;
+		const addFeedback = (id: number, body: string) => {
+			f.gitlab.state.feedback ??= {};
+			f.gitlab.state.feedback[key] = [
+				...(f.gitlab.state.feedback[key] ?? []),
+				{
+					id,
+					discussionId: String(id),
+					body,
+					author: "reviewer",
+					createdAt: new Date(0).toISOString(),
+				},
+			];
+			f.gitlab.save();
+		};
+		f.setRepair("history");
+		f.setHistoryRewrite({ message: "docs: clarify the service guide", noteId: 42 });
+		addFeedback(42, "Reword the published commit message");
+		await f.poll();
+		await f.waitForProcess(
+			id,
+			() => f.remote(id, "repo_1").delivery.feedbackResult?.published === true,
+			"verified history rewrite",
+		);
+		const rewritten = head();
+		expect(rewritten).not.toBe(before);
+		expect(f.git.run(f.remotes[0], ["show", "-s", "--format=%s", rewritten])).toBe(
+			"docs: clarify the service guide",
+		);
+		await f.poll();
+		await f.wait(id, "deliver_change");
+
+		f.setRepair("none");
+		f.setTitleChange({
+			expectedTitle: mr.title,
+			title: "Service guide update",
+			feedbackNoteId: 43,
+		});
+		f.setHistoryRewrite({ message: "docs: unintended commit reword" });
+		addFeedback(43, "Only correct the MR title");
+		await f.poll({ allowError: true });
+		await f.wait(id, "deliver_change", "error");
+		expect(head()).toBe(rewritten);
+		expect(mr.title).not.toBe("Service guide update");
+	}, 60000);
+
 	it("bypasses the current plan from its Jira label and skips both simplification turns", async ({
 		onTestFinished,
 	}) => {

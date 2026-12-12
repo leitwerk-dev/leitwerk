@@ -110,7 +110,8 @@ esac
 		edits = 0;
 	let failPublication = false;
 	let failTitleUpdate = false;
-	let repairMode: "change" | "none" | "operator" = "change";
+	let repairMode: "change" | "none" | "operator" | "history" = "change";
+	let historyRewrite: { message: string; noteId?: number } | undefined;
 	let titleChange: { expectedTitle: string; title: string; feedbackNoteId: number } | undefined;
 	let repairHold:
 		| {
@@ -202,6 +203,13 @@ esac
 					await hold.release.promise;
 				}
 				const key = promptText.match(/Repository: (repo_\d+)/)?.[1];
+				if (key && historyRewrite)
+					git.run(path.join(workspaceRoot, key), [
+						"commit",
+						"--amend",
+						"-m",
+						historyRewrite.message,
+					]);
 				if (key && repairMode === "change")
 					writeFileSync(path.join(workspaceRoot, key, "README.md"), `Repaired ${key} ${++edits}\n`);
 				const feedbackIds =
@@ -247,6 +255,9 @@ esac
 											reviewSummary: "Corrected the requested merge request title.",
 										}
 									: {}),
+								...(historyRewrite?.noteId === undefined
+									? {}
+									: { historyRewriteNoteId: historyRewrite.noteId }),
 							},
 						},
 					],
@@ -599,6 +610,9 @@ esac
 		},
 		setRepair(value: typeof repairMode) {
 			repairMode = value;
+		},
+		setHistoryRewrite(value: typeof historyRewrite) {
+			historyRewrite = value;
 		},
 		setTitleChange(value: typeof titleChange) {
 			titleChange = value;

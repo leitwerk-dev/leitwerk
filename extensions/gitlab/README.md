@@ -109,8 +109,8 @@ The extension contains no Renovate selection or repair policy. `./testing` expor
 
 ## CI repair evidence
 
-Before prompting the repair model, GitLab change workflows verify that the
-failed pipeline belongs to the current MR head and save the complete raw trace of
+Before prompting the repair model, GitLab change workflows reconcile the checkout,
+verify that the failed pipeline belongs to the reconciled MR head, and save the complete raw trace of
 each failed job under `ci-failure/project-<key>/<pipeline-id>/` in the process
 workspace, outside the Git checkout. `manifest.json` identifies the MR head, the
 CI-tested revision (which may be a synthetic merge), and the failed jobs. The
@@ -223,6 +223,11 @@ resolution, validation retries and safe publication use the shared
 [Coding reconciliation contract](../coding/README.md#source-branch-reconciliation).
 If the branch push succeeds before an MR title update fails, retry verifies
 the previously published commit and includes it in the feedback reply.
+Title correction checks the observed title, branch binding and source head before
+the update and verifies them after it. GitLab's update API has no conditional
+title write, so an edit between the check and update can still be overwritten.
+Feedback can rewrite a published commit message or trailer when the adjustment
+cites the active note requesting the rewrite and the source-head lease still matches.
 
 ## Creating repository changes
 

@@ -91,27 +91,25 @@ export async function prepareGitLabCiFailure(
 	for (const job of failure.jobs) {
 		const name = `job-${job.id}.log`;
 		let sizeBytes = 0;
+		const { handle } = (await call("open", { jobId: job.id })) as { handle: string };
 		try {
 			await writeAtomically(join(path, name), async (file) => {
-				const { handle } = (await call("open", { jobId: job.id })) as { handle: string };
-				try {
-					while (true) {
-						const chunk = (await call("read", { handle, offset: sizeBytes })) as
-							| { done: true }
-							| { done: false; base64: string };
-						if (chunk.done) break;
-						const bytes = Buffer.from(chunk.base64, "base64");
-						await file.writeFile(bytes);
-						sizeBytes += bytes.length;
-					}
-				} finally {
-					await call("close", { handle }).catch(() => undefined);
+				while (true) {
+					const chunk = (await call("read", { handle, offset: sizeBytes })) as
+						| { done: true }
+						| { done: false; base64: string };
+					if (chunk.done) break;
+					const bytes = Buffer.from(chunk.base64, "base64");
+					await file.writeFile(bytes);
+					sizeBytes += bytes.length;
 				}
 			});
 		} catch (error) {
 			throw new Error(`Could not retain the complete GitLab trace for job ${job.id}`, {
 				cause: error,
 			});
+		} finally {
+			await call("close", { handle }).catch(() => undefined);
 		}
 		jobs.push({
 			id: job.id,

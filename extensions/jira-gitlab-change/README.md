@@ -188,10 +188,10 @@ the examples. Mixed or sparse history does not block delivery.
 
 Review feedback and CI repairs can propose a title correction without creating
 a commit. Delivery checks the bound open MR, source head and observed title before
-writing, then verifies the resulting title. A stale title stops delivery instead
-of overwriting a human edit. An explicit comment or CI policy failure can also
-request a local commit reword. Delivery publishes a rewrite only with a lease
-against the unchanged remote baseline.
+writing, then verifies the resulting title. See the [GitLab title update and
+concurrency rules](../gitlab/README.md#shared-mr-maintenance). An explicit comment
+or CI policy failure can also request a local commit reword. Feedback delivery
+requires the requesting note ID and a lease against the unchanged remote baseline.
 
 Only changed repositories publish MRs. Interrupted publication reconciles committed
 branches, pinned MR identities, and durable external writes. MR observations correlate

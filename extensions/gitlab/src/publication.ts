@@ -11,7 +11,7 @@ import {
 	resolvePullRequestGitIdentity,
 } from "@leitwerk-dev/coding/repository-change-publication";
 import { prepareGitLabCiFailure } from "./ci-failure-preparation.js";
-import { CI_FAILURE_TOOL } from "./ci-failure-transfer.js";
+import { CI_FAILURE_SUPERSEDED_MESSAGE, CI_FAILURE_TOOL } from "./ci-failure-transfer.js";
 import type { GitLabMergeRequest } from "./client.js";
 import type { GitLabDeliveryObservation, GitLabSourceConfig } from "./external.js";
 import { gitlabMaintenanceSource } from "./maintenance.js";
@@ -166,7 +166,8 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 		namespace,
 		prepareSubmodules: true,
 		feedbackDiscussionReplies: true,
-		async prepareCiFailure(ctx, current, projectKey) {
+		async prepareCiFailure(ctx, current, projectKey, reconciledHead) {
+			if (reconciledHead !== current.headSha) throw new Error(CI_FAILURE_SUPERSEDED_MESSAGE);
 			const report = (status: "in_progress" | "completed") =>
 				ctx.reportProgress({
 					title: "Preparing GitLab CI repair",
