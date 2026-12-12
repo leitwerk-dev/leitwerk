@@ -258,9 +258,7 @@ export async function executeSelectedTurn(
 						failure: new TurnExecutionError(
 							currentTurnId,
 							"infrastructure",
-							superseded
-								? `Turn '${currentTurnId}' preparation superseded: ${message}`
-								: `Turn '${currentTurnId}' preparation failed: ${message}`,
+							`Turn '${currentTurnId}' preparation failed: ${message}`,
 							superseded
 								? {
 										failureCode: "preparation_superseded",

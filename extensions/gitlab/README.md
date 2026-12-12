@@ -123,6 +123,11 @@ in the workspace. Raw traces are untrusted and may contain sensitive output.
 They follow normal workspace retention and export, so do not commit them or
 share a workspace export without reviewing its contents.
 
+A CI repair superseded before prompting returns to watching after maintenance
+confirms the MR head or pipeline changed. During an upgrade, workers can still
+transfer traces through the previous server version, and maintenance can recover
+parked repairs recorded with the previous preparation diagnostic.
+
 ## Merge request templates
 
 When creating a new merge request, Leitwerk reads

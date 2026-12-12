@@ -7,6 +7,7 @@ import type {
 } from "@leitwerk-dev/coding/repository-change-publication";
 import { TurnPreparationSupersededError } from "@leitwerk-dev/process-sdk";
 import {
+	CI_FAILURE_SUPERSEDED_MESSAGE,
 	CI_FAILURE_TOOL,
 	type CiFailureResponses,
 	type CiFailureSupersededResult,
@@ -62,19 +63,28 @@ export async function prepareGitLabCiFailure(
 			operation,
 			pipelineId,
 			headSha: current.headSha,
+			...(operation === "list" || operation === "open" ? { typedSupersession: true } : {}),
 			...args,
 		}) as Promise<CiFailureResponses[Operation]>;
-	const requireCurrent = <T extends { status: "ready" }>(
+	const requireCurrent = <T extends { status?: never }>(
 		result: T | CiFailureSupersededResult,
 	): T => {
-		if (result.status === "ready") return result;
-		throw new TurnPreparationSupersededError(
-			"GitLab CI failure is no longer current for the bound merge request",
-			{ projectKey, pipelineId, reason: result.reason },
-		);
+		if (result.status !== "superseded") return result;
+		throw new TurnPreparationSupersededError(CI_FAILURE_SUPERSEDED_MESSAGE, {
+			projectKey,
+			pipelineId,
+			reason: result.reason,
+		});
 	};
 	const failure = requireCurrent(await call("list"));
-	if (!failure.jobs.length || failure.jobs.some(({ id }) => !Number.isSafeInteger(id) || id < 1))
+	if (
+		failure.pipelineId !== pipelineId ||
+		failure.headSha !== current.headSha ||
+		!failure.jobs.length ||
+		failure.jobs.some(
+			({ id, status }) => !Number.isSafeInteger(id) || id < 1 || status !== "failed",
+		)
+	)
 		throw new Error("GitLab did not return failed jobs for the expected pipeline and MR head");
 
 	const root = await directory(join(ctx.workspaceRoot, "ci-failure"));
@@ -129,7 +139,7 @@ export async function prepareGitLabCiFailure(
 	if (latest.pipelineSha !== failure.pipelineSha || jobIds(latest) !== jobIds(failure))
 		throw new Error("GitLab failed jobs changed during trace download; retry preparation");
 
-	const { status: _status, jobs: _failedJobs, ...pipeline } = failure;
+	const { jobs: _failedJobs, ...pipeline } = failure;
 	const manifest = join(path, "manifest.json");
 	await writeAtomically(manifest, (file) =>
 		file.writeFile(`${JSON.stringify({ ...pipeline, jobs }, null, 2)}\n`),
