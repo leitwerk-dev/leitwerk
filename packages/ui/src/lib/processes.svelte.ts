@@ -224,7 +224,6 @@ async function loadSidebarPage(offset: number, windowEnd = 0): Promise<boolean> 
 		return true;
 	} catch (error) {
 		if (sidebarPageGuard.isStale(gen)) return false;
-		refreshSidebarAfterPage = false;
 		failedSidebarRequest = { offset, windowEnd };
 		sidebarInstances.update((state) => ({
 			...state,

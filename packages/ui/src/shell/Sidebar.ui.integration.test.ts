@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
+import { createDurableWsFrame } from "@leitwerk-dev/protocol";
 import type {
 	ProcessSidebarInstance,
 	ProcessSidebarInstancesResponseBody,
 } from "@leitwerk-dev/protocol/http-contracts";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { refreshProcessSidebar, sidebarInstances } from "../lib/processes.svelte.js";
+import { handleWsEvent, refreshProcessSidebar, sidebarInstances } from "../lib/processes.svelte.js";
 import { navigate, type Route } from "../lib/router.svelte";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import { flushUi as flush } from "../test-support/wait.js";
@@ -523,6 +524,48 @@ describe("Sidebar", () => {
 			40,
 		);
 		expect(document.activeElement?.textContent).toContain("Second review");
+	});
+
+	it("refreshes earlier rows after a pagination retry when a live update arrives", async () => {
+		const failedPage = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
+		const firstPage = Array.from({ length: 40 }, (_, index) => row(`review-${index}`));
+		const secondPage = { items: [row("Second page review")], nextOffset: null };
+		mocks.fetchProcessSidebarInstances
+			.mockResolvedValueOnce({ items: firstPage, nextOffset: 40 })
+			.mockReturnValueOnce(failedPage.promise)
+			.mockResolvedValueOnce(secondPage)
+			.mockResolvedValueOnce({
+				items: [row("review-0", { title: "Refreshed first review" }), ...firstPage.slice(1)],
+				nextOffset: 40,
+			})
+			.mockResolvedValueOnce(secondPage);
+		const { target } = mountSubject();
+		await flush();
+		click(target.querySelector('[data-process-type="review"]'));
+		await flush();
+		click(target.querySelector(".load-more"));
+		handleWsEvent(
+			createDurableWsFrame({
+				type: "process.updated",
+				instanceId: "review-0",
+				payload: { process: { title: "Refreshed first review" } },
+			}),
+		);
+		await vi.waitFor(() => expect(mocks.fetchProcessSidebar).toHaveBeenCalledTimes(2));
+
+		failedPage.reject(new Error("Service unavailable"));
+		await flush();
+		expect(target.querySelector(".load-more")?.textContent).toContain("Retry");
+		expect(mocks.fetchProcessSidebarInstances).toHaveBeenCalledTimes(2);
+		click(target.querySelector(".load-more"));
+		await flush();
+
+		const panel = target.querySelector("#processes-popover");
+		expect(panel?.querySelector('[href="/processes/review-0"]')?.textContent).toContain(
+			"Refreshed first review",
+		);
+		expect(panel?.textContent).toContain("Second page review");
+		expect(panel?.querySelectorAll(".instance-row")).toHaveLength(41);
 	});
 
 	it("returns focus on Escape or Back, but leaves click-away focus alone", async () => {
