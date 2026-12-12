@@ -75,7 +75,6 @@ vi.mock("../lib/api", () => ({
 	fetchProcessActionModelPreview: mockFetchProcessActionModelPreview,
 	fetchProcessDetail: async (...args: unknown[]) =>
 		compactTestDetail(await mockFetchProcessDetail(...args)),
-	fetchProcessesList: vi.fn().mockResolvedValue({ processes: [], futureExecutions: [] }),
 	fetchTicketCreationTools: mockFetchTicketCreationTools,
 	fetchExecutionInspection: async (
 		instanceId: string,

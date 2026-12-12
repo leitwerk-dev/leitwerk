@@ -10,7 +10,7 @@ import { fetchLaunchers } from "../lib/api.js";
 import { isInteractiveTarget, isPlainShortcut, isTextEntryTarget } from "../lib/keyboard.js";
 import { keyboardShortcutHelpOpen } from "../lib/keyboard-shortcuts-help.js";
 import { queueProcessLaunchNotice } from "../lib/process-launch-notices.svelte";
-import { upsertFutureExecution } from "../lib/processes.svelte.js";
+import { refreshProcessSidebar } from "../lib/processes.svelte.js";
 import { consumePendingRetryConfig } from "../lib/retry-config.svelte.js";
 import {
 	buildCreateProcessPath,
@@ -218,7 +218,7 @@ function handleLaunched(instanceId: string, launchWarning?: string | null) {
 }
 
 function handleScheduled(futureExecution: FutureLaunchSummary) {
-	upsertFutureExecution(futureExecution);
+	void refreshProcessSidebar();
 	navigate(buildFutureLaunchPath(futureExecution.id));
 }
 </script>

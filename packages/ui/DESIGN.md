@@ -142,7 +142,7 @@ The palette is restrained: Slate Ink and cool operational neutrals carry most of
 
 **The State-Is-Copy Rule.** Color supports state; copy names state. Error, warning, success, scheduled, and waiting states must include readable text labels, not just colored marks.
 
-Compact sidebar process rows are an exception: they use a status dot to preserve the two-line layout. The row's accessible name and hover title include the status text; process detail views retain visible state labels.
+Sidebar instance rows show status in text. Subtle red and amber turn labels draw attention to errors and waiting work without relying on color alone.
 
 **The White-Is-Work Rule.** White surfaces are where work happens. Gray surfaces group shell/navigation context; tinted state surfaces are temporary, local, and purposeful.
 
@@ -238,9 +238,9 @@ The [Settings surface brief](surfaces/settings.md) records scope selection, purp
 
 Navigation is a persistent operational shell, not a marketing frame.
 
-- **Sidebar:** Soft gray surface, grouped rows for Current, Future, and Browse. Active rows use subtle Operational Blue tint or stronger border, not loud fills.
+- **Sidebar:** Soft gray surface with one row per process type and aligned **Err / Wait / Run / Fut** counts. Use tabular numerals, muted zero dashes, and full accessible status labels. Omit totals, icons, and chevrons from type rows.
 - **Collapsed Rail:** Icon controls are standard, compact, and labeled with accessible names. Popovers must remain content-scoped and not clip inside overflow containers.
-- **Process Rows:** Expanded sidebar rows are text-first: title, readable state metadata, and optional secondary line. Color only the state word inside the normal metadata flow when scan emphasis is useful; avoid dominant leading status icons, dots, or symbolic badges in front of Current/Future rows.
+- **Instance Popover:** Keep search and status on one line above a single scrolling list. Use text-first rows for title, status, turn, and time. Place the panel next to the sidebar on desktop and inside the navigation drawer on mobile.
 - **Identity Footer:** Pin the account icon and name below the scrolling navigation. Its compact popover exposes API tokens and keyboard help in both authentication modes. When authentication is enabled, show the authenticated user's name (falling back to the actor id) and Leitwerk-session logout. When authentication is disabled, show “Anonymous” and omit logout. Preserve accessible names and the same behavior in the collapsed rail.
 - **Mobile:** Under the narrow breakpoint, expose global navigation as a closed-by-default drawer from a sticky shell bar. Preserve the full navigation hierarchy and identity/help footer, and close the drawer after navigation. Process-local overlays must use another edge so navigation layers remain spatially distinct.
 

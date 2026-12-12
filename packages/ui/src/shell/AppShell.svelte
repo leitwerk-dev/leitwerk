@@ -279,7 +279,14 @@ $effect(() => {
 				<path d="m6 6 12 12M18 6 6 18" />
 			</svg>
 		</button>
-		<Sidebar currentRoute={route} {authEnabled} {actor} {userInformationAvailable} />
+		<Sidebar
+			currentRoute={route}
+			{authEnabled}
+			{actor}
+			{userInformationAvailable}
+			navigationVisible={!mobileLayout || mobileSidebarOpen}
+			onInstanceNavigation={() => closeMobileSidebar()}
+		/>
 	</div>
 	{#if $browserUiExtensionShellIndicators.length > 0}
 		<div class="browser-ui-extension-indicators" data-section="browser-ui-extension-indicators">
