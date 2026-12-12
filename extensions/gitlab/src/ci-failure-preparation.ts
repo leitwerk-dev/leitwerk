@@ -5,16 +5,13 @@ import type {
 	PublicationContext,
 	PublicationState,
 } from "@leitwerk-dev/coding/repository-change-publication";
-import { CI_FAILURE_TOOL } from "./ci-failure-transfer.js";
-import type { GitLabJob } from "./client.js";
-
-type Failure = {
-	pipelineId: number;
-	pipelineUrl: string;
-	pipelineSha: string;
-	headSha: string;
-	jobs: GitLabJob[];
-};
+import { TurnPreparationSupersededError } from "@leitwerk-dev/process-sdk";
+import {
+	CI_FAILURE_SUPERSEDED_MESSAGE,
+	CI_FAILURE_TOOL,
+	type CiFailureResponses,
+	type CiFailureSupersededResult,
+} from "./ci-failure-transfer.js";
 
 async function directory(path: string) {
 	await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
@@ -47,7 +44,7 @@ export async function prepareGitLabCiFailure(
 	ctx: Pick<PublicationContext<unknown>, "workspaceRoot" | "callIntegrationTool">,
 	current: Pick<PublicationState, "headSha" | "pipeline">,
 	projectKey: string,
-) {
+): Promise<string> {
 	const pipelineId = current.pipeline?.number;
 	if (
 		!ctx.workspaceRoot ||
@@ -57,21 +54,35 @@ export async function prepareGitLabCiFailure(
 		pipelineId < 1
 	)
 		throw new Error("GitLab CI repair is missing its workspace or pipeline binding");
-	const call = (operation: string, args: Record<string, unknown> = {}) =>
+	const call = <Operation extends keyof CiFailureResponses>(
+		operation: Operation,
+		args: Record<string, unknown> = {},
+	) =>
 		ctx.callIntegrationTool(CI_FAILURE_TOOL, {
 			projectKey,
 			operation,
 			pipelineId,
 			headSha: current.headSha,
+			...(operation === "list" || operation === "open" ? { typedSupersession: true } : {}),
 			...args,
+		}) as Promise<CiFailureResponses[Operation]>;
+	const requireCurrent = <T extends { status?: never }>(
+		result: T | CiFailureSupersededResult,
+	): T => {
+		if (result.status !== "superseded") return result;
+		throw new TurnPreparationSupersededError(CI_FAILURE_SUPERSEDED_MESSAGE, {
+			projectKey,
+			pipelineId,
+			reason: result.reason,
 		});
-	const failure = (await call("list")) as Failure;
+	};
+	const failure = requireCurrent(await call("list"));
 	if (
 		failure.pipelineId !== pipelineId ||
 		failure.headSha !== current.headSha ||
 		!failure.jobs.length ||
 		failure.jobs.some(
-			(job) => !Number.isSafeInteger(job.id) || job.id < 1 || job.status !== "failed",
+			({ id, status }) => !Number.isSafeInteger(id) || id < 1 || status !== "failed",
 		)
 	)
 		throw new Error("GitLab did not return failed jobs for the expected pipeline and MR head");
@@ -91,13 +102,11 @@ export async function prepareGitLabCiFailure(
 	for (const job of failure.jobs) {
 		const name = `job-${job.id}.log`;
 		let sizeBytes = 0;
-		const { handle } = (await call("open", { jobId: job.id })) as { handle: string };
+		const { handle } = requireCurrent(await call("open", { jobId: job.id }));
 		try {
 			await writeAtomically(join(path, name), async (file) => {
 				while (true) {
-					const chunk = (await call("read", { handle, offset: sizeBytes })) as
-						| { done: true }
-						| { done: false; base64: string };
+					const chunk = await call("read", { handle, offset: sizeBytes });
 					if (chunk.done) break;
 					const bytes = Buffer.from(chunk.base64, "base64");
 					await file.writeFile(bytes);
@@ -121,8 +130,8 @@ export async function prepareGitLabCiFailure(
 		});
 	}
 
-	const latest = (await call("list")) as Failure;
-	const jobIds = (evidence: Failure) =>
+	const latest = requireCurrent(await call("list"));
+	const jobIds = (evidence: typeof failure) =>
 		evidence.jobs
 			.map((job) => job.id)
 			.sort((a, b) => a - b)

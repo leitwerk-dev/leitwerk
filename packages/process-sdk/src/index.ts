@@ -21,6 +21,7 @@ export {
 	type ActionExecutionFailureStageLike,
 	type ActionExecutionResultLike,
 	type CoreServerSetupDeps,
+	type CurrentTurnFailureEvidence,
 	coreHostCapabilities,
 	type DeferredProcessActivationFailure,
 	type DeferredProcessActivationOutcome,
@@ -144,8 +145,10 @@ export type {
 } from "./extension-api.js";
 export {
 	findUiLauncherById,
+	isTurnPreparationSupersededError,
 	SafeLaunchPreparationError,
 	SafeOutcomePlanningError,
+	TurnPreparationSupersededError,
 } from "./extension-api.js";
 export { defineExternalActionSource } from "./external-action-source.js";
 export {

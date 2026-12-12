@@ -129,6 +129,11 @@ Worker messages use WebSocket (`/internal/workers/connect`) and `@leitwerk-dev/w
 - **`worker.turn_outcome` / `worker.turn_failed`**: reports correlated terminal result or failure.
 - **`worker.cleanup_started` / `worker.cleanup_completed` / `worker.lifecycle_parked` / `worker.failed`**: reports graceful cleanup stages, parked lifecycle, and worker-level failure.
 
+An LLM turn can report `preparation_superseded` when the external evidence it needs
+changes during preparation. The server retains the failed attempt. Integration
+maintenance can verify the replacement evidence and resume the process from its
+gated idle turn without retrying the superseded attempt.
+
 Workers retry WebSocket connections until explicit shutdown or server startup timeout, emitting sanitized stage/code diagnostics (and bounded Pod termination messages on Kubernetes).
 
 ## Launch progress and admission

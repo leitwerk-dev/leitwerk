@@ -11,9 +11,10 @@ import {
 	type RepositoryChangePublicationAdapter,
 	resolvePullRequestGitIdentity,
 } from "@leitwerk-dev/coding/repository-change-publication";
+import { TurnPreparationSupersededError } from "@leitwerk-dev/process-sdk";
 import { prepareGitLabCiFailure } from "./ci-failure-preparation.js";
 import { CI_FAILURE_SUPERSEDED_MESSAGE, CI_FAILURE_TOOL } from "./ci-failure-transfer.js";
-import type { GitLabMergeRequest } from "./client.js";
+import { assertGitLabBranchBinding, type GitLabMergeRequest } from "./client.js";
 import type { GitLabDeliveryObservation, GitLabSourceConfig } from "./external.js";
 import { gitlabMaintenanceSource } from "./maintenance.js";
 import { registerGitLabPublicationMaintenance } from "./publication-maintenance.js";
@@ -42,20 +43,6 @@ export interface GitLabPublicationParams extends PublicationParams {
 
 	/** @internal */
 	doneLabel?: string | null;
-}
-/** @internal */
-export function assertGitLabBranchBinding(
-	mr: GitLabMergeRequest,
-	params: Partial<GitLabPublicationParams>,
-	projectId = params.projectId,
-): void {
-	if (
-		mr.source_project_id !== projectId ||
-		mr.target_project_id !== projectId ||
-		mr.source_branch !== params.workBranch ||
-		mr.target_branch !== params.baseBranch
-	)
-		throw new Error("GitLab maintenance branch binding changed");
 }
 
 /** @internal */
@@ -99,6 +86,20 @@ export function gitlabPublicationSource(
 	};
 }
 
+/** @internal */
+export function gitlabPublicationPipeline({ pipeline }: GitLabDeliveryObservation) {
+	return pipeline ? { ...pipeline, number: pipeline.id } : null;
+}
+
+/** @internal */
+export function currentGitLabFailure(event: GitLabDeliveryObservation) {
+	const pipeline = gitlabPublicationPipeline(event);
+	return pipeline?.status === "failed" &&
+		(pipeline.sha === event.mr.sha || event.pipelineSourceHead === event.mr.sha)
+		? pipeline
+		: null;
+}
+
 /** @public */
 export function gitlabPublicationEvidenceForRequest(
 	state: PublicationState,
@@ -129,18 +130,17 @@ export function gitlabPublicationEvidenceForRequest(
 			inlineCursor: 0,
 			remoteHeadSha: event.mr.sha,
 		};
-	if (
-		event.pipeline?.status === "failed" &&
-		(event.pipeline.sha === event.mr.sha || event.pipelineSourceHead === event.mr.sha)
-	)
-		return { kind: "failure", pipeline: { ...event.pipeline, number: event.pipeline.id }, ...key };
+	const pipeline = currentGitLabFailure(event);
+	if (pipeline) return { kind: "failure", pipeline, ...key };
 	return { kind: "observed", ...key };
 }
 /** Shared GitLab publication and repair operations. @public */
 export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicationParams>>(
 	sources: PublicationSource<P>[],
 	namespace = "gitlabRepoChange",
-	describeRequest = (ctx: PublicationContext<P>) =>
+	describeRequest: (
+		ctx: PublicationContext<P>,
+	) => Record<"body", string> | Promise<Record<"body", string>> = (ctx) =>
 		publicationRequestCopy(ctx, ctx.params.origin === "issue" ? String(ctx.params.issueUrl) : null),
 ): RepositoryChangePublicationAdapter<P> {
 	async function finalizeIssue(ctx: RemoteContext<P>, pr: PublicationRequest | null) {
@@ -173,7 +173,13 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 		prepareSubmodules: true,
 		feedbackDiscussionReplies: true,
 		async prepareCiFailure(ctx, current, projectKey, reconciledHead) {
-			if (reconciledHead !== current.headSha) throw new Error(CI_FAILURE_SUPERSEDED_MESSAGE);
+			if (reconciledHead !== current.headSha)
+				throw new TurnPreparationSupersededError(CI_FAILURE_SUPERSEDED_MESSAGE, {
+					projectKey,
+					pipelineId: current.pipeline?.number,
+					reason: "head_changed",
+					reconciledHead,
+				});
 			const report = (status: "in_progress" | "completed") =>
 				ctx.reportProgress({
 					title: "Preparing GitLab CI repair",
@@ -185,6 +191,7 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 			return manifest;
 		},
 		useInitialCommitSubject: true,
+		generateRepairCommitMessage: true,
 		allowFeedbackHistoryRewrite: true,
 		label: "GitLab MR",
 		ids: {
@@ -201,9 +208,7 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 				"gitlab_update_bound_merge_request_title",
 				"gitlab_observe_merge_request",
 				"gitlab_comment",
-				"gitlab_reply",
 				"gitlab_get_identity",
-				"gitlab_acknowledge_feedback",
 				"gitlab_add_issue_comment",
 				"gitlab_finalize_source_issue",
 			],
@@ -222,7 +227,7 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 			if (!initialSubject) throw new Error("Initial commit subject is required for the MR title");
 			return gitlabPublicationRequest(
 				await callFor(ctx)<GitLabMergeRequest>("gitlab_ensure_merge_request", {
-					...describeRequest(ctx),
+					body: (await describeRequest(ctx)).body,
 					title: initialSubject,
 				}),
 			);
@@ -237,7 +242,7 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 			if (!current.prNumber && !(project?.metadata?.gitlab as { iid?: number } | undefined)?.iid)
 				return null;
 			const { mr } = await callFor(ctx)<GitLabDeliveryObservation>("gitlab_observe_merge_request");
-			if (mr.state === "opened") assertGitLabBranchBinding(mr, ctx.params);
+			if (mr.state === "opened") assertGitLabBranchBinding(mr, ctx.params.projectId, ctx.params);
 			return mr.state === "opened" ? null : gitlabPublicationRequest(mr);
 		},
 		reconcileTerminal: (ctx, _current, pr) => finalizeIssue(ctx, pr),
@@ -250,20 +255,9 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 					writeKey: `gitlab:${ctx.process.id}:source-mr-link:${current.prNumber}`,
 				});
 		},
-		async acknowledge(ctx, current) {
-			for (const feedback of current.feedbackIds)
-				await callFor(ctx)("gitlab_acknowledge_feedback", { noteId: feedback.id });
-		},
-		async reply(ctx, current) {
-			for (const feedback of current.feedbackIds) {
-				if (!feedback.discussionId) throw new Error("GitLab feedback discussion is missing");
-				await callFor(ctx)("gitlab_reply", {
-					discussionId: feedback.discussionId,
-					body: `Review follow-up published at ${current.headSha?.slice(0, 8) ?? "the current revision"}.`,
-					writeKey: `gitlab:${ctx.process.id}:feedback-reply:${feedback.id}:${current.headSha}`,
-				});
-			}
-		},
+		// Server maintenance owns feedback; keep the shared adapter hooks for compatibility.
+		acknowledge: () => Promise.resolve(),
+		reply: () => Promise.resolve(),
 		async head(ctx) {
 			return (await callFor(ctx)<GitLabDeliveryObservation>("gitlab_observe_merge_request")).mr.sha;
 		},

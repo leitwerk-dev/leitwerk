@@ -181,8 +181,8 @@ combined result is validated before publication. See the
 
 The first published change commit supplies the MR title, up to 255 characters.
 Later commits do not rename it. Without a configured template, Leitwerk uses repository guidance and
-a bounded sample of target-branch subjects to infer the format. Review and CI
-commits reuse the inferred style from that repository. Where the style calls
+a bounded sample of recent target-branch subjects to infer the format for
+initial, review, and CI commits. Where the style calls
 for an issue key, Leitwerk uses the bound Jira issue rather than a key from
 the examples. Mixed or sparse history does not block delivery.
 
