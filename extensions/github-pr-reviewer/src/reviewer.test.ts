@@ -794,12 +794,14 @@ it("moves follow-up text into the review when a thread disappears before reply",
 	expect(f.requests[0].body).toContain("Resolved: **Title prior** — Fixed in head.");
 });
 
-it("recovers an accepted review when a later retry sees superseding work", async () => {
+it.each([
+	429, 503,
+])("recovers an accepted review after a failed receipt read (HTTP %i) and superseding work", async (status) => {
 	const f = toolFixture();
 	const finding = makeFinding("published");
 	f.state.report?.findings.push(finding);
 	const create = f.client.createPullRequestReview;
-	const reviews: Awaited<ReturnType<GitHubClientLike["listPullRequestReviews"]>> = [];
+	const reviews: Awaited<ReturnType<GitHubReviewClient["listPullRequestReviews"]>> = [];
 	f.client.listPullRequestReviews = async () => reviews;
 	f.client.createPullRequestReview = async (...args) => {
 		const review = await create(...args);
@@ -807,7 +809,7 @@ it("recovers an accepted review when a later retry sees superseding work", async
 		return review;
 	};
 	f.client.listReviewComments = async () => {
-		throw new IntegrationHttpError(503, "GitHub unavailable");
+		throw new IntegrationHttpError(status, "GitHub receipt read failed");
 	};
 	await expect(f.run(PUBLISH, [finding.id])).rejects.toThrow(
 		"Transient GitHub PR reviewer failure",

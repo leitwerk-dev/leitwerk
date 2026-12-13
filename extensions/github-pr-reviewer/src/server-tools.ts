@@ -60,12 +60,14 @@ export async function readTarget(
 	}
 }
 
+type PublicationStopOutcome = "aborted" | "completed" | "paused" | "superseded";
+
 async function checkTargetRevision(
 	client: GitHubReviewClient,
 	current: Awaited<ReturnType<typeof readTarget>>,
 	state: State,
 	signal: AbortSignal,
-) {
+): Promise<"eligible" | PublicationStopOutcome> {
 	if (current.status !== "eligible") return current.status;
 	const { repo, pr } = current;
 	const revision = state.revision;
@@ -79,7 +81,7 @@ async function checkTargetRevision(
 }
 
 class PublicationStopped extends Error {
-	constructor(readonly outcome: "aborted" | "completed" | "paused" | "superseded") {
+	constructor(readonly outcome: PublicationStopOutcome) {
 		super(`GitHub PR review publication stopped: ${outcome}`);
 	}
 }
