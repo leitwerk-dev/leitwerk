@@ -1,11 +1,12 @@
 <script lang="ts">
+import { parseWikiPageContent, type WikiPage } from "@leitwerk-dev/domain";
 import { tick, untrack } from "svelte";
-import { parseWikiPageContent, type WikiPage } from "../index.js";
-import type { WikiUiHost } from "./index.js";
+import { ApiResponseError } from "../lib/http-client.js";
+import { renderMarkdownToHtml } from "../lib/markdown.js";
+import { editWikiPage } from "../lib/wiki.js";
 
 let {
 	page,
-	host,
 	currentPage,
 	pages,
 	onSaved,
@@ -13,7 +14,6 @@ let {
 	onReload,
 }: {
 	page: WikiPage;
-	host: WikiUiHost;
 	currentPage: WikiPage | null;
 	pages: WikiPage[];
 	onSaved: (page: WikiPage) => void;
@@ -21,11 +21,6 @@ let {
 	onReload: () => Promise<void>;
 } = $props();
 const initial = untrack(() => page);
-const {
-	client: { editWikiPage },
-	renderMarkdownToHtml,
-	errorStatus,
-} = untrack(() => host);
 let title = $state(initial.title);
 let markdown = $state(initial.markdown);
 let applicability = $state(initial.applicability);
@@ -66,7 +61,8 @@ async function save(event: SubmitEvent) {
 			cause instanceof Error
 				? cause.message
 				: "Couldn't save this entry. Your draft has been kept.";
-		conflict = errorStatus(cause) === 409 || errorStatus(cause) === 404;
+		const statusCode = cause instanceof ApiResponseError ? cause.status : undefined;
+		conflict = statusCode === 409 || statusCode === 404;
 		await tick();
 		errorElement?.focus();
 	} finally {

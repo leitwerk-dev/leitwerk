@@ -18,13 +18,12 @@ IGNORED_NAMES = {".DS_Store", "__pycache__"}
 LIKEC4_WORKSPACE = Path("docs") / "maintainers" / "likec4"
 LIKEC4_BUNDLE = Path("assets") / "javascripts" / "likec4-views.js"
 BUNDLED = Path("extensions/bundled")
-WIKI_README = Path("packages/wiki/README.md")
 
 _LINK_RE = re.compile(r"(\]\(|^\[[^\]]+\]:\s*)(<)?([^)\s>]+)(>)?", re.MULTILINE)
 
 
 def _bundled_candidates(repo_root: Path) -> list[Path]:
-    patterns = ["extensions/*/README.md", "extensions/*/*.mmd", WIKI_README.as_posix()]
+    patterns = ["extensions/*/README.md", "extensions/*/*.mmd"]
     if (repo_root / ".git").exists():
         try:
             result = subprocess.run(
@@ -51,9 +50,7 @@ def _source_paths(repo_root: Path) -> dict[Path, Path]:
         if (repo_root / rel).is_file()
     }
     for rel in sorted(bundled):
-        if rel == WIKI_README:
-            paths[repo_root / rel] = BUNDLED / "wiki/README.md"
-        elif (
+        if (
             len(rel.parts) == 3
             and rel.parts[1] != "node_modules"
             and rel.with_name("README.md") in bundled
@@ -88,7 +85,7 @@ def _format_bundled_nav(paths: dict[Path, Path]) -> str:
     entries = []
     for src, dest in paths.items():
         if dest.is_relative_to(BUNDLED) and dest.name == "README.md":
-            name = "wiki (core package)" if src.parent.parent.name == "packages" else dest.parent.name
+            name = dest.parent.name
             entries.append(f"      {{ {_toml_str(name)} = {_toml_str(dest.as_posix())} }},")
     return '{ "Built-in extensions" = [\n' + "\n".join(entries) + "\n    ] }," if entries else ""
 

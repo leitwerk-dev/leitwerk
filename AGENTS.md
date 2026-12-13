@@ -23,7 +23,7 @@ Treat `docs/**/*.md` as the intended target state. Resolve wording drift by upda
 
 ## 3. Package layout & Boundaries
 Monorepo using npm workspaces. 
-- **Core (`packages/`)**: `dev-sandbox`, `dev-tools`, `domain`, `extension-runtime`, `pi-session-transfer`, `process-sdk`, `protocol`, `server`, `session-transfer`, `test-support`, `ui`, `wiki`, `worker`, `worker-protocol`, `workflow-graph`.
+- **Core (`packages/`)**: `dev-sandbox`, `dev-tools`, `domain`, `extension-runtime`, `pi-session-transfer`, `process-sdk`, `protocol`, `server`, `session-transfer`, `test-support`, `ui`, `worker`, `worker-protocol`, `workflow-graph`.
 - **Extensions (`extensions/`)**: `showcase-processes`, `example-processes`, `models`, `coding`, `forgejo-repo-change`, `git-ssh`, `process-analysis`, `telegram`, etc.
 
 **Hard Rule:** Core packages under `packages/` must **never** import from `extensions/` (applies to runtime, tests, and types). Top-level `tests/` should import via package specifiers (e.g., `@leitwerk-dev/domain`).

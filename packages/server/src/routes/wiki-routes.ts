@@ -1,7 +1,11 @@
-import { type Actor, asUnknownRecord } from "@leitwerk-dev/domain";
+import {
+	type Actor,
+	asUnknownRecord,
+	isWikiPageId,
+	parseWikiPageContent,
+	type TopicWikiStore,
+} from "@leitwerk-dev/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { isWikiPageId, parseWikiPageContent } from "../model.js";
-import type { TopicWikiStore } from "../store.js";
 
 /** @internal */
 export function registerTopicWikiRoutes(

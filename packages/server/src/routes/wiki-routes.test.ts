@@ -1,8 +1,8 @@
 import { ADMIN_ACTOR } from "@leitwerk-dev/domain";
 import Fastify from "fastify";
 import { expect, it, onTestFinished } from "vitest";
-import { registerTopicWikiRoutes } from "./index.js";
-import { createWikiFixture } from "./test-fixture.js";
+import { createWikiFixture } from "../test-helpers/wiki-fixture.test-helper.js";
+import { registerTopicWikiRoutes } from "./wiki-routes.js";
 
 function fixture() {
 	const { store, topic, content } = createWikiFixture();

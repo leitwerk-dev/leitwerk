@@ -63,6 +63,7 @@ nav = [
       { "Agent tools" = "extensions/agent-tools.md" },
       { "External writes & adapters" = "extensions/external-writes-and-adapters.md" },
       { "Scoped settings" = "extensions/scoped-settings.md" },
+      { "Solution wikis" = "extensions/topic-wiki.md" },
       { "Model providers" = "extensions/model-providers.md" },
       { "UI renderers" = "extensions/ui-renderers.md" },
     ] },

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { TopicWikiStore } from "@leitwerk-dev/domain";
 import type { GitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
 	type GitLabIntegration,
@@ -29,7 +30,6 @@ import {
 	type ServerExtensionAPI,
 	stringArg,
 } from "@leitwerk-dev/process-sdk";
-import type { TopicWikiStore } from "@leitwerk-dev/wiki";
 import {
 	type SplitDraft,
 	type SplitParams,

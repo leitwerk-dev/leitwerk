@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { asUnknownRecord, type SettingsSource } from "@leitwerk-dev/domain";
+import { asUnknownRecord, type SettingsSource, type TopicWikiStore } from "@leitwerk-dev/domain";
 import { createGitSshPreparationCheck, type GitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
 	createGitLabRepositoryCatalog,
@@ -37,8 +37,6 @@ import {
 	type SettingDefinition,
 	type TurnWaitContext,
 } from "@leitwerk-dev/process-sdk";
-import type { TopicWikiStore } from "@leitwerk-dev/wiki";
-
 import { selectJiraModel } from "./models.js";
 
 class JiraSourceIneligibleError extends Error {

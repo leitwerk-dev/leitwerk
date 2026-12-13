@@ -209,3 +209,12 @@ export {
 	resolveProcessTurnStartTarget,
 } from "./turn-start-resolution.js";
 export { asUnknownRecord, copiedUnknownRecordSchema, isUnknownRecord } from "./unknown-record.js";
+export {
+	isWikiPageId,
+	parseWikiPageContent,
+	type TopicWikiStore,
+	type WikiEvidence,
+	type WikiPage,
+	type WikiPageContent,
+	type WikiTopic,
+} from "./wiki.js";

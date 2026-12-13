@@ -57,7 +57,7 @@ Workers are disposable execution units, not owners of business state. Their reta
 containers
 ```
 
-All 15 workspace packages under `packages/`:
+All 14 workspace packages under `packages/`:
 
 | Package | Responsibility |
 | --- | --- |
@@ -66,10 +66,9 @@ All 15 workspace packages under `packages/`:
 | `worker-protocol` | Server–worker WebSocket IPC messages, snapshots, and worker API version. |
 | `process-sdk` | Code-defined processes, `flow.*` builders, tool/watcher/settings/provider/UI contracts, poll schedules, and external-write helpers. |
 | `extension-runtime` | Dynamic extension discovery (`jiti`), catalog assembly, and runtime setup. |
-| `server` | Fastify HTTP/WS API, `ProcessEngine`, SQLite/Drizzle persistence, auth, polling coordinator, worker supervisor, and local/Docker/Kubernetes worker runners. |
+| `server` | Fastify HTTP/WS API, `ProcessEngine`, SQLite/Drizzle persistence, auth, polling coordinator, solution wiki storage/routes/tools, worker supervisor, and local/Docker/Kubernetes worker runners. |
 | `worker` | Isolated worker entry, Pi SDK tree driver, workspace prep, and snapshot upload. |
-| `ui` | Svelte 5 SPA (Dashboard, Launcher, Chronicle, Turn Rail, Inspector, Settings, Skills, Watchers). |
-| `wiki` | Topic solution wiki models, SQLite storage, HTTP routes, tools, and Svelte UI. |
+| `ui` | Svelte 5 SPA (Dashboard, Launcher, Chronicle, Turn Rail, Inspector, Settings, Skills, Watchers, Solution Wikis). |
 | `workflow-graph` | Pure workflow layout and shared Svelte renderer used by the UI and synthetic preview. |
 | `session-transfer` | Portable workspace/session archive format, confinement checks, and limits. |
 | `pi-session-transfer` | CLI and importer for transferring a Leitwerk process session into local Pi. |
@@ -117,7 +116,7 @@ Container isolation depends on operator-selected privileges and runtimes; see [S
 | Browser snapshot authority and reconnect ordering | [Browser WebSocket protocol](websocket.md) |
 | Storage migration and disaster recovery | [Backup and upgrades](../admin/backup-and-upgrades.md) |
 | Scoped settings declarations, resolution, and turn capture | [Scoped settings](../extensions/scoped-settings.md) |
-| Topic solution wiki hosting and contracts | [Wiki package reference](../../packages/wiki/README.md) |
+| Topic solution wiki hosting and contracts | [Solution wikis](../extensions/topic-wiki.md) |
 
 ## 9. Decisions
 

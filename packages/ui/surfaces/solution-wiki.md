@@ -1,11 +1,11 @@
 # Solution wiki surface
 
 Mode: Operate / Read. Implemented at `/wiki`, `/wiki/:topicId`, and
-`/wiki/:topicId/:pageId` in [WikiPage.svelte](../../wiki/src/ui/WikiPage.svelte).
+`/wiki/:topicId/:pageId` in [WikiPage.svelte](../src/pages/WikiPage.svelte).
 The surface follows the existing [design system](../DESIGN.md) and
 [product principles](../PRODUCT.md).
 
-The views and editor are owned by `@leitwerk-dev/wiki/ui`; the application supplies
+The views and editor live in `packages/ui/src/pages/` and use the application's
 routing, authenticated requests, shared presentation, and realtime notifications.
 
 ## Purpose and direction

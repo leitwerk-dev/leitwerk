@@ -104,7 +104,7 @@ or subtask parent before admission. Existing running processes keep their captur
 Contribute only newly learned solutions useful to another process in that topic.
 The solution must add knowledge absent from both the current ticket description
 and the shared parent or epic requirement; repeating either does not qualify.
-See the [wiki interface](../../packages/wiki/README.md) for evidence and revision rules.
+See the [wiki interface](../../docs/extensions/topic-wiki.md) for evidence and revision rules.
 
 Older split publication receipts may omit checkout credentials and clone URL.
 Admission resolves them from the exact component mapping and current GitLab project,

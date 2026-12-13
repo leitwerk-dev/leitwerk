@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { TopicWikiStore } from "@leitwerk-dev/wiki";
-import type { WikiSourceResolver } from "@leitwerk-dev/wiki/integration";
+import type { TopicWikiStore } from "@leitwerk-dev/domain";
+import type { WikiSourceResolver } from "@leitwerk-dev/process-sdk";
 import { type JiraClientLike, type JiraIssue, jiraIsEpic } from "./client.js";
 import type { JiraIntegration } from "./index.js";
 

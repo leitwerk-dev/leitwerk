@@ -122,4 +122,4 @@ Processes keep independent execution trees. The wiki shares reusable solutions
 with applicability and revisioned evidence. Contributions must help another process
 and add knowledge absent from the current ticket description and shared source
 requirement. Repeating requirements or reporting progress does not qualify.
-See the [wiki interface](../../packages/wiki/README.md) for contribution and revision rules.
+See the [wiki interface](../../docs/extensions/topic-wiki.md) for contribution and revision rules.

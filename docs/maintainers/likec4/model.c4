@@ -123,7 +123,7 @@ model {
         }
         wiki = component 'Solution wiki' {
           description 'Topic wikis: storage, routes, and agent tools.'
-          technology '@leitwerk-dev/wiki'
+          technology '@leitwerk-dev/server, @leitwerk-dev/process-sdk'
         }
       }
 

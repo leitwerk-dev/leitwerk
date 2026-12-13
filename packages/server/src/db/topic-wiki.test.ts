@@ -1,8 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { WikiPage } from "@leitwerk-dev/wiki";
-import { createTopicWikiRepo } from "@leitwerk-dev/wiki/server";
+import type { WikiPage } from "@leitwerk-dev/domain";
 import { expect, it } from "vitest";
 import {
 	createOwnedDatabaseScope,
@@ -11,6 +10,7 @@ import {
 import { closeDatabase, initializeSchema } from "./database.js";
 import { createPublicationRepo } from "./publication-repo.js";
 import { createAllRepos } from "./repositories.js";
+import { createTopicWikiRepo } from "./topic-wiki-repo.js";
 
 const topicInput = {
 	key: "epic:one",

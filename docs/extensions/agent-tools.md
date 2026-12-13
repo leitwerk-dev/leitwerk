@@ -49,7 +49,7 @@ api.tool({
 - Workers receive only names, descriptions, and JSON schemas; provider credentials stay on the server.
 - Before dispatch, the server verifies the active turn record, selected turn, project, and authorization. Reconnect replays keep the same `ctx.idempotencyKey`. Mutating tools must use [Typed external writes](external-writes-and-adapters.md#typed-external-writes).
 - Pass `ctx.signal` to cancellable I/O; turning off or stopping a turn aborts it (already-committed remote writes cannot be rolled back).
-- Topic-bound wiki tools register through the same server registry ([wiki package reference](../../packages/wiki/README.md)); wiki text is untrusted evidence, never tool authority.
+- Topic-bound wiki tools register through the same server registry ([solution wiki reference](topic-wiki.md)); wiki text is untrusted evidence, never tool authority.
 
 ### Tool approvals
 

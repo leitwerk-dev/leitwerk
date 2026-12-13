@@ -3,6 +3,7 @@ import { type Actor, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import {
 	coreHostCapabilities,
 	createCapabilityAccessor,
+	createWikiIntegration,
 	type ExternalSourceServiceLike,
 	type PollingServiceLike,
 	type ProcessActionServiceLike,
@@ -13,9 +14,9 @@ import {
 	type ProgrammaticLaunchRequestLike,
 	type ProvidedCapability,
 	type RegisteredProcessWatcherLike,
+	topicWikiCapability,
 	type WatcherCheckReporter,
 } from "@leitwerk-dev/process-sdk";
-import { createWikiIntegration, topicWikiCapability } from "@leitwerk-dev/wiki/integration";
 import type { LeitwerkConfig } from "../config/index.js";
 import { inspectCurrentTurnFailure } from "../current-turn-failure-evidence.js";
 import type { RepositoryBundle } from "../db/repositories.js";

@@ -11,7 +11,7 @@ The Svelte 5 SPA (`packages/ui`) renders server-owned state from HTTP snapshots 
 | `/processes` | Searchable, filterable, sortable table of current, scheduled, and terminal records. |
 | `/processes/:instanceId` | Process detail (Turn Rail, Chronicle, and optional `?inspect=…` Process Inspector). |
 | `/future-launches/:futureExecutionId` | Scheduled launch inspection, editing, and cancellation. |
-| `/wiki`, `/wiki/:topicId/:pageId` | Solution wikis hosted via `@leitwerk-dev/wiki/ui/WikiPage.svelte`. |
+| `/wiki`, `/wiki/:topicId/:pageId` | Solution wikis (`WikiPage.svelte`). |
 | `/settings` | Scoped settings (`?scope=…`, URL-persisted collection filters and editor state). |
 | `/skills`, `/skills/installed/:id`, `/skills/available/:repo/:id` | Installed, Bundled, and Remote skill catalog. |
 | `/watchers` | Read-only configured watcher registrations. |

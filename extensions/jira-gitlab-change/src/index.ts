@@ -23,9 +23,10 @@ import {
 	coreHostCapabilities,
 	type LeitwerkExtensionModule,
 	scopedSettingsCapability,
+	topicWikiCapability,
+	wikiInstructions,
+	wikiToolNames,
 } from "@leitwerk-dev/process-sdk";
-import { wikiInstructions, wikiToolNames } from "@leitwerk-dev/wiki";
-import { topicWikiCapability } from "@leitwerk-dev/wiki/integration";
 import {
 	createJiraGitLabLauncher,
 	type JiraGitLabParams,

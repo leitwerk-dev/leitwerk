@@ -1,11 +1,11 @@
-import type {
-	IntegrationToolDefinition,
-	IntegrationToolExecutionContext,
+import {
+	createWikiIntegration,
+	type IntegrationToolDefinition,
+	type IntegrationToolExecutionContext,
 } from "@leitwerk-dev/process-sdk";
 import { expect, it } from "vitest";
-import { createWikiIntegration } from "../integration.js";
-import { createWikiFixture } from "./test-fixture.js";
-import { registerWikiTools } from "./tools.js";
+import { createWikiFixture } from "./test-helpers/wiki-fixture.test-helper.js";
+import { registerWikiTools } from "./wiki-tools.js";
 
 function fixture() {
 	const { store, topic, content: wikiContent } = createWikiFixture();

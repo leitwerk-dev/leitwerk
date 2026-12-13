@@ -6,10 +6,5 @@
 		"types": ["node"]
 	},
 	"include": ["src"],
-	"exclude": ["src/**/*.test.ts"],
-	"references": [
-		{
-			"path": "../../packages/wiki"
-		}
-	]
+	"exclude": ["src/**/*.test.ts"]
 }

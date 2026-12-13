@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
+import type { WikiPageContent } from "@leitwerk-dev/domain";
 import { drizzle } from "drizzle-orm/node-sqlite";
 import { onTestFinished } from "vitest";
-import type { WikiPageContent } from "../model.js";
-import { createTopicWikiRepo } from "./store.js";
+import { createTopicWikiRepo } from "../db/topic-wiki-repo.js";
 
 /** @internal */
 export function createWikiFixture() {

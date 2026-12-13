@@ -28,7 +28,6 @@
 		"@leitwerk-dev/domain": "0.4.0",
 		"@leitwerk-dev/process-sdk": "0.4.0",
 		"@leitwerk-dev/test-support": "0.4.0",
-		"@leitwerk-dev/wiki": "0.4.0",
 		"markdown-it": "^14.1.1"
 	},
 	"devDependencies": {

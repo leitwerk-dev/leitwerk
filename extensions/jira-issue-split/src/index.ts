@@ -24,8 +24,8 @@ import {
 	runDueProcessWatcherChecks,
 	scopedSettingsCapability,
 	stringArg,
+	topicWikiCapability,
 } from "@leitwerk-dev/process-sdk";
-import { topicWikiCapability } from "@leitwerk-dev/wiki/integration";
 import type { SplitParams } from "./model.js";
 import { createSplitProcess } from "./process.js";
 import {

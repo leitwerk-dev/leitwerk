@@ -1,7 +1,10 @@
-import { type ServerExtensionAPI, stringArg } from "@leitwerk-dev/process-sdk";
-import { wikiToolNames } from "../instructions.js";
-import type { WikiIntegration } from "../integration.js";
-import { isWikiPageId, parseWikiPageContent } from "../model.js";
+import { isWikiPageId, parseWikiPageContent } from "@leitwerk-dev/domain";
+import {
+	type ServerExtensionAPI,
+	stringArg,
+	type WikiIntegration,
+	wikiToolNames,
+} from "@leitwerk-dev/process-sdk";
 
 /** Register once on the host; each turn still authorizes its tools explicitly. @internal */
 export function registerWikiTools(

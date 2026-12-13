@@ -442,6 +442,15 @@ export {
 	createUiProcessBuilder,
 } from "./ui-process-builder.js";
 export {
+	createWikiIntegration,
+	topicWikiCapability,
+	type WikiIntegration,
+	type WikiSourceResolver,
+	type WikiTopicContext,
+	wikiInstructions,
+	wikiToolNames,
+} from "./wiki.js";
+export {
 	type BuiltWorkerProcessDefinition,
 	createWorkerProcessBuilder,
 } from "./worker-process-builder.js";
