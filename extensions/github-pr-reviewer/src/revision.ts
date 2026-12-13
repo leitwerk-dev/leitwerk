@@ -15,7 +15,10 @@ export interface Revision {
 }
 
 /** @internal */
-export function matchesPullRequestRevision(pr: GitHubPullRequest, revision: Revision) {
+export function matchesPullRequestRevision(
+	pr: GitHubPullRequest,
+	revision: Pick<Revision, "headSha" | "baseSha">,
+) {
 	return pr.head.sha === revision.headSha && pr.base.sha === revision.baseSha;
 }
 

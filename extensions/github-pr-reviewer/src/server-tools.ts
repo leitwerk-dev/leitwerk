@@ -1,3 +1,4 @@
+import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	type GitHubRepository,
 	GitHubRepositoryScopeError,
@@ -52,6 +53,9 @@ export async function readTarget(
 	try {
 		const repo = await client.getRepositoryById(target.repositoryId, signal);
 		const pr = await client.getPullRequest(repo.owner.login, repo.name, target.prNumber, signal);
+		const baseRepoId = asUnknownRecord(asUnknownRecord(pr.base)?.repo)?.id;
+		if (typeof baseRepoId === "number" && baseRepoId !== target.repositoryId)
+			throw new Error("Transient GitHub PR reviewer failure: PR repository changed during lookup");
 		return { repo, pr, status: await eligibility(client, repo, pr, target, signal) };
 	} catch (error) {
 		if (error instanceof GitHubRepositoryScopeError || httpStatus(error, 404, 410))
@@ -243,6 +247,7 @@ async function execute(
 	}
 	const { repo, pr } = current;
 	const owner = repo.owner.login;
+	const repositoryName = repo.name;
 	const number = pr.number;
 	const revision = state.revision;
 	if (name === INSPECT)
@@ -264,10 +269,23 @@ async function execute(
 		state,
 		ctx.signal,
 	);
-	const assertEligible = async () => {
+	const readPublicationTarget = async () => {
 		const latest = await readTarget(client, target, ctx.signal);
-		const status = await checkTargetRevision(client, latest, state, ctx.signal);
-		if (status !== "eligible") throw new PublicationStopped(status);
+		if (latest.repo && (latest.repo.owner.login !== owner || latest.repo.name !== repositoryName))
+			throw new Error("Transient GitHub PR reviewer failure: repository moved during publication");
+		if (latest.status !== "eligible") throw new PublicationStopped(latest.status);
+		return latest;
+	};
+	const assertEligible = async () => {
+		const latest = await readPublicationTarget();
+		if (!matchesPullRequestRevision(latest.pr, revision)) {
+			const observed = { headSha: latest.pr.head.sha, baseSha: latest.pr.base.sha };
+			const status = await checkTargetRevision(client, latest, state, ctx.signal);
+			if (status !== "eligible") throw new PublicationStopped(status);
+			const confirmed = await readPublicationTarget();
+			if (!matchesPullRequestRevision(confirmed.pr, observed))
+				throw new Error("Transient GitHub PR reviewer failure: PR changed before publication");
+		}
 		ctx.signal.throwIfAborted();
 	};
 	const ensureWrite = <T extends NonNullable<unknown>>(
@@ -327,7 +345,7 @@ async function execute(
 						await assertEligible();
 						await client.addReviewReply(
 							owner,
-							repo.name,
+							repositoryName,
 							number,
 							root.id,
 							`${text}\n\n${marker(key)}`,
@@ -347,7 +365,7 @@ async function execute(
 			}
 			if (!decision.resolved) continue;
 			const findThread = () =>
-				client.findOwnReviewThread(owner, repo.name, number, root.node_id, ctx.signal);
+				client.findOwnReviewThread(owner, repositoryName, number, root.node_id, ctx.signal);
 			try {
 				const thread = await findThread();
 				if (!thread?.viewerCanResolve || thread.isResolved) continue;
@@ -398,7 +416,7 @@ async function execute(
 	const create = (event: GitHubReviewInput["event"], items: typeof inline, followups: string[]) =>
 		client.createPullRequestReview(
 			owner,
-			repo.name,
+			repositoryName,
 			number,
 			{
 				event,

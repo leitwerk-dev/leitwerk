@@ -431,6 +431,65 @@ it("rechecks opt-in after looking for a review receipt", async () => {
 	expect(f.requests).toEqual([]);
 });
 
+it("retries publication with fresh coordinates after a repository moves during receipt lookup", async () => {
+	const f = toolFixture();
+	let coordinates = { owner: { login: "team" }, name: "repo" };
+	const destination = { owner: { login: "new-team" }, name: "renamed-repo" };
+	const getRepository = f.client.getRepositoryById;
+	f.client.getRepositoryById = async (id, signal) => ({
+		...(await getRepository(id, signal)),
+		...coordinates,
+	});
+	f.client.getPullRequest = async (owner, repo) => {
+		expect([owner, repo]).toEqual([coordinates.owner.login, coordinates.name]);
+		return f.pr;
+	};
+	f.client.listPullRequestReviews = async () => {
+		coordinates = destination;
+		return [];
+	};
+	await expect(f.run(PUBLISH)).rejects.toThrow("repository moved during publication");
+	expect(f.requests).toEqual([]);
+
+	const create = f.client.createPullRequestReview;
+	f.client.createPullRequestReview = async (owner, repo, number, input) => {
+		expect([owner, repo]).toEqual([destination.owner.login, destination.name]);
+		return create(owner, repo, number, input);
+	};
+	await expect(f.run(PUBLISH)).resolves.toMatchObject({ outcome: "published" });
+	expect(f.requests).toHaveLength(1);
+});
+
+it("skips a new write when GitHub returns a PR from a different base repository", async () => {
+	const f = toolFixture();
+	f.client.listPullRequestReviews = async () => {
+		const base = { ...f.pr.base, repo: { id: 8 } };
+		f.pr.base = base;
+		return [];
+	};
+	await expect(f.run(PUBLISH)).rejects.toThrow("PR repository changed during lookup");
+	expect(f.requests).toEqual([]);
+});
+
+it.each([
+	"opt-in",
+	"head",
+])("rechecks %s after comparing equivalent revisions before a write", async (changed) => {
+	const f = toolFixture(true);
+	f.pr.base.sha = f.sha(3);
+	let comparisons = 0;
+	f.client.getCommitTree = async (_owner, _repo, sha) => {
+		if (sha === f.state.revision.mergeBaseSha && ++comparisons === 2) {
+			if (changed === "opt-in") f.pr.labels = [];
+			else f.pr.head.sha = f.sha(4);
+		}
+		return [];
+	};
+	if (changed === "opt-in") await expect(f.run(PUBLISH)).resolves.toEqual({ outcome: "aborted" });
+	else await expect(f.run(PUBLISH)).rejects.toThrow("PR changed before publication");
+	expect(f.requests).toEqual([]);
+});
+
 it.each([403, 422])("falls back to COMMENT after a %i rejection", async (status) => {
 	const f = toolFixture();
 	f.state.report?.findings.push({
