@@ -1,7 +1,7 @@
 import { IntegrationHttpError } from "@leitwerk-dev/process-sdk";
 import { LocalForgeStore, type LocalRepositorySeed } from "@leitwerk-dev/test-support/local-git";
 import { actionableFeedback, authorizedTrigger } from "./authorization.js";
-import type { GitHubClientLike } from "./capability.js";
+import type { GitHubClientLike, GitHubReviewClient } from "./capability.js";
 import type {
 	GitHubCheckSummary,
 	GitHubFeedbackItem,
@@ -307,6 +307,11 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 
 	/** @public */
 	client(): GitHubClientLike {
+		return this.reviewClient();
+	}
+
+	/** @internal */
+	reviewClient(): GitHubReviewClient {
 		const profile: GitHubProfile = {
 			apiBaseUrl: this.options.baseUrl,
 			token: "",
@@ -370,7 +375,7 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			number: number,
 			reply: Pick<LocalFeedback, "in_reply_to_id" | "body" | "path" | "line" | "side">,
 		) => this.addFeedback(r, number, { ...reply, kind: "inline", author: profile.botLogin });
-		const client: GitHubClientLike = {
+		const client: GitHubReviewClient = {
 			getRepository: async (owner, name) => structuredClone(repo(owner, name).repository),
 			listPullRequestRepositories: async () => structuredClone(allowedRepos()),
 			searchPullRequests: async () => {

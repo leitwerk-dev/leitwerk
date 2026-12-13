@@ -1,5 +1,5 @@
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
-import { githubIntegration } from "@leitwerk-dev/github";
+import { githubReviewIntegration } from "@leitwerk-dev/github";
 import { coreHostCapabilities, type LeitwerkExtensionModule } from "@leitwerk-dev/process-sdk";
 import { process } from "./process.js";
 import { registerReviewerTools } from "./server-tools.js";
@@ -12,7 +12,7 @@ const extension: LeitwerkExtensionModule = {
 		api.registerProcess(process);
 	},
 	setupServer(api) {
-		const github = api.require(githubIntegration);
+		const github = api.require(githubReviewIntegration);
 		const ssh = api.require(gitSshIntegration);
 		const core = api.require(coreHostCapabilities.serverSetup);
 		if (Array.isArray(github) || Array.isArray(ssh) || Array.isArray(core))

@@ -2,9 +2,9 @@ import { EventEmitter } from "node:events";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
-	type GitHubClientLike,
 	type GitHubPullRequest,
-	githubIntegration,
+	type GitHubReviewClient,
+	githubReviewIntegration,
 } from "@leitwerk-dev/github";
 import githubPrReviewer from "@leitwerk-dev/github-pr-reviewer";
 import { coreHostCapabilities } from "@leitwerk-dev/process-sdk";
@@ -36,7 +36,7 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 		base: { ref: "main", sha: baseSha },
 		commits: 0,
 	};
-	const commits: Awaited<ReturnType<GitHubClientLike["listPullRequestCommits"]>> = [];
+	const commits: Awaited<ReturnType<GitHubReviewClient["listPullRequestCommits"]>> = [];
 	const addCommit = () => {
 		const sha = String(commits.length + 1).repeat(40);
 		commits.push({ sha, parents: [{ sha: pr.head.sha }], commit: { author: null, message: sha } });
@@ -55,15 +55,23 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 			return repository;
 		},
 		listPullRequests: async () => [pr],
-		getPullRequest: async () => pr,
+		getPullRequest: async (owner: string, name: string, number: number) => {
+			expect({ owner, name, number }).toEqual({
+				owner: repository.owner.login,
+				name: repository.name,
+				number: pr.number,
+			});
+			return structuredClone(pr);
+		},
 		isRepositoryCollaborator: async () => true,
 		listIssueEvents: async () => [],
 		pullRequestMergeBase: async () => baseSha,
 		listPullRequestCommits: async () => [...commits],
-	} as unknown as GitHubClientLike;
+	} as unknown as GitHubReviewClient;
 
 	let poll: (() => Promise<unknown>) | undefined;
 	let fakeNow = Date.now();
+	let spawnCount = 0;
 	const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
 	onTestFinished(() => nowSpy.mockRestore());
 
@@ -91,6 +99,7 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 		appOverrides: {
 			// Hold spawned workers pending so the test drives startup failures deterministically.
 			localWorkerSpawnImpl: () => {
+				spawnCount++;
 				const child = new EventEmitter() as EventEmitter & {
 					pid: number;
 					killed: boolean;
@@ -116,7 +125,7 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 			{
 				manifest: { id: "github", version: "1.0.0" },
 				setupServer(api) {
-					api.provide(githubIntegration, {
+					api.provide(githubReviewIntegration, {
 						profiles: () => ["reviewer"],
 						client: () => client,
 					});
@@ -176,15 +185,22 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 		}),
 	);
 
-	// Resolve the initial waitFor(() => true) on announce so a real worker_start is reserved.
-	await deps.turnWaitService?.evaluateAll();
-	let proc = deps.processes.getById(instanceId);
-	expect(proc?.lifecycleStatus).toBe("active");
-	expect(proc?.currentExecution?.kind).toBe("worker_start");
+	const waitForAnnounceStart = (expectedSpawnCount: number) =>
+		vi.waitFor(() => {
+			const proc = deps.processes.getById(instanceId);
+			expect(proc).toMatchObject({ selectedTurnId: "announce", lifecycleStatus: "active" });
+			if (proc?.currentExecution?.kind !== "worker_start")
+				throw new Error("Expected announce worker start");
+			const start = deps.turnStarts.getById(proc.currentExecution.id);
+			if (start?.state.kind !== "starting") throw new Error("Expected reserved announce start");
+			expect(spawnCount).toBe(expectedSpawnCount);
+			return start;
+		});
 
 	// 2. Transient startup failure (bootstrap_failed: startup_timeout) must use core automatic
 	//    startup recovery (retrySource: "automatic") and stop after MAX_STARTUP_STARTS (3).
 	for (let attempt = 1; attempt <= 3; attempt++) {
+		await waitForAnnounceStart(attempt);
 		const res = await deps.processEngine.recordWorkerFailure(instanceId, {
 			errorCode: "startup_timeout",
 			message: `Worker startup timed out (${attempt})`,
@@ -194,7 +210,7 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 		expect(deps.processes.getById(instanceId)?.lifecycleStatus).toBe("error");
 		// Advance past exponential startup backoff (30s, 60s, 120s).
 		fakeNow += 120_000;
-		await poll();
+		expect(await poll()).toMatchObject({ errors: [] });
 	}
 	const starts = deps.turnStarts.listByInstance(instanceId);
 	expect(starts).toHaveLength(3);
@@ -205,38 +221,64 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 	expect(retryEvents.every((event) => event.data.retrySource === "automatic")).toBe(true);
 	// Polling again after exhaustion must NOT reset the startup budget via retryProcess.
 	fakeNow += 600_000;
-	await poll();
+	expect(await poll()).toMatchObject({ errors: [] });
 	expect(deps.turnStarts.listByInstance(instanceId)).toHaveLength(3);
 	expect(deps.processes.getById(instanceId)?.lifecycleStatus).toBe("error");
 
 	// 3. A newer PR commit while errored interrupts via applyProcessObservation to announce.
 	const secondSha = addCommit();
 	fakeNow += 5_000;
-	await poll();
-	proc = deps.processes.getById(instanceId);
+	expect(await poll()).toMatchObject({ errors: [] });
+	let proc = deps.processes.getById(instanceId);
 	expect(proc?.selectedTurnId).toBe("announce");
 	expect(JSON.parse(proc?.stateJson ?? "{}")).toMatchObject({
 		cycle: 2,
 		revision: { headSha: secondSha },
 	});
 
-	// Let the interrupted turn's worker start settle before simulating a completed cycle.
-	await vi.waitFor(() =>
-		expect(deps.processes.getById(instanceId)?.lifecycleStatus).toBe("active"),
-	);
-	// A rename plus new work refreshes coordinates before the waiting process restarts.
-	deps.processes.update(instanceId, {
+	// The spawned worker acknowledges its start and reports a paused PR.
+	const start = await waitForAnnounceStart(4);
+	const lease = deps.leases.getByInstance(instanceId);
+	if (!lease) throw new Error("Expected announce worker lease");
+	expect(
+		deps.leases.compareAndSetBootstrapReceipt(lease.id, {
+			kind: "automatic",
+			startRecordId: start.id,
+			workerLeaseId: lease.id,
+			receiptEpoch: "test",
+			readyAt: new Date().toISOString(),
+		}),
+	).toBe("stored");
+	expect(
+		await deps.processEngine.acceptWorkerTurnStart(instanceId, {
+			startRecordId: start.id,
+			proposedTurnRecordId: start.proposedTurnRecordId,
+			workerLeaseId: lease.id,
+		}),
+	).toMatchObject({ ok: true });
+	const paused = await deps.processEngine.recordTurnOutcome(instanceId, {
+		instanceId,
+		turnId: "announce",
+		turnRecordId: start.proposedTurnRecordId,
+		turnType: "automatic",
+		outcome: "paused",
+		params: {},
+	});
+	expect(paused.ok, paused.ok ? undefined : paused.message).toBe(true);
+	expect(deps.processes.getById(instanceId)).toMatchObject({
 		selectedTurnId: "await_revision",
 		lifecycleStatus: "waiting",
 		currentExecution: null,
 	});
+
+	// A rename plus new work refreshes coordinates before the waiting process restarts.
 	repository.name = "service-renamed";
 	repository.full_name = "acme/service-renamed";
 	repository.ssh_url = "git@github.test:acme/service-renamed.git";
 	pr.html_url = `${baseUrl}/acme/service-renamed/pull/${pr.number}`;
 	const thirdSha = addCommit();
 	fakeNow += 5_000;
-	await poll();
+	expect(await poll()).toMatchObject({ errors: [] });
 	proc = deps.processes.getById(instanceId);
 	expect(proc?.selectedTurnId).toBe("announce");
 	expect(proc?.externalUrl).toBe(pr.html_url);

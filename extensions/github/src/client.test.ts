@@ -53,6 +53,37 @@ describe("GitHubClient", () => {
 		});
 	});
 
+	it("retains matches from a timed-out Search page without advancing its cursor", async () => {
+		const items = [{ number: 7, repository_url: "https://api.github.test/repos/acme/repo" }];
+		vi.stubGlobal("fetch", async () => Response.json({ items, incomplete_results: true }));
+		const repos = Array.from({ length: 12 }, (_, index) => `acme/repository-name-${index}`);
+		const client = testClient();
+
+		expect(await client.searchPullRequests("review", repos)).toEqual({ items, incomplete: true });
+
+		vi.stubGlobal("fetch", async () => Response.json({ items, incomplete_results: false }));
+		expect(await client.searchPullRequests("review", repos)).toEqual({
+			items,
+			next: { chunk: 1, page: 1 },
+		});
+	});
+
+	it.each([
+		"listPullRequestReviews",
+		"listReviewComments",
+	] as const)("distinguishes throttling from permission failures for %s", async (method) => {
+		const client = testClient();
+		vi.stubGlobal("fetch", async () =>
+			Response.json({ message: "Resource protected by SSO" }, { status: 403 }),
+		);
+		await expect(client[method]("acme", "repo", 7)).rejects.toMatchObject({ status: 403 });
+		vi.stubGlobal(
+			"fetch",
+			async () => new Response(null, { status: 403, headers: { "retry-after": "90" } }),
+		);
+		await expect(client[method]("acme", "repo", 7)).rejects.toMatchObject({ status: 429 });
+	});
+
 	it("preserves Search permission failures and backs off actual rate limits", async () => {
 		vi.stubGlobal("fetch", async () =>
 			Response.json({ message: "Resource protected by SSO" }, { status: 403 }),

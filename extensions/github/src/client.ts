@@ -93,6 +93,8 @@ export interface GitHubLabelEvent {
 	id: number;
 	/** @internal */
 	event: string;
+	/** @internal */
+	created_at?: string;
 	/** @public */
 	label?: {
 		/** @public */
@@ -305,6 +307,8 @@ export class GitHubClient extends RepositoryHttpClient {
 		/** @internal */
 		items: GitHubSearchPullRequest[];
 		/** @internal */
+		incomplete?: boolean;
+		/** @internal */
 		next?: GitHubSearchCursor;
 	}> {
 		const org = this.profile.allowedOrganization;
@@ -343,7 +347,11 @@ export class GitHubClient extends RepositoryHttpClient {
 				response.status,
 				`GitHub Search failed with ${response.status}`,
 			);
-		const { items } = (await response.json()) as { items: GitHubSearchPullRequest[] };
+		const { items, incomplete_results } = (await response.json()) as {
+			items: GitHubSearchPullRequest[];
+			incomplete_results?: boolean;
+		};
+		if (incomplete_results) return { items, incomplete: true };
 		const next =
 			items.length === 100 && cursor.page < 10
 				? { chunk: cursor.chunk, page: cursor.page + 1 }
@@ -395,7 +403,7 @@ export class GitHubClient extends RepositoryHttpClient {
 	}
 	/** @internal */
 	listPullRequestReviews(owner: string, repo: string, number: number, signal?: AbortSignal) {
-		return this.pages<GitHubReview & Record<string, unknown>>(
+		return this.reviewReceiptPages<GitHubReview & Record<string, unknown>>(
 			`${this.repositoryPath(owner, repo)}/pulls/${number}/reviews`,
 			signal,
 		);
@@ -416,7 +424,7 @@ export class GitHubClient extends RepositoryHttpClient {
 	}
 	/** @internal */
 	listReviewComments(owner: string, repo: string, number: number, signal?: AbortSignal) {
-		return this.pages<GitHubReviewComment & Record<string, unknown>>(
+		return this.reviewReceiptPages<GitHubReviewComment & Record<string, unknown>>(
 			`${this.repositoryPath(owner, repo)}/pulls/${number}/comments`,
 			signal,
 		);
@@ -497,12 +505,24 @@ export class GitHubClient extends RepositoryHttpClient {
 		return thread;
 	}
 
-	private async reviewWrite<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-		const response = await this.rawResponse(path, {
-			method: "POST",
-			body: JSON.stringify(body),
-			signal,
-		});
+	private async reviewReceiptPages<T>(path: string, signal?: AbortSignal): Promise<T[]> {
+		const results: T[] = [];
+		const pageSize = 100;
+		for (let page = 1; ; page++) {
+			const batch = await this.reviewRequest<T[]>(`${path}?per_page=${pageSize}&page=${page}`, {
+				signal,
+			});
+			results.push(...batch);
+			if (batch.length < pageSize) return results;
+		}
+	}
+
+	private reviewWrite<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+		return this.reviewRequest<T>(path, { method: "POST", body: JSON.stringify(body), signal });
+	}
+
+	private async reviewRequest<T>(path: string, init: RequestInit): Promise<T> {
+		const response = await this.rawResponse(path, init);
 		if (response.ok) return response.json();
 		const status = (await rateLimited(response)) ? 429 : response.status;
 		throw new IntegrationHttpError(status, `GitHub review request failed with HTTP ${status}`);

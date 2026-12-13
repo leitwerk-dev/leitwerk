@@ -6,7 +6,12 @@ import {
 	scopedSettingsCapability,
 	type TicketCreationConfig,
 } from "@leitwerk-dev/process-sdk";
-import { type GitHubIntegration, githubIntegration } from "./capability.js";
+import {
+	type GitHubIntegration,
+	type GitHubReviewIntegration,
+	githubIntegration,
+	githubReviewIntegration,
+} from "./capability.js";
 import { GitHubClient, parseGitHubProfiles } from "./client.js";
 import { createGitHubProvider } from "./provider.js";
 import { registerGitHubTicketCreation } from "./ticket-creation.js";
@@ -41,7 +46,7 @@ const extension: LeitwerkExtensionModule = {
 				}
 				return subjects;
 			});
-		const integration: GitHubIntegration = {
+		const integration: GitHubReviewIntegration = {
 			profiles: () => [...profiles.keys()],
 			client(profile) {
 				const value = profiles.get(profile);
@@ -49,6 +54,7 @@ const extension: LeitwerkExtensionModule = {
 				return new GitHubClient(value);
 			},
 		};
+		api.provide(githubReviewIntegration, integration);
 		setupGitHubIntegration(api, integration, {
 			ticketCreation: parseTicketCreationConfig(config, "GitHub"),
 		});
@@ -81,8 +87,13 @@ export function setupGitHubIntegration(
 }
 
 export { resolveGitHubProjectBinding } from "./binding.js";
-export type { GitHubClientLike, GitHubIntegration } from "./capability.js";
-export { githubIntegration } from "./capability.js";
+export type {
+	GitHubClientLike,
+	GitHubIntegration,
+	GitHubReviewClient,
+	GitHubReviewIntegration,
+} from "./capability.js";
+export { githubIntegration, githubReviewIntegration } from "./capability.js";
 export type {
 	GitHubCheckSummary,
 	GitHubGitIdentity,
