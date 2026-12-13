@@ -44,11 +44,18 @@ The token needs repository contents and pull-request read/write access, issue
 read/write access when issue tools are used, and Actions/checks read access. Git
 checkout credentials are configured separately through `git-ssh`.
 
+Set `reviewer_only: true` on a profile dedicated to `github-pr-reviewer`. It must
+use a separate API token and a distinct `bot_login` for the same GitHub API host.
+`github-repo-change` does not use reviewer-only profiles.
+
 ## Explicit integration composition
 
 `GitHubClientLike` and `setupGitHubIntegration` let local compositions supply a
-client while retaining shared tools and watchers. The optional provider clock
-changes polling eligibility; it does not bypass event correlation.
+client while retaining shared tools and watchers. GitHub PR review uses a separate
+internal capability that the GitHub extension registers at startup. Local reviewer
+tests can provide it explicitly using `LocalGitHubAdapter.reviewClient()`. The
+optional provider clock changes polling eligibility; it does not bypass event
+correlation.
 
 Check observations record pending, success, and failure independently of event firing filters. Each observation names its revision; failed checks include names and run links. Refresh failures retain the last successful observation. Delayed writes carry the captured subscription generation. Existing firing filters and deduplication remain unchanged.
 

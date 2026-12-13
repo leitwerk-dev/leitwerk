@@ -23,6 +23,8 @@ export const ApplyProcessObservation = defineOperation<
 	label: "Record integration observation",
 	decide({ process, deps }, input) {
 		const expected = input.expected;
+		const projects =
+			input.projectsJson === undefined ? null : deps.projects.listByInstance(process.id);
 		if (
 			expected.id !== process.id ||
 			expected.processId !== process.processId ||
@@ -36,8 +38,8 @@ export const ApplyProcessObservation = defineOperation<
 				(key) =>
 					JSON.stringify(expected.metadata?.[key]) !== JSON.stringify(process.metadata?.[key]),
 			) ||
-			(input.projectsJson !== undefined &&
-				input.projectsJson !== JSON.stringify(deps.projects.listByInstance(process.id)))
+			(projects && input.projectsJson !== JSON.stringify(projects)) ||
+			(input.project && !projects?.some(({ id }) => id === input.project?.id))
 		)
 			return reject("observation_superseded", "The process changed during the integration read");
 		const definition = deps.processGraphs.get(process.processId);
@@ -51,6 +53,11 @@ export const ApplyProcessObservation = defineOperation<
 				"stateJson",
 				JSON.stringify(definition.stateCodec.serialize(state)),
 			);
+		}
+		if (input.project) {
+			const { id, ...coordinates } = input.project;
+			writes.projectWrite = { id, input: coordinates };
+			applyProcessPatchField(writes, process, "externalUrl", coordinates.externalUrl);
 		}
 		if (input.metadata)
 			applyMetadataPatch(writes, process, { ...process.metadata, ...input.metadata });

@@ -672,6 +672,11 @@ export interface ProcessEngineLike {
 			actor?: Actor;
 		},
 	): Promise<ProcessEngineResultLike>;
+	/** Retry a specific accepted failed turn and commit the caller's retry budget with the restart. @internal */
+	retryFailedTurnAutomatically?(
+		instanceId: string,
+		input: AutomaticFailedTurnRetry,
+	): Promise<ProcessEngineResultLike>;
 	/** Recover only the expected unaccepted startup, using the server's durable retry budget. @public */
 	retryStartupAutomatically(
 		instanceId: string,
@@ -708,10 +713,31 @@ export interface ProcessEngineLike {
 	): Promise<ProcessEngineResultLike>;
 }
 
+/** @internal */
+export interface AutomaticFailedTurnRetry {
+	/** Process snapshot on which the watcher based its eligibility and budget checks. @internal */
+	expected: ProcessInstance;
+	/** @internal */
+	turnRecordId: string;
+	/** Namespaced budget entries to compare against the snapshot and commit only with a retry. @internal */
+	metadata: Record<string, unknown>;
+}
+
 /** Server-owned compare-and-set for integration maintenance, including running turns. @internal */
 export interface ProcessObservationUpdate {
 	/** @internal */ expected: ProcessInstance;
 	/** @internal */ projectsJson?: string;
+	/** Update coordinates and the process URL atomically against projectsJson. @internal */
+	project?: {
+		/** @internal */
+		id: string;
+		/** @internal */
+		repoLocator: string;
+		/** @internal */
+		baseBranch: string;
+		/** @internal */
+		externalUrl: string;
+	};
 	/** @internal */ state?: unknown;
 	/** Namespaced metadata merged with current scheduling metadata. @internal */ metadata?: Record<
 		string,

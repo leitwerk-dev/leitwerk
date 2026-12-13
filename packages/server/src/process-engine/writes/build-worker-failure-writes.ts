@@ -84,6 +84,7 @@ export function buildWorkerFailureWrites(input: WorkerFailureWritesInput): Write
 		event.data = {
 			...event.data,
 			errorCode: input.errorCode,
+			...(turnFailedPayload ? { turnRecordId: turnFailedPayload.turnRecordId } : {}),
 		};
 	}
 

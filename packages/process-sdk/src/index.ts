@@ -20,6 +20,7 @@ export {
 export {
 	type ActionExecutionFailureStageLike,
 	type ActionExecutionResultLike,
+	type AutomaticFailedTurnRetry,
 	type CoreServerSetupDeps,
 	type CurrentTurnFailureEvidence,
 	coreHostCapabilities,
@@ -106,6 +107,7 @@ export type {
 	LaunchPreparationCheck,
 	LeafOutcomeCaptureResult,
 	LeitwerkExtensionModule,
+	PinnedRepositoryCheckout,
 	ProcessActionDefinition,
 	ProcessLaunchConfig,
 	ProcessLauncherDefinition,

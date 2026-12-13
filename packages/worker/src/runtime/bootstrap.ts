@@ -52,6 +52,7 @@ import {
 } from "../worker-payloads.js";
 import { isLlmWorkerStartPayload } from "../worker-start-payload.js";
 import {
+	materializePinnedRunRoot,
 	materializeRunRoot,
 	planRunRoot,
 	prepareOnDemandRunRoot,
@@ -449,7 +450,12 @@ export async function bootstrapWorkerRuntime(
 		projectKeys: new Set(projectSnapshots.map((project) => project.key)),
 		projects: projectSnapshots,
 	});
-	deps.gitOps.configureRepositoryCredentials?.(repositoryCredentials);
+	const pin = resolvedWorkerProcess?.pinnedRepositoryCheckout?.({
+		params: resolvedWorkerProcess.params,
+		state: resolvedWorkerProcess.state,
+	});
+	const runtime = resolvedWorkerProcess?.runtime;
+	if (!pin) deps.gitOps.configureRepositoryCredentials?.(repositoryCredentials);
 	const processSnapshot = buildProcessSnapshotSeed(processId, deps.payload.processSnapshot);
 
 	const workspaceRoot = deps.payload.treePaths.workspaceRoot;
@@ -469,15 +475,32 @@ export async function bootstrapWorkerRuntime(
 			: undefined,
 	);
 
-	const runRootPreparation =
-		resolvedWorkerProcess?.runtime?.repositoryCheckout === "none"
-			? mkdir(workspaceRoot, { recursive: true }).then(() => ({
-					aggregatedAgentsMdSources: [],
-					loadedSkills: [],
-				}))
-			: resolvedWorkerProcess?.runtime?.repositoryCheckout === "on_demand"
-				? prepareOnDemandRunRoot(plan, deps.gitOps)
-				: materializeRunRoot(plan, deps.gitOps, deps.payload.resume);
+	const prepareRunRoot = async () => {
+		const git = deps.gitOps;
+		const checkout = runtime?.repositoryCheckout ?? "eager";
+		if (pin) {
+			if (
+				!git.configureRepositoryCredentials ||
+				!git.cleanupRepositoryCredentials ||
+				runtime?.developmentTools ||
+				runtime?.repositorySubmodules ||
+				checkout !== "eager"
+			)
+				throw new Error("Pinned inspection checkout requires isolated eager preparation");
+			try {
+				git.configureRepositoryCredentials(repositoryCredentials);
+				return await materializePinnedRunRoot(plan, git, pin);
+			} finally {
+				git.cleanupRepositoryCredentials();
+			}
+		}
+		if (checkout === "none") {
+			await mkdir(workspaceRoot, { recursive: true });
+			return { aggregatedAgentsMdSources: [], loadedSkills: [] };
+		}
+		if (checkout === "on_demand") return prepareOnDemandRunRoot(plan, git);
+		return materializeRunRoot(plan, git, deps.payload.resume);
+	};
 
 	const resolvedPiConfig = llmPayload
 		? resolveProcessPiConfig({
@@ -504,7 +527,7 @@ export async function bootstrapWorkerRuntime(
 	let loadedAgentsFiles: Array<{ path: string; sizeBytes: number }> = [];
 	let loadedSkillFiles: Array<{ name: string; path: string }> = [];
 	let receipt: WorkerBootstrapReceipt;
-	const runRoot = await runRootPreparation;
+	const runRoot = await prepareRunRoot();
 	if ("submoduleWarnings" in runRoot) diagnostics.push(...(runRoot.submoduleWarnings ?? []));
 	let preparedTools: PreparedToolEnvironment | undefined;
 	if (resolvedWorkerProcess?.runtime?.developmentTools) {

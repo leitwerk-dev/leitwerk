@@ -68,6 +68,41 @@ afterEach(() => {
 });
 
 describe("NodeRunRootGitOps", () => {
+	it("fetches a pull-only ref and pins detached revisions, including a missing retained clone", async () => {
+		const source = createSourceRepo();
+		const dir = createTempDir("pinned-pr-checkout");
+		const mergeBaseSha = git(source, "rev-parse", "main").trim();
+		const ref = "refs/pull/41/head";
+		const update = (content: string) => {
+			writeFileSync(path.join(source, "change.txt"), content);
+			git(source, "add", "change.txt");
+			git(source, "commit", "-m", content);
+			const sha = git(source, "rev-parse", "HEAD").trim();
+			git(source, "update-ref", ref, sha);
+			return sha;
+		};
+		git(source, "checkout", "--detach", "main");
+		const ops = new NodeRunRootGitOps();
+		let headSha = update("first");
+		const remote = `file://${source}`;
+		await ops.preparePinnedCheckout(
+			dir,
+			remote,
+			{ projectKey: "repo", ref, headSha, mergeBaseSha },
+			true,
+		);
+		expect(git(dir, "rev-parse", "HEAD").trim()).toBe(headSha);
+		expect(git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("HEAD");
+		headSha = update("second");
+		await ops.preparePinnedCheckout(
+			dir,
+			remote,
+			{ projectKey: "repo", ref, headSha, mergeBaseSha },
+			true,
+		);
+		expect(git(dir, "rev-parse", "HEAD").trim()).toBe(headSha);
+		expect(readFileSync(path.join(dir, "change.txt"), "utf8")).toBe("second");
+	});
 	it("does not leak worker credentials into git subprocess environments", async () => {
 		const binDir = createTempDir("node-run-root-git-ops-bin");
 		writeFileSync(

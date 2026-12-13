@@ -100,3 +100,5 @@ ctx.reportProgress({
 ## Automatic startup recovery
 
 Server integrations may request bounded automatic recovery for an unaccepted failed startup via `deps.commands.retryStartupAutomatically(instanceId, startRecordId)` (from `coreHostCapabilities.serverSetup`). The server returns recovery disposition, reason, count, limit, and next retry time. Repeated calls are idempotent until the deadline and reject stale targets. Check source eligibility before calling; never call `retryProcess` from unattended polling. See [Server and worker lifecycle](../maintainers/server-worker-lifecycle.md).
+
+Built-in watchers can request an automatic retry of an accepted failed turn through the internal `retryFailedTurnAutomatically` command. The watcher supplies the observed process, the failed turn record ID, and its namespaced retry budget update. The server verifies the failure and the prior budget while reserving the replacement start. Rejected requests leave the budget unchanged.

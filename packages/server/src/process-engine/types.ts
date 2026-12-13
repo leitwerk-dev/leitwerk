@@ -12,6 +12,7 @@ import type {
 import type {
 	ActionExecutionFailureStageLike,
 	ActionExecutionResultLike,
+	AutomaticFailedTurnRetry,
 	DeferredProcessActivationFailure,
 	DeferredProcessActivationOutcome,
 	DeferredProcessActivationSnapshotQuery,
@@ -321,6 +322,11 @@ export interface ProcessEngine {
 			/** @internal */
 			actor?: Actor;
 		},
+	): Promise<EngineResult<void>>;
+	/** @internal */
+	retryFailedTurnAutomatically(
+		instanceId: string,
+		input: AutomaticFailedTurnRetry,
 	): Promise<EngineResult<void>>;
 	/** @internal */
 	retryStartup(

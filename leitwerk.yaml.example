@@ -337,6 +337,7 @@ extensions:
   #   ticket_creation:
   #     enabled: false # Enable only with the ticket-creation process extension.
   # github: # Optional; see extensions/github/README.md for profiles.
+  #   Set reviewer_only: true on a dedicated profile; see extensions/github-pr-reviewer/README.md.
   #   ticket_creation:
   #     enabled: false # Set true with the ticket-creation process extension.
   #     default_labels: [created-by-leitwerk]
@@ -384,6 +385,7 @@ extensions:
   # git-ssh:
   #   credentials:
   #     default:
+  #       read_only: false # Set true for a dedicated read-only key, such as a reviewer key.
   #       private_key: | # Secret-bearing; keep the config server-only and mode 0600.
   #         -----BEGIN OPENSSH PRIVATE KEY-----
   #         ...

@@ -1901,7 +1901,9 @@ async function createManagedAgentSessionServices(input: {
 	const { createAgentSessionServices, ModelRuntime, SettingsManager } = await import(
 		"@earendil-works/pi-coding-agent"
 	);
-	const settingsManager = SettingsManager.create(input.sessionCwd, input.agentDir);
+	const settingsManager = SettingsManager.create(input.sessionCwd, input.agentDir, {
+		projectTrusted: false,
+	});
 	const modelRuntime = await ModelRuntime.create({
 		authPath: path.join(input.agentDir, "auth.json"),
 		modelsPath: path.join(input.agentDir, "models.json"),

@@ -87,6 +87,7 @@ describe("buildWorkerFailureWrites", () => {
 					eventType: "lifecycle_parked",
 					data: expect.objectContaining({
 						selectedTurnId: "implement",
+						turnRecordId: "trn_impl_1",
 						reason: "Worker exited unexpectedly",
 						errorCode: "process_exited",
 					}),

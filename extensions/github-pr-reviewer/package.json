@@ -1,0 +1,52 @@
+{
+	"name": "@leitwerk-dev/github-pr-reviewer",
+	"version": "0.4.0",
+	"type": "module",
+	"leitwerk": {
+		"extension": {
+			"source": "./src/index.ts",
+			"import": "./dist/index.js"
+		},
+		"discover": false
+	},
+	"exports": {
+		".": {
+			"source": "./src/index.ts",
+			"import": "./dist/index.js",
+			"types": "./dist/index.d.ts"
+		}
+	},
+	"scripts": {
+		"build": "tsup && tsc -p tsconfig.tsup.json --emitDeclarationOnly"
+	},
+	"dependencies": {
+		"@leitwerk-dev/git-ssh": "0.4.0",
+		"@leitwerk-dev/process-sdk": "0.4.0",
+		"@leitwerk-dev/github": "0.4.0",
+		"@leitwerk-dev/domain": "0.4.0",
+		"@leitwerk-dev/watcher-utils": "0.4.0"
+	},
+	"devDependencies": {
+		"tsup": "^8.5.1"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/leitwerk-dev/leitwerk.git",
+		"directory": "extensions/github-pr-reviewer"
+	},
+	"license": "Apache-2.0",
+	"publishConfig": {
+		"access": "public"
+	},
+	"engines": {
+		"node": ">=26 <27"
+	},
+	"files": [
+		"dist/**",
+		"src/**",
+		"!dist/**/*.test.*",
+		"!src/**/*.test.ts",
+		"!src/testing/**",
+		"!dist/testing/**"
+	]
+}
