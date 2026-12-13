@@ -270,6 +270,13 @@ export class GitHubClient extends RepositoryHttpClient {
 	}
 
 	/** @internal */
+	protected override response(path: string, init: RequestInit = {}): Promise<Response> {
+		return this.profile.reviewerOnly && (init.method ?? "GET").toUpperCase() === "GET"
+			? this.reviewResponse(path, init)
+			: super.response(path, init);
+	}
+
+	/** @internal */
 	protected override repositoryPath(owner: string, repo: string): string {
 		assertGitHubRepository(this.profile, owner, repo);
 		return super.repositoryPath(owner, repo);
@@ -522,8 +529,12 @@ export class GitHubClient extends RepositoryHttpClient {
 	}
 
 	private async reviewRequest<T>(path: string, init: RequestInit): Promise<T> {
+		return (await this.reviewResponse(path, init)).json();
+	}
+
+	private async reviewResponse(path: string, init: RequestInit): Promise<Response> {
 		const response = await this.rawResponse(path, init);
-		if (response.ok) return response.json();
+		if (response.ok) return response;
 		const status = (await rateLimited(response)) ? 429 : response.status;
 		throw new IntegrationHttpError(status, `GitHub review request failed with HTTP ${status}`);
 	}

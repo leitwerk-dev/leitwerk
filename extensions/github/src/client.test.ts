@@ -84,11 +84,36 @@ describe("GitHubClient", () => {
 		await expect(client[method]("acme", "repo", 7)).rejects.toMatchObject({ status: 429 });
 	});
 
+	it.each([
+		["repository", (client: GitHubClient) => client.getRepositoryById(42)],
+		["pull request", (client: GitHubClient) => client.getPullRequest("acme", "repo", 7)],
+		[
+			"collaborator",
+			(client: GitHubClient) => client.isRepositoryCollaborator("acme", "repo", "author"),
+		],
+		["organization member", (client: GitHubClient) => client.isOrganizationMember("author")],
+	] as const)("classifies rate limits on reviewer %s reads", async (_resource, read) => {
+		const reviewer = testClient({ allowedOrganization: "acme", reviewerOnly: true });
+		vi.stubGlobal("fetch", async () =>
+			Response.json({ message: "Resource protected by SSO" }, { status: 403 }),
+		);
+		await expect(read(reviewer)).rejects.toMatchObject({ status: 403 });
+
+		vi.stubGlobal(
+			"fetch",
+			async () => new Response(null, { status: 403, headers: { "retry-after": "90" } }),
+		);
+		await expect(read(reviewer)).rejects.toMatchObject({ status: 429 });
+		await expect(read(testClient({ allowedOrganization: "acme" }))).rejects.toMatchObject({
+			status: 403,
+		});
+	});
+
 	it("preserves Search permission failures and backs off actual rate limits", async () => {
 		vi.stubGlobal("fetch", async () =>
 			Response.json({ message: "Resource protected by SSO" }, { status: 403 }),
 		);
-		const client = testClient({ allowedOrganization: "acme" });
+		const client = testClient({ allowedOrganization: "acme", reviewerOnly: true });
 		await expect(client.searchPullRequests("triage")).rejects.toMatchObject({ status: 403 });
 		vi.stubGlobal(
 			"fetch",
