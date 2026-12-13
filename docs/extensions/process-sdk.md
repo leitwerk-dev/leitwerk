@@ -12,11 +12,11 @@ Related contracts:
 
 ## API compatibility
 
-Published declarations mark every exported symbol and member `@public` (supported API) or `@internal` (implementation API). Both remain importable, callable, and typed. Classifications apply per member: a `@public` interface does not make every member public. Re-exports preserve the original tag.
+Published declarations mark every exported symbol `@public` (supported API) or `@internal` (implementation API). Both remain importable, callable, and typed. Members inherit their container's classification unless overridden individually, and `@public` signatures must use `@public` supporting types. Re-exports preserve the original tag.
 
 Breaking a `@public` API — including removing its `@public` tag — requires release notes and a minor bump during `0.x` or a major bump from `1.0`. `@internal` APIs carry no compatibility guarantee.
 
-Validate classifications and public signature dependencies with:
+Build declarations and validate classifications and public signature dependencies with:
 
 ```sh
 leitwerk-dev api:check --workspace PATH

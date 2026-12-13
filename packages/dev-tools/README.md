@@ -28,19 +28,18 @@ and the `{ "packages": [...] }` workspace form are supported.
 
 ## Installed packages
 
-`leitwerk-dev api:check --workspace PATH` checks the workspace's typed package
-exports. Every exposed declaration and member needs `@public` or `@internal`.
-The check rejects conflicting tags and internal supporting types in public
-signatures. It permits calls to internal APIs. Source exports take precedence;
-declaration exports work for packages without a source condition. The command
-does not select or clone a core checkout.
+`leitwerk-dev api:check --workspace PATH` validates the workspace's built declaration
+exports (`types` conditions) using API Extractor. Exported top-level declarations
+must carry `@public` or `@internal`; members inherit their container's classification
+unless overridden individually. The check rejects conflicting tags and `@public`
+signatures referencing `@internal` types, while permitting calls to `@internal` APIs.
+It does not select or clone a core checkout.
 
 Breaking public APIs require release notes and a minor bump during `0.x`, or a
 major bump from `1.0`. Members retain individual classifications.
 
-Add `--built` after building to verify the emitted exports and release tags.
-The core build restores explicit member tags that TypeScript drops when
-expanding inferred or mapped structures; it never enables `stripInternal`.
+`--built` is accepted for compatibility; declarations must be built before running
+the check, and `stripInternal` is never enabled.
 
 The default mode uses installed packages and requires no core checkout.
 `build` orders workspace packages by dependency and runs their `build` and

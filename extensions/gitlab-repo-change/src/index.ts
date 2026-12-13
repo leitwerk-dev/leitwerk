@@ -17,7 +17,6 @@ export const manifest = {
 } as const;
 
 /** @public */
-/** @public */
 export function createGitLabRepoChange(options: {
 	/** @public */
 	docker: boolean;
@@ -42,7 +41,6 @@ export function createGitLabRepoChange(options: {
 	};
 
 	/** @public */
-	/** @public */
 	return {
 		/** @public */
 		extension,
@@ -55,12 +53,13 @@ export function createGitLabRepoChange(options: {
 	};
 }
 
+const defaultGitLabRepoChange = createGitLabRepoChange({ docker: true });
 /** @public */
-export const {
-	extension: defaultExtension,
-	process: gitlabRepoChangeProcess,
-	launcher: defaultGitLabRepoChangeLauncher,
-} = createGitLabRepoChange({ docker: true });
+export const defaultExtension = defaultGitLabRepoChange.extension;
+/** @public */
+export const gitlabRepoChangeProcess = defaultGitLabRepoChange.process;
+/** @public */
+export const defaultGitLabRepoChangeLauncher = defaultGitLabRepoChange.launcher;
 export * from "./launcher.js";
 export * from "./params.js";
 export * from "./process.js";

@@ -20,9 +20,7 @@ export const manifest = {
 	requires: ["github", "coding", "git-ssh"],
 } as const;
 
-/** Load exactly one variant per catalog. Only trusted composition code selects Docker. */
-/** @public */
-/** @public */
+/** Load exactly one variant per catalog. Only trusted composition code selects Docker. @public */
 export function createGitHubRepoChange(options: {
 	/** @public */
 	docker: boolean;
@@ -49,7 +47,6 @@ export function createGitHubRepoChange(options: {
 		},
 	};
 	/** @public */
-	/** @public */
 	return {
 		/** @public */
 		extension,
@@ -64,12 +61,14 @@ export * from "./launcher.js";
 export * from "./params.js";
 export * from "./process.js";
 export * from "./profile-bindings.js";
+
+const defaultGitHubRepoChange = createGitHubRepoChange({ docker: true });
 /** @public */
-export const {
-	extension: defaultExtension,
-	process: githubRepoChangeProcess,
-	launcher: defaultGitHubRepoChangeLauncher,
-} = createGitHubRepoChange({ docker: true });
+export const defaultExtension = defaultGitHubRepoChange.extension;
+/** @public */
+export const githubRepoChangeProcess = defaultGitHubRepoChange.process;
+/** @public */
+export const defaultGitHubRepoChangeLauncher = defaultGitHubRepoChange.launcher;
 /** @public */
 export const configureGitHubRepoChangeLauncher: (value: LauncherDependencies | null) => void =
 	defaultGitHubRepoChangeLauncher.configure;
