@@ -1,7 +1,7 @@
 import type {
-	GitHubClientLike,
 	GitHubPullRequest,
 	GitHubRepository,
+	GitHubReviewClient,
 	GitHubTreeEntry,
 } from "@leitwerk-dev/github";
 import { IntegrationHttpError } from "@leitwerk-dev/process-sdk";
@@ -15,8 +15,13 @@ export interface Revision {
 }
 
 /** @internal */
+export function matchesPullRequestRevision(pr: GitHubPullRequest, revision: Revision) {
+	return pr.head.sha === revision.headSha && pr.base.sha === revision.baseSha;
+}
+
+/** @internal */
 export async function captureRevision(
-	client: GitHubClientLike,
+	client: GitHubReviewClient,
 	repo: GitHubRepository,
 	pr: GitHubPullRequest,
 	signal?: AbortSignal,
@@ -59,7 +64,8 @@ async function needsReview(
 	isBaseAncestor: (sha: string) => Promise<boolean>,
 	sameChange: () => Promise<boolean>,
 ): Promise<boolean> {
-	if (previous.headSha === next.headSha) return false;
+	if (previous.headSha === next.headSha)
+		return previous.mergeBaseSha !== next.mergeBaseSha && !(await sameChange());
 	const old = new Set(previous.commits.map(({ sha }) => sha));
 	const bySha = new Map(next.commits.map((commit) => [commit.sha, commit]));
 	const additions = next.commits.filter(({ sha }) => !old.has(sha));
@@ -126,7 +132,7 @@ function unavailableEvidence(error: unknown, signal?: AbortSignal) {
 
 /** @internal */
 export function requiresReview(
-	client: GitHubClientLike,
+	client: GitHubReviewClient,
 	repo: GitHubRepository,
 	previous: Revision,
 	next: Revision,

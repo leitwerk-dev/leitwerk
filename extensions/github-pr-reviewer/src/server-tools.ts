@@ -1,10 +1,10 @@
 import {
-	type GitHubClientLike,
-	type GitHubIntegration,
 	type GitHubRepository,
 	GitHubRepositoryScopeError,
+	type GitHubReviewClient,
 	type GitHubReviewComment,
 	type GitHubReviewInput,
+	type GitHubReviewIntegration,
 	GitHubThreadResolutionForbidden,
 } from "@leitwerk-dev/github";
 import {
@@ -20,7 +20,7 @@ import {
 	parseReport,
 	type Report,
 } from "./report.js";
-import { captureRevision, requiresReview } from "./revision.js";
+import { captureRevision, matchesPullRequestRevision, requiresReview } from "./revision.js";
 import { eligibility, PROCESS_ID, type ReviewTarget, record } from "./scope.js";
 import { initialState, paramsCodec, type State, stateCodec } from "./state.js";
 
@@ -35,7 +35,7 @@ export function httpStatus(error: unknown, ...codes: number[]) {
 }
 
 /** @internal */
-export function reviewerClient(integration: GitHubIntegration, profile: string) {
+export function reviewerClient(integration: GitHubReviewIntegration, profile: string) {
 	const client = integration.client(profile);
 	if (!client.profile.reviewerOnly)
 		throw new Error("GitHub reviewer requires a dedicated reviewer_only GitHub profile");
@@ -44,7 +44,7 @@ export function reviewerClient(integration: GitHubIntegration, profile: string) 
 
 /** @internal */
 export async function readTarget(
-	client: GitHubClientLike,
+	client: GitHubReviewClient,
 	target: ReviewTarget,
 	signal?: AbortSignal,
 ) {
@@ -60,8 +60,34 @@ export async function readTarget(
 	}
 }
 
+async function checkTargetRevision(
+	client: GitHubReviewClient,
+	current: Awaited<ReturnType<typeof readTarget>>,
+	state: State,
+	signal: AbortSignal,
+) {
+	if (current.status !== "eligible") return current.status;
+	const { repo, pr } = current;
+	const revision = state.revision;
+	if (matchesPullRequestRevision(pr, revision)) return "eligible";
+	const latest = await captureRevision(client, repo, pr, signal);
+	if (!latest) throw new Error("Transient GitHub PR reviewer failure: PR changed during snapshot");
+	return !latest.commits.some(({ sha }) => sha === revision.headSha) ||
+		(await requiresReview(client, repo, state.baseline ?? revision, latest, signal))
+		? "superseded"
+		: "eligible";
+}
+
+class PublicationStopped extends Error {
+	constructor(readonly outcome: "aborted" | "completed" | "paused" | "superseded") {
+		super(`GitHub PR review publication stopped: ${outcome}`);
+	}
+}
+
 function executionError(error: unknown): unknown {
-	return error instanceof AggregateError && error.cause !== undefined ? error.cause : error;
+	return error instanceof AggregateError && error.cause !== undefined
+		? executionError(error.cause)
+		: error;
 }
 
 function transient(failure: unknown) {
@@ -75,7 +101,10 @@ function transient(failure: unknown) {
 }
 
 /** @internal */
-export function registerReviewerTools(api: ServerExtensionAPI, integration: GitHubIntegration) {
+export function registerReviewerTools(
+	api: ServerExtensionAPI,
+	integration: GitHubReviewIntegration,
+) {
 	for (const name of [INSPECT, PUBLISH])
 		api.tool({
 			name,
@@ -95,6 +124,8 @@ export function registerReviewerTools(api: ServerExtensionAPI, integration: GitH
 				try {
 					return await execute(integration, ctx, name, args);
 				} catch (error) {
+					const cause = executionError(error);
+					if (cause instanceof PublicationStopped) return { outcome: cause.outcome };
 					if (transient(error))
 						throw new Error("Transient GitHub PR reviewer failure", { cause: error });
 					throw error;
@@ -104,7 +135,7 @@ export function registerReviewerTools(api: ServerExtensionAPI, integration: GitH
 }
 
 function reviewReceipts(
-	client: GitHubClientLike,
+	client: GitHubReviewClient,
 	repo: GitHubRepository,
 	number: number,
 	instanceId: string,
@@ -149,7 +180,7 @@ function publishedOpenFindings(
 
 /** Recover accepted publication without performing any external writes. @internal */
 export async function recoverPublishedReview(
-	client: GitHubClientLike,
+	client: GitHubReviewClient,
 	repo: GitHubRepository,
 	number: number,
 	instanceId: string,
@@ -176,7 +207,7 @@ export async function recoverPublishedReview(
 }
 
 async function execute(
-	integration: GitHubIntegration,
+	integration: GitHubReviewIntegration,
 	ctx: IntegrationToolExecutionContext,
 	name: string,
 	args: unknown,
@@ -193,9 +224,10 @@ async function execute(
 		: initialState(target);
 	const client = reviewerClient(integration, target.config.profile);
 	const current = await readTarget(client, target, ctx.signal);
-	const obsolete = async (outcome: "paused" | "superseded") => {
+	const status = await checkTargetRevision(client, current, state, ctx.signal);
+	if (current.status !== "eligible" || status !== "eligible") {
 		const recovered =
-			name === PUBLISH && current.repo
+			name === PUBLISH && current.repo && (status === "paused" || status === "superseded")
 				? await recoverPublishedReview(
 						client,
 						current.repo,
@@ -205,24 +237,12 @@ async function execute(
 						ctx.signal,
 					)
 				: null;
-		return recovered ?? { outcome };
-	};
-	if (current.status === "paused") return obsolete("paused");
-	if (current.status !== "eligible") return { outcome: current.status };
+		return recovered ?? { outcome: status };
+	}
 	const { repo, pr } = current;
 	const owner = repo.owner.login;
 	const number = pr.number;
 	const revision = state.revision;
-	if (pr.head.sha !== revision.headSha) {
-		const latest = await captureRevision(client, repo, pr, ctx.signal);
-		if (!latest)
-			throw new Error("Transient GitHub PR reviewer failure: PR changed during snapshot");
-		if (
-			!latest.commits.some(({ sha }) => sha === revision.headSha) ||
-			(await requiresReview(client, repo, state.baseline ?? revision, latest, ctx.signal))
-		)
-			return obsolete("superseded");
-	}
 	if (name === INSPECT)
 		return {
 			outcome: "eligible",
@@ -242,10 +262,16 @@ async function execute(
 		state,
 		ctx.signal,
 	);
-	const ensureWrite = <T extends object>(
+	const assertEligible = async () => {
+		const latest = await readTarget(client, target, ctx.signal);
+		const status = await checkTargetRevision(client, latest, state, ctx.signal);
+		if (status !== "eligible") throw new PublicationStopped(status);
+		ctx.signal.throwIfAborted();
+	};
+	const ensureWrite = <T extends NonNullable<unknown>>(
 		type: string,
 		key: string,
-		find: () => Promise<T | null>,
+		find: (recorded: boolean) => Promise<T | null>,
 		write: () => Promise<T>,
 	) =>
 		ctx.externalWrites.ensure(
@@ -254,7 +280,7 @@ async function execute(
 				dedupKey: `github.review:${identity}:${key}`,
 			},
 			{
-				reconcile: find,
+				reconcile: (phase) => find(phase === "already_recorded"),
 				execute: async () => {
 					ctx.signal.throwIfAborted();
 					return write();
@@ -262,72 +288,89 @@ async function execute(
 				toMetadata: () => ({}),
 			},
 		);
-	const initialComments = state.open.some((finding) => finding.commentId && finding.commentNodeId)
-		? await comments()
-		: [];
-	const followups: string[] = [];
-	for (const [index, finding] of state.open.entries()) {
-		const decision = report.priorFindingResolutions[index];
-		const text = `${decision.resolved ? "Resolved" : "Still open"}: **${finding.title}** — ${decision.explanation}`;
-		const root =
-			finding.commentId &&
-			finding.commentNodeId &&
-			initialComments.find(
-				(comment) =>
-					comment.id === finding.commentId &&
-					comment.node_id === finding.commentNodeId &&
-					comment.in_reply_to_id == null &&
-					comment.user?.login.toLowerCase() === botLogin,
-			);
-		if (!root) {
-			followups.push(text);
-			continue;
+	const publishFollowups = async () => {
+		const initialComments = state.open.some((finding) => finding.commentId && finding.commentNodeId)
+			? await comments()
+			: [];
+		const followups: string[] = [];
+		for (const [index, finding] of state.open.entries()) {
+			const decision = report.priorFindingResolutions[index];
+			const text = `${decision.resolved ? "Resolved" : "Still open"}: **${finding.title}** — ${decision.explanation}`;
+			const root =
+				finding.commentId &&
+				finding.commentNodeId &&
+				initialComments.find(
+					(comment) =>
+						comment.id === finding.commentId &&
+						comment.node_id === finding.commentNodeId &&
+						comment.in_reply_to_id == null &&
+						comment.user?.login.toLowerCase() === botLogin,
+				);
+			if (!root) {
+				followups.push(text);
+				continue;
+			}
+			const key = `reply:${finding.id}`;
+			try {
+				const reply = await ensureWrite<"present" | "deleted">(
+					"reply",
+					key,
+					async (recorded) => {
+						const present = (await comments()).some(
+							(comment) => comment.in_reply_to_id === root.id && owns(comment, key),
+						);
+						return present ? "present" : recorded ? "deleted" : null;
+					},
+					async () => {
+						await assertEligible();
+						await client.addReviewReply(
+							owner,
+							repo.name,
+							number,
+							root.id,
+							`${text}\n\n${marker(key)}`,
+							ctx.signal,
+						);
+						return "present";
+					},
+				);
+				if (reply === "deleted") {
+					followups.push(text);
+					continue;
+				}
+			} catch (error) {
+				if (!httpStatus(executionError(error), 404)) throw error;
+				followups.push(text);
+				continue;
+			}
+			if (!decision.resolved) continue;
+			const findThread = () =>
+				client.findOwnReviewThread(owner, repo.name, number, root.node_id, ctx.signal);
+			try {
+				const thread = await findThread();
+				if (!thread?.viewerCanResolve || thread.isResolved) continue;
+				await ensureWrite(
+					"resolve",
+					`resolve:${finding.id}`,
+					async (recorded) => {
+						// A maintainer can reopen a thread after we recorded its resolution.
+						if (recorded) return thread;
+						const current = await findThread();
+						return current?.isResolved && current.id === thread.id ? current : null;
+					},
+					async () => {
+						await assertEligible();
+						return client.resolveReviewThread(thread.id, ctx.signal);
+					},
+				);
+			} catch (error) {
+				const cause = executionError(error);
+				if (!(cause instanceof GitHubThreadResolutionForbidden) && !httpStatus(cause, 403, 404))
+					throw error;
+			}
 		}
-		const key = `reply:${finding.id}`;
-		try {
-			await ensureWrite(
-				"reply",
-				key,
-				async () =>
-					(await comments()).find(
-						(comment) => comment.in_reply_to_id === root.id && owns(comment, key),
-					) ?? null,
-				() =>
-					client.addReviewReply(
-						owner,
-						repo.name,
-						number,
-						root.id,
-						`${text}\n\n${marker(key)}`,
-						ctx.signal,
-					),
-			);
-		} catch (error) {
-			if (!httpStatus(executionError(error), 404)) throw error;
-			followups.push(text);
-			continue;
-		}
-		if (!decision.resolved) continue;
-		const findThread = () =>
-			client.findOwnReviewThread(owner, repo.name, number, root.node_id, ctx.signal);
-		try {
-			const thread = await findThread();
-			if (!thread?.viewerCanResolve || thread.isResolved) continue;
-			await ensureWrite(
-				"resolve",
-				`resolve:${finding.id}`,
-				async () => {
-					const current = await findThread();
-					return current?.isResolved && current.id === thread.id ? current : null;
-				},
-				() => client.resolveReviewThread(thread.id, ctx.signal),
-			);
-		} catch (error) {
-			const cause = executionError(error);
-			if (!(cause instanceof GitHubThreadResolutionForbidden) && !httpStatus(cause, 403, 404))
-				throw error;
-		}
-	}
+		return followups;
+	};
 
 	const newBlocking = report.findings.filter(blocking);
 	const inline = newBlocking.filter(({ id }) => anchors.has(id));
@@ -336,7 +379,7 @@ async function execute(
 	const complete = report.complete && input.complete === true;
 	const verdict = blockingCount ? "REQUEST_CHANGES" : complete ? "APPROVE" : "COMMENT";
 	const self = pr.user?.login.toLowerCase() === botLogin;
-	const body = (inlined: ReadonlySet<string>) =>
+	const body = (inlined: ReadonlySet<string>, followups: string[]) =>
 		[
 			blockingCount
 				? `${blockingCount} blocking finding${blockingCount === 1 ? "" : "s"}.`
@@ -350,7 +393,7 @@ async function execute(
 			...followups.map((text) => `- ${text}`),
 			...report.testGaps.map((gap) => `- Test gap: ${gap}`),
 		].join("\n\n");
-	const create = (event: GitHubReviewInput["event"], items: typeof inline) =>
+	const create = (event: GitHubReviewInput["event"], items: typeof inline, followups: string[]) =>
 		client.createPullRequestReview(
 			owner,
 			repo.name,
@@ -358,7 +401,7 @@ async function execute(
 			{
 				event,
 				commit_id: revision.headSha,
-				body: `${body(new Set(items.map(({ id }) => id)))}\n\n${marker("review")}`,
+				body: `${body(new Set(items.map(({ id }) => id)), followups)}\n\n${marker("review")}`,
 				comments: items.length
 					? items.map((f) => ({
 							path: f.path,
@@ -371,11 +414,13 @@ async function execute(
 			ctx.signal,
 		);
 	const review = await ensureWrite("create", "review", findReview, async () => {
+		const followups = await publishFollowups();
 		let event: GitHubReviewInput["event"] = self ? "COMMENT" : verdict;
 		let items = inline;
 		for (;;) {
+			await assertEligible();
 			try {
-				return await create(event, items);
+				return await create(event, items, followups);
 			} catch (error) {
 				if (httpStatus(error, 422) && items.length) items = [];
 				else if (event !== "COMMENT" && httpStatus(error, 403, 422)) event = "COMMENT";

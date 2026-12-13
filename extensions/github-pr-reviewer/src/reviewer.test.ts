@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	type GitHubClientLike,
 	type GitHubPullRequest,
 	type GitHubRepository,
+	type GitHubReviewClient,
+	type GitHubReviewComment,
 	type GitHubReviewInput,
 	GitHubThreadResolutionForbidden,
 	type GitHubTreeEntry,
@@ -94,7 +95,7 @@ it("recognizes pure rebases and base merges, while retaining added work and same
 		getCommitTree: async (_owner: string, _name: string, commit: string) => trees[commit],
 		isAncestor: async (_owner: string, _name: string, sha: string) =>
 			ancestor && sha === "new-base",
-	} as GitHubClientLike;
+	} as GitHubReviewClient;
 	const repo = { name: "repo", owner: { login: "acme" } } as GitHubRepository;
 	const review = (next: Revision) => requiresReview(client, repo, original, next);
 	expect(await review(rebased)).toBe(false);
@@ -109,6 +110,12 @@ it("recognizes pure rebases and base merges, while retaining added work and same
 	trees.rebased = null;
 	expect(await review(rebased)).toBe(true);
 	expect(await review({ ...rebased, mergeBaseSha: "base" })).toBe(true);
+	expect(await review({ ...original, baseSha: "advanced-base" })).toBe(false);
+	trees["equal-base"] = [];
+	expect(await review({ ...original, baseSha: "equal-base", mergeBaseSha: "equal-base" })).toBe(
+		false,
+	);
+	expect(await review({ ...original, baseSha: "new-base", mergeBaseSha: "new-base" })).toBe(true);
 	expect(
 		await review({
 			...merged,
@@ -130,7 +137,7 @@ const makeFinding = (id: string, severity: Finding["severity"] = "MAJOR"): Findi
 	side: "RIGHT",
 });
 
-function reviewTools(client: () => GitHubClientLike, params: Params) {
+function reviewTools(client: () => GitHubReviewClient, params: Params) {
 	const { api, tools } = createToolCollector();
 	registerReviewerTools(api, { client });
 	return {
@@ -207,7 +214,7 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 			initialRevision: snapshot(),
 		};
 		const tools = reviewTools(() => {
-			const client = adapter.client();
+			const client = adapter.reviewClient();
 			// Simulate GitHub revision reads; reviews and replies still go through the durable adapter.
 			client.getPullRequest = async () => pr;
 			return client;
@@ -260,7 +267,8 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 		expect((await run(second)).open).toEqual(open);
 		const rootId = open[0]?.commentNodeId;
 		if (!rootId) throw new Error("Missing inline review comment");
-		const thread = () => adapter.client().findOwnReviewThread("acme", "repo", pr.number, rootId);
+		const thread = () =>
+			adapter.reviewClient().findOwnReviewThread("acme", "repo", pr.number, rootId);
 		expect(await thread()).toMatchObject({ isResolved: false });
 		const third = next(3, true);
 		adapter.failNextResponse("review-resolve");
@@ -268,7 +276,7 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 		adapter = new LocalGitHubAdapter(options);
 		expect((await run(third)).open).toEqual([]);
 		expect(await thread()).toMatchObject({ isResolved: true });
-		const reviews = await adapter.client().listPullRequestReviews("acme", "repo", pr.number);
+		const reviews = await adapter.reviewClient().listPullRequestReviews("acme", "repo", pr.number);
 		expect(reviews.map((r) => r.state)).toEqual([
 			"APPROVED",
 			"CHANGES_REQUESTED",
@@ -279,7 +287,7 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 		expect(reviews[1].user?.login).toBe("reviewer");
 		expect(reviews[2].body).toContain("<!-- leitwerk-review:new-admission:");
 		expect(reviews[4].body).toMatch(/^LGTM\n/);
-		const client = adapter.client();
+		const client = adapter.reviewClient();
 		expect(
 			await client.addIssueComment("acme", "repo", pr.number, "Reviewer conversation"),
 		).toMatchObject({
@@ -302,7 +310,7 @@ it("recovers immutable reviews and thread replies after a lost response", async 
 	}
 });
 
-function toolFixture() {
+function toolFixture(tagAdmitted = false) {
 	const sha = (digit: number) => String(digit).repeat(40);
 	const profile = { apiBaseUrl: "https://github.test", botLogin: "reviewer", reviewerOnly: true };
 	const pr: GitHubPullRequest = {
@@ -315,6 +323,7 @@ function toolFixture() {
 		body: "Context",
 		html_url: "https://github.test/team/repo/pull/42",
 		commits: 1,
+		labels: tagAdmitted ? [{ name: "review" }] : [],
 		user: { login: "team" },
 		head: { ref: "feature", sha: sha(2) },
 		base: { ref: "main", sha: sha(1) },
@@ -323,7 +332,7 @@ function toolFixture() {
 		enabled: true,
 		profile: "review",
 		ssh_credential_ref: "reader",
-		repositories: ["team/repo"],
+		...(tagAdmitted ? { tags: ["review"] } : { repositories: ["team/repo"] }),
 		review_external_contributors: true,
 	}).config;
 	const state: State = {
@@ -343,7 +352,7 @@ function toolFixture() {
 		config,
 		repositoryId: 7,
 		prNumber: pr.number,
-		tagAdmitted: false,
+		tagAdmitted,
 		initialRevision: state.revision,
 		apiBaseUrl: profile.apiBaseUrl,
 	};
@@ -371,7 +380,7 @@ function toolFixture() {
 			requests.push(input);
 			return { id: 1, state: "COMMENTED", user: { login: profile.botLogin }, body: input.body };
 		},
-	} as unknown as GitHubClientLike;
+	} as unknown as GitHubReviewClient;
 	const tools = reviewTools(() => client, params);
 	const run = (name: string, anchors?: string[], complete?: boolean, signal?: AbortSignal) =>
 		tools.run(name, state, anchors, complete, "p", signal);
@@ -396,6 +405,32 @@ it("checks eligibility in announce and skips publishing a force-rebased, no long
 	expect(f.requests).toEqual([]);
 });
 
+it("supersedes publication when a retargeted PR adds files without changing its head", async () => {
+	const f = toolFixture();
+	f.pr.base = { ref: "older", sha: f.sha(3) };
+	f.client.getCommitTree = async (_owner, _repo, sha) => {
+		const shared: GitHubTreeEntry = {
+			path: "shared.txt",
+			mode: "100644",
+			type: "blob",
+			sha: f.sha(4),
+		};
+		return sha === f.sha(3) ? [] : [shared];
+	};
+	await expect(f.run(PUBLISH)).resolves.toEqual({ outcome: "superseded" });
+	expect(f.requests).toEqual([]);
+});
+
+it("rechecks opt-in after looking for a review receipt", async () => {
+	const f = toolFixture(true);
+	f.client.listPullRequestReviews = async () => {
+		f.pr.labels = [];
+		return [];
+	};
+	await expect(f.run(PUBLISH)).resolves.toEqual({ outcome: "aborted" });
+	expect(f.requests).toEqual([]);
+});
+
 it.each([403, 422])("falls back to COMMENT after a %i rejection", async (status) => {
 	const f = toolFixture();
 	f.state.report?.findings.push({
@@ -416,8 +451,7 @@ it.each([403, 422])("falls back to COMMENT after a %i rejection", async (status)
 	else expect(f.requests[0].body).toContain("The function omits the result.");
 });
 
-it("degrades gracefully to resolution replies when GraphQL thread resolution is forbidden", async () => {
-	const f = toolFixture();
+function prepareThreadFollowup(f: ReturnType<typeof toolFixture>) {
 	const prior: OpenFinding = {
 		...makeFinding("old"),
 		title: "Old bug",
@@ -429,7 +463,7 @@ it("degrades gracefully to resolution replies when GraphQL thread resolution is 
 		...emptyReport(),
 		priorFindingResolutions: [{ findingId: "old", resolved: true, explanation: "Fixed in head." }],
 	};
-	const replies: string[] = [];
+	const replies: GitHubReviewComment[] = [];
 	f.client.listReviewComments = async () => [
 		{
 			id: 99,
@@ -440,10 +474,10 @@ it("degrades gracefully to resolution replies when GraphQL thread resolution is 
 			body: "Old bug",
 			user: { login: "reviewer" },
 		},
+		...replies,
 	];
 	f.client.addReviewReply = async (_owner, _repo, _number, _id, body) => {
-		replies.push(body);
-		return {
+		const reply: GitHubReviewComment = {
 			id: 100,
 			node_id: "comment-100",
 			path: "file",
@@ -453,13 +487,57 @@ it("degrades gracefully to resolution replies when GraphQL thread resolution is 
 			user: { login: "reviewer" },
 			in_reply_to_id: 99,
 		};
+		replies.push(reply);
+		return reply;
 	};
+	return replies;
+}
+
+it("degrades gracefully to resolution replies when GraphQL thread resolution is forbidden", async () => {
+	const f = toolFixture();
+	const replies = prepareThreadFollowup(f);
 	f.client.findOwnReviewThread = async () => {
 		throw new GitHubThreadResolutionForbidden("Forbidden");
 	};
 	await expect(f.run(PUBLISH)).resolves.toMatchObject({ outcome: "published", open: [] });
-	expect(replies).toEqual([expect.stringContaining("Resolved: **Old bug**")]);
+	expect(replies.map(({ body }) => body)).toEqual([
+		expect.stringContaining("Resolved: **Old bug**"),
+	]);
 	expect(f.requests).toEqual([expect.objectContaining({ event: "APPROVE" })]);
+});
+
+it.each([
+	"deleted reply",
+	"reopened thread",
+])("publishes after a %s without repeating recorded writes", async (change) => {
+	const f = toolFixture();
+	const replies = prepareThreadFollowup(f);
+	let resolved = false;
+	let resolutions = 0;
+	const thread = () => ({ id: "thread-99", isResolved: resolved, viewerCanResolve: true });
+	f.client.findOwnReviewThread = async () => thread();
+	f.client.resolveReviewThread = async () => {
+		resolutions++;
+		resolved = true;
+		return thread();
+	};
+	const create = f.client.createPullRequestReview;
+	f.client.createPullRequestReview = async () => {
+		throw new IntegrationHttpError(503, "Review unavailable");
+	};
+	await expect(f.run(PUBLISH)).rejects.toThrow("Transient GitHub PR reviewer failure");
+	expect(replies).toHaveLength(1);
+	expect(resolutions).toBe(1);
+	if (change === "deleted reply") replies.length = 0;
+	else resolved = false;
+	f.client.createPullRequestReview = create;
+
+	await expect(f.run(PUBLISH)).resolves.toMatchObject({ outcome: "published", open: [] });
+	expect(resolutions).toBe(1);
+	expect(replies).toHaveLength(change === "deleted reply" ? 0 : 1);
+	expect(resolved).toBe(change === "deleted reply");
+	if (change === "deleted reply")
+		expect(f.requests[0]?.body).toContain("Resolved: **Old bug** — Fixed in head.");
 });
 
 it.each(["self", "incomplete"])("does not approve a %s review", async (condition) => {
@@ -480,6 +558,8 @@ it("verifies pinned checkouts and prepares bounded diffs with binary and truncat
 			encoding: "utf8",
 			env: {
 				...globalThis.process.env,
+				GIT_CONFIG_NOSYSTEM: "1",
+				GIT_CONFIG_GLOBAL: "/dev/null",
 				GIT_AUTHOR_NAME: "Test",
 				GIT_AUTHOR_EMAIL: "test@example.test",
 				GIT_COMMITTER_NAME: "Test",
@@ -584,11 +664,14 @@ it("enforces report bounds, prior finding reassessment, and receipt marker sanit
 	expect(() => parseReport(emptyReport(), prior)).toThrow("Reassess all prior findings");
 });
 
-it("forwards cancellation signals on reconciliation reads and matches bot login case-insensitively", async () => {
-	const f = toolFixture();
+it("recovers a case-insensitive bot receipt without making new writes", async () => {
+	const f = toolFixture(true);
+	const replies = prepareThreadFollowup(f);
+	const signal = new AbortController().signal;
 	const signals: Array<AbortSignal | undefined> = [];
-	f.client.listPullRequestReviews = async (_o, _r, _n, signal) => {
-		signals.push(signal);
+	f.client.listPullRequestReviews = async (_o, _r, _n, requestSignal) => {
+		signals.push(requestSignal);
+		f.pr.labels = [];
 		return [
 			{
 				id: 5,
@@ -598,34 +681,20 @@ it("forwards cancellation signals on reconciliation reads and matches bot login 
 			},
 		];
 	};
-	f.client.listReviewComments = async (_o, _r, _n, signal) => {
-		signals.push(signal);
-		return [];
+	const list = f.client.listReviewComments;
+	f.client.listReviewComments = async (owner, repo, number, requestSignal) => {
+		signals.push(requestSignal);
+		return list(owner, repo, number, requestSignal);
 	};
-	f.client.createPullRequestReview = async () => {
-		throw new Error("Should reconcile existing case-differing bot review instead of creating");
-	};
-	const prior: OpenFinding = {
-		id: "old",
-		severity: "MAJOR",
-		category: "Correctness",
-		path: "file",
-		side: "RIGHT",
-		line: 1,
-		title: "Old bug",
-		detail: "Broken",
-		suggestion: "Fix it",
-		commentId: 9,
-		commentNodeId: "comment-9",
-	};
-	f.state.open.push(prior);
-	f.state.report = {
-		...emptyReport(),
-		priorFindingResolutions: [{ findingId: "old", resolved: true, explanation: "Fixed." }],
-	};
-	await expect(f.run(PUBLISH)).resolves.toMatchObject({ outcome: "published", open: [] });
-	expect(signals).toHaveLength(2);
-	expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+	const finding = makeFinding("new");
+	f.state.report?.findings.push(finding);
+	await expect(f.run(PUBLISH, [finding.id], true, signal)).resolves.toMatchObject({
+		outcome: "published",
+		open: [finding],
+	});
+	expect(signals).toEqual([signal, signal]);
+	expect(replies).toEqual([]);
+	expect(f.requests).toEqual([]);
 });
 
 it("validates normalized text at its published length and preserves paths through publication", async () => {
