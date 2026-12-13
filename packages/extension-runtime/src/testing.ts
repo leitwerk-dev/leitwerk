@@ -6,13 +6,8 @@ import {
 	createWorkerProcessBuilder,
 	type ExtensionProcessDefinition,
 	type LeitwerkExtensionModule,
-	type LlmTurnDefinition,
 	type ServerProcessContext,
-	type TurnOptions,
-	type TurnResult,
-	type WorkerCompleteInput,
 	type WorkerProcessContext,
-	type WorkerTurnHandler,
 } from "@leitwerk-dev/process-sdk";
 import {
 	buildExtensionCatalog,
@@ -75,38 +70,6 @@ export interface CreateTestServerProcessContextOptions<TParams = unknown, TState
 	queueInput?: ServerProcessContext<TParams, TState>["queueInput"];
 	/** @internal */
 	applyLifecycleEffects?: ServerProcessContext<TParams, TState>["applyLifecycleEffects"];
-}
-
-/** @internal */
-export interface WorkerTurnCall {
-	/** @internal */
-	turnId: string;
-	/** @internal */
-	options?: TurnOptions;
-}
-
-/** @internal */
-export interface RunWorkerTurnForTestOptions<TParams = unknown, TState = unknown>
-	extends CreateTestProcessContextOptions<TParams, TState> {
-	/** @internal */
-	turn?: (
-		turnId: string,
-		def: LlmTurnDefinition<string, TParams, TState>,
-		options: TurnOptions | undefined,
-		callIndex: number,
-	) => Promise<TurnResult<string>> | TurnResult<string>;
-	/** @internal */
-	turnResults?: readonly TurnResult<string>[];
-}
-
-/** @internal */
-export interface RunWorkerTurnForTestResult {
-	/** @internal */
-	turnCalls: readonly WorkerTurnCall[];
-	/** @internal */
-	completed: readonly WorkerCompleteInput<string>[];
-	/** @internal */
-	parkReasons: readonly (string | undefined)[];
 }
 
 /** @internal */
@@ -246,55 +209,3 @@ export {
 	buildProcessLaunchers as buildProcessLaunchersForTest,
 	buildProcessWatchers as buildProcessWatchersForTest,
 } from "@leitwerk-dev/process-sdk";
-
-/** @internal */
-export async function runWorkerTurnForTest<TParams = unknown, TState = unknown>(
-	handler: WorkerTurnHandler<TParams, TState>,
-	options: RunWorkerTurnForTestOptions<TParams, TState> = {},
-): Promise<RunWorkerTurnForTestResult> {
-	const turnCalls: WorkerTurnCall[] = [];
-	const completed: WorkerCompleteInput<string>[] = [];
-	const parkReasons: (string | undefined)[] = [];
-	const scriptedResults = [...(options.turnResults ?? [])];
-	const ctx = createTestWorkerProcessContext(options);
-
-	await handler({
-		ctx,
-		async turn<TOutcome extends string>(
-			def: LlmTurnDefinition<TOutcome, TParams, TState>,
-			turnOptions?: TurnOptions,
-		) {
-			const turnId = ctx.process.selectedTurnId ?? "unknown_turn";
-			turnCalls.push({ turnId, options: turnOptions });
-			const callIndex = turnCalls.length - 1;
-			const result = options.turn
-				? await options.turn(
-						turnId,
-						def as LlmTurnDefinition<string, TParams, TState>,
-						turnOptions,
-						callIndex,
-					)
-				: scriptedResults.shift();
-			if (!result) {
-				throw new Error(`No scripted turn result available for turn '${turnId}'`);
-			}
-			return result as TurnResult<TOutcome>;
-		},
-		async complete<TOutcome extends string>(input: WorkerCompleteInput<TOutcome>) {
-			completed.push({
-				outcome: input.outcome,
-				params: input.params ?? {},
-				markdown: input.markdown ?? null,
-			});
-		},
-		park(reason?: string) {
-			parkReasons.push(reason);
-		},
-	});
-
-	return {
-		turnCalls,
-		completed,
-		parkReasons,
-	};
-}

@@ -1,5 +1,3 @@
-import { type ExtensionCatalog, setupServerExtensions } from "@leitwerk-dev/extension-runtime";
-import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
 import {
 	bindExternalWrites,
 	type ExternalWriteLogRepoLike,
@@ -7,13 +5,9 @@ import {
 import {
 	type CoreServerSetupDeps,
 	coreHostCapabilities,
-	createCapabilityAccessor,
-	createEventBus,
 	type IntegrationToolDefinition,
 	type LeitwerkExtensionModule,
-	type ProvidedCapability,
 	type ServerExtensionAPI,
-	type ServerExtensionEventMap,
 } from "@leitwerk-dev/process-sdk";
 import { flushAsyncWork } from "@leitwerk-dev/worker-protocol";
 
@@ -269,73 +263,5 @@ export function createTestServerSetupCapability(
 		},
 		launchPlans: { ...defaults.launchPlans, ...overrides.launchPlans },
 		launchRuns: { ...defaults.launchRuns, ...overrides.launchRuns },
-	};
-}
-
-/** @internal */
-export interface ServerExtensionTestHarness {
-	/** @internal */
-	catalog: ExtensionCatalog;
-	/** @internal */
-	events: ReturnType<typeof createEventBus>;
-	/** @internal */
-	serverSetup: CoreServerSetupDeps;
-	/** @internal */
-	startHooks: Array<() => void | Promise<void>>;
-	/** @internal */
-	stopHooks: Array<() => void | Promise<void>>;
-	/** @internal */
-	flushAsyncWork: typeof flushAsyncWork;
-}
-
-/** @internal */
-export async function setupServerExtensionTest(input: {
-	/** @internal */
-	modules: readonly LeitwerkExtensionModule[];
-	/** @internal */
-	providedCapabilities?: readonly ProvidedCapability[];
-	/** @internal */
-	serverSetup?: Partial<CoreServerSetupDeps>;
-	/** @internal */
-	onStart?: (handler: () => void | Promise<void>) => void;
-	/** @internal */
-	onStop?: (handler: () => void | Promise<void>) => void;
-}): Promise<ServerExtensionTestHarness> {
-	const catalog = await buildExtensionCatalogFromModules(input.modules);
-	const events = createEventBus<ServerExtensionEventMap>();
-	const serverSetup = createTestServerSetupCapability(input.serverSetup);
-	const capabilities = createCapabilityAccessor([
-		{
-			token: coreHostCapabilities.serverSetup,
-			value: serverSetup,
-		},
-		...(input.providedCapabilities ?? []),
-	]);
-	const startHooks: Array<() => void | Promise<void>> = [];
-	const stopHooks: Array<() => void | Promise<void>> = [];
-
-	await setupServerExtensions(catalog, {
-		events,
-		provide: capabilities.provide.bind(capabilities),
-		get: capabilities.get.bind(capabilities),
-		require: capabilities.require.bind(capabilities),
-		tool() {},
-		onStart(handler) {
-			startHooks.push(handler);
-			input.onStart?.(handler);
-		},
-		onStop(handler) {
-			stopHooks.push(handler);
-			input.onStop?.(handler);
-		},
-	});
-
-	return {
-		catalog,
-		events,
-		serverSetup,
-		startHooks,
-		stopHooks,
-		flushAsyncWork,
 	};
 }

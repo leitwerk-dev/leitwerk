@@ -1,12 +1,5 @@
-import {
-	type AgentSessionServices,
-	createAgentSessionFromServices,
-	createAgentSessionServices,
-	SessionManager,
-} from "@earendil-works/pi-coding-agent";
 import { type ProcessInstance, trimToNull } from "@leitwerk-dev/domain";
 import type { ProcessLaunchPlan, ProcessTitleSourceField } from "@leitwerk-dev/process-sdk";
-import { expandPiAgentDir } from "@leitwerk-dev/process-sdk/pi-config";
 import { createDurableWsFrame, parseFutureLaunchPayloadJson } from "@leitwerk-dev/protocol";
 import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import type { LeitwerkConfig } from "./config/config-types.js";
@@ -24,7 +17,6 @@ Do not use quotes, markdown, bullets, or prefixes like Title:.`;
 const MAX_SOURCE_VALUE_LENGTH = 240;
 const MAX_SOURCE_FIELDS = 6;
 const DEFAULT_TITLE_GENERATION_POLL_INTERVAL_MS = 1_000;
-const PI_AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
 
 /** @internal */
 type ProcessTitleRepos = Pick<RepositoryBundle, "futureExecutions" | "processes" | "titleJobs">;
@@ -59,11 +51,6 @@ export interface ProcessTitleGenerator {
 	}): void;
 	/** @internal */
 	close?(): Promise<void>;
-}
-
-interface ProcessTitleRuntimeDiagnosticSummary {
-	type?: string;
-	message: string;
 }
 
 /** @internal */
@@ -113,8 +100,6 @@ export type FutureExecutionTitleApplier = (input: {
 export interface ProcessTitleGeneratorRuntimeDeps {
 	/** @internal */
 	generateTitle(input: {
-		/** @internal */
-		expandedAgentDir: string;
 		/** @internal */
 		provider: string;
 		/** @internal */
@@ -263,136 +248,6 @@ function normalizeLaunchPlanTitle(launchPlan: ProcessLaunchPlan): ProcessLaunchP
 	);
 }
 
-function collectProcessTitleRuntimeDiagnostics(
-	services: AgentSessionServices,
-): ProcessTitleRuntimeDiagnosticSummary[] {
-	const extensionLoadDiagnostics = services.resourceLoader
-		.getExtensions()
-		.errors.map(({ path: extensionPath, error }) => ({
-			type: "error",
-			message: `Extension '${extensionPath}' failed to load: ${error}`,
-		}));
-	return [...services.diagnostics, ...extensionLoadDiagnostics];
-}
-
-function formatProcessTitleRuntimeDiagnostics(
-	diagnostics: readonly ProcessTitleRuntimeDiagnosticSummary[],
-): string {
-	const messages = diagnostics
-		.filter((diagnostic) => diagnostic.type === undefined || diagnostic.type === "error")
-		.map((diagnostic) => diagnostic.message.trim())
-		.filter((message) => message.length > 0);
-	if (messages.length === 0) {
-		return "";
-	}
-	return ` Pi extension diagnostics: ${messages.join("; ")}`;
-}
-
-let piAgentDirEnvQueue = Promise.resolve();
-
-async function withPiAgentDirEnv<T>(agentDir: string, work: () => Promise<T>): Promise<T> {
-	const { promise, resolve: release } = Promise.withResolvers<void>();
-	const previousWork = piAgentDirEnvQueue;
-	piAgentDirEnvQueue = promise;
-	await previousWork;
-
-	const previous = process.env[PI_AGENT_DIR_ENV];
-	process.env[PI_AGENT_DIR_ENV] = agentDir;
-	try {
-		return await work();
-	} finally {
-		if (previous === undefined) {
-			delete process.env[PI_AGENT_DIR_ENV];
-		} else {
-			process.env[PI_AGENT_DIR_ENV] = previous;
-		}
-		release();
-	}
-}
-
-function createDefaultRuntimeDeps(): ProcessTitleGeneratorRuntimeDeps {
-	let runtimePromise:
-		| Promise<{
-				services: AgentSessionServices;
-				diagnostics: ProcessTitleRuntimeDiagnosticSummary[];
-		  }>
-		| undefined;
-
-	return {
-		async generateTitle(input) {
-			runtimePromise ??= withPiAgentDirEnv(input.expandedAgentDir, async () => {
-				const services = await createAgentSessionServices({
-					cwd: input.expandedAgentDir,
-					agentDir: input.expandedAgentDir,
-					resourceLoaderOptions: {
-						noSkills: true,
-						noPromptTemplates: true,
-						noThemes: true,
-						noContextFiles: true,
-						systemPrompt: TITLE_SYSTEM_PROMPT,
-						appendSystemPrompt: [],
-					},
-				});
-				services.settingsManager.applyOverrides({
-					compaction: { enabled: false },
-					retry: { enabled: false, provider: input.providerOptions },
-				});
-				return {
-					services,
-					diagnostics: collectProcessTitleRuntimeDiagnostics(services),
-				};
-			});
-
-			const { services, diagnostics } = await runtimePromise.catch((error) => {
-				runtimePromise = undefined;
-				throw error;
-			});
-			const model = services.modelRuntime.getModel(input.provider, input.modelId);
-			if (!model) {
-				throw new Error(
-					`Configured provider/model '${input.provider}/${input.modelId}' was not available in the Pi model registry${formatProcessTitleRuntimeDiagnostics(diagnostics)}`,
-				);
-			}
-
-			return await withPiAgentDirEnv(input.expandedAgentDir, async () => {
-				const { session } = await createAgentSessionFromServices({
-					services,
-					sessionManager: SessionManager.inMemory(input.expandedAgentDir),
-					model: { ...model, maxTokens: Math.min(input.maxTokens, model.maxTokens) },
-					thinkingLevel: "off",
-					noTools: "all",
-				});
-				try {
-					await session.prompt(input.prompt, { expandPromptTemplates: false });
-					const message = session.messages.at(-1);
-					if (message?.role !== "assistant") {
-						throw new Error("Title generation returned no assistant message");
-					}
-					if (message.stopReason === "error" || message.stopReason === "aborted") {
-						throw new Error(
-							message.errorMessage ??
-								`Title generation ended with stopReason '${message.stopReason}'`,
-						);
-					}
-					return message.content
-						.flatMap((block) => (block.type === "text" ? [block.text] : []))
-						.join("\n")
-						.trim();
-				} finally {
-					session.dispose();
-				}
-			});
-		},
-		defer(work) {
-			return setImmediate(work);
-		},
-		now() {
-			return new Date();
-		},
-		pollIntervalMs: DEFAULT_TITLE_GENERATION_POLL_INTERVAL_MS,
-	};
-}
-
 export function buildProcessTitleRetryPolicy(config: LeitwerkConfig): ProcessTitleRetryPolicy {
 	return {
 		maxAttempts: Math.max(1, Math.trunc(config.pi.process_title_generation.retry.max_attempts)),
@@ -417,7 +272,6 @@ export function computeProcessTitleRetryDelayMs(
 class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 	private readonly configuredProfileId: string | null;
 	private readonly retryPolicy: ProcessTitleRetryPolicy;
-	private readonly expandedAgentDir: string;
 	private readonly pendingOperations = new Set<Promise<void>>();
 	private readonly pollIntervalMs: number;
 	private timer: ReturnType<typeof setInterval> | null = null;
@@ -429,8 +283,8 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 		private readonly config: LeitwerkConfig,
 		private readonly repos: ProcessTitleRepos,
 		private readonly broadcaster: Broadcaster,
-		private readonly logger?: ProcessTitleLogger,
-		private readonly runtime: ProcessTitleGeneratorRuntimeDeps = createDefaultRuntimeDeps(),
+		private readonly logger: ProcessTitleLogger | undefined,
+		private readonly runtime: ProcessTitleGeneratorRuntimeDeps,
 		private readonly extensionHost?: ExtensionHost,
 		private readonly futureExecutionTitleApplier?: FutureExecutionTitleApplier,
 		private readonly getLaunchCoordinator?: () => LaunchCoordinator | undefined,
@@ -438,7 +292,6 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 	) {
 		this.configuredProfileId = trimToNull(config.pi.process_title_generation.model_profile);
 		this.retryPolicy = buildProcessTitleRetryPolicy(config);
-		this.expandedAgentDir = expandPiAgentDir(config.pi.agent_dir);
 		this.pollIntervalMs = Math.max(1, Math.trunc(runtime.pollIntervalMs));
 	}
 
@@ -785,7 +638,6 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 
 		try {
 			const title = await this.runtime.generateTitle({
-				expandedAgentDir: this.expandedAgentDir,
 				provider: configuredProfile.provider,
 				modelId: configuredProfile.model_id,
 				prompt: job.prompt,
@@ -895,7 +747,8 @@ export function createProcessTitleGenerator(options: {
 	/** @internal */
 	logger?: ProcessTitleLogger;
 	/** @internal */
-	runtime?: Partial<ProcessTitleGeneratorRuntimeDeps>;
+	runtime: Pick<ProcessTitleGeneratorRuntimeDeps, "generateTitle"> &
+		Partial<Omit<ProcessTitleGeneratorRuntimeDeps, "generateTitle">>;
 	/** @internal */
 	extensionHost?: ExtensionHost;
 	/** @internal */
@@ -905,7 +758,12 @@ export function createProcessTitleGenerator(options: {
 	/** Fixed title profile validation at queue and dispatch. @internal */
 	modelPolicyError?: (processId: string, profileId: string) => string | null;
 }): ProcessTitleGenerator {
-	const runtime = { ...createDefaultRuntimeDeps(), ...options.runtime };
+	const runtime: ProcessTitleGeneratorRuntimeDeps = {
+		defer: (work) => setImmediate(work),
+		now: () => new Date(),
+		pollIntervalMs: DEFAULT_TITLE_GENERATION_POLL_INTERVAL_MS,
+		...options.runtime,
+	};
 	return new DefaultProcessTitleGenerator(
 		options.config,
 		options.repos,

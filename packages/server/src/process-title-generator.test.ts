@@ -65,7 +65,7 @@ function createGeneratorHarness(
 			return {};
 		},
 		pollIntervalMs: 5,
-	} satisfies Partial<ProcessTitleGeneratorRuntimeDeps>;
+	} satisfies Parameters<typeof createProcessTitleGenerator>[0]["runtime"];
 
 	const generator = createProcessTitleGenerator({
 		config,

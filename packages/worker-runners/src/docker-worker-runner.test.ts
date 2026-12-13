@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createDockerWorkerRunner } from "./docker-worker-runner.js";
-import { createFakeDockerEngineClient } from "./fake-docker-engine-client.js";
+import { createFakeDockerEngineClient } from "./fake-docker-engine-client.test-helper.js";
 import { createExportTestFixture } from "./session-transfer.test-helper.js";
 import type { StartWorkerInput, VolumeRef } from "./types.js";
 import { buildWorkerUnitLabels } from "./worker-labels.js";

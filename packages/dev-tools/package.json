@@ -11,11 +11,6 @@
 		"leitwerk-dev": "./dist/cli.js"
 	},
 	"exports": {
-		".": {
-			"source": "./src/index.ts",
-			"import": "./dist/index.js",
-			"types": "./dist/index.d.ts"
-		},
 		"./composition": {
 			"source": "./src/composition.ts",
 			"import": "./dist/composition.js",
