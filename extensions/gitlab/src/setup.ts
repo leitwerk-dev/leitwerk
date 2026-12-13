@@ -1,12 +1,12 @@
 import {
 	coreHostCapabilities,
 	type IntegrationToolExecutionContext,
+	type PollResult,
 	repositorySettingsIdentity,
 	type ServerExtensionAPI,
 	scopedSettingsCapability,
 	type TicketCreationConfig,
 } from "@leitwerk-dev/process-sdk";
-import type { PollResult } from "@leitwerk-dev/watcher-utils";
 import { type GitLabIntegration, gitlabIntegration } from "./capability.js";
 import { registerCiFailureTransfer } from "./ci-failure-transfer.js";
 import { registerGitLabDeliveryTools } from "./delivery-tools.js";

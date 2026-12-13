@@ -1,7 +1,9 @@
 import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	type CoreServerSetupDeps,
+	createPollSchedule,
 	type ExternalSourceArmingLike,
+	type emptyPollResult,
 	matchesRepository as matchesConfiguredRepository,
 	parseRepositoryFeedbackConfig as parseFeedbackConfig,
 	parseRepositoryIssueCancelledConfig as parseIssueCancelledConfig,
@@ -12,7 +14,6 @@ import {
 	runDueProcessWatcherChecks,
 	type WatcherCheck,
 } from "@leitwerk-dev/process-sdk";
-import { createPollSchedule, type emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import type { GitHubIntegration } from "./capability.js";
 import type { GitHubIssue, GitHubRepository } from "./client.js";
 import {

@@ -6,8 +6,8 @@ import {
 } from "@leitwerk-dev/coding/repository-change-publication";
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
-import { bindExternalWrites } from "@leitwerk-dev/external-writes/internal";
 import {
+	bindExternalWrites,
 	type CurrentTurnFailureEvidence,
 	createCapabilityAccessor,
 } from "@leitwerk-dev/process-sdk";

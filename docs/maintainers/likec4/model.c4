@@ -190,11 +190,11 @@ model {
         }
         watchers = component 'Watcher scheduler' {
           description 'Polls external sources on schedules and turns observations into launches or process inputs.'
-          technology '@leitwerk-dev/watcher-utils'
+          technology '@leitwerk-dev/process-sdk, @leitwerk-dev/server'
         }
         integrations = component 'Integration calls and external writes' {
           description 'Server-side tool execution with server-held API tokens; idempotent ensureWrite with publication receipts.'
-          technology '@leitwerk-dev/external-writes'
+          technology '@leitwerk-dev/process-sdk, @leitwerk-dev/server'
         }
       }
 

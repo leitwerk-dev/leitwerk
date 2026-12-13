@@ -12,9 +12,6 @@
 			"path": "../domain"
 		},
 		{
-			"path": "../external-writes"
-		},
-		{
 			"path": "../extension-runtime"
 		},
 		{
@@ -25,9 +22,6 @@
 		},
 		{
 			"path": "../session-transfer"
-		},
-		{
-			"path": "../watcher-utils"
 		},
 		{
 			"path": "../worker-protocol"

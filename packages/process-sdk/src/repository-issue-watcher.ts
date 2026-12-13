@@ -1,5 +1,5 @@
 import type { LaunchModelConfigInput } from "@leitwerk-dev/domain";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { parseDurationMs } from "./duration-parse.js";
 import { parseProcessWatcherLaunchModelConfig } from "./process-watcher-source.js";
 import { objectArg } from "./tool-arguments.js";
 
@@ -71,7 +71,7 @@ export function parseRepositoryIssueWatcherConfig(
 		throw new Error(`type must be '${legacyType}' when specified`);
 	if (typeof config.enabled !== "boolean") throw new Error("enabled must be a boolean");
 	const pollInterval = nonEmptyString(config.poll_interval, "poll_interval");
-	if (parseDurationMs(pollInterval, -1, { allowHours: true }) <= 0)
+	if (parseDurationMs(pollInterval, -1) <= 0)
 		throw new Error("poll_interval must be a positive duration");
 	const labels = record(config.labels, "labels");
 	const repositories =

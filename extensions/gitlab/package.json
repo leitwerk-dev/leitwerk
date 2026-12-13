@@ -26,9 +26,7 @@
 	},
 	"dependencies": {
 		"@leitwerk-dev/domain": "0.4.0",
-		"@leitwerk-dev/external-writes": "0.4.0",
 		"@leitwerk-dev/process-sdk": "0.4.0",
-		"@leitwerk-dev/watcher-utils": "0.4.0",
 		"@leitwerk-dev/test-support": "0.4.0",
 		"@leitwerk-dev/coding": "0.4.0"
 	},

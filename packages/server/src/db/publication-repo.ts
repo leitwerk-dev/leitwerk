@@ -1,4 +1,4 @@
-import type { PublicationReceipt, PublicationStore } from "@leitwerk-dev/external-writes";
+import type { PublicationReceipt, PublicationStore } from "@leitwerk-dev/process-sdk";
 import { eq } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { topicPublications } from "./schema.js";

@@ -2,8 +2,6 @@ import { type Actor, resolveJsonPointer, type TurnProgressReport } from "@leitwe
 import {
 	bindExternalWrites,
 	type ExternalWriteLogRepoLike,
-} from "@leitwerk-dev/external-writes/internal";
-import {
 	type IntegrationToolDefinition,
 	type IntegrationToolExecutionContext,
 	objectArg,

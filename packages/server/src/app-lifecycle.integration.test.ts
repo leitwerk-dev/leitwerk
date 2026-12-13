@@ -2,9 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
-import { coreHostCapabilities, type LeitwerkExtensionModule } from "@leitwerk-dev/process-sdk";
+import {
+	coreHostCapabilities,
+	emptyPollResult,
+	type LeitwerkExtensionModule,
+} from "@leitwerk-dev/process-sdk";
 import { createTestAppContext } from "@leitwerk-dev/test-support/integration";
-import { emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { AppOptions } from "./app.js";

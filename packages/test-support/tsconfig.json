@@ -9,9 +9,9 @@
 	"references": [
 		{ "path": "../domain" },
 		{ "path": "../extension-runtime" },
+		{ "path": "../process-sdk" },
 		{ "path": "../protocol" },
 		{ "path": "../server" },
-		{ "path": "../worker-protocol" },
-		{ "path": "../external-writes" }
+		{ "path": "../worker-protocol" }
 	]
 }

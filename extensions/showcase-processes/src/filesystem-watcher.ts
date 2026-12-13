@@ -3,11 +3,12 @@ import type { CoreServerSetupDeps } from "@leitwerk-dev/process-sdk";
 import {
 	consumeTriggerFile,
 	defineProcessWatcherSource,
+	emptyPollResult,
+	parseDurationMs,
 	parseProcessWatcherLaunchModelConfig,
 	readTriggerFile,
 	runProcessWatcherCheck,
 } from "@leitwerk-dev/process-sdk";
-import { emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 
 /** @internal */
 export interface FilesystemWatcherEvent {
@@ -55,7 +56,7 @@ export const filesystemWatcherSource = defineProcessWatcherSource<
 			throw new Error("enabled must be a boolean");
 		}
 		const pollInterval = nonEmptyString(config.poll_interval, "poll_interval");
-		if (parseDurationMs(pollInterval, -1, { allowHours: true }) <= 0) {
+		if (parseDurationMs(pollInterval, -1) <= 0) {
 			throw new Error("poll_interval must be a positive duration");
 		}
 		return {

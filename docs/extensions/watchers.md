@@ -129,7 +129,7 @@ for (const watcher of watchers) {
 }
 ```
 
-Import `runProcessWatcherCheck` from `@leitwerk-dev/process-sdk` and `emptyPollResult` from `@leitwerk-dev/watcher-utils`. Use unique poller IDs. The server starts enabled pollers after extension setup and coalesces overlapping calls. Tests can run a pass with `poll()` on the registration. For a shared timer, use `runDueProcessWatcherChecks` from the SDK with the bindings, schedule and discovery callback. It runs one reported pass per enabled, due binding using its configured `pollInterval`. Keep external-action polling outside it.
+Import `runProcessWatcherCheck` and `emptyPollResult` from `@leitwerk-dev/process-sdk`. Use unique poller IDs. The server starts enabled pollers after extension setup and coalesces overlapping calls. Tests can run a pass with `poll()` on the registration. For a shared timer, use `runDueProcessWatcherChecks` from the SDK with the bindings, schedule and discovery callback. It runs one reported pass per enabled, due binding using its configured `pollInterval`. Keep external-action polling outside it.
 
 Report each eligible item before deduplication. `check.launch` tracks new commits separately from matches and replays, including commits followed by startup errors, and returns the result for acknowledgement. If the poller only needs to record the launch in its poll diagnostics, use `check.launchAndRecord` instead. Report caught source failures with `check.sourceFailed(error)` so incomplete match counts are unavailable. Thrown errors and reported pass errors fail only that watcher's check; operator-facing errors must not expose provider payloads or credentials.
 
@@ -178,4 +178,4 @@ External subscriptions (`deps.externalSources`) reflect committed process change
 - **Staging state:** An observation may stage codec-validated `state` under the same generation fence without starting a worker. Include any state or project bindings affecting freshness in the source resolver, and omit state writes when unchanged.
 - **Event descriptions:** Sources may define pure `describeEvent(event)` returning `{ summary, markdown?, links? }` persisted on consumption; malformed descriptions do not block consumption.
 
-Recheck freshness after provider I/O before observing or firing. Use `createExternalSourcePollReporter` from `@leitwerk-dev/process-sdk` and shared helpers in `@leitwerk-dev/watcher-utils` for standard poll reporting.
+Recheck freshness after provider I/O before observing or firing. Use `createExternalSourcePollReporter`, `createPollSchedule`, and `emptyPollResult` from `@leitwerk-dev/process-sdk` for standard poll reporting.

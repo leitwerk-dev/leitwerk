@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { createPollSchedule } from "./poll-loop.js";
+import { createPollSchedule } from "./poll-schedule.js";
 
 test("reserves caller keys before work, using injected time and duration fallback", () => {
 	let now = 0;

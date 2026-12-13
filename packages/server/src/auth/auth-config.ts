@@ -1,5 +1,5 @@
 import type { Actor } from "@leitwerk-dev/domain";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type {
 	AuthGithubProviderConfig,
 	AuthOidcProviderConfig,
@@ -60,9 +60,6 @@ export function resolveAuthConfig(config: LeitwerkConfig): ResolvedAuthConfig {
 		sessionTtlMs: parseDurationMs(
 			auth?.session?.ttl ?? DEFAULT_SESSION_TTL,
 			7 * 24 * 60 * 60 * 1000,
-			{
-				allowHours: true,
-			},
 		),
 		loginFlowTtlMs: DEFAULT_LOGIN_FLOW_TTL_MS,
 		secureCookies: serverBaseUrl.protocol === "https:",

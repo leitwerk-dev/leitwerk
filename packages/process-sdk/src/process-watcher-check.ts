@@ -1,9 +1,9 @@
-import { emptyPollResult, type PollResult } from "@leitwerk-dev/watcher-utils";
 import type {
 	CoreServerSetupDeps,
 	RegisteredProcessWatcherLike,
 	WatcherLaunchResultLike,
 } from "./core-capabilities.js";
+import { emptyPollResult, type PollResult } from "./poll-schedule.js";
 
 /** Observations scoped to one due watcher check. @public */
 export interface WatcherCheck {

@@ -36,8 +36,7 @@
 	"devDependencies": {
 		"@leitwerk-dev/test-support": "0.4.0",
 		"tsup": "^8.5.1",
-		"@types/node": "^26.2.0",
-		"@leitwerk-dev/external-writes": "0.4.0"
+		"@types/node": "^26.2.0"
 	},
 	"license": "Apache-2.0",
 	"publishConfig": {

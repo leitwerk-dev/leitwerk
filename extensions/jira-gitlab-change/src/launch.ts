@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { asUnknownRecord, type SettingsSource } from "@leitwerk-dev/domain";
-import type { PublicationStore } from "@leitwerk-dev/external-writes";
 import { createGitSshPreparationCheck, type GitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
 	createGitLabRepositoryCatalog,
@@ -30,6 +29,7 @@ import {
 	type LauncherContext,
 	type LaunchPreparationCheck,
 	type ProcessLaunchConfig,
+	type PublicationStore,
 	RetryableWaitError,
 	repositorySettingsIdentity,
 	SafeLaunchPreparationError,

@@ -23,8 +23,7 @@
 		"@leitwerk-dev/git-ssh": "0.4.0",
 		"@leitwerk-dev/process-sdk": "0.4.0",
 		"@leitwerk-dev/github": "0.4.0",
-		"@leitwerk-dev/domain": "0.4.0",
-		"@leitwerk-dev/watcher-utils": "0.4.0"
+		"@leitwerk-dev/domain": "0.4.0"
 	},
 	"devDependencies": {
 		"tsup": "^8.5.1"

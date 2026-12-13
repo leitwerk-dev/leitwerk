@@ -21,7 +21,6 @@
 	},
 	"dependencies": {
 		"@leitwerk-dev/coding": "0.4.0",
-		"@leitwerk-dev/external-writes": "0.4.0",
 		"@leitwerk-dev/git-ssh": "0.4.0",
 		"@leitwerk-dev/process-sdk": "0.4.0",
 		"@leitwerk-dev/forgejo": "0.4.0",

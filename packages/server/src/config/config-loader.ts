@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { copiedUnknownRecordSchema as unknownRecordSchema } from "@leitwerk-dev/domain";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import { modelPolicyIdentifiersSchema, modelRequirementsSchema } from "@leitwerk-dev/protocol";
 import { DEFAULT_SESSION_TRANSFER_LIMITS } from "@leitwerk-dev/session-transfer";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import {
 	dockerNetworkSchema,
 	dockerRegistryCredentialSchema,
@@ -584,7 +584,7 @@ function collectModelProfileReferenceErrors(config: LeitwerkConfig): string[] {
 }
 
 function isValidPositiveDuration(value: string): boolean {
-	return parseDurationMs(value, -1, { allowHours: true }) > 0;
+	return parseDurationMs(value, -1) > 0;
 }
 
 function collectServerBaseUrlErrors(config: LeitwerkConfig): string[] {

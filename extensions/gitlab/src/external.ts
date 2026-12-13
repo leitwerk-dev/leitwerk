@@ -4,8 +4,9 @@ import {
 	createExternalSourcePollReporter,
 	type ExternalActionSource,
 	type ExternalSourceArmingLike,
+	emptyPollResult,
+	parseDurationMs,
 } from "@leitwerk-dev/process-sdk";
-import { emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import type { GitLabIntegration } from "./capability.js";
 import { type GitLabFeedback, type GitLabObservation, observeMergeRequest } from "./client.js";
 import { createGitLabIssueDiscovery, gitlabPollTickMs } from "./issue-watcher.js";

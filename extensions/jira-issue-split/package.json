@@ -26,9 +26,7 @@
 		"@leitwerk-dev/gitlab": "0.4.0",
 		"@leitwerk-dev/git-ssh": "0.4.0",
 		"@leitwerk-dev/jira-gitlab-change": "0.4.0",
-		"@leitwerk-dev/watcher-utils": "0.4.0",
-		"@leitwerk-dev/wiki": "0.4.0",
-		"@leitwerk-dev/external-writes": "0.4.0"
+		"@leitwerk-dev/wiki": "0.4.0"
 	},
 	"devDependencies": {
 		"@leitwerk-dev/server": "0.4.0",

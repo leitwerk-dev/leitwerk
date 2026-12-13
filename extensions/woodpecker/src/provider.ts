@@ -2,8 +2,9 @@ import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	type CoreServerSetupDeps,
 	createExternalSourcePollReporter,
+	createPollSchedule,
+	emptyPollResult,
 } from "@leitwerk-dev/process-sdk";
-import { createPollSchedule, emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import type { WoodpeckerClientLike, WoodpeckerIntegration } from "./capability.js";
 import { WOODPECKER_PIPELINE_KIND, type WoodpeckerPipelineSourceConfig } from "./external.js";
 

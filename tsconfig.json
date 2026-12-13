@@ -22,9 +22,6 @@
 			"path": "packages/domain"
 		},
 		{
-			"path": "packages/external-writes"
-		},
-		{
 			"path": "packages/protocol"
 		},
 		{
@@ -35,9 +32,6 @@
 		},
 		{
 			"path": "packages/extension-runtime"
-		},
-		{
-			"path": "packages/watcher-utils"
 		},
 		{
 			"path": "packages/session-transfer"

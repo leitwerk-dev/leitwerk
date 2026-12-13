@@ -89,6 +89,7 @@ export {
 	type TurnDefinition,
 	validateProcessDefinition,
 } from "./define-process.js";
+export { parseDurationMs } from "./duration-parse.js";
 export { createEventBus } from "./event-bus.js";
 export type {
 	CatalogExtensionAPI,
@@ -157,6 +158,18 @@ export {
 	createExternalSourcePollReporter,
 	type ExternalSourcePollReporter,
 } from "./external-source-poll.js";
+export {
+	bindExternalWrites,
+	type ExternalWriteLogRecordInput,
+	type ExternalWriteLogRepoLike,
+	ExternalWriteMissingRemoteError,
+	type ExternalWrites,
+	type PublicationReceipt,
+	type PublicationStore,
+	recordWriteIfMissing,
+	type WriteIdentity,
+	type WriteOperation,
+} from "./external-writes.js";
 export {
 	consumeTriggerFile,
 	createFileExternalSourceProvider,
@@ -263,6 +276,12 @@ export {
 	validateOutcomeParameters,
 	validateOutcomeValue,
 } from "./outcome-schema.js";
+export {
+	createPollSchedule,
+	emptyPollResult,
+	type PollResult,
+	type PollResultWithErrors,
+} from "./poll-schedule.js";
 export { buildProcessFlowView } from "./process-flow-view.js";
 export {
 	getProcessGraph,

@@ -14,8 +14,4 @@ describe("parseDurationMs", () => {
 		expect(parseDurationMs("garbage", 60_000)).toBe(60_000);
 		expect(parseDurationMs("-1s", 60_000)).toBe(60_000);
 	});
-
-	it("retains the allowHours option for existing callers", () => {
-		expect(parseDurationMs("1h", 30_000, { allowHours: true })).toBe(3_600_000);
-	});
 });

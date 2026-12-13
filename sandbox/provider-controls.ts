@@ -1,9 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import {
-	bindExternalWrites,
-	type ExternalWriteLogRecordInput,
-} from "@leitwerk-dev/external-writes/internal";
 import type { LocalForgejoAdapter } from "@leitwerk-dev/forgejo/testing";
+import { bindExternalWrites, type ExternalWriteLogRecordInput } from "@leitwerk-dev/process-sdk";
 import type { AppContext } from "@leitwerk-dev/server";
 import { localPath, readLocalJson, writeLocalJson } from "@leitwerk-dev/test-support/local-git";
 import type { LocalWoodpeckerAdapter } from "@leitwerk-dev/woodpecker/testing";

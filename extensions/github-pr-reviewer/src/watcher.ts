@@ -10,10 +10,11 @@ import {
 } from "@leitwerk-dev/github";
 import {
 	type CoreServerSetupDeps,
+	createPollSchedule,
+	emptyPollResult,
 	IntegrationHttpError,
 	runProcessWatcherCheck,
 } from "@leitwerk-dev/process-sdk";
-import { createPollSchedule, emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import { captureRevision, matchesPullRequestRevision, requiresReview } from "./revision.js";
 import {
 	AWAIT,
