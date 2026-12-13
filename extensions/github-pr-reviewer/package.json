@@ -1,6 +1,6 @@
 {
 	"name": "@leitwerk-dev/github-pr-reviewer",
-	"version": "0.4.0",
+	"version": "0.5.33",
 	"type": "module",
 	"leitwerk": {
 		"extension": {
@@ -20,11 +20,11 @@
 		"build": "tsup && tsc -p tsconfig.tsup.json --emitDeclarationOnly"
 	},
 	"dependencies": {
-		"@leitwerk-dev/git-ssh": "0.4.0",
-		"@leitwerk-dev/process-sdk": "0.4.0",
-		"@leitwerk-dev/github": "0.4.0",
-		"@leitwerk-dev/domain": "0.4.0",
-		"@leitwerk-dev/watcher-utils": "0.4.0"
+		"@leitwerk-dev/git-ssh": "0.5.33",
+		"@leitwerk-dev/process-sdk": "0.5.33",
+		"@leitwerk-dev/github": "0.5.33",
+		"@leitwerk-dev/domain": "0.5.33",
+		"@leitwerk-dev/watcher-utils": "0.5.33"
 	},
 	"devDependencies": {
 		"tsup": "^8.5.1"
