@@ -26,3 +26,8 @@ export {
 	sessionTransferPreflightReportSchema,
 } from "./format.js";
 export { readProjectEvidence } from "./project-evidence.js";
+export {
+	runSessionTransferHelper,
+	SESSION_TRANSFER_HELPER_ENTRY_PATH,
+	SESSION_TRANSFER_HELPER_MOUNT_PATH,
+} from "./session-transfer-helper.js";

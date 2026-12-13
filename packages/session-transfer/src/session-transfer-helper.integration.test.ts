@@ -54,7 +54,7 @@ describe("bundled session transfer helper", () => {
 	});
 
 	it("imports the bundled library without starting the CLI", async () => {
-		const moduleUrl = new URL("../dist/session-transfer-helper.js", import.meta.url).href;
+		const moduleUrl = new URL("../dist/index.js", import.meta.url).href;
 		const result = await run(
 			process.execPath,
 			["--input-type=module", "-e", `await import(${JSON.stringify(moduleUrl)})`],

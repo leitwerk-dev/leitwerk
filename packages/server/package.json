@@ -36,7 +36,6 @@
 		"@leitwerk-dev/session-transfer": "0.4.0",
 		"@leitwerk-dev/watcher-utils": "0.4.0",
 		"@leitwerk-dev/worker-protocol": "0.4.0",
-		"@leitwerk-dev/worker-runners": "0.4.0",
 		"cron-parser": "^5.5.0",
 		"defu": "^6.1.7",
 		"drizzle-orm": "1.0.0-rc.5-ab785fc",
@@ -66,6 +65,7 @@
 		"dist/**",
 		"src/**",
 		"!dist/**/*.test.*",
-		"!src/**/*.test.ts"
+		"!src/**/*.test.ts",
+		"!src/**/*.test-helper.ts"
 	]
 }

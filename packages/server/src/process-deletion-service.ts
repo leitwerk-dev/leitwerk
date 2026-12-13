@@ -1,5 +1,4 @@
 import type { Actor } from "@leitwerk-dev/domain";
-import type { ProcessVolume } from "@leitwerk-dev/worker-runners";
 import type { RepositoryBundle } from "./db/repositories.js";
 import type { EngineFailure, ProcessEngine } from "./process-engine/types.js";
 import type { ProcessOperationCoordinator } from "./process-operation-coordinator.js";
@@ -7,6 +6,7 @@ import type { ProcessSessionSnapshotStore } from "./process-session-store.js";
 import type { ResultImageStore } from "./result-image-store.js";
 import type { SessionTransferService } from "./session-transfer-service.js";
 import type { WorkerSupervisor } from "./supervisor/worker-supervisor.js";
+import type { ProcessVolume } from "./worker-runners/types.js";
 import type { Broadcaster } from "./ws/broadcast.js";
 
 /** @internal */

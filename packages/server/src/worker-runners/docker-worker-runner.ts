@@ -1,5 +1,9 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import {
+	SESSION_TRANSFER_HELPER_ENTRY_PATH,
+	SESSION_TRANSFER_HELPER_MOUNT_PATH,
+} from "@leitwerk-dev/session-transfer";
 import type {
 	DockerContainerExit,
 	DockerEngineClient,
@@ -12,10 +16,6 @@ import {
 	exportHelperEnvironment,
 } from "./helper-process-state-exporter.js";
 import { UnitExitNotifier } from "./runner-utils.js";
-import {
-	SESSION_TRANSFER_HELPER_ENTRY_PATH,
-	SESSION_TRANSFER_HELPER_MOUNT_PATH,
-} from "./session-transfer-helper.js";
 import type {
 	IsolatedStartWorkerInput,
 	ProcessStateExporter,

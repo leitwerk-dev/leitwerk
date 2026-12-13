@@ -46,9 +46,6 @@
 			"path": "packages/pi-session-transfer"
 		},
 		{
-			"path": "packages/worker-runners"
-		},
-		{
 			"path": "packages/server"
 		},
 		{

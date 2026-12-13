@@ -5,11 +5,6 @@ import {
 	serializeMessage,
 	WORKER_IPC_CONNECT_TOKEN_ENV,
 } from "@leitwerk-dev/worker-protocol";
-import type {
-	ProcessVolume,
-	WorkerExitInfo,
-	WorkerRunner,
-} from "@leitwerk-dev/worker-runners/types";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getDefaultConfig } from "../config/config-loader.js";
 import { closeDatabase } from "../db/database.js";
@@ -23,6 +18,7 @@ import {
 	createProcessGraphRegistry,
 } from "../test-helpers/process-fixtures.js";
 import { createSelectedTurnStart, createTestDeps } from "../test-helpers/unit-deps.js";
+import type { ProcessVolume, WorkerExitInfo, WorkerRunner } from "../worker-runners/types.js";
 import { createIpcHandler } from "./ipc-handler.js";
 import { createWorkerSupervisor } from "./worker-supervisor.js";
 import { createWorkerWebSocketIpcManager } from "./worker-websocket-ipc.js";

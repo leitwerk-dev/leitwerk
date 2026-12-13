@@ -1,5 +1,5 @@
-import type { ResolvedWorkerImage } from "@leitwerk-dev/worker-runners/types";
 import type { LeitwerkConfig, WorkerRuntimeProfileConfig } from "./config/config-types.js";
+import type { ResolvedWorkerImage } from "./worker-runners/types.js";
 
 /**
  * Per-component runtime profile selection input. `profile` is the component's

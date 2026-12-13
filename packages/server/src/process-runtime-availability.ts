@@ -1,8 +1,8 @@
 import type { ExtensionProcessDefinition } from "@leitwerk-dev/process-sdk";
 import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
-import { preflightHostDocker } from "@leitwerk-dev/worker-runners/local";
 import type { LeitwerkConfig } from "./config/config-types.js";
 import { resolveKubernetesDockerIsolation } from "./config/kubernetes-docker-isolation.js";
+import { preflightHostDocker } from "./worker-runners/local-worker-runner.js";
 
 export interface ProcessRuntimeAvailabilityDeps {
 	config: LeitwerkConfig;

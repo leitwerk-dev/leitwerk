@@ -26,7 +26,6 @@ const coreRuntimePackages = [
 	"watcher-utils",
 	"worker",
 	"worker-protocol",
-	"worker-runners",
 ];
 
 function ignoredRuntimePath(candidate: string): boolean {

@@ -170,7 +170,7 @@ model {
         }
         runners = component 'Worker runners' {
           description 'Local, Docker, and Kubernetes execution units, process volumes, read-only state exporters.'
-          technology '@leitwerk-dev/worker-runners'
+          technology '@leitwerk-dev/server'
         }
         workerGateway = component 'Worker gateway' {
           description 'Authenticated worker IPC at /internal/workers/connect and session-snapshot uploads.'

@@ -1,5 +1,5 @@
-import type { WorkerExitInfo, WorkerUnit } from "@leitwerk-dev/worker-runners/types";
 import { describe, expect, it, vi } from "vitest";
+import type { WorkerExitInfo, WorkerUnit } from "../worker-runners/types.js";
 import { createWorkerUnitReclaimer } from "./worker-unit-reclaimer.js";
 
 function workerUnit(

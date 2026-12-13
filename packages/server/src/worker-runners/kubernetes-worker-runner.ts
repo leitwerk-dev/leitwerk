@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
 import {
+	SESSION_TRANSFER_HELPER_ENTRY_PATH,
+	SESSION_TRANSFER_HELPER_MOUNT_PATH,
+} from "@leitwerk-dev/session-transfer";
+import {
 	createHelperProcessStateExporter,
 	exportHelperEnvironment,
 } from "./helper-process-state-exporter.js";
@@ -32,10 +36,6 @@ import { sampleKubernetesStartup, startupReceipt } from "./kubernetes-startup-sa
 import { createKubernetesVolumePool } from "./kubernetes-volume-pool.js";
 import { retireKubernetesProcessVolume } from "./kubernetes-volume-retirement.js";
 import { UnitExitNotifier } from "./runner-utils.js";
-import {
-	SESSION_TRANSFER_HELPER_ENTRY_PATH,
-	SESSION_TRANSFER_HELPER_MOUNT_PATH,
-} from "./session-transfer-helper.js";
 import type {
 	IsolatedStartWorkerInput,
 	ProcessStateExporter,
