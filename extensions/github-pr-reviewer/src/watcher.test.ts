@@ -324,9 +324,9 @@ function fixture() {
 		ssh,
 		tagged,
 		now: () => now,
-		setEpoch: (value: number) => {
+		setEpoch: (value: number, at = now + 1000) => {
 			epoch = value;
-			epochAt = new Date(now + 1000).toISOString();
+			epochAt = new Date(at).toISOString();
 		},
 	};
 }
@@ -462,6 +462,10 @@ it("keeps a manually aborted PR parked until a watched label is reapplied after 
 	const terminated = f.processes[1];
 	terminated.lifecycleStatus = "aborted";
 	terminated.closedAt = new Date(f.now()).toISOString();
+	await f.poll();
+	expect(f.processes).toHaveLength(2);
+	// A tied timestamp cannot prove the event followed the manual abort.
+	f.setEpoch(118, Date.parse(terminated.closedAt));
 	await f.poll();
 	expect(f.processes).toHaveLength(2);
 	f.setEpoch(120);
