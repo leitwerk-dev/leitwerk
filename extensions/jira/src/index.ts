@@ -10,12 +10,14 @@ import {
 	type LeitwerkExtensionModule,
 	parseDurationMs,
 	parseProcessWatcherLaunchModelConfig,
-	parseTicketCreationConfig,
 	runDueProcessWatcherChecks,
 	type ServerExtensionAPI,
 	scopedSettingsCapability,
-	type TicketCreationConfig,
 } from "@leitwerk-dev/process-sdk";
+import {
+	parseTicketCreationConfig,
+	type TicketCreationConfig,
+} from "@leitwerk-dev/ticket-creation/adapters";
 import {
 	JiraClient,
 	type JiraClientLike,

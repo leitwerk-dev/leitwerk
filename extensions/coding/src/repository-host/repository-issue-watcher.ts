@@ -1,7 +1,9 @@
 import type { LaunchModelConfigInput } from "@leitwerk-dev/domain";
-import { parseDurationMs } from "./duration-parse.js";
-import { parseProcessWatcherLaunchModelConfig } from "./process-watcher-source.js";
-import { objectArg } from "./tool-arguments.js";
+import {
+	objectArg,
+	parseDurationMs,
+	parseProcessWatcherLaunchModelConfig,
+} from "@leitwerk-dev/process-sdk";
 
 /** @public */
 export interface RepositoryIssueWatcherConfig {

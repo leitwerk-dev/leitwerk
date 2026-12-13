@@ -1,5 +1,4 @@
-import type { IntegrationToolExecutionContext } from "./extension-api.js";
-import { objectArg } from "./tool-arguments.js";
+import { type IntegrationToolExecutionContext, objectArg } from "@leitwerk-dev/process-sdk";
 
 /** @public */
 export interface RepositoryProjectBinding {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildManagedResultImagePath, parseManagedResultImagePath } from "./worker-result-image.js";
+import { buildManagedResultImagePath, parseManagedResultImagePath } from "./result-images.js";
 
 describe("managed result image paths", () => {
 	it("builds and parses the shared path contract", () => {

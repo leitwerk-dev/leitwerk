@@ -1,8 +1,34 @@
+import type { ConfigSnapshot } from "@leitwerk-dev/protocol/config-snapshot";
 import { describe, expect, it } from "vitest";
 import { deserializeMessage, IPC_PROTOCOL_VERSION, serializeMessage } from "./ipc-codec.js";
 import { decodeServerToWorkerMessage, decodeWorkerToServerMessage } from "./ipc-decode.js";
 import { createIpcMessage } from "./ipc-messages.js";
-import { createTestConfigSnapshot } from "./testing.js";
+
+function createTestConfigSnapshot(): ConfigSnapshot {
+	return {
+		workers: {
+			heartbeat_interval: "5s",
+			turn_max_duration: "30m",
+			turn_inactivity_timeout: "5m",
+			turn_abort_grace_period: "5s",
+		},
+		pi: {
+			agent_dir: "~/.pi/leitwerk",
+			model_profiles: [{ id: "test", provider: "test", model_id: "test" }],
+			default_model_profile: "test",
+			process_title_generation: {
+				model_profile: null,
+				retry: { max_attempts: 6, base_delay: "5s", max_delay: "5m" },
+			},
+			retry: {
+				enabled: true,
+				max_retries: 3,
+				base_delay: "2s",
+				provider: { timeout: null, max_retries: null, max_retry_delay: "60s" },
+			},
+		},
+	};
+}
 
 describe("ipc-decode", () => {
 	it("decodes server-to-worker messages after envelope parsing", () => {

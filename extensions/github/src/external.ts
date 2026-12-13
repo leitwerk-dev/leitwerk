@@ -1,10 +1,12 @@
+import type {
+	RepositoryFeedbackSourceConfig,
+	RepositoryIssueCancelledSourceConfig,
+	RepositoryPullRequestSourceConfig,
+} from "@leitwerk-dev/coding/repository-host";
 import { describeConflict } from "@leitwerk-dev/coding/repository-rebase";
 import {
 	defineExternalActionSource,
 	type ExternalEventDescription,
-	type RepositoryFeedbackSourceConfig,
-	type RepositoryIssueCancelledSourceConfig,
-	type RepositoryPullRequestSourceConfig,
 } from "@leitwerk-dev/process-sdk";
 
 /** @internal */

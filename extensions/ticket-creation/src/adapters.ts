@@ -4,7 +4,7 @@ import type {
 	TicketCreationDestinationList,
 	TicketCreationDestinationProvider,
 	TicketCreationDestinationSummary,
-} from "./extension-api.js";
+} from "@leitwerk-dev/process-sdk";
 
 /** @internal */
 export function markdownTicketCreationDefinition(

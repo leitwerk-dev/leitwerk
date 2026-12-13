@@ -7,9 +7,13 @@ import {
 	type LeitwerkExtensionModule,
 	type ServerExtensionAPI,
 } from "@leitwerk-dev/process-sdk";
-import { flushAsyncWork } from "@leitwerk-dev/worker-protocol";
 
-export { flushAsyncWork };
+/** @internal */
+export async function flushAsyncWork(iterations = 30): Promise<void> {
+	for (let i = 0; i < iterations; i++) {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+}
 
 /** Register a test provider and expose its poll result without erasing its type. @public */
 export function createPollingTestExtension<T>(

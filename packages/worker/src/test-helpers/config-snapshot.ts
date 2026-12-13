@@ -1,13 +1,6 @@
 import type { ConfigSnapshot } from "@leitwerk-dev/protocol/config-snapshot";
 
 /** @internal */
-export async function flushAsyncWork(iterations = 30): Promise<void> {
-	for (let i = 0; i < iterations; i++) {
-		await new Promise<void>((resolve) => setImmediate(resolve));
-	}
-}
-
-/** @internal */
 export function createTestConfigSnapshot(): ConfigSnapshot {
 	return {
 		workers: {

@@ -1,4 +1,4 @@
-import { IntegrationHttpError } from "./integration-http.js";
+import { IntegrationHttpError } from "@leitwerk-dev/process-sdk";
 
 /** @internal */
 export async function existingObject<T>(read: () => Promise<T>): Promise<T | null> {

@@ -183,6 +183,7 @@ The following exported declarations are `@public`:
 - `@leitwerk-dev/coding/repository-change-publication`: `DeliveryState`, `PublicationContext`, `PublicationReconciliationContext`, `PublicationEvidence`, `PublicationFeedbackId`, `PublicationParams`, `PublicationPipeline`, `PublicationRequest`, `PublicationSource`, `PublicationState`, `RepositoryChangePublicationAdapter`, `applyPublicationEvidence`, `createRepositoryChangePublication`, `patchPublicationState`, `publicationObject`, `readPublicationState`.
 - `@leitwerk-dev/coding/repository-rebase`: `ConflictEvidence`, `conflictEvidence`, `validateConflict`, `describeConflict`, `conflictKey`, `createConflictReporter`.
 - `@leitwerk-dev/coding/repository-change-state`: `RepositoryChangeState`.
+- `@leitwerk-dev/coding/repository-host`: `RepositoryHttpClient`, `RepositoryIssue`, `RepositoryPullRequest`, `RepositoryFeedbackItem`, `normalizeRepositoryFeedback`, `repositoryFeedbackBatch`, `matchesRepository`, `parseRepositoryIssueWatcherConfig`, `presentRepositoryIssueWatcherConfig`, `RepositoryIssueWatcherConfig`, `RepositoryPullRequestSourceConfig`, `RepositoryFeedbackSourceConfig`, `RepositoryIssueCancelledSourceConfig`, `parseRepositoryPullRequestConfig`, `parseRepositoryFeedbackConfig`, `parseRepositoryIssueCancelledConfig`, `RepositoryProjectBinding`, `resolveRepositoryProjectBinding`.
 
 See the [SDK compatibility policy](../../docs/extensions/process-sdk.md#api-compatibility) for member classifications and support guarantees.
 

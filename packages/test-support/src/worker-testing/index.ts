@@ -1,4 +1,4 @@
-export { flushAsyncWork } from "@leitwerk-dev/worker-protocol";
+export { flushAsyncWork } from "../server-extension-test-harness.js";
 export { createInProcessWorkerSpawn } from "./in-process-worker-spawn.js";
 export {
 	createStubToolScriptController,

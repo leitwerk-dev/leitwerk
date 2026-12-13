@@ -1,4 +1,5 @@
-import { type IntegrationToolExecutionContext, matchesPatch } from "@leitwerk-dev/process-sdk";
+import { matchesPatch } from "@leitwerk-dev/coding/repository-host";
+import type { IntegrationToolExecutionContext } from "@leitwerk-dev/process-sdk";
 import { createInMemoryExternalWriteLog, createToolCollector } from "@leitwerk-dev/test-support";
 import { afterEach, expect, it, vi } from "vitest";
 import { GitHubClient } from "./client.js";

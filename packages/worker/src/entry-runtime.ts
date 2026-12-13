@@ -16,8 +16,8 @@ import {
 	createEventBus,
 	type WorkerExtensionAPI,
 } from "@leitwerk-dev/process-sdk";
+import { RESULT_IMAGE_MAX_SIZE_BYTES } from "@leitwerk-dev/protocol";
 import {
-	RESULT_IMAGE_MAX_SIZE_BYTES,
 	WORKER_ID_ENV,
 	WORKER_INSTANCE_ID_ENV,
 	WORKER_IPC_CONNECT_TOKEN_ENV,

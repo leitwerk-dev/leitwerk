@@ -1,11 +1,11 @@
 import type {
-	CurrentExecutionRef,
 	InspectionProduct,
 	MappedTurnItemRef,
 	NormalizedQuestion,
 	PreparedTurnStart,
 	ProcessInputTarget,
-	ProcessLifecycleStatus,
+	ProcessInstance,
+	ProcessProject,
 	ProcessSemanticEntryRefKey,
 	TurnFailedPayload,
 	TurnOutcomePayload,
@@ -18,72 +18,11 @@ import type { dockerRegistryCredentialSchema } from "./docker-config.js";
 import { IPC_PROTOCOL_VERSION, type IpcEnvelope } from "./ipc-codec.js";
 
 /** @internal */
-export interface ProcessInstanceSnapshot {
-	/** @internal */
-	id?: string;
-	/** @internal */
-	processId?: string;
-	/** @internal */
-	selectedTurnId?: string | null;
-	/** @internal */
-	lifecycleStatus?: ProcessLifecycleStatus;
-	/** @internal */
-	currentExecution?: CurrentExecutionRef;
-	/** @internal */
-	planRevision?: number;
-	/** @internal */
-	title?: string | null;
-	/** @internal */
-	externalId?: string | null;
-	/** @internal */
-	externalUrl?: string | null;
-	/** @internal */
-	metadata?: Record<string, unknown> | null;
-	/** @internal */
-	defaultModelProfileId?: string | null;
-	/** @internal */
-	turnConfigsJson?: string | null;
-	/** @internal */
-	selectedTurnModelProfileId?: string | null;
-	/** @internal */
-	paramsJson?: string | null;
-	/** @internal */
-	stateJson?: string | null;
-	/** @internal */
-	createdAt?: string;
-	/** @internal */
-	updatedAt?: string;
-}
+export type ProcessInstanceSnapshot = Partial<ProcessInstance>;
 
 /** @internal */
-export interface ProcessProjectSnapshot {
-	/** @internal */
-	id?: string;
-	/** @internal */
-	instanceId?: string;
-	/** @internal */
-	key: string;
-	/** @internal */
-	repoLocator: string;
-	/** @internal */
-	repoLocatorKind?: "remote_url" | "local_path";
-	/** @internal */
-	baseBranch: string;
-	/** @internal */
-	workBranch?: string | null;
-	/** @internal */
-	externalId?: string | null;
-	/** @internal */
-	externalUrl?: string | null;
-	/** @internal */
-	metadata?: Record<string, unknown> | null;
-	/** @internal */
-	pipelineStatus?: string | null;
-	/** @internal */
-	createdAt?: string;
-	/** @internal */
-	updatedAt?: string;
-}
+export type ProcessProjectSnapshot = Partial<ProcessProject> &
+	Pick<ProcessProject, "key" | "repoLocator" | "baseBranch">;
 
 /** @internal */
 export interface InputDelivery {

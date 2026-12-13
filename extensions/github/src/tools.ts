@@ -1,7 +1,6 @@
+import { existingObject, matchesPatch } from "@leitwerk-dev/coding/repository-host";
 import {
-	existingObject,
 	type IntegrationToolExecutionContext,
-	matchesPatch,
 	numberArg,
 	objectArg,
 	projectParameters,

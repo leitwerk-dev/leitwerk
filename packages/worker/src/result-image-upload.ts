@@ -3,10 +3,10 @@ import { open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PiCustomTool } from "@leitwerk-dev/process-sdk";
+import type { ResultImageMimeType } from "@leitwerk-dev/protocol";
 import {
 	buildWorkerResultImageUploadPath,
 	parseWorkerResultImageUploadResponse,
-	type ResultImageMimeType,
 	WORKER_RESULT_IMAGE_WORKER_ID_HEADER,
 } from "@leitwerk-dev/worker-protocol";
 import { resolveWorkerHttpUrl } from "./worker-http.js";

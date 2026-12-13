@@ -28,7 +28,6 @@
 		"@leitwerk-dev/domain": "0.4.0",
 		"@leitwerk-dev/process-sdk": "0.4.0",
 		"@leitwerk-dev/protocol": "0.4.0",
-		"@leitwerk-dev/worker-protocol": "0.4.0",
 		"beautiful-mermaid": "^1.1.3",
 		"grammy": "^1.38.4",
 		"markdown-it": "^14.1.1",

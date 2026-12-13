@@ -3,7 +3,6 @@ import { VERSION as PI_VERSION } from "@earendil-works/pi-coding-agent";
 import type { ResolvedTurnStart } from "@leitwerk-dev/domain";
 import {
 	createCanonicalPiResourceBundle,
-	createTestConfigSnapshot,
 	type InputDelivery,
 	type ProcessInstanceSnapshot,
 	type ProcessProjectSnapshot,
@@ -12,6 +11,7 @@ import {
 	type WorkerCredentialMaterial,
 	type WorkerStartPayload,
 } from "@leitwerk-dev/worker-protocol";
+import { createTestConfigSnapshot } from "../test-helpers/config-snapshot.js";
 
 /** @internal */
 type LlmStart = Extract<ResolvedTurnStart, { kind: "llm" }>;

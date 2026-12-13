@@ -1,8 +1,5 @@
-import {
-	buildManagedResultImagePath,
-	RESULT_IMAGE_MAX_SIZE_BYTES,
-	WORKER_RESULT_IMAGE_WORKER_ID_HEADER,
-} from "@leitwerk-dev/worker-protocol";
+import { buildManagedResultImagePath, RESULT_IMAGE_MAX_SIZE_BYTES } from "@leitwerk-dev/protocol";
+import { WORKER_RESULT_IMAGE_WORKER_ID_HEADER } from "@leitwerk-dev/worker-protocol";
 import type { FastifyInstance } from "fastify";
 import { resolveCurrentExecutionTurnRecordId } from "../process-execution.js";
 import type { ResultImageStore } from "../result-image-store.js";

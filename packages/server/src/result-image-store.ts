@@ -6,7 +6,7 @@ import {
 	isResultImageStorageSegment,
 	parseResultImageId,
 	type ResultImageMimeType,
-} from "@leitwerk-dev/worker-protocol";
+} from "@leitwerk-dev/protocol";
 
 /** @internal */
 export interface ResultImageMetadata {

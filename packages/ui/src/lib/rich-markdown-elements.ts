@@ -1,4 +1,4 @@
-import { parseManagedResultImagePath } from "@leitwerk-dev/worker-protocol/worker-result-image";
+import { parseManagedResultImagePath } from "@leitwerk-dev/protocol";
 import createDOMPurify from "dompurify";
 import { secureAnchorNewTab } from "./external-links.js";
 import type { MermaidRenderRequest, MermaidRenderResponse } from "./mermaid-render.worker.js";

@@ -20,6 +20,11 @@
 			"import": "./dist/index.js",
 			"types": "./dist/index.d.ts"
 		},
+		"./adapters": {
+			"source": "./src/adapters.ts",
+			"import": "./dist/adapters.js",
+			"types": "./dist/adapters.d.ts"
+		},
 		"./testing": {
 			"source": "./src/testing.ts",
 			"import": "./dist/testing.js",
@@ -30,6 +35,7 @@
 		"build": "tsup && tsc -p tsconfig.tsup.json --emitDeclarationOnly"
 	},
 	"dependencies": {
+		"@leitwerk-dev/domain": "0.4.0",
 		"@leitwerk-dev/process-sdk": "0.4.0",
 		"valibot": "^1.3.1"
 	},

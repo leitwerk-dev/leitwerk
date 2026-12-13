@@ -1,17 +1,19 @@
 import {
-	listTicketDestinations,
-	markdownTicketCreationDefinition,
 	numberArg,
 	objectArg,
-	parseTicketDestinationId,
 	type ServerExtensionAPI,
 	stringArg,
-	type TicketCreationConfig,
 	type TicketCreationDestinationProvider,
 	type TicketCreationDestinationSnapshot,
+} from "@leitwerk-dev/process-sdk";
+import {
+	listTicketDestinations,
+	markdownTicketCreationDefinition,
+	parseTicketDestinationId,
+	type TicketCreationConfig,
 	ticketDestinationId,
 	ticketLabelNames,
-} from "@leitwerk-dev/process-sdk";
+} from "@leitwerk-dev/ticket-creation/adapters";
 import type { GitLabIntegration } from "./capability.js";
 import type { GitLabProject } from "./client.js";
 

@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto";
 import {
-	listTicketDestinations,
 	objectArg,
-	parseTicketDestinationId,
 	type ServerExtensionAPI,
 	stringArg,
-	type TicketCreationConfig,
 	type TicketCreationDestinationProvider,
 	type TicketCreationDestinationSnapshot,
+} from "@leitwerk-dev/process-sdk";
+import {
+	listTicketDestinations,
+	parseTicketDestinationId,
+	type TicketCreationConfig,
 	ticketDestinationId,
 	ticketLabelNames,
-} from "@leitwerk-dev/process-sdk";
+} from "@leitwerk-dev/ticket-creation/adapters";
 import type { JiraCreateProject } from "./client.js";
 import type { JiraIntegration } from "./index.js";
 import { markdownToJira } from "./markdown.js";
