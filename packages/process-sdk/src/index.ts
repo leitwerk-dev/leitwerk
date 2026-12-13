@@ -20,6 +20,7 @@ export {
 export {
 	type ActionExecutionFailureStageLike,
 	type ActionExecutionResultLike,
+	type AutomaticFailedTurnRetry,
 	type CoreServerSetupDeps,
 	type CurrentTurnFailureEvidence,
 	coreHostCapabilities,

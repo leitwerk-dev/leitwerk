@@ -57,13 +57,28 @@ function setup(kind: "bootstrap_failed" | "preparation_failed" = "bootstrap_fail
 						safeSummary: "Start preparation unavailable",
 					},
 	});
+	const currentProcess = () => {
+		const current = deps.processes.getById(process.id);
+		if (!current) throw new Error("Expected a persisted process");
+		return current;
+	};
 	const currentStart = () => {
-		const execution = deps.processes.getById(process.id)?.currentExecution;
+		const execution = currentProcess().currentExecution;
 		const start = execution?.kind === "worker_start" ? deps.turnStarts.getById(execution.id) : null;
 		if (!start) throw new Error("Expected a current startup record");
 		return start;
 	};
-	return { deps, process, start, engine, engineDeps, supervisor, processOperations, currentStart };
+	return {
+		deps,
+		process,
+		start,
+		engine,
+		engineDeps,
+		supervisor,
+		processOperations,
+		currentStart,
+		currentProcess,
+	};
 }
 
 describe("generic process retry", () => {
@@ -125,6 +140,55 @@ describe("generic process retry", () => {
 			recoveryTurnRecordId: failed.id,
 			state: { kind: "starting" },
 		});
+		expect(s.deps.turnRecords.listByInstance(s.process.id)).toHaveLength(1);
+		expect(s.supervisor.spawnCalls).toEqual([s.process.id]);
+	});
+});
+
+describe("automatic accepted-turn recovery", () => {
+	it("rejects an unaccepted failed start without spending the caller's budget", async () => {
+		const s = setup();
+		const expected = s.currentProcess();
+		expect(
+			await s.engine.retryFailedTurnAutomatically(s.process.id, {
+				expected,
+				turnRecordId: s.start.proposedTurnRecordId,
+				metadata: { watcherRetryCount: 1 },
+			}),
+		).toMatchObject({ ok: false, code: "retry_target_missing" });
+		expect(s.currentStart().id).toBe(s.start.id);
+		expect(s.deps.processes.getById(s.process.id)?.metadata?.watcherRetryCount).toBeUndefined();
+		expect(s.supervisor.spawnCalls).toEqual([]);
+	});
+
+	it("checks the failed record and commits the budget with one replacement start", async () => {
+		const s = setup();
+		const failed = s.deps.turnRecords.create({
+			instanceId: s.process.id,
+			turnId: "assess",
+			turnType: "automatic",
+			status: "failed",
+		});
+		const prior = s.currentProcess();
+		const retry = (turnRecordId: string, expected = prior) =>
+			s.engine.retryFailedTurnAutomatically(s.process.id, {
+				expected,
+				turnRecordId,
+				metadata: { watcherRetryCount: Number(expected.metadata?.watcherRetryCount ?? 0) + 1 },
+			});
+		expect(await retry("replaced-turn-record")).toMatchObject({
+			ok: false,
+			code: "retry_target_missing",
+		});
+		expect(s.deps.processes.getById(s.process.id)?.metadata?.watcherRetryCount).toBeUndefined();
+		s.deps.processes.update(s.process.id, { metadata: { watcherRetryCount: 1 } });
+		expect(await retry(failed.id)).toMatchObject({ ok: false, code: "retry_target_missing" });
+		expect(s.currentProcess().metadata?.watcherRetryCount).toBe(1);
+		const current = s.currentProcess();
+		const results = await Promise.all([retry(failed.id, current), retry(failed.id, current)]);
+		expect(results.filter(({ ok }) => ok)).toHaveLength(1);
+		expect(s.currentStart()).toMatchObject({ startKind: "retry", recoveryTurnRecordId: failed.id });
+		expect(s.currentProcess().metadata?.watcherRetryCount).toBe(2);
 		expect(s.deps.turnRecords.listByInstance(s.process.id)).toHaveLength(1);
 		expect(s.supervisor.spawnCalls).toEqual([s.process.id]);
 	});

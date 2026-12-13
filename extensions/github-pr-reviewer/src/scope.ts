@@ -1,4 +1,4 @@
-import type { GitHubClientLike, GitHubPullRequest, GitHubRepository } from "@leitwerk-dev/github";
+import type { GitHubPullRequest, GitHubRepository, GitHubReviewClient } from "@leitwerk-dev/github";
 import {
 	defineProcessWatcherSource,
 	type LaunchPreparationCheck,
@@ -116,7 +116,7 @@ export const source = defineProcessWatcherSource<ReviewerConfig, Admission>({
 		return {
 			targetSummary:
 				`Open, ready pull requests ${scope || "in the configured scope"}${authors}, up to 250 commits, excluding Renovate. ` +
-				"Reopening a PR or restoring opt-in after a review ends can start a new process.",
+				"Reopening a PR or renewing label opt-in after a review ends can start a new process.",
 			pollInterval: config.pollInterval,
 			schedulerTickMs: WATCHER_TICK_MS,
 			details: [
@@ -142,12 +142,12 @@ export function admissionId(target: ReviewTarget, epoch: number) {
 
 /** @internal */
 export async function eligibility(
-	client: GitHubClientLike,
+	client: GitHubReviewClient,
 	repo: GitHubRepository,
 	pr: GitHubPullRequest,
 	target: ReviewTarget,
 	signal?: AbortSignal,
-) {
+): Promise<"eligible" | "completed" | "aborted" | "paused"> {
 	if (pr.merged) return "completed";
 	if (
 		pr.state !== "open" ||

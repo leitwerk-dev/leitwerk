@@ -1,10 +1,10 @@
 import { isTransientWorkerStartupCode, type ProcessInstance } from "@leitwerk-dev/domain";
 import { createGitSshPreparationCheck, type GitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
-	type GitHubClientLike,
-	type GitHubIntegration,
 	type GitHubRepository,
 	GitHubRepositoryScopeError,
+	type GitHubReviewClient,
+	type GitHubReviewIntegration,
 	type GitHubSearchCursor,
 	GitHubSearchThrottle,
 } from "@leitwerk-dev/github";
@@ -14,10 +14,11 @@ import {
 	runProcessWatcherCheck,
 } from "@leitwerk-dev/process-sdk";
 import { createPollSchedule, emptyPollResult } from "@leitwerk-dev/watcher-utils";
-import { captureRevision, requiresReview } from "./revision.js";
+import { captureRevision, matchesPullRequestRevision, requiresReview } from "./revision.js";
 import {
 	AWAIT,
 	admissionId,
+	matchedTags,
 	PROCESS_ID,
 	RETRY,
 	type ReviewTarget,
@@ -33,13 +34,29 @@ const errorText = (error: unknown) =>
 	error instanceof Error ? error.message : "GitHub reviewer poll failed";
 const retryDelay = (failures: number) => Math.min(300_000, 30_000 * 2 ** Math.min(failures, 4));
 
-async function findRepository(client: GitHubClientLike, coords: string) {
+async function findRepository(client: GitHubReviewClient, coords: string) {
 	const [owner, name] = coords.split("/");
 	try {
 		return await client.getRepository(owner, name);
 	} catch (error) {
 		if (!httpStatus(error, 404) && !(error instanceof GitHubRepositoryScopeError)) throw error;
 	}
+}
+
+function searchRepositoryCoordinates(repositoryUrl: string, origin: string, prefix: string) {
+	const url = URL.parse(repositoryUrl);
+	if (
+		!url ||
+		url.origin !== origin ||
+		url.username ||
+		url.password ||
+		url.search ||
+		url.hash ||
+		!url.pathname.startsWith(prefix)
+	)
+		return;
+	const coords = url.pathname.slice(prefix.length).toLowerCase();
+	if (/^[a-z\d-]+\/(?!\.{1,2}$)[a-z\d._-]+$/.test(coords)) return coords;
 }
 
 interface SearchProgress {
@@ -53,7 +70,7 @@ interface SearchProgress {
 /** @internal */
 export function registerReviewerWatcher(
 	deps: CoreServerSetupDeps,
-	github: GitHubIntegration,
+	github: GitHubReviewIntegration,
 	ssh: GitSshIntegration,
 	now = Date.now,
 ) {
@@ -74,7 +91,7 @@ export function registerReviewerWatcher(
 				const config = watcher.config;
 				const watcherKey = `${watcher.processId}:${watcher.watcherId}`;
 				if (!due(watcherKey, config.pollInterval)) continue;
-				let client: GitHubClientLike;
+				let client: GitHubReviewClient;
 				try {
 					if (!ssh.isReadOnly?.(config.sshCredentialRef))
 						throw new Error("GitHub reviewer requires a dedicated read_only git-ssh credential");
@@ -92,6 +109,7 @@ export function registerReviewerWatcher(
 
 				const admitted = new Set<string | null>();
 				const blocked = new Set<string>();
+				const closed = new Map<string, number>();
 				const observed = new Map<
 					string,
 					{ target: ReviewTarget; current: Awaited<ReturnType<typeof readTarget>> }
@@ -99,16 +117,24 @@ export function registerReviewerWatcher(
 				for (const process of deps.processes.listAll()) {
 					if (process.processId !== PROCESS_ID) continue;
 					admitted.add(process.externalId);
-					if (!process.paramsJson || !live(process)) continue;
+					if (!process.paramsJson) continue;
 					try {
 						const target = paramsCodec.parse(JSON.parse(process.paramsJson));
 						if (target.apiBaseUrl !== client.profile.apiBaseUrl) continue;
 						const id = admissionId(target, 0);
+						if (!live(process)) {
+							const closedAt = Date.parse(process.closedAt ?? "");
+							closed.set(
+								id,
+								Math.max(closed.get(id) ?? 0, Number.isFinite(closedAt) ? closedAt : Infinity),
+							);
+							continue;
+						}
 						blocked.add(id);
 						if (target.config.profile !== config.profile) continue;
 						const current = await readTarget(client, target);
 						observed.set(id, { target, current });
-						if (await reconcile(deps, client, process, target, current, now)) blocked.delete(id);
+						await reconcile(deps, client, process, target, current, now);
 					} catch (error) {
 						result.errors.push(`${process.externalId}: ${errorText(error)}`);
 					}
@@ -151,7 +177,17 @@ export function registerReviewerWatcher(
 								return;
 							}
 							const { repo, pr } = current;
-							const epoch = await admissionEpoch(client, repo, target);
+							const epoch = await admissionEpoch(
+								client,
+								repo,
+								target,
+								matchedTags(config, pr),
+								closed.get(key),
+							);
+							if (epoch === undefined) {
+								result.skipped.push(key);
+								return;
+							}
 							const id = admissionId(target, epoch);
 							if (admitted.has(id)) {
 								result.skipped.push(id);
@@ -226,17 +262,17 @@ export function registerReviewerWatcher(
 							const progress: SearchProgress =
 								saved?.scope === scope ? saved : { scope, tag: 0, matches: new Set() };
 							searchProgress.set(watcherKey, progress);
-							const prefix = `${client.profile.apiBaseUrl}/repos/`;
+							const api = new URL(client.profile.apiBaseUrl);
+							const prefix = `${api.pathname.replace(/\/+$/, "")}/repos/`;
 							while (progress.tag < config.tags.length) {
-								const { items, next } = await client.searchPullRequests(
+								const { items, next, incomplete } = await client.searchPullRequests(
 									config.tags[progress.tag],
 									repoNames,
 									progress.cursor,
 								);
 								for (const pr of items) {
-									if (!pr.repository_url.startsWith(prefix)) continue;
-									const coords = pr.repository_url.slice(prefix.length).toLowerCase();
-									if (!/^[a-z\d-]+\/[a-z\d._-]+$/.test(coords)) continue;
+									const coords = searchRepositoryCoordinates(pr.repository_url, api.origin, prefix);
+									if (!coords) continue;
 									const repo =
 										repos.get(coords) ??
 										(scoped ? undefined : await findRepository(client, coords));
@@ -244,6 +280,7 @@ export function registerReviewerWatcher(
 									repos.set(coords, repo);
 									await admit(repo, pr.number, progress);
 								}
+								if (incomplete) throw new Error("GitHub Search returned incomplete results");
 								progress.cursor = next;
 								if (!next) progress.tag++;
 							}
@@ -275,26 +312,30 @@ export function registerReviewerWatcher(
 }
 
 async function admissionEpoch(
-	client: GitHubClientLike,
+	client: GitHubReviewClient,
 	repo: GitHubRepository,
 	target: ReviewTarget,
+	tags: readonly string[],
+	closedAt?: number,
 ) {
 	const events = await client.listIssueEvents(repo.owner.login, repo.name, target.prNumber);
-	return events.reduce(
-		(epoch, event) =>
+	let epoch = 0;
+	for (const event of events) {
+		if (closedAt !== undefined && !(Date.parse(event.created_at ?? "") > closedAt)) continue;
+		if (
 			event.event === "reopened" ||
 			(target.tagAdmitted &&
 				event.event === "labeled" &&
-				target.config.tags.includes(event.label?.name.toLowerCase() ?? ""))
-				? Math.max(epoch, event.id)
-				: epoch,
-		0,
-	);
+				tags.includes(event.label?.name.toLowerCase() ?? ""))
+		)
+			epoch = Math.max(epoch, event.id);
+	}
+	return epoch || (closedAt === undefined ? 0 : undefined);
 }
 
 async function reconcile(
 	deps: CoreServerSetupDeps,
-	client: GitHubClientLike,
+	client: GitHubReviewClient,
 	process: ProcessInstance,
 	target: ReturnType<typeof paramsCodec.parse>,
 	current: Awaited<ReturnType<typeof readTarget>>,
@@ -303,14 +344,13 @@ async function reconcile(
 	const projects = deps.projects.listByInstance(process.id);
 	const project = projects.find(({ key }) => key === "repo");
 	if (current.status === "completed" || current.status === "aborted") {
-		return (
-			await deps.commands.applyProcessObservation(process.id, {
-				expected: process,
-				lifecycleStatus: current.status,
-			})
-		).ok;
+		await deps.commands.applyProcessObservation(process.id, {
+			expected: process,
+			lifecycleStatus: current.status,
+		});
+		return;
 	}
-	if (!("repo" in current) || !current.repo) return false;
+	if (!("repo" in current) || !current.repo) return;
 	const { pr, repo } = current;
 	if (
 		project &&
@@ -329,10 +369,10 @@ async function reconcile(
 			},
 			preserveUpdatedAt: true,
 		});
-		if (!refreshed.ok || !refreshed.process) return false;
+		if (!refreshed.ok || !refreshed.process) return;
 		process = refreshed.process;
 	}
-	if (current.status !== "eligible") return false;
+	if (current.status !== "eligible") return;
 	const state = process.stateJson
 		? stateCodec.parse(JSON.parse(process.stateJson))
 		: initialState(target);
@@ -341,9 +381,12 @@ async function reconcile(
 	const errored = process.lifecycleStatus === "error";
 	const recovered = waiting && process.metadata?.[RETRY] != null;
 	let baseline: typeof state.baseline;
-	if ((waiting || errored) && (pr.head.sha !== previous.headSha || (waiting && state.pending))) {
+	if (
+		(waiting || errored) &&
+		(!matchesPullRequestRevision(pr, previous) || (waiting && state.pending))
+	) {
 		const next = await captureRevision(client, repo, pr);
-		if (!next) return false;
+		if (!next) return;
 		const orphanedError = errored && !next.commits.some(({ sha }) => sha === previous.headSha);
 		if (state.pending || orphanedError || (await requiresReview(client, repo, previous, next))) {
 			const accepted =
@@ -375,7 +418,7 @@ async function reconcile(
 					},
 					state: nextState,
 				});
-			return false;
+			return;
 		}
 		// Leave the captured cycle alone until it has published or explicitly discarded its result.
 		if (waiting) baseline = next;
@@ -388,7 +431,6 @@ async function reconcile(
 			preserveUpdatedAt: true,
 		});
 	if (process.lifecycleStatus === "error") await retry(deps, process, state.cycle, now());
-	return false;
 }
 
 const failureEvents = new Set(["turn_failed", "worker_failed", "lifecycle_parked"]);
@@ -396,6 +438,7 @@ const progressEvents = new Set([
 	"turn_selected",
 	"turn_outcome_recorded",
 	"turn.prepared",
+	"retry_scheduled",
 	"startup_retry_scheduled",
 	"maintenance_interrupted",
 ]);
@@ -407,24 +450,22 @@ async function retry(
 	cycle: number,
 	now: number,
 ) {
-	if (process.currentExecution?.kind === "worker_start") {
-		const startup = await deps.commands.retryStartupAutomatically(
-			process.id,
-			process.currentExecution.id,
-		);
-		if (!startup.ok) {
-			if (startup.code !== "retry_target_missing") return;
-		} else if (startup.data && startup.data.status !== "blocked") {
-			return;
-		}
-	}
+	if (process.currentExecution?.kind !== "worker_start") return;
+	const startup = await deps.commands.retryStartupAutomatically(
+		process.id,
+		process.currentExecution.id,
+	);
+	// An existing startup failure belongs to core recovery, including when its policy blocks retry.
+	if (startup.ok || startup.code !== "retry_target_missing") return;
 	// Newest-first: never fall through a newer failure or execution boundary to an old episode.
 	const event = deps.events
 		.listByInstance(process.id, 30)
 		.find(({ eventType }) => failureEvents.has(eventType) || progressEvents.has(eventType));
 	if (!event || !failureEvents.has(event.eventType)) return;
-	const { errorCode, reason, errorSummary, message, selectedTurnId, turnId } = event.data;
-	if ((turnId ?? selectedTurnId) !== process.selectedTurnId) return;
+	const { errorCode, reason, errorSummary, message, selectedTurnId, turnId, turnRecordId } =
+		event.data;
+	if (typeof turnRecordId !== "string" || (turnId ?? selectedTurnId) !== process.selectedTurnId)
+		return;
 	const details = String(reason ?? errorSummary ?? message ?? "");
 	const permanent =
 		/permission denied|authentication failed|host key verification failed|invalid pinned|merge base is not an ancestor|repository not found|couldn.t find remote ref/i;
@@ -448,8 +489,9 @@ async function retry(
 		Math.max(previous?.nextAt ?? 0, failureAt + retryDelay(count)) > now
 	)
 		return;
-	const observed = await deps.commands.applyProcessObservation(process.id, {
+	await deps.commands.retryFailedTurnAutomatically?.(process.id, {
 		expected: process,
+		turnRecordId,
 		metadata: {
 			[RETRY]: {
 				cycle,
@@ -458,14 +500,5 @@ async function retry(
 				nextAt: now + retryDelay(count + 1),
 			},
 		},
-		preserveUpdatedAt: true,
 	});
-	if (!observed.ok || !observed.process) return;
-	const restarted = await deps.commands.retryProcess(process.id);
-	if (!restarted.ok && restarted.stage !== "post_commit")
-		await deps.commands.applyProcessObservation(process.id, {
-			expected: observed.process,
-			metadata: { [RETRY]: saved ?? null },
-			preserveUpdatedAt: true,
-		});
 }

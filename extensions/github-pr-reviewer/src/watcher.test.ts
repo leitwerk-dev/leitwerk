@@ -1,13 +1,14 @@
 import type { ProcessEvent, ProcessInstance, ProcessProject } from "@leitwerk-dev/domain";
 import type { GitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
-	type GitHubClientLike,
 	type GitHubPullRequest,
 	type GitHubRepository,
 	GitHubRepositoryScopeError,
+	type GitHubReviewClient,
 	GitHubSearchThrottle,
 } from "@leitwerk-dev/github";
 import {
+	type AutomaticFailedTurnRetry,
 	buildProcessWatchers,
 	type CoreServerSetupDeps,
 	IntegrationHttpError,
@@ -65,7 +66,14 @@ function fixture() {
 	const unlabeled = makePr(8);
 	const archivedPr = makePr(9, { labels: labeled.labels });
 	const unrelatedPr = makePr(10, { labels: labeled.labels, user: { login: "acme" } });
+	const prsByRepo = new Map([
+		[direct, list],
+		[tagged, [labeled, unlabeled]],
+		[archived, [archivedPr]],
+		[unrelated, [unrelatedPr]],
+	]);
 	let epoch = 100;
+	let epochAt = new Date(10_000).toISOString();
 	const issueEventReads: number[] = [];
 	const client = {
 		profile: { apiBaseUrl, reviewerOnly: true, botLogin: "reviewer", allowedOrganization: "acme" },
@@ -94,11 +102,19 @@ function fixture() {
 			[sha(2), sha(5)].includes(commit)
 				? [{ path: "feature.ts", type: "blob", mode: "100644", sha: sha(8) }]
 				: [],
-		getPullRequest: async (_owner: string, _name: string, number: number) =>
-			[...list, labeled, unlabeled, archivedPr, unrelatedPr].find((pr) => pr.number === number),
+		getPullRequest: async (owner: string, name: string, number: number) => {
+			const repo = [...prsByRepo.keys()].find(
+				(repo) => repo.owner.login === owner && repo.name === name,
+			);
+			const pr = repo && prsByRepo.get(repo)?.find((pr) => pr.number === number);
+			if (!pr) throw new IntegrationHttpError(404, "Unknown pull request coordinates");
+			return pr;
+		},
 		listIssueEvents: async (_owner: string, _name: string, number: number) => {
 			issueEventReads.push(number);
-			return number === 7 ? [{ event: "labeled", id: epoch, label: { name: "review" } }] : [];
+			return number === 7
+				? [{ event: "labeled", id: epoch, label: { name: "review" }, created_at: epochAt }]
+				: [];
 		},
 		isOrganizationMember: async (login: string) => login === "member",
 		isRepositoryCollaborator: async (_owner: string, _repo: string, login: string) =>
@@ -122,7 +138,7 @@ function fixture() {
 					]
 				: [original];
 		},
-	} as unknown as GitHubClientLike;
+	} as unknown as GitHubReviewClient;
 	const { config } = source.parseConfig({
 		enabled: true,
 		profile: "reviewer",
@@ -136,7 +152,8 @@ function fixture() {
 	const restarts: string[] = [];
 	const projects = new Map<string, ProcessProject[]>();
 	const events: ProcessEvent[] = [];
-	const retries: string[] = [];
+	const retries: Array<{ instanceId: string; turnRecordId: string }> = [];
+	const reservedStarts = new Map<string, { id: string; turnId: string }>();
 	const startupRetries: Array<{ instanceId: string; startRecordId: string }> = [];
 	const missingStartup = async () => ({ ok: false, code: "retry_target_missing", process: null });
 	let startupRecovery: CoreServerSetupDeps["commands"]["retryStartupAutomatically"] =
@@ -169,7 +186,9 @@ function fixture() {
 		processes.push(process);
 		return { launchRunId: id, process, error: null, committedNewProcess: true };
 	};
-	let retryResult: Awaited<ReturnType<CoreServerSetupDeps["commands"]["retryProcess"]>> = {
+	let retryResult: Awaited<
+		ReturnType<NonNullable<CoreServerSetupDeps["commands"]["retryFailedTurnAutomatically"]>>
+	> = {
 		ok: true,
 	};
 	const checks: Array<{ matched: number | null; started: number | null; error: string | null }> =
@@ -197,8 +216,18 @@ function fixture() {
 					return { ok: false, code: "observation_superseded", process: null };
 				const next = { ...current };
 				if (input.state) next.stateJson = JSON.stringify(input.state);
-				if (input.lifecycleStatus) next.lifecycleStatus = input.lifecycleStatus;
+				if (input.lifecycleStatus) {
+					next.lifecycleStatus = input.lifecycleStatus;
+					next.closedAt = new Date(now).toISOString();
+				}
 				if (input.metadata) next.metadata = { ...next.metadata, ...input.metadata };
+				if (input.interrupt) {
+					const start = { id: `replacement:${id}`, turnId: input.interrupt.turnId };
+					reservedStarts.set(id, start);
+					next.selectedTurnId = start.turnId;
+					next.lifecycleStatus = "waiting";
+					next.currentExecution = { kind: "worker_start", id: start.id };
+				}
 				if (input.project) {
 					expect(input.projectsJson).toBe(JSON.stringify(projects.get(id)));
 					Object.assign(projects.get(id)?.[0] ?? {}, input.project);
@@ -211,8 +240,15 @@ function fixture() {
 				startupRetries.push({ instanceId, startRecordId });
 				return startupRecovery(instanceId, startRecordId);
 			},
-			retryProcess: async (id: string) => {
-				retries.push(id);
+			retryProcess: async () => {
+				throw new Error("Watcher must not request an operator retry");
+			},
+			retryFailedTurnAutomatically: async (id: string, input: AutomaticFailedTurnRetry) => {
+				retries.push({ instanceId: id, turnRecordId: input.turnRecordId });
+				if (retryResult.ok) {
+					const process = processes[Number(id)];
+					process.metadata = { ...process.metadata, ...input.metadata };
+				}
 				return retryResult;
 			},
 			startProcess: async (id, turn, opts) => {
@@ -273,6 +309,7 @@ function fixture() {
 		poller,
 		processes,
 		projects,
+		reservedStarts,
 		restarts,
 		retries,
 		setRetryResult: (result: typeof retryResult) => {
@@ -289,6 +326,7 @@ function fixture() {
 		now: () => now,
 		setEpoch: (value: number) => {
 			epoch = value;
+			epochAt = new Date(now + 1000).toISOString();
 		},
 	};
 }
@@ -380,6 +418,20 @@ it("filters unrestricted label searches to listed repositories even when externa
 });
 
 it.each([
+	"",
+	"/api/v3",
+])("accepts canonical Search repository URLs with API path %s", async (path) => {
+	const f = fixture();
+	f.config.repositories = [];
+	f.client.profile.apiBaseUrl = `https://GITHUB.TEST:443${path}`;
+	f.client.searchPullRequests = async () => ({
+		items: [{ number: 7, repository_url: `https://github.test${path}/repos/acme/tagged` }],
+	});
+	await f.poll();
+	expect(f.admissions).toEqual([`github-pr:${f.client.profile.apiBaseUrl}:12:7:100`]);
+});
+
+it.each([
 	"SSH",
 	"GitHub",
 ])("requires dedicated %s credentials before admitting PRs", async (kind) => {
@@ -390,12 +442,32 @@ it.each([
 	expect(f.admissions).toEqual([]);
 });
 
-it("does not relaunch a manually aborted PR at the same admission epoch", async () => {
+it("keeps a manually aborted PR parked until a watched label is reapplied after termination", async () => {
 	const f = fixture();
+	f.config.tags.push("audit");
 	await f.poll();
-	f.processes[1].lifecycleStatus = "aborted";
+	const listEvents = f.client.listIssueEvents;
+	f.client.listIssueEvents = async (owner, repo, number) => [
+		...(await listEvents(owner, repo, number)),
+		{
+			event: "labeled",
+			id: 110,
+			label: { name: "audit" },
+			created_at: new Date(30_000).toISOString(),
+		},
+	];
+	// An existing label's later event also predates termination.
+	f.setEpoch(115);
+	await f.poll();
+	const terminated = f.processes[1];
+	terminated.lifecycleStatus = "aborted";
+	terminated.closedAt = new Date(f.now()).toISOString();
 	await f.poll();
 	expect(f.processes).toHaveLength(2);
+	f.setEpoch(120);
+	await f.poll();
+	expect(f.admissions.at(-1)).toBe(`github-pr:${f.apiBaseUrl}:12:7:120`);
+	expect(f.processes).toHaveLength(3);
 });
 
 it("backs off transient turn failures, delegates startup recovery, and resets after success", async () => {
@@ -412,7 +484,13 @@ it("backs off transient turn failures, delegates startup recovery, and resets af
 			instanceId: current().id,
 			eventType: "lifecycle_parked",
 			createdAt: new Date(f.now()).toISOString(),
-			data: { errorCode, reason, errorClass: "infrastructure", selectedTurnId: "announce" },
+			data: {
+				errorCode,
+				reason,
+				errorClass: "infrastructure",
+				selectedTurnId: "announce",
+				turnRecordId: `trn:${id}`,
+			},
 		});
 	// Core startup recovery owns transient startup failures and must not be reset by retryProcess.
 	const startupStatus = (status: "waiting" | "blocked") => async () => ({
@@ -433,7 +511,7 @@ it("backs off transient turn failures, delegates startup recovery, and resets af
 	await f.poll(29_000);
 	expect(f.retries).toEqual([]);
 	await f.poll(1_000);
-	expect(f.retries).toEqual([current().id]);
+	expect(f.retries).toEqual([{ instanceId: current().id, turnRecordId: "trn:timeout-1" }]);
 	park("timeout-2", "startup_timeout", "Worker startup timed out again");
 	await f.poll(59_000);
 	expect(f.retries).toHaveLength(1);
@@ -442,11 +520,11 @@ it("backs off transient turn failures, delegates startup recovery, and resets af
 	park("ssh-auth", "bootstrap_failed", "git fetch: Permission denied (publickey)");
 	await f.poll(300_000);
 	expect(f.retries).toHaveLength(2);
-	// Transient bootstrap checkout errors blocked by core startup policy still retry with backoff.
+	// Even a transient-looking startup failure cannot bypass a block from core recovery.
 	f.setStartupRecovery(startupStatus("blocked"));
 	park("git-reset", "bootstrap_failed", "git fetch: Connection reset by peer");
 	await f.poll(120_000);
-	expect(f.retries).toHaveLength(3);
+	expect(f.retries).toHaveLength(2);
 	current().selectedTurnId = AWAIT;
 	current().lifecycleStatus = "waiting";
 	await f.poll();
@@ -456,30 +534,27 @@ it("backs off transient turn failures, delegates startup recovery, and resets af
 	current().lifecycleStatus = "error";
 	park("restart", "process_exited", "Worker exited during turn");
 	await f.poll(30_000);
-	expect(f.retries).toHaveLength(4);
+	expect(f.retries).toHaveLength(3);
 	f.list[0].state = "closed";
 	await f.poll(300_000);
 	expect(current().lifecycleStatus).toBe("aborted");
-	expect(f.retries).toHaveLength(4);
+	expect(f.retries).toHaveLength(3);
 });
 
-it("skips unchanged heads and records a harmless rebase only after the active cycle settles", async () => {
+it("records unchanged comparisons as the baseline after base updates and harmless rebases", async () => {
 	const f = fixture();
 	await f.poll();
 	const current = () => f.processes[0];
 	const state = () => stateCodec.parse(JSON.parse(current().stateJson ?? "null"));
 	const pr = f.list[0];
-	f.client.pullRequestMergeBase = async () => {
-		throw new Error("Unexpected snapshot read for the unchanged head");
-	};
 	pr.base.sha = f.sha(4);
 	await f.poll();
-	expect(state().baseline).toBeUndefined();
+	expect(state().baseline).toMatchObject({ headSha: f.sha(2), baseSha: f.sha(4) });
 	f.forceRebase(4, 5);
 	current().lifecycleStatus = "active";
 	current().selectedTurnId = "publish";
 	await f.poll();
-	expect(state().baseline).toBeUndefined();
+	expect(state().baseline).toMatchObject({ headSha: f.sha(2), baseSha: f.sha(4) });
 	current().lifecycleStatus = "waiting";
 	current().selectedTurnId = AWAIT;
 	// Also rename the repository in the same poll to verify coordinate refresh + baseline update both pass CAS.
@@ -492,6 +567,24 @@ it("skips unchanged heads and records a harmless rebase only after the active cy
 		baseline: { headSha: f.sha(5) },
 	});
 	expect(f.restarts).toHaveLength(0);
+});
+
+it("starts a new cycle when the base changes the comparison with the same head", async () => {
+	const f = fixture();
+	await f.poll();
+	f.list[0].base.sha = f.sha(4);
+	f.client.pullRequestMergeBase = async () => f.sha(4);
+	const getCommitTree = f.client.getCommitTree;
+	f.client.getCommitTree = async (owner, repo, sha, signal) =>
+		sha === f.sha(4)
+			? getCommitTree(owner, repo, f.sha(2), signal)
+			: getCommitTree(owner, repo, sha, signal);
+	await f.poll();
+	expect(f.restarts).toEqual([f.processes[0].id]);
+	expect(JSON.parse(f.processes[0].stateJson ?? "null")).toMatchObject({
+		cycle: 2,
+		revision: { headSha: f.sha(2), mergeBaseSha: f.sha(4) },
+	});
 });
 
 it("restarts a superseded review and interrupts an errored process after a pure force-rebase", async () => {
@@ -510,13 +603,19 @@ it("restarts a superseded review and interrupts an errored process after a pure 
 	});
 	// Now park in error and force-rebase again: watcher should interrupt with the new head, not retry sha(5).
 	current().lifecycleStatus = "error";
-	current().selectedTurnId = "announce";
+	current().selectedTurnId = "publish";
+	current().currentExecution = { kind: "worker_start", id: "failed-start" };
 	f.forceRebase(6, 7);
 	await f.poll();
 	expect(stateCodec.parse(JSON.parse(current().stateJson ?? "null"))).toMatchObject({
 		cycle: 3,
 		revision: { headSha: f.sha(7) },
 	});
+	expect(current()).toMatchObject({
+		selectedTurnId: "announce",
+		currentExecution: { kind: "worker_start", id: "replacement:0" },
+	});
+	expect(f.reservedStarts.get(current().id)).toEqual({ id: "replacement:0", turnId: "announce" });
 	expect(f.retries).toEqual([]);
 });
 
@@ -542,6 +641,31 @@ it("admits results before a rate limit and includes them in the completed Search
 		started: 1,
 		error: expect.stringContaining("rate limit"),
 	});
+	await f.poll();
+	expect(requests).toEqual([undefined, cursor, cursor]);
+	expect(f.checks.at(-1)).toEqual({ matched: 1, started: 0, error: null });
+});
+
+it("admits matches from a timed-out Search page and retries it before reporting completion", async () => {
+	const f = fixture();
+	f.config.repositories = [];
+	const cursor = { chunk: 1, page: 1 };
+	const requests: unknown[] = [];
+	f.client.searchPullRequests = async (_label, _repos, from) => {
+		requests.push(from);
+		if (!from) return { items: [], next: cursor };
+		if (requests.length === 2)
+			return {
+				items: [{ number: 7, repository_url: `${f.apiBaseUrl}/repos/acme/tagged` }],
+				incomplete: true,
+			};
+		return { items: [] };
+	};
+	expect(await f.pollWithErrors()).toMatchObject({
+		errors: [expect.stringContaining("incomplete results")],
+	});
+	expect(f.admissions).toEqual([`github-pr:${f.apiBaseUrl}:12:7:100`]);
+	expect(f.checks.at(-1)).toMatchObject({ matched: null, started: 1, error: expect.any(String) });
 	await f.poll();
 	expect(requests).toEqual([undefined, cursor, cursor]);
 	expect(f.checks.at(-1)).toEqual({ matched: 1, started: 0, error: null });
@@ -588,6 +712,7 @@ it("recovers accepted blocking findings before replacing a failed publication", 
 	});
 	process.selectedTurnId = "publish";
 	process.lifecycleStatus = "error";
+	process.currentExecution = { kind: "worker_start", id: "failed-start" };
 	const receipt = `<!-- leitwerk-review:${process.id}:1:${state.revision.headSha}:`;
 	let reads = 0;
 	f.client.listPullRequestReviews = async () => {
@@ -621,6 +746,11 @@ it("recovers accepted blocking findings before replacing a failed publication", 
 	});
 	expect(f.processes[0].stateJson).toBe(process.stateJson);
 	await f.poll();
+	expect(f.processes[0]).toMatchObject({
+		selectedTurnId: "announce",
+		currentExecution: { kind: "worker_start", id: "replacement:0" },
+	});
+	expect(f.reservedStarts.get(process.id)).toEqual({ id: "replacement:0", turnId: "announce" });
 	expect(JSON.parse(f.processes[0].stateJson ?? "null")).toMatchObject({
 		cycle: 2,
 		open: [{ ...finding, commentId: 9, commentNodeId: "comment-9" }],
@@ -633,15 +763,20 @@ it("leaves retry budget available when the engine rejects the restart", async ()
 	const process = f.processes[0];
 	process.lifecycleStatus = "error";
 	process.selectedTurnId = "publish";
+	process.currentExecution = { kind: "worker_start", id: "failed-start" };
 	f.events.unshift({
 		eventType: "turn_failed",
-		data: { errorSummary: "Transient GitHub PR reviewer failure", turnId: "publish" },
+		data: {
+			errorSummary: "Transient GitHub PR reviewer failure",
+			turnId: "publish",
+			turnRecordId: "failed-turn",
+		},
 		createdAt: new Date(f.now()).toISOString(),
 	} as ProcessEvent);
 	f.setRetryResult({ ok: false, code: "retry_target_missing" });
 	await f.poll();
 	expect(f.retries).toHaveLength(1);
-	expect(f.processes[0].metadata?.[RETRY]).toBeNull();
+	expect(f.processes[0].metadata?.[RETRY]).toBeUndefined();
 	f.setRetryResult({ ok: true });
 	await f.poll();
 	expect(f.retries).toHaveLength(2);
