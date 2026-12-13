@@ -3,17 +3,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import { createEventBus, createWorkerProcessBuilder, llmTurn } from "@leitwerk-dev/process-sdk";
+import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
 import type { InputDelivery, WorkerStartPayload } from "@leitwerk-dev/worker-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FakeGitOps } from "../fakes/fake-git-ops.js";
-import { StubPiTreeHandleFactory } from "./stub-pi-tree-handle.js";
+import { FakeGitOps } from "../workspace/fake-git-ops.test-helper.js";
 import {
 	createManualWorkerRuntimeScheduler,
 	createWorkerRuntimeHarness as createRuntimeHarness,
 	type WorkerRuntimeHarness,
 	type WorkerRuntimeHarnessOptions,
-} from "./worker-runtime-harness.js";
-import { createTestLlmWorkerStartPayload } from "./worker-start-payload.js";
+} from "./worker-runtime-harness.test-helper.js";
+import { createTestLlmWorkerStartPayload } from "./worker-start-payload.test-helper.js";
 
 const INSTANCE_ID = "proc_test";
 

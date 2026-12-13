@@ -1,7 +1,7 @@
-import { createManualWorkerRuntimeScheduler } from "@leitwerk-dev/test-support/worker-testing";
 import { describe, expect, it } from "vitest";
 import type { WorkerOperationEmission } from "./diagnostics.js";
 import { OperatorAbortError, PromptGuardSuspension, promptWithGuards } from "./prompt-guards.js";
+import { createManualWorkerRuntimeScheduler } from "./test-helpers/manual-scheduler.test-helper.js";
 
 function createMinimalPiHandle(abortBehavior: "complete" | "reject" | "pending" = "complete") {
 	let abortCount = 0;

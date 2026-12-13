@@ -50,6 +50,7 @@
 		"dist/**",
 		"src/**",
 		"!dist/**/*.test.*",
-		"!src/**/*.test.ts"
+		"!src/**/*.test.ts",
+		"!src/**/*.test-helper.ts"
 	]
 }

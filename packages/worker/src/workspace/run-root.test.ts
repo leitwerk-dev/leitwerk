@@ -1,6 +1,6 @@
 import path from "node:path";
-import { FakeGitOps, type RepoTemplate } from "@leitwerk-dev/test-support/fakes";
 import { describe, expect, it } from "vitest";
+import { FakeGitOps, type RepoTemplate } from "./fake-git-ops.test-helper.js";
 import { deserializeManifest, serializeManifest } from "./manifest.js";
 import {
 	materializeRunRoot,

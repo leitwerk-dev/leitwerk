@@ -1,4 +1,5 @@
 import type { LaunchRun } from "@leitwerk-dev/domain";
+import { waitForValue } from "./polling.js";
 
 /** Accepts a launch-run request shape and waits for its admitted process commit. @internal */
 export async function postImmediateLaunchRequest(
@@ -38,23 +39,21 @@ export async function postImmediateLaunch(
 		});
 	}
 
-	let launchRun: LaunchRun;
-	const deadline = Date.now() + 10_000;
-	for (;;) {
-		const response = await fetch(
-			`${serverBaseUrl.replace(/\/$/, "")}/api/launch-runs/${admittedBody.launchRunId}`,
-		);
-		const responseBody = (await response.json()) as { launchRun: LaunchRun };
-		if (
-			responseBody.launchRun.instanceId ||
-			["failed", "cancelled"].includes(responseBody.launchRun.status)
-		) {
-			launchRun = responseBody.launchRun;
-			break;
-		}
-		if (Date.now() >= deadline) throw new Error("Timed out waiting for immediate launch admission");
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
+	const launchRun = await waitForValue(
+		async () => {
+			const response = await fetch(
+				`${serverBaseUrl.replace(/\/$/, "")}/api/launch-runs/${admittedBody.launchRunId}`,
+			);
+			const responseBody = (await response.json()) as { launchRun: LaunchRun };
+			return responseBody.launchRun;
+		},
+		(run) => Boolean(run.instanceId) || ["failed", "cancelled"].includes(run.status),
+		10_000,
+		{
+			intervalMs: 10,
+			formatTimeoutError: () => "Timed out waiting for immediate launch admission",
+		},
+	);
 
 	if (!launchRun.instanceId) {
 		const failure = launchRun.steps.find((step) => step.status === "failed");

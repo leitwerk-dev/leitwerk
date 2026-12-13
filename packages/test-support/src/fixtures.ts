@@ -7,10 +7,11 @@ export {
 	type ProcessFixturePosition,
 	type ProjectFixtureOptions,
 } from "./process-fixtures.js";
-export { createTestQuestion, createTestQuestionRequest } from "./question-fixtures.js";
 export {
 	createQuestionFixture,
 	createQuestionRequestFixture,
+	createTestQuestion,
+	createTestQuestionRequest,
 	type QuestionFixture,
 	type QuestionFixtureOptions,
 	type QuestionFixtureResolution,

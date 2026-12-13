@@ -54,7 +54,7 @@ export function createAcceptedWorkerTurn(
 		});
 	} else {
 		repos.leases.update(lease.id, {
-			exitedAt: input.endedAt ?? input.startedAt ?? new Date().toISOString(),
+			exitedAt: record.endedAt ?? record.startedAt ?? new Date().toISOString(),
 		});
 	}
 	return record;
@@ -88,7 +88,7 @@ function createAcceptedWorkerTurnStart(
 			/** @internal */
 			modelId: string;
 			/** @internal */
-			thinkingLevel: "off";
+			thinkingLevel: Extract<ResolvedTurnStart, { kind: "llm" }>["model"]["thinkingLevel"];
 		};
 		/** @internal */
 		piResourceSnapshotDigest?: string;

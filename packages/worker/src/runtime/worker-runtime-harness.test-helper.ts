@@ -1,18 +1,20 @@
 import { createEventBus } from "@leitwerk-dev/process-sdk";
 import {
-	createWorkerRuntime,
-	type WorkerRuntimeAdapters,
-	type WorkerRuntimeConfig,
-	type WorkerRuntimeScheduler,
-} from "@leitwerk-dev/worker";
-import {
 	createIpcMessage,
 	type ServerToWorkerMessage,
 	type WorkerStartPayload,
 	type WorkerToServerMessage,
 } from "@leitwerk-dev/worker-protocol";
+import {
+	createManualWorkerRuntimeScheduler,
+	type ManualWorkerRuntimeScheduler,
+} from "../test-helpers/manual-scheduler.test-helper.js";
+import type { WorkerRuntimeAdapters, WorkerRuntimeConfig } from "./adapters.js";
+import { createWorkerRuntime } from "./index.js";
 
-type Timer = ReturnType<typeof setTimeout>;
+export type { ManualWorkerRuntimeScheduler };
+export { createManualWorkerRuntimeScheduler };
+
 type ServerMessageType = ServerToWorkerMessage["type"];
 type ServerMessagePayloadByType = {
 	[T in ServerMessageType]: Extract<ServerToWorkerMessage, { type: T }>["payload"];
@@ -32,68 +34,6 @@ type MessageWaiter = {
 	count: number;
 	resolve(message: WorkerToServerMessage): void;
 };
-
-type Scheduled = {
-	id: number;
-	dueAt: number;
-	handler(): void;
-};
-
-/** @internal */
-export interface ManualWorkerRuntimeScheduler extends WorkerRuntimeScheduler {
-	/** @internal */
-	advanceBy(delayMs: number): Promise<void>;
-	/** @internal */
-	pendingDelays(): number[];
-}
-
-/** @internal */
-export function createManualWorkerRuntimeScheduler(
-	initialNow = new Date("2025-01-01T00:00:00.000Z"),
-): ManualWorkerRuntimeScheduler {
-	let nowMs = initialNow.getTime();
-	let nextId = 1;
-	const scheduled = new Map<number, Scheduled>();
-	const asTimer = (id: number) => id as unknown as Timer;
-	const fromTimer = (timer: Timer) => timer as unknown as number;
-
-	const schedule = (handler: () => void, delayMs: number): number => {
-		const id = nextId++;
-		scheduled.set(id, { id, dueAt: nowMs + delayMs, handler });
-		return id;
-	};
-	const clearTimer = (timer: Timer): void => {
-		scheduled.delete(fromTimer(timer));
-	};
-
-	return {
-		setTimeout: (handler, delayMs) => asTimer(schedule(handler, delayMs)),
-		clearTimeout: clearTimer,
-		sleep: (delayMs) => new Promise((resolve) => schedule(resolve, delayMs)),
-		now() {
-			return new Date(nowMs);
-		},
-		pendingDelays() {
-			return [...scheduled.values()]
-				.map((item) => item.dueAt - nowMs)
-				.sort((left, right) => left - right);
-		},
-		async advanceBy(delayMs) {
-			const target = nowMs + delayMs;
-			while (true) {
-				const next = [...scheduled.values()]
-					.filter((item) => item.dueAt <= target)
-					.sort((left, right) => left.dueAt - right.dueAt || left.id - right.id)[0];
-				if (!next) break;
-				nowMs = next.dueAt;
-				scheduled.delete(next.id);
-				next.handler();
-				await Promise.resolve();
-			}
-			nowMs = target;
-		},
-	};
-}
 
 /** @internal */
 export interface WorkerRuntimeHarnessOptions {

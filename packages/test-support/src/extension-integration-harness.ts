@@ -26,6 +26,7 @@ import { persistPiResourceBundleForStart } from "@leitwerk-dev/worker";
 import { postImmediateLaunch } from "./http-launch.js";
 import { createPersistentIntegrationFixture } from "./integration-harness.js";
 import { observe, type TestObservation } from "./observations.js";
+import { waitForValue } from "./polling.js";
 import { createProcessFixture, type ProcessFixtureOptions } from "./process-fixtures.js";
 import type { QuestionRequestFixture } from "./supported-question-fixtures.js";
 import { formatBranchText, StubPiTreeHandleFactory } from "./worker-testing/stub-pi-tree-handle.js";
@@ -631,39 +632,34 @@ export async function createExtensionIntegrationHarness(
 			condition: (snapshot: TestObservation<ExtensionIntegrationSnapshot>) => boolean,
 			options: Parameters<ExtensionIntegrationProcess["waitFor"]>[1] = {},
 		) {
-			const deadline = Date.now() + (options.timeoutMs ?? 12000);
-			for (;;) {
-				const current = snapshot();
-				if (condition(current)) return current;
-				if (Date.now() >= deadline)
-					throw new Error(
-						`Timed out waiting for ${id}: ${options.description ?? "condition"}; ${JSON.stringify({
-							position: {
-								selectedTurnId: current.process.selectedTurnId,
-								lifecycleStatus: current.process.lifecycleStatus,
-							},
-							turns: current.turns.map((turn) => ({
-								id: turn.id,
-								turnId: turn.turnId,
-								status: turn.status,
-								error: turn.errorSummary,
-							})),
-							inputs: current.inputs.map((input) => ({
-								id: input.id,
-								consumedAt: input.consumedAt,
-							})),
-							questions: current.questions.map((question) => ({
-								id: question.id,
-								status: question.status,
-							})),
-							approvals: current.approvals.map((approval) => ({
-								id: approval.id,
-								status: approval.status,
-							})),
-						})}`,
-					);
-				await new Promise((resolve) => setTimeout(resolve, 10));
-			}
+			return waitForValue(snapshot, condition, options.timeoutMs ?? 12000, {
+				intervalMs: 10,
+				formatTimeoutError: (current) =>
+					`Timed out waiting for ${id}: ${options.description ?? "condition"}; ${JSON.stringify({
+						position: {
+							selectedTurnId: current.process.selectedTurnId,
+							lifecycleStatus: current.process.lifecycleStatus,
+						},
+						turns: current.turns.map((turn) => ({
+							id: turn.id,
+							turnId: turn.turnId,
+							status: turn.status,
+							error: turn.errorSummary,
+						})),
+						inputs: current.inputs.map((input) => ({
+							id: input.id,
+							consumedAt: input.consumedAt,
+						})),
+						questions: current.questions.map((question) => ({
+							id: question.id,
+							status: question.status,
+						})),
+						approvals: current.approvals.map((approval) => ({
+							id: approval.id,
+							status: approval.status,
+						})),
+					})}`,
+			});
 		}
 		return {
 			/** @public */
