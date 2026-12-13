@@ -301,7 +301,12 @@ export class GitHubClient extends RepositoryHttpClient {
 		label: string,
 		repositories: readonly string[] = [],
 		cursor: GitHubSearchCursor = { chunk: 0, page: 1 },
-	): Promise<{ items: GitHubSearchPullRequest[]; next?: GitHubSearchCursor }> {
+	): Promise<{
+		/** @internal */
+		items: GitHubSearchPullRequest[];
+		/** @internal */
+		next?: GitHubSearchCursor;
+	}> {
 		const org = this.profile.allowedOrganization;
 		const base = `is:pr is:open draft:false label:${JSON.stringify(label)}`;
 		const queries: string[] = [];
