@@ -1,6 +1,7 @@
 import type { ProcessInput, ProcessLeafOutcomeSnapshot } from "@leitwerk-dev/domain";
 import {
-	type PrimaryPathActiveTurnSnapshot,
+	type CompactActiveTurnSnapshot,
+	emptyCompactTurnSummary,
 	type ProcessTimelineTurnSummary,
 	type TurnTracePreview,
 	timelinePresentationForTurnType,
@@ -92,19 +93,16 @@ function makeSnapshot(
 }
 
 function makeActiveTurn(
-	overrides: Partial<PrimaryPathActiveTurnSnapshot> = {},
-): PrimaryPathActiveTurnSnapshot {
+	overrides: Partial<CompactActiveTurnSnapshot> = {},
+): CompactActiveTurnSnapshot {
 	return {
+		...emptyCompactTurnSummary(),
 		turnRecordId: "trn_live",
 		turnId: "run_single_prompt",
 		turnType: "llm",
 		pathType: "primary",
 		startedAt: "2026-04-18T10:02:30.000Z",
-		assistant: { text: "", thinking: "", lastUpdatedAt: null },
-		toolCalls: [],
-		traceItems: [],
-		usage: null,
-		eventWindowTruncated: false,
+		summaryPending: false,
 		...overrides,
 	};
 }
@@ -212,7 +210,11 @@ describe("buildChronicleProjection", () => {
 					hasReasoningDetails: true,
 				}),
 			},
-			inputs: [makeInput(), makeInput({ id: "system", source: "system" })],
+			inputs: [
+				makeInput(),
+				makeInput({ id: "action", source: "action_prompt" }),
+				makeInput({ id: "system", source: "system" }),
+			],
 			activeTurn: makeActiveTurn({
 				assistant: { text: "", thinking: "Still drafting", lastUpdatedAt: null },
 			}),
@@ -247,24 +249,6 @@ describe("buildChronicleProjection", () => {
 		expect(extractChronicleReasoningTurnRecordIds(projection)).toEqual(["trn_done", "trn_live"]);
 	});
 
-	it("keeps app actions as triggering input without a duplicate operator-input item", () => {
-		const projection = buildProjection({
-			turnRecords: [
-				makeTurnRecord({ id: "decision", turnType: "human" }),
-				makeTurnRecord({ id: "impl", startedAt: "2026-04-18T10:04:10.000Z" }),
-			],
-			inputs: [makeInput({ source: "action_prompt", consumedAt: "2026-04-18T10:04:05.000Z" })],
-		});
-		expect(projection.timelineItems.some((item) => item.kind === "operator_input")).toBe(false);
-		expect(clusters(projection)[0]).toMatchObject({
-			turnPresentation: "operator_decision",
-		});
-		expect(clusters(projection)[1].triggeringInput).toMatchObject({
-			inputId: "inp_1",
-			source: "action_prompt",
-		});
-	});
-
 	it("does not classify external-trigger turns as operator decisions", () => {
 		const projection = buildProjection({ turnRecords: [makeTurnRecord({ turnType: "external" })] });
 		expect(clusters(projection)[0]).toMatchObject({
@@ -276,59 +260,6 @@ describe("buildChronicleProjection", () => {
 	it("projects the chosen action label for an operator decision", () => {
 		const turn = makeTurnRecord({ turnType: "human", outcome: "Approve plan" });
 		expect(clusters(buildProjection({ turnRecords: [turn] }))[0].actionLabel).toBe("Approve plan");
-	});
-
-	it.each([
-		true,
-		false,
-	])("associates each turn with its starting input (consumed attribution: %s)", (consumed) => {
-		const projection = buildProjection({
-			turnRecords: [
-				makeTurnRecord({
-					id: "first",
-					startedAt: "2026-04-18T10:01:10.000Z",
-					endedAt: "2026-04-18T10:02:00.000Z",
-				}),
-				makeTurnRecord({
-					id: "second",
-					startedAt: "2026-04-18T10:04:10.000Z",
-					endedAt: "2026-04-18T10:05:00.000Z",
-				}),
-			],
-			inputs: [
-				makeInput({ id: "prompt", consumedAt: "2026-04-18T10:01:05.000Z" }),
-				makeInput({
-					id: "steer",
-					sequence: 2,
-					receivedAt: "2026-04-18T10:01:20.000Z",
-					consumedAt: "2026-04-18T10:01:25.000Z",
-				}),
-				makeInput({
-					id: "next",
-					sequence: 3,
-					receivedAt: "2026-04-18T10:04:00.000Z",
-					consumedAt: consumed ? "2026-04-18T10:04:05.000Z" : null,
-				}),
-			],
-		});
-		expect(clusters(projection).map((item) => item.triggeringInput?.inputId)).toEqual([
-			"prompt",
-			"next",
-		]);
-	});
-
-	it("falls back to the original user prompt when no consumed input exists", () => {
-		const projection = buildProjection({
-			turnRecords: [makeTurnRecord()],
-			promptText: "Generated wrapper around user prompt",
-			initialUserInputText: "Original user prompt",
-		});
-		expect(clusters(projection)[0].triggeringInput).toMatchObject({
-			inputId: "chronicle-initial-prompt",
-			source: "initial_prompt",
-			bodyMarkdown: "Original user prompt",
-		});
-		expect(projection.promptItem?.text).toBe("Original user prompt");
 	});
 
 	it.each([
@@ -406,9 +337,9 @@ describe("buildChronicleProjection", () => {
 			},
 		});
 		expect(projection.promptItem?.text).toBe(prompt);
-		expect(clusters(projection)[0].piInput).toMatchObject({
+		expect(clusters(projection)[0].piInput).toEqual({
 			fullPrompt: prompt,
-			userInput: prompt,
+			createdAt: "2026-04-18T10:00:00.000Z",
 		});
 		expect(extractChronicleReasoningTurnRecordIds(projection)).toEqual(["trn_1"]);
 	});
@@ -507,17 +438,14 @@ describe("buildChronicleProjection", () => {
 			toolCallId: "tool_live",
 			toolName: "read",
 			status: "running" as const,
-			startedAt: "2026-04-18T10:05:01.000Z",
-			completedAt: null,
-			arguments: { path: "README.md" },
-			result: null,
 			isError: false,
 		};
 		const projection = buildProjection({
 			turnRecords: [liveRecord()],
 			activeTurn: makeActiveTurn({
 				assistant: { text: "Answer", thinking, lastUpdatedAt: null },
-				toolCalls: [tool],
+				currentTool: tool,
+				toolCallCount: 1,
 			}),
 		});
 		expect(projection.liveTail).toMatchObject({
@@ -528,28 +456,14 @@ describe("buildChronicleProjection", () => {
 		});
 	});
 
-	it.each<PrimaryPathActiveTurnSnapshot["traceItems"]>([
-		[
-			{
-				kind: "operational_event",
-				eventType: "pi.error",
-				severity: "error",
-				title: "Error",
-				message: "Failed",
-				timestamp: "2026-04-18T10:03:00.000Z",
-			},
-		],
-		[{ kind: "thinking", text: "Recorded thought" }],
-		[{ kind: "thinking", text: " " }],
-		[{ kind: "tool_call", toolCallId: "missing" }],
-	])("only exposes displayable live trace activity: %j", (...traceItems) => {
+	it.each([
+		{ traceItemCount: 1, expected: true },
+		{ traceItemCount: 0, expected: false },
+	])("only exposes displayable compact live activity: %j", ({ traceItemCount, expected }) => {
 		const projection = buildProjection({
 			turnRecords: [{ ...liveRecord(), turnType: "automatic" }],
-			activeTurn: makeActiveTurn({ traceItems }),
+			activeTurn: makeActiveTurn({ traceItemCount }),
 		});
-		const item = traceItems[0];
-		const expected =
-			item.kind === "operational_event" || (item.kind === "thinking" && item.text.trim() !== "");
 		expect(Boolean(projection.liveTail?.reasoningSection)).toBe(expected);
 	});
 

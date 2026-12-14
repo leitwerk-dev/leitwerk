@@ -21,13 +21,13 @@ import {
 import type {
 	ChronicleTicketArtifact,
 	ChronicleTicketDraftArtifact,
-} from "../../chronicle/lib/chronicle-ticket-artifact.js";
+} from "../../chronicle/lib/chronicle-view-model.js";
 import { readTicketResultSelection } from "../../chronicle/ticket-selection.js";
 import ModalShell from "../../components/ModalShell.svelte";
 import ProcessActionsMenu from "../../components/ProcessActionsMenu.svelte";
 import type { ProcessDetailData } from "../../lib/api.js";
+import type { ProcessTerminalStatus } from "../../lib/format.js";
 import { shouldIgnorePlainShortcut } from "../../lib/keyboard.js";
-import type { ProcessTerminalStatus } from "../../lib/process-terminal-display.js";
 import { historyState, loadEarlierProcessHistory } from "../../lib/processes.svelte.js";
 import type { createProcessDetailActions } from "./process-detail-actions.svelte.js";
 import { fitChronicleToViewport } from "./process-detail-chronicle-dom.js";

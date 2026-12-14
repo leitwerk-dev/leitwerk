@@ -7,12 +7,10 @@ import type {
 } from "@leitwerk-dev/domain";
 import {
 	type CompactActiveTurnSnapshot,
-	type PrimaryPathActiveTurnSnapshot,
 	type ProcessTimelineTurnSummary,
+	REASONING_PREVIEW_MAX_CHARS,
 	reasoningPreviewTail,
-	type TurnPiInputPart,
 	type TurnTracePreview,
-	type TurnTraceSnapshot,
 	type TurnUsageSnapshot,
 } from "@leitwerk-dev/protocol";
 
@@ -22,12 +20,9 @@ type ChronicleInput = Pick<
 >;
 
 import { formatDefinition } from "../../lib/format";
+import { getProcessTerminalRailTitle, type ProcessTerminalStatus } from "../../lib/format.js";
 import { truncateText } from "../../lib/markdown";
 import { hasDisplayableText } from "../../lib/pi-stream.js";
-import {
-	getProcessTerminalRailTitle,
-	type ProcessTerminalStatus,
-} from "../../lib/process-terminal-display.js";
 
 type TurnRecordView = ProcessTimelineTurnSummary;
 
@@ -60,22 +55,9 @@ export interface ChronicleThinkingSection {
 	traceItemCount: number;
 }
 
-export type ChronicleTriggeringInputSource = ProcessInput["source"] | "initial_prompt";
-
-export interface ChronicleTriggeringInputSummary {
-	inputId: string;
-	source: ChronicleTriggeringInputSource;
-	sourceLabel: string;
-	bodyMarkdown: string;
-	receivedAt: string;
-	consumedAt: string;
-}
-
 export interface ChroniclePiInputSummary {
-	parts: TurnPiInputPart[];
 	fullPrompt: string;
 	createdAt: string;
-	userInput: string | null;
 }
 
 export interface ChronicleTurnFacts {
@@ -124,7 +106,6 @@ export interface ChronicleTurnClusterItem {
 	sections: ChronicleTurnClusterSection[];
 	modelProfileId: string | null;
 	usage: TurnUsageSnapshot | null;
-	triggeringInput: ChronicleTriggeringInputSummary | null;
 	piInput: ChroniclePiInputSummary | null;
 	facts: ChronicleTurnFacts;
 	failure?: { summary: string };
@@ -194,11 +175,9 @@ export interface ChronicleLiveTailItem {
 	copy: string;
 	assistantTextPreview: string;
 	reasoningSection: ChronicleThinkingSection | null;
-	toolCall: PrimaryPathActiveTurnSnapshot["toolCalls"][number] | null;
+	toolCall: CompactActiveTurnSnapshot["currentTool"];
 	usage: TurnUsageSnapshot | null;
-	eventWindowTruncated: boolean;
 	modelProfileId: string | null;
-	triggeringInput: ChronicleTriggeringInputSummary | null;
 	piInput: ChroniclePiInputSummary | null;
 	facts: ChronicleTurnFacts;
 }
@@ -228,7 +207,7 @@ export interface BuildChronicleProjectionInput {
 	inputs: readonly ChronicleInput[];
 	leafOutcomeSnapshots: readonly ProcessLeafOutcomeSnapshot[];
 	definesLeafOutcome: boolean;
-	activeTurn: PrimaryPathActiveTurnSnapshot | CompactActiveTurnSnapshot | null | undefined;
+	activeTurn: CompactActiveTurnSnapshot | null | undefined;
 	lifecycleStatus?: string | null;
 	selectedTurnId?: string | null;
 	processUpdatedAt?: string | null;
@@ -238,7 +217,6 @@ export interface BuildChronicleProjectionInput {
 
 // Tunable inline reasoning window: keep the preview calm, recent, and line-based.
 export const THINKING_PREVIEW_LINE_COUNT = 4;
-const THINKING_PREVIEW_MAX_LENGTH = 1024;
 
 function sanitizeDomToken(value: string): string {
 	return value.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -264,53 +242,63 @@ function buildTerminalAnchorId(status: ProcessTerminalStatus): string {
 	return `chronicle-terminal-${sanitizeDomToken(status)}`;
 }
 
-interface TurnTraceProjectionSource {
-	trace: TurnTraceSnapshot | undefined;
-	preview: TurnTracePreview | undefined;
-}
-
-function buildEmptyReasoningSection(source: TurnTraceProjectionSource): ChronicleThinkingSection {
+function buildEmptyReasoningSection(
+	preview: TurnTracePreview | undefined,
+): ChronicleThinkingSection {
 	return {
 		kind: "thinking_preview",
 		text: "",
 		preview: "",
-		previewTruncated: source.preview?.thinkingPreviewTruncated ?? false,
-		toolCallCount: source.trace?.toolCalls.length ?? source.preview?.toolCallCount ?? 0,
-		traceItemCount: source.trace?.traceItems.length ?? source.preview?.traceItemCount ?? 0,
+		previewTruncated: preview?.thinkingPreviewTruncated ?? false,
+		toolCallCount: preview?.toolCallCount ?? 0,
+		traceItemCount: preview?.traceItemCount ?? 0,
 	};
 }
 
-function buildReasoningSection(source: TurnTraceProjectionSource): ChronicleThinkingSection | null {
-	const thinkingText = source.trace?.assistant.thinking ?? source.preview?.thinkingPreview ?? "";
-	const hasTraceDetails =
-		Boolean(source.trace?.toolCalls.length) ||
-		source.trace?.traceItems.some(
-			(item) =>
-				item.kind === "operational_event" ||
-				(item.kind === "thinking" && hasDisplayableText(item.text)),
-		);
-	const hasPreviewDetails =
-		source.trace === undefined && source.preview?.hasReasoningDetails === true;
-	if (!hasDisplayableText(thinkingText) && !hasTraceDetails && !hasPreviewDetails) {
+function buildReasoningSectionFromPreview(
+	preview: TurnTracePreview | undefined,
+): ChronicleThinkingSection | null {
+	if (!preview) return null;
+	const thinkingText = preview.thinkingPreview ?? "";
+	if (!hasDisplayableText(thinkingText) && preview.hasReasoningDetails !== true) {
 		return null;
 	}
-	const thinkingPreview = source.trace
-		? {
-				text: reasoningPreviewTail(thinkingText),
-				truncated: thinkingText.length > THINKING_PREVIEW_MAX_LENGTH,
-			}
-		: {
-				text: source.preview?.thinkingPreview ?? "",
-				truncated: source.preview?.thinkingPreviewTruncated ?? false,
-			};
 	return {
 		kind: "thinking_preview",
 		text: thinkingText,
-		preview: thinkingPreview.text,
-		previewTruncated: thinkingPreview.truncated,
-		toolCallCount: source.trace?.toolCalls.length ?? source.preview?.toolCallCount ?? 0,
-		traceItemCount: source.trace?.traceItems.length ?? source.preview?.traceItemCount ?? 0,
+		preview: thinkingText,
+		previewTruncated: preview.thinkingPreviewTruncated,
+		toolCallCount: preview.toolCallCount,
+		traceItemCount: preview.traceItemCount,
 	};
+}
+
+function buildLiveReasoningSection(
+	activeTurn: CompactActiveTurnSnapshot,
+	preview: TurnTracePreview | undefined,
+): ChronicleThinkingSection | null {
+	const thinkingText = activeTurn.assistant.thinking;
+	const toolCallCount = Math.max(
+		activeTurn.toolCallCount,
+		activeTurn.currentTool ? 1 : 0,
+		preview?.toolCallCount ?? 0,
+	);
+	const traceItemCount = Math.max(activeTurn.traceItemCount, preview?.traceItemCount ?? 0);
+	if (hasDisplayableText(thinkingText)) {
+		return {
+			kind: "thinking_preview",
+			text: thinkingText,
+			preview: reasoningPreviewTail(thinkingText),
+			previewTruncated:
+				thinkingText.length >= REASONING_PREVIEW_MAX_CHARS ||
+				Boolean(preview?.thinkingPreviewTruncated),
+			toolCallCount,
+			traceItemCount,
+		};
+	}
+	const section = buildReasoningSectionFromPreview(preview);
+	if (!section && !toolCallCount && !traceItemCount && !activeTurn.usage) return null;
+	return { ...(section ?? buildEmptyReasoningSection(preview)), toolCallCount, traceItemCount };
 }
 
 function sourceLabel(source: ProcessInput["source"]): string {
@@ -326,40 +314,20 @@ function sourceLabel(source: ProcessInput["source"]): string {
 	}
 }
 
-function toPiInputSummary(input: {
-	traceSource: TurnTraceProjectionSource;
-	triggeringInput: ChronicleTriggeringInputSummary | null;
-	initialUserInputText?: string | null;
-}): ChroniclePiInputSummary | null {
-	const previewInput = input.traceSource.preview?.piInput;
+function toPiInputSummary(preview: TurnTracePreview | undefined): ChroniclePiInputSummary | null {
+	const previewInput = preview?.piInput;
 	const fullPrompt = previewInput?.userInputPreview ?? "";
 	if (fullPrompt.trim() === "") {
 		return null;
 	}
 	return {
-		parts: [],
 		fullPrompt,
 		createdAt: previewInput?.createdAt ?? "",
-		userInput:
-			promptOrNull(input.triggeringInput?.bodyMarkdown) ??
-			promptOrNull(input.initialUserInputText) ??
-			null,
 	};
 }
 
 function hasChronicleInputBody(input: ChronicleInput): boolean {
 	return hasDisplayableText(input.bodyMarkdown);
-}
-
-function isChronicleTriggeringInput(input: ChronicleInput): boolean {
-	if (!hasChronicleInputBody(input)) {
-		return false;
-	}
-	return (
-		input.source === "app_steer" ||
-		input.source === "external_comment" ||
-		input.source === "action_prompt"
-	);
 }
 
 function isStandaloneChronicleOperatorInput(input: ChronicleInput): boolean {
@@ -384,11 +352,11 @@ function hasRenderableLeafOutcomeForTurn(
 
 function shouldExposeEmptyReasoningDetails(
 	turnRecord: Pick<TurnRecordView, "turnType" | "modelProfileId">,
-	traceSource: TurnTraceProjectionSource,
+	preview: TurnTracePreview | undefined,
 ): boolean {
 	return (
 		turnRecord.turnType === "llm" &&
-		(traceSource.preview?.hasReasoningDetails === true || turnRecord.modelProfileId !== null)
+		(preview?.hasReasoningDetails === true || turnRecord.modelProfileId !== null)
 	);
 }
 
@@ -396,17 +364,14 @@ function buildTurnClusterItem(input: {
 	turnRecord: TurnRecordView;
 	turnTracePreview: TurnTracePreview | undefined;
 	hasRenderableLeafOutcome: boolean;
-	triggeringInput: ChronicleTriggeringInputSummary | null;
-	initialUserInputText?: string | null;
 }): ChronicleTurnClusterItem {
-	const { turnRecord, turnTracePreview, triggeringInput } = input;
-	const traceSource = { trace: undefined, preview: turnTracePreview };
+	const { turnRecord, turnTracePreview } = input;
 	const sections: ChronicleTurnClusterSection[] = [];
 	const { presentation: turnPresentation } = turnRecord;
 	const reasoningSection =
-		buildReasoningSection(traceSource) ??
-		(shouldExposeEmptyReasoningDetails(turnRecord, traceSource)
-			? buildEmptyReasoningSection(traceSource)
+		buildReasoningSectionFromPreview(turnTracePreview) ??
+		(shouldExposeEmptyReasoningDetails(turnRecord, turnTracePreview)
+			? buildEmptyReasoningSection(turnTracePreview)
 			: null);
 	if (reasoningSection) {
 		sections.push(reasoningSection);
@@ -467,12 +432,7 @@ function buildTurnClusterItem(input: {
 		sections,
 		modelProfileId: turnRecord.modelProfileId,
 		usage: turnTracePreview?.usage ?? null,
-		triggeringInput,
-		piInput: toPiInputSummary({
-			traceSource,
-			triggeringInput,
-			initialUserInputText: input.initialUserInputText,
-		}),
+		piInput: toPiInputSummary(turnTracePreview),
 		facts: { startedAt: turnRecord.startedAt, endedAt: turnRecord.endedAt },
 		failure:
 			turnRecord.outcome === "failed"
@@ -535,207 +495,23 @@ function buildPromptItem(
 	};
 }
 
-function sortInputsByConsumedAt(left: ChronicleInput, right: ChronicleInput): number {
-	const leftTimestamp = left.consumedAt ?? left.receivedAt;
-	const rightTimestamp = right.consumedAt ?? right.receivedAt;
-	return leftTimestamp.localeCompare(rightTimestamp) || left.sequence - right.sequence;
-}
-
-function sortInputsByReceivedAt(left: ChronicleInput, right: ChronicleInput): number {
-	return left.receivedAt.localeCompare(right.receivedAt) || left.sequence - right.sequence;
-}
-
-function sortTurnRecordsByStartedAt(
-	left: Pick<TurnRecordView, "startedAt" | "id">,
-	right: Pick<TurnRecordView, "startedAt" | "id">,
-): number {
-	return left.startedAt.localeCompare(right.startedAt) || left.id.localeCompare(right.id);
-}
-
-function isConsumedTriggeringInputCandidate(input: ChronicleInput): boolean {
-	return (
-		isChronicleTriggeringInput(input) &&
-		typeof input.consumedAt === "string" &&
-		input.consumedAt !== ""
-	);
-}
-
-function toTriggeringInputSummary(
-	input: ChronicleInput,
-	fallbackConsumedAt?: string,
-): ChronicleTriggeringInputSummary | null {
-	const consumedAt = input.consumedAt ?? fallbackConsumedAt ?? input.receivedAt;
-	if (!consumedAt) {
-		return null;
-	}
-	return {
-		inputId: input.id,
-		source: input.source,
-		sourceLabel: sourceLabel(input.source),
-		bodyMarkdown: input.bodyMarkdown,
-		receivedAt: input.receivedAt,
-		consumedAt,
-	};
-}
-
-function buildInitialPromptTriggeringInputSummary(
-	initialUserInputText: string | null | undefined,
-	promptCreatedAt: string | null | undefined,
-	fallbackTimestamp: string,
-): ChronicleTriggeringInputSummary | null {
-	const normalizedPrompt = promptOrNull(initialUserInputText) ?? "";
-	if (!hasDisplayableText(normalizedPrompt)) {
-		return null;
-	}
-	const timestamp =
-		typeof promptCreatedAt === "string" && promptCreatedAt.trim() !== ""
-			? promptCreatedAt
-			: fallbackTimestamp;
-	return {
-		inputId: "chronicle-initial-prompt",
-		source: "initial_prompt",
-		sourceLabel: "Initial prompt",
-		bodyMarkdown: normalizedPrompt,
-		receivedAt: timestamp,
-		consumedAt: timestamp,
-	};
-}
-
-function buildTriggeringInputIndex(
-	input: BuildChronicleProjectionInput,
-): Map<string, ChronicleTriggeringInputSummary> {
-	const consumedCandidates = input.inputs
-		.filter(isConsumedTriggeringInputCandidate)
-		.sort(sortInputsByConsumedAt);
-	const receivedCandidates = input.inputs
-		.filter(isChronicleTriggeringInput)
-		.sort(sortInputsByReceivedAt);
-
-	const turnRecords = [...input.turnRecords].sort(sortTurnRecordsByStartedAt);
-	if (turnRecords.length === 0) {
-		return new Map();
-	}
-
-	const firstTurnRecordId = turnRecords[0]?.id ?? null;
-	const initialPromptSummary = buildInitialPromptTriggeringInputSummary(
-		input.initialUserInputText,
-		input.promptCreatedAt,
-		turnRecords[0]?.startedAt ?? "",
-	);
-	const index = new Map<string, ChronicleTriggeringInputSummary>();
-	const assignedInputIds = new Set<string>();
-	let nextConsumedCandidateIndex = 0;
-	let windowStartExclusive: string | null = null;
-
-	for (const turnRecord of turnRecords) {
-		while (nextConsumedCandidateIndex < consumedCandidates.length) {
-			const candidate = consumedCandidates[nextConsumedCandidateIndex];
-			const consumedAt = candidate.consumedAt;
-			if (!consumedAt) {
-				nextConsumedCandidateIndex += 1;
-				continue;
-			}
-			if (windowStartExclusive && consumedAt.localeCompare(windowStartExclusive) <= 0) {
-				nextConsumedCandidateIndex += 1;
-				continue;
-			}
-			if (consumedAt.localeCompare(turnRecord.startedAt) > 0) {
-				break;
-			}
-			const summary = toTriggeringInputSummary(candidate);
-			if (summary) {
-				index.set(turnRecord.id, summary);
-				assignedInputIds.add(candidate.id);
-			}
-			nextConsumedCandidateIndex += 1;
-			break;
-		}
-
-		if (turnRecord.id === firstTurnRecordId && !index.has(turnRecord.id) && initialPromptSummary) {
-			index.set(turnRecord.id, initialPromptSummary);
-		}
-
-		if (!index.has(turnRecord.id)) {
-			for (
-				let receivedIndex = receivedCandidates.length - 1;
-				receivedIndex >= 0;
-				receivedIndex -= 1
-			) {
-				const candidate = receivedCandidates[receivedIndex];
-				if (assignedInputIds.has(candidate.id)) {
-					continue;
-				}
-				if (windowStartExclusive && candidate.receivedAt.localeCompare(windowStartExclusive) <= 0) {
-					break;
-				}
-				if (candidate.receivedAt.localeCompare(turnRecord.startedAt) > 0) {
-					continue;
-				}
-				const summary = toTriggeringInputSummary(candidate, candidate.receivedAt);
-				if (summary) {
-					index.set(turnRecord.id, summary);
-					assignedInputIds.add(candidate.id);
-				}
-				break;
-			}
-		}
-
-		windowStartExclusive = turnRecord.endedAt ?? turnRecord.startedAt;
-	}
-
-	return index;
-}
-
 function buildLiveTail(input: {
 	turnRecord: TurnRecordView | null;
-	activeTurn: PrimaryPathActiveTurnSnapshot | CompactActiveTurnSnapshot | null | undefined;
+	activeTurn: CompactActiveTurnSnapshot | null | undefined;
 	turnTracePreview: TurnTracePreview | undefined;
-	triggeringInput: ChronicleTriggeringInputSummary | null;
-	initialUserInputText?: string | null;
 }): ChronicleLiveTailItem | null {
-	const { turnRecord, activeTurn, turnTracePreview, triggeringInput } = input;
+	const { turnRecord, activeTurn, turnTracePreview } = input;
 	if (!turnRecord) {
 		return null;
 	}
-	const liveToolCalls = activeTurn
-		? "toolCalls" in activeTurn
-			? activeTurn.toolCalls
-			: activeTurn.currentTool
-				? [
-						{
-							...activeTurn.currentTool,
-							startedAt: activeTurn.startedAt,
-							completedAt: null,
-							arguments: null,
-							result: null,
-						},
-					]
-				: []
-		: [];
-	const runningToolCall = activeTurn
-		? (liveToolCalls.findLast((toolCall) => toolCall.status === "running") ?? null)
-		: null;
+	const runningToolCall =
+		activeTurn?.currentTool?.status === "running" ? activeTurn.currentTool : null;
 	const thinkingText = activeTurn?.assistant.thinking ?? "";
 	const assistantText = activeTurn?.assistant.text.trim() ?? "";
 	const hasThinkingText = thinkingText.trim().length > 0;
 	const reasoningSection = activeTurn
-		? buildReasoningSection({
-				trace: {
-					assistant: activeTurn.assistant,
-					toolCalls: liveToolCalls,
-					traceItems: "traceItems" in activeTurn ? activeTurn.traceItems : [],
-					usage: activeTurn.usage,
-					piInput: null,
-				},
-				preview: turnTracePreview,
-			})
+		? buildLiveReasoningSection(activeTurn, turnTracePreview)
 		: null;
-	if (activeTurn && "currentTool" in activeTurn) {
-		if (reasoningSection) {
-			reasoningSection.toolCallCount = activeTurn.toolCallCount;
-			reasoningSection.traceItemCount = activeTurn.traceItemCount;
-		}
-	}
 	const state = runningToolCall
 		? "tool_running"
 		: hasThinkingText
@@ -743,10 +519,6 @@ function buildLiveTail(input: {
 			: assistantText.length > 0
 				? "streaming"
 				: "waiting";
-	const thinkingPreview = {
-		text: reasoningPreviewTail(thinkingText),
-		truncated: thinkingText.length > THINKING_PREVIEW_MAX_LENGTH,
-	};
 	const progressSummary = turnRecord.progress?.summary?.trim();
 	const preparationCompleted = Boolean(
 		turnRecord.progress?.steps.length &&
@@ -755,7 +527,7 @@ function buildLiveTail(input: {
 	const hasModelActivity = Boolean(
 		hasThinkingText ||
 			assistantText ||
-			liveToolCalls.length ||
+			activeTurn?.currentTool ||
 			reasoningSection?.traceItemCount ||
 			reasoningSection?.toolCallCount ||
 			activeTurn?.usage,
@@ -770,7 +542,7 @@ function buildLiveTail(input: {
 		state === "tool_running"
 			? `Running ${formatDefinition(runningToolCall?.toolName ?? "tool")}…`
 			: state === "thinking"
-				? thinkingPreview.text
+				? (reasoningSection?.preview ?? "")
 				: state === "streaming"
 					? truncateText(assistantText, 320)
 					: getChronicleTurnPreview(turnRecord, 220) || "Waiting for more activity…";
@@ -805,19 +577,12 @@ function buildLiveTail(input: {
 		reasoningSection:
 			reasoningSection ??
 			(activeTurn && turnRecord.turnType === "llm" && assistantText.length === 0
-				? buildEmptyReasoningSection({ trace: undefined, preview: turnTracePreview })
+				? buildEmptyReasoningSection(turnTracePreview)
 				: null),
 		toolCall: runningToolCall,
 		usage: activeTurn?.usage ?? null,
-		eventWindowTruncated:
-			activeTurn && "eventWindowTruncated" in activeTurn ? activeTurn.eventWindowTruncated : false,
 		modelProfileId: turnRecord.modelProfileId,
-		triggeringInput,
-		piInput: toPiInputSummary({
-			traceSource: { trace: undefined, preview: turnTracePreview },
-			triggeringInput,
-			initialUserInputText: input.initialUserInputText,
-		}),
+		piInput: toPiInputSummary(turnTracePreview),
 		facts: {
 			startedAt: turnRecord.startedAt ?? activeTurn?.startedAt ?? null,
 			endedAt: turnRecord.endedAt,
@@ -938,23 +703,19 @@ export function buildChronicleProjection(
 	const promptItem = displayPromptText
 		? buildPromptItem(displayPromptText, input.promptCreatedAt)
 		: null;
-	const triggeringInputIndex = buildTriggeringInputIndex(input);
 	const completedTurnRecords = input.turnRecords.filter(
 		(turnRecord) => turnRecord.status === "completed",
 	);
-	const completedTurnClusters = completedTurnRecords.map((turnRecord) => {
-		const triggeringInput = triggeringInputIndex.get(turnRecord.id) ?? null;
-		return buildTurnClusterItem({
+	const completedTurnClusters = completedTurnRecords.map((turnRecord) =>
+		buildTurnClusterItem({
 			turnRecord,
 			turnTracePreview: input.turnTracePreviewIndex?.[turnRecord.id],
 			hasRenderableLeafOutcome: hasRenderableLeafOutcomeForTurn(
 				turnRecord.id,
 				input.leafOutcomeSnapshots,
 			),
-			triggeringInput,
-			initialUserInputText: input.initialUserInputText,
-		});
-	});
+		}),
+	);
 	const operatorInputs = input.inputs
 		.filter(isStandaloneChronicleOperatorInput)
 		.map<ChronicleOperatorInputItem>((processInput) => ({
@@ -980,19 +741,15 @@ export function buildChronicleProjection(
 	);
 	const activeTurnRecord =
 		input.turnRecords.find((turnRecord) => turnRecord.status === "in_progress") ?? null;
-	const liveTailTriggeringInput =
-		(activeTurnRecord && triggeringInputIndex.get(activeTurnRecord.id)) ?? null;
 	const liveTail = buildLiveTail({
 		turnRecord: activeTurnRecord,
 		activeTurn: input.activeTurn,
 		turnTracePreview: activeTurnRecord
 			? input.turnTracePreviewIndex?.[activeTurnRecord.id]
 			: undefined,
-		triggeringInput: liveTailTriggeringInput,
-		initialUserInputText: input.initialUserInputText,
 	});
 	const terminalRailItem = buildTerminalRailItem(resolvedTerminalStatus);
-	const timelineItems = [
+	const timelineItems: ChronicleTimelineItem[] = [
 		...(promptItem ? [promptItem] : []),
 		...completedTurnClusters,
 		...operatorInputs,
@@ -1012,9 +769,7 @@ export function buildChronicleProjection(
 		});
 	}
 
-	const latestAnchorableTimelineItem = timelineItems.findLast(
-		(item): item is Extract<ChronicleTimelineItem, { anchorId: string }> => "anchorId" in item,
-	);
+	const latestAnchorableTimelineItem = timelineItems.findLast((item) => "anchorId" in item);
 	const latestFocusedTurnId = timelineItems.findLast((item) => {
 		return (
 			((item.kind === "turn_cluster" || item.kind === "live_tail") &&

@@ -2,7 +2,7 @@
 import PageHeader from "../components/PageHeader.svelte";
 import ProcessActionsMenu from "../components/ProcessActionsMenu.svelte";
 import { getBrowserStorage } from "../lib/browser-storage.js";
-import { formatLocalDateTime24Hour } from "../lib/format.js";
+import { formatLocalDateTime24Hour, getProcessTerminalIcon } from "../lib/format.js";
 import { isPlainShortcut, isTextEntryTarget } from "../lib/keyboard.js";
 import {
 	buildProcessBrowserItems,
@@ -16,7 +16,6 @@ import {
 	readProcessBrowserView,
 	writeProcessBrowserView,
 } from "../lib/process-browser.js";
-import { getProcessTerminalIcon } from "../lib/process-terminal-display.js";
 import { browseItems, browseState, loadProcessBrowse } from "../lib/processes.svelte";
 import { buildFutureLaunchPath, buildProcessPath, navigate } from "../lib/router.svelte";
 

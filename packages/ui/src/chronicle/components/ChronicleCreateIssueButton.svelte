@@ -1,5 +1,5 @@
 <script lang="ts">
-import type { ChronicleTicketArtifact } from "../lib/chronicle-ticket-artifact.js";
+import type { ChronicleTicketArtifact } from "../lib/chronicle-view-model.js";
 
 interface Props {
 	artifact: ChronicleTicketArtifact;

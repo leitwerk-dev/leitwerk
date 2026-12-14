@@ -13,7 +13,7 @@ import ScheduleDateTimePicker from "../../components/ScheduleDateTimePicker.svel
 import { formatLocalDateTime, formatRelativeTime } from "../../lib/format.js";
 import { type ActionSectionController, actionPresentation } from "../lib/action-bindings.js";
 import { buildActionModelDisplay } from "../lib/action-model-display.js";
-import { describeActionPreview as describeSharedActionPreview } from "../lib/action-preview.js";
+import { describeActionPreview as describeSharedActionPreview } from "../lib/chronicle-view-model.js";
 import ActionConfirmation from "./ActionConfirmation.svelte";
 import ModelPolicyDetails from "./ModelPolicyDetails.svelte";
 import ModelProfileOptions from "./ModelProfileOptions.svelte";

@@ -3,7 +3,7 @@ import type { ProcessStartupSummary } from "@leitwerk-dev/protocol";
 import ElapsedTime from "../../components/ElapsedTime.svelte";
 import ProgressChecklistRows from "../../components/ProgressChecklistRows.svelte";
 import { formatElapsedTime } from "../../lib/elapsed-time.js";
-import { formatChronicleDuration } from "../lib/formatting.js";
+import { formatChronicleDuration } from "../../lib/format.js";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 
 let { startup }: { startup: ProcessStartupSummary } = $props();

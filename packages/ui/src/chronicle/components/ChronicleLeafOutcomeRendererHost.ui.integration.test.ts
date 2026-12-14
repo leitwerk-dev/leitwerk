@@ -13,9 +13,13 @@ const originalOffsetHeightDescriptor = Object.getOwnPropertyDescriptor(
 	"offsetHeight",
 );
 
-vi.mock("../lib/leaf-outcome-loader.js", () => ({
-	loadLeafOutcomeRenderer: mockLoadLeafOutcomeRenderer,
-}));
+vi.mock("../lib/leaf-outcome-loader.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../lib/leaf-outcome-loader.js")>();
+	return {
+		...actual,
+		loadLeafOutcomeRenderer: mockLoadLeafOutcomeRenderer,
+	};
+});
 
 function createLeafOutcomeSection(
 	overrides: Partial<ChronicleLeafOutcomeItem> = {},

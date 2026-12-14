@@ -1,4 +1,4 @@
-import { getProcessTerminalIcon } from "../../lib/process-terminal-display.js";
+import { getProcessTerminalIcon } from "../../lib/format.js";
 import type { ChronicleProjection, ChronicleTerminalRailItem } from "./chronicle-projection.js";
 
 export const CHRONICLE_ACTION_SECTION_ANCHOR_ID = "chronicle-action-section";
@@ -36,6 +36,7 @@ export interface ChronicleSelectableTurnItem extends ChronicleSelectableBaseItem
 	turnRecordId: string;
 	status: "completed" | "in_progress" | "waiting";
 	isFailed: boolean;
+	retry?: { index: number; total: number };
 	iteration?: ChronicleProjection["turnRailItems"][number]["iteration"];
 }
 

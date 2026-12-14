@@ -1,15 +1,15 @@
 <script lang="ts">
 import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
 import type { Snippet } from "svelte";
+import { formatChronicleCost, formatChronicleDuration } from "../../lib/format.js";
 import { markdownToPlainText, truncateText } from "../../lib/markdown.js";
 import type { ChronicleTurnClusterItem } from "../lib/chronicle-projection.js";
-import type { ChronicleTicketArtifact } from "../lib/chronicle-ticket-artifact.js";
 import {
+	type ChronicleTicketArtifact,
 	formatChronicleIterationProgress,
 	formatOperatorDecisionLabel,
+	presentTurnResult,
 } from "../lib/chronicle-view-model.js";
-import { formatChronicleCost, formatChronicleDuration } from "../lib/formatting.js";
-import { presentTurnResult } from "../lib/result-presentation.js";
 import ChronicleCreateIssueButton from "./ChronicleCreateIssueButton.svelte";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 import ChronicleExpandButton from "./ChronicleExpandButton.svelte";
@@ -206,7 +206,7 @@ function openDetails() {
 			<div class="footer-actions">
 				{#if compactResult && onDraftTicket}<ChronicleCreateIssueButton {onDraftTicket} artifact={{ kind: "turn_result", turnRecordId: cluster.turnRecordId }} />{/if}
 				<div class="turn-info-actions">
-					{#if hasReasoning}<ChronicleTurnDetailsButton kind="reasoning" title={cluster.title} onClick={() => onOpenReasoningDetails(cluster.turnRecordId, "reasoning")} />{/if}
+					{#if hasReasoning}<ChronicleTurnDetailsButton kind="reasoning" title={cluster.title} onClick={() => onOpenReasoningDetails(cluster.turnRecordId, reasoning?.text.trim() || reasoning?.preview.trim() ? "reasoning" : undefined)} />{/if}
 					<ChronicleTurnDetailsButton title={cluster.title} onClick={openDetails} />
 				</div>
 			</div>

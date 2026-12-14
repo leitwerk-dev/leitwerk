@@ -1,10 +1,10 @@
 <script lang="ts">
-import { formatRelativeTime } from "../../lib/format.js";
 import {
+	formatRelativeTime,
 	getProcessTerminalHeading,
 	getProcessTerminalIcon,
 	type ProcessTerminalStatus,
-} from "../../lib/process-terminal-display.js";
+} from "../../lib/format.js";
 
 function terminalStateCopy(status: ProcessTerminalStatus): string {
 	return status === "completed"
