@@ -58,12 +58,12 @@ class BuildDocsTest(unittest.TestCase):
         self.write("docs/index.md", "# Home\n[Alpha](../extensions/alpha/README.md#contract)\n\n"
                    "```mermaid\ngraph TD; A-->B;\n```\n\n```likec4-view\nindex\n```\n")
         self.write("docs/extensions/process-sdk.md", "# SDK\n## API compatibility\n"
-                   "[Wiki](../../packages/wiki/README.md)\n")
+                   "[Solution wikis](topic-wiki.md)\n")
+        self.write("docs/extensions/topic-wiki.md", "# Solution wikis\n[Alpha](../../extensions/alpha/README.md)\n")
         alpha = self.write("extensions/alpha/README.md", "# Alpha\n## Contract\n"
-                           "[SDK][sdk] [Wiki](../../packages/wiki/README.md) [Graph](process.mmd)\n\n"
+                           "[SDK][sdk] [Solution wikis](../../docs/extensions/topic-wiki.md) [Graph](process.mmd)\n\n"
                            "[sdk]: <../../docs/extensions/process-sdk.md#api-compatibility>\n")
         self.write("extensions/alpha/process.mmd", "graph TD; A-->B;\n")
-        self.write("packages/wiki/README.md", "# Wiki\n[Alpha](../../extensions/alpha/README.md)\n")
         self.write("docs/.DS_Store", "junk")
         self.write("extensions/node_modules/README.md", "# Ignored\n")
         result = self.build_with_views()
@@ -77,8 +77,8 @@ class BuildDocsTest(unittest.TestCase):
         bundled = site / "extensions/bundled"
         alpha_html = (bundled / "alpha/index.html").read_text(encoding="utf-8")
         self.assertIn('href="../../process-sdk/#api-compatibility"', alpha_html)
-        self.assertIn('href="../wiki/"', alpha_html)
-        self.assertTrue((bundled / "wiki/index.html").is_file())
+        self.assertIn('href="../../topic-wiki/"', alpha_html)
+        self.assertTrue((site / "extensions/topic-wiki/index.html").is_file())
         self.assertTrue((bundled / "alpha/process.mmd").is_file())
         self.assertEqual((site / build_docs.LIKEC4_BUNDLE).read_bytes(), b"/* bundle */")
         self.assertFalse((self.stage / "docs/.DS_Store").exists())

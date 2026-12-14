@@ -9,6 +9,7 @@ Related contracts:
 - [Watchers](watchers.md) — External event sources, polling, deduplication, subscription generations.
 - [External writes & adapters](external-writes-and-adapters.md) — Idempotent writes, ticket adapters, repository credentials, maintenance.
 - [Scoped settings](scoped-settings.md) — Declaring scopes, fields, discovery, and `executionPurpose`.
+- [Solution wikis](topic-wiki.md) — Topic-bound wiki capability, tools, evidence, and revision rules.
 
 ## API compatibility
 
@@ -375,9 +376,3 @@ These first-party extensions ship in the repository and load through the same `e
 | [jira](../../extensions/jira/README.md) | Jira Data Center issue integration, watchers, and scoped project settings. |
 | [jira-gitlab-change](../../extensions/jira-gitlab-change/README.md) | Multi-component Jira and GitLab delivery workflow. |
 | [jira-issue-split](../../extensions/jira-issue-split/README.md) | Split Jira epics or issues into scoped child tickets per repository. |
-
-### Core package references
-
-| Package | Purpose |
-| --- | --- |
-| [@leitwerk-dev/wiki](../../packages/wiki/README.md) | Core package owning topic solution wiki storage, agent tools, HTTP handlers, and browser views. |

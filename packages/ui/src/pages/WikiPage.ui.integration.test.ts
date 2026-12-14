@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { WikiPage, WikiTopic } from "@leitwerk-dev/wiki";
+import type { WikiPage, WikiTopic } from "@leitwerk-dev/domain";
 import { afterEach, expect, it, vi } from "vitest";
 import { notifyWikiUpdated } from "../lib/wiki.js";
 import { mountTest, unmountTests } from "../test-support/mount.js";

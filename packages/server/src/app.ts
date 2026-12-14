@@ -14,11 +14,13 @@ import type {
 	ProvidedCapability,
 	ServerExtensionEventMap,
 } from "@leitwerk-dev/process-sdk";
-import { parseDurationMs, scopedSettingsCapability } from "@leitwerk-dev/process-sdk";
+import {
+	parseDurationMs,
+	scopedSettingsCapability,
+	topicWikiCapability,
+} from "@leitwerk-dev/process-sdk";
 import type { ModelProfileSnapshot } from "@leitwerk-dev/protocol";
 import { DEFAULT_SESSION_TRANSFER_LIMITS } from "@leitwerk-dev/session-transfer";
-import { topicWikiCapability } from "@leitwerk-dev/wiki/integration";
-import { createTopicWikiRepo, registerWikiTools } from "@leitwerk-dev/wiki/server";
 import Fastify, { type FastifyInstance } from "fastify";
 import { createAuthService } from "./auth/auth-service.js";
 import { getDefaultConfig, type LeitwerkConfig, validateConfig } from "./config/index.js";
@@ -29,6 +31,7 @@ import {
 	type LeitwerkDb,
 } from "./db/database.js";
 import { createAllRepos, createCredentialCipherFromEnvironment } from "./db/repositories.js";
+import { createTopicWikiRepo } from "./db/topic-wiki-repo.js";
 import { createWatcherCheckRepo } from "./db/watcher-check-repo.js";
 import { buildExtensionUiCatalog, type ExtensionUiCatalog } from "./extension-ui/catalog.js";
 import { createExtensionHost, type ExtensionHost } from "./extensions/extension-host.js";
@@ -126,6 +129,7 @@ import { createToolApprovalGate } from "./tool-approval-gate.js";
 import { recordTurnProgress } from "./turn-progress.js";
 import { createTurnWaitService } from "./turn-wait-service.js";
 import { createWatcherCheckService } from "./watcher-check-service.js";
+import { registerWikiTools } from "./wiki-tools.js";
 import {
 	cleanupRetainedProcessVolumes,
 	planProcessVolumeRetentionCleanup,

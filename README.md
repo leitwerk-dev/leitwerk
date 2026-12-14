@@ -25,7 +25,7 @@ Leitwerk runs software delivery workflows that combine AI work with human decisi
 
 ## Key packages
 
-Primary workspace packages under `packages/`; see [Architecture](docs/maintainers/architecture.md) for the full 15-package inventory.
+Primary workspace packages under `packages/`; see [Architecture](docs/maintainers/architecture.md) for the full 14-package inventory.
 
 | Package | Description |
 |---------|-------------|

@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
+import type { TopicWikiStore, WikiPage, WikiTopic } from "@leitwerk-dev/domain";
 import { eq } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
-import type { WikiPage, WikiTopic } from "../model.js";
-import type { TopicWikiStore } from "../store.js";
 import { wikiPages, wikiRevisions, wikiTopics } from "./schema.js";
 
 function digest(value: string): string {

@@ -107,8 +107,7 @@ epic splitting requires the field. Other issues create subtasks using Jira's nat
 parent field and do not need Epic Link discovery. Subtask types are identified by
 their metadata flag and ID, not by their display name.
 Ambiguous Epic Link discovery requires an explicit override.
-The [`@leitwerk-dev/wiki` package](../../packages/wiki/README.md) owns wiki tools,
-storage, and browser views. Processes register `jiraWikiSource` as their source
+Core owns [solution wiki tools, storage, and browser views](../../docs/extensions/topic-wiki.md). Processes register `jiraWikiSource` as their source
 resolver; it validates installation and immutable issue identity and refreshes the
 shared requirement before wiki calls. It accepts retained `issueId` and legacy
 `epicId` metadata. Jira does not register wiki tools.

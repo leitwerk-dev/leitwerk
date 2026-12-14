@@ -10,8 +10,8 @@ import {
 	flow,
 	type ProcessLauncherDefinition,
 	type ProcessWatcherSource,
+	wikiInstructions,
 } from "@leitwerk-dev/process-sdk";
-import { wikiInstructions } from "@leitwerk-dev/wiki";
 import {
 	batchMarkdown,
 	initialSplitState,

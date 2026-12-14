@@ -1,8 +1,9 @@
-import type { IntegrationToolExecutionContext } from "@leitwerk-dev/process-sdk";
-import { createTestDeps } from "@leitwerk-dev/server/testing";
+import {
+	createWikiIntegration,
+	type IntegrationToolExecutionContext,
+} from "@leitwerk-dev/process-sdk";
+import { createTestDeps, registerWikiTools } from "@leitwerk-dev/server/testing";
 import { createToolCollector } from "@leitwerk-dev/test-support";
-import { createWikiIntegration } from "@leitwerk-dev/wiki/integration";
-import { registerWikiTools } from "@leitwerk-dev/wiki/server";
 import { expect, it, onTestFinished } from "vitest";
 import type { JiraIssue } from "./client.js";
 import { LocalJiraSplitAdapter } from "./testing.js";

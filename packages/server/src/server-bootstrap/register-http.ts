@@ -1,4 +1,3 @@
-import { registerTopicWikiRoutes } from "@leitwerk-dev/wiki/server";
 import type { FastifyInstance } from "fastify";
 import { registerApiTokenAudit } from "../auth/api-token-audit.js";
 import type { AuthService } from "../auth/auth-service.js";
@@ -18,6 +17,7 @@ import { registerSkillRoutes } from "../routes/skills.js";
 import { registerTicketCreationRoutes } from "../routes/ticket-creation.js";
 import { registerUiRendererRoutes } from "../routes/ui-renderers.js";
 import { registerWatcherRoutes } from "../routes/watchers.js";
+import { registerTopicWikiRoutes } from "../routes/wiki-routes.js";
 import { healthBody } from "./register-websocket.js";
 
 export function registerHttp(input: {

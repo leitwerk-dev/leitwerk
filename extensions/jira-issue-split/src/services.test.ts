@@ -11,15 +11,14 @@ import {
 } from "@leitwerk-dev/jira";
 import type { LocalJiraSplitAdapter as LocalJiraAdapter } from "@leitwerk-dev/jira/testing";
 import { createJiraGitLabLauncher } from "@leitwerk-dev/jira-gitlab-change";
-import type {
-	IntegrationToolExecutionContext,
-	ScopedSettingsResolver,
+import {
+	createWikiIntegration,
+	type IntegrationToolExecutionContext,
+	type ScopedSettingsResolver,
 } from "@leitwerk-dev/process-sdk";
-import { createTestDeps } from "@leitwerk-dev/server/testing";
+import { createTestDeps, registerWikiTools } from "@leitwerk-dev/server/testing";
 import { createToolCollector } from "@leitwerk-dev/test-support";
 import { LocalGitSeedCache } from "@leitwerk-dev/test-support/local-git";
-import { createWikiIntegration } from "@leitwerk-dev/wiki/integration";
-import { registerWikiTools } from "@leitwerk-dev/wiki/server";
 import { afterAll, expect, it, onTestFinished } from "vitest";
 import {
 	batchMarkdown,

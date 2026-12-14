@@ -1,9 +1,6 @@
 # Solution wikis
 
-`@leitwerk-dev/wiki` owns topic solution wikis: models, validation, revisioned
-storage, process tools, HTTP handlers, and browser views. The application hosts
-the package using its database, authentication, tool registry, and UI services.
-There is no extension-loading entry or provider credential configuration.
+Core hosts topic solution wikis across `@leitwerk-dev/domain` (models and `TopicWikiStore`), `@leitwerk-dev/process-sdk` (capability, resolver contract, prompt instructions, and tool names), `packages/server` (Drizzle storage, HTTP routes, and integration tools), and `packages/ui` (browser views).
 
 ## What belongs here
 
@@ -30,10 +27,7 @@ review or certify correctness. Existing pages are retained without bulk rewritin
 
 ## Process interface
 
-Import `TopicWikiStore`, wiki models, `wikiInstructions`, and `wikiToolNames` from
-`@leitwerk-dev/wiki`. Import `topicWikiCapability`, `WikiIntegration`, and
-`WikiSourceResolver` from `@leitwerk-dev/wiki/integration`. These interfaces are
-currently internal and carry no public compatibility promise.
+Import `TopicWikiStore` and wiki models (`WikiTopic`, `WikiPage`, `WikiEvidence`, `WikiPageContent`) from `@leitwerk-dev/domain`. Import `wikiInstructions`, `wikiToolNames`, `topicWikiCapability`, `WikiIntegration`, and `WikiSourceResolver` from `@leitwerk-dev/process-sdk`. These interfaces are internal and carry no public compatibility promise.
 
 The server provides one `WikiIntegration`. Process launchers use `ensureTopic`
 with a stable opaque `key`, display `title`, source `url`, and `sourceRevision`.
@@ -127,19 +121,10 @@ and source update advances the group revision. Group deletion is atomic and uses
 that revision. Retained processes and publication receipts survive deletion.
 Deletion does not erase historical audit records or context already read by an agent.
 
-## Application hosting
+## Server and browser hosting
 
-`@leitwerk-dev/wiki/server` exports the table definitions, `createTopicWikiRepo`,
-`registerWikiTools`, and `registerTopicWikiRoutes`. Use the existing synchronous
-Drizzle database connection. The host owns connection lifetime, backups and
-migration orchestration. Supply a change callback for `wiki.updated` notifications
-and an authenticated request-to-actor callback for browser writes. Register tools
-once, before validating process tool declarations.
-
-The package retains the existing `wiki_topics`, `wiki_pages`, and `wiki_revisions`
-schema and identities. Cross-process ticket reservations and receipts are separate
-`PublicationStore` infrastructure from `@leitwerk-dev/process-sdk`; they are not
-wiki entries. Their existing records and topic associations remain intact.
+The server stores topics, pages, and revisions in SQLite. Ticket reservations
+and publication receipts retain their topic associations independently of wiki entries.
 
 | HTTP operation | Contract |
 | --- | --- |
@@ -154,13 +139,4 @@ The host supplies application-wide authentication. Topic scoping controls tool
 relevance and binding; it is not tenant isolation. Browser edits record the user
 while preserving the original contributing process, turn, and source revision.
 
-Import `createWikiClient` and `WikiUiHost` from `@leitwerk-dev/wiki/ui`, and mount
-`@leitwerk-dev/wiki/ui/WikiPage.svelte` with `topicId`, `pageId`, `reconnectCount`,
-and a stable `host`. The host supplies authenticated JSON transport, status-code
-extraction, navigation, sanitized Markdown rendering, update subscriptions, and
-shared page-header/external-link components. Browser entry points never load
-SQLite or server code. Existing `/wiki` URLs remain valid.
-
-The view refetches on updates and reconnects. Edit drafts survive refreshes and
-conflicts; explicitly reloading replaces the draft with the latest entry. Deletion
-requires confirmation, with fresh confirmation after a revision conflict.
+Open `/wiki`, `/wiki/:topicId`, or `/wiki/:topicId/:pageId`. The browser refreshes the page data on updates and reconnects. Edit drafts survive refreshes and conflicts; explicitly reloading replaces the draft with the latest entry. Deletion requires confirmation, with fresh confirmation after a revision conflict.

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SettingsSubject } from "@leitwerk-dev/domain";
+import type { SettingsSubject, WikiPage, WikiTopic } from "@leitwerk-dev/domain";
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
 import { setupGitLabIntegration } from "@leitwerk-dev/gitlab/testing";
 import jiraExtension, { setupJiraIntegration } from "@leitwerk-dev/jira";
@@ -9,7 +9,6 @@ import { createJiraGitLabLauncher } from "@leitwerk-dev/jira-gitlab-change";
 import { buildProcessWatchers } from "@leitwerk-dev/process-sdk";
 import { fixtureModelProviders } from "@leitwerk-dev/test-support";
 import { createExtensionIntegrationHarness } from "@leitwerk-dev/test-support/integration";
-import type { WikiPage, WikiTopic } from "@leitwerk-dev/wiki";
 import { expect, it, onTestFinished } from "vitest";
 import splitter, { jiraIssueSplitProcess } from "./index.js";
 import { createSplitSources } from "./test-fixture.js";

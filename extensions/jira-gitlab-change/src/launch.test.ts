@@ -9,16 +9,15 @@ import {
 	jiraWikiSource,
 } from "@leitwerk-dev/jira";
 import { LocalJiraSplitAdapter } from "@leitwerk-dev/jira/testing";
-import type {
-	InitialProcessBinding,
-	IntegrationToolExecutionContext,
-	ScopedSettingsResolver,
+import {
+	createWikiIntegration,
+	type InitialProcessBinding,
+	type IntegrationToolExecutionContext,
+	type ScopedSettingsResolver,
 } from "@leitwerk-dev/process-sdk";
-import { createTestDeps } from "@leitwerk-dev/server/testing";
+import { createTestDeps, registerWikiTools } from "@leitwerk-dev/server/testing";
 import { createToolCollector } from "@leitwerk-dev/test-support";
 import { LocalGit, LocalGitSeedCache } from "@leitwerk-dev/test-support/local-git";
-import { createWikiIntegration } from "@leitwerk-dev/wiki/integration";
-import { registerWikiTools } from "@leitwerk-dev/wiki/server";
 import { afterAll, expect, it, onTestFinished, vi } from "vitest";
 import { createJiraGitLabChange } from "./index.js";
 import {

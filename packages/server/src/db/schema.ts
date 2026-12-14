@@ -1,7 +1,3 @@
-import { wikiTopics } from "@leitwerk-dev/wiki/server";
-
-export { wikiPages, wikiRevisions, wikiTopics } from "@leitwerk-dev/wiki/server";
-
 import {
 	type MappedItem,
 	type MappedRunStatus,
@@ -20,6 +16,31 @@ import {
 	text,
 	uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+
+/** @internal */
+export const wikiTopics = sqliteTable("wiki_topics", {
+	id: text("id").primaryKey(),
+	key: text("key").notNull(),
+	data: text("data").notNull(),
+});
+
+/** @internal */
+export const wikiPages = sqliteTable("wiki_pages", {
+	id: text("id").primaryKey(),
+	topicId: text("topic_id")
+		.notNull()
+		.references(() => wikiTopics.id),
+	data: text("data").notNull(),
+});
+
+/** @internal */
+export const wikiRevisions = sqliteTable("wiki_revisions", {
+	id: text("id").primaryKey(),
+	pageId: text("page_id")
+		.notNull()
+		.references(() => wikiPages.id),
+	data: text("data").notNull(),
+});
 
 export const watcherChecks = sqliteTable("watcher_checks", {
 	watcherKey: text("watcher_key").primaryKey(),

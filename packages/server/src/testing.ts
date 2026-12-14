@@ -8,3 +8,4 @@ export {
 export { prepareAcceptedFixtureStart } from "./test-helpers/prepared-fixture-start.js";
 export { writeProcessSessionSnapshot } from "./test-helpers/session-snapshot-fixtures.js";
 export { createTestDeps } from "./test-helpers/unit-deps.js";
+export { registerWikiTools } from "./wiki-tools.js";
