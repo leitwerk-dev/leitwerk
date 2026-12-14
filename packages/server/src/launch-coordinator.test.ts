@@ -612,6 +612,19 @@ describe("LaunchCoordinator reconciliation", () => {
 		);
 	});
 
+	it("retains a failed title step after the in-memory queue is gone", () => {
+		const { coordinator, repos, run } = createWatcherHarness();
+		repos.launchRuns.update(run().id, (current) => ({
+			...current,
+			steps: current.steps.map((step) =>
+				step.id === "choose_title"
+					? { ...step, status: "failed" as const, safeSummary: "Rename it later" }
+					: step,
+			),
+		}));
+		expectLaunchStep(coordinator.get(run().id), "choose_title", "failed", "Rename it later");
+	});
+
 	it("repairs a launch run when read and broadcasts only a changed projection", () => {
 		const { broadcaster, coordinator, run } = createWatcherHarness();
 		const before = broadcaster.sendDurable.mock.calls.length;

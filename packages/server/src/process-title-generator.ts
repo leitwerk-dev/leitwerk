@@ -6,12 +6,12 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { createDurableWsFrame, parseFutureLaunchPayloadJson } from "@leitwerk-dev/protocol";
 import type { LeitwerkConfig } from "./config/config-types.js";
-import type { ProcessTitleJob, RepositoryBundle } from "./db/repositories.js";
+import type { RepositoryBundle } from "./db/repositories.js";
 import type { ExtensionHost } from "./extensions/extension-host.js";
-import type { LaunchCoordinator } from "./launch-coordinator.js";
 import { normalizeProcessTitleInput, truncateTextAtWordBoundary } from "./launch-title.js";
 import type { Broadcaster } from "./ws/broadcast.js";
 
+/** @internal */
 export const TITLE_SYSTEM_PROMPT = `You write concise operator-facing titles for process instances.
 Return only the title text.
 Keep it short, specific, and easy to scan in a sidebar.
@@ -19,10 +19,14 @@ Do not use quotes, markdown, bullets, or prefixes like Title:.`;
 
 const MAX_SOURCE_VALUE_LENGTH = 240;
 const MAX_SOURCE_FIELDS = 6;
-const DEFAULT_TITLE_GENERATION_POLL_INTERVAL_MS = 1_000;
+const MAX_QUEUED_JOBS = 128;
+const MAX_STATUS_ENTRIES = 256;
 
 /** @internal */
-type ProcessTitleRepos = Pick<RepositoryBundle, "futureExecutions" | "processes" | "titleJobs">;
+type ProcessTitleRepos = Pick<RepositoryBundle, "futureExecutions" | "processes">;
+
+/** @internal */
+export type ProcessTitleStatus = "pending" | "completed" | "failed";
 
 /** @internal */
 export interface ProcessTitleLogger {
@@ -32,8 +36,6 @@ export interface ProcessTitleLogger {
 
 /** @internal */
 export interface ProcessTitleGenerator {
-	/** @internal */
-	start?(): Promise<void>;
 	/** @internal */
 	queueProcessTitleGeneration(input: {
 		/** @internal */
@@ -52,6 +54,8 @@ export interface ProcessTitleGenerator {
 		/** @internal */
 		expectedPayloadJson?: string;
 	}): void;
+	/** @internal */
+	getProcessTitleStatus?(processId: string, launchRunId?: string): ProcessTitleStatus | null;
 	/** @internal */
 	close?(): Promise<void>;
 }
@@ -120,15 +124,38 @@ export interface ProcessTitleGeneratorRuntimeDeps {
 		unref?(): void;
 	};
 	/** @internal */
-	now(): Date;
-	/** @internal */
-	pollIntervalMs: number;
+	schedule(
+		work: () => void,
+		delayMs: number,
+	): {
+		/** @internal */
+		cancel(): void;
+		/** @internal */
+		unref?(): void;
+	};
 }
 
+/** @internal */
 export interface ProcessTitleRetryPolicy {
 	maxAttempts: number;
 	baseDelayMs: number;
 	maxDelayMs: number;
+}
+
+interface QueuedTitleJob {
+	id: number;
+	targetKey: string;
+	targetKind: "process" | "future_execution";
+	processDefinitionId: string;
+	processInstanceId: string | null;
+	launchRunId: string | null;
+	futureExecutionId: string | null;
+	expectedPayloadJson: string | null;
+	modelProfileId: string;
+	prompt: string;
+	attemptCount: number;
+	maxAttempts: number;
+	retry?: { cancel(): void };
 }
 
 type GeneratedTitleAttemptResult = { ok: true; title: string } | { ok: false; error: string };
@@ -145,24 +172,6 @@ type ApplyGeneratedTitleResult =
 	  }
 	| { kind: "superseded" }
 	| { kind: "failed"; error: string };
-
-type FutureExecutionTitleJobTarget =
-	| { ok: true; futureExecutionId: string; expectedPayloadJson: string }
-	| { ok: false; error: string };
-
-function getFutureExecutionTitleJobTarget(job: ProcessTitleJob): FutureExecutionTitleJobTarget {
-	if (!job.futureExecutionId) {
-		return { ok: false, error: "Process title job is missing futureExecutionId" };
-	}
-	if (!job.expectedPayloadJson) {
-		return { ok: false, error: "Future-execution title job is missing expectedPayloadJson" };
-	}
-	return {
-		ok: true,
-		futureExecutionId: job.futureExecutionId,
-		expectedPayloadJson: job.expectedPayloadJson,
-	};
-}
 
 /** @internal */
 export function normalizeProcessTitle(value: string | null | undefined): string | null {
@@ -231,26 +240,7 @@ export function buildProcessTitlePrompt(launchPlan: ProcessLaunchPlan): string |
 	return promptLines.join("\n");
 }
 
-function applyNormalizedTitle(
-	launchPlan: ProcessLaunchPlan,
-	title: string | null,
-): ProcessLaunchPlan {
-	return {
-		...launchPlan,
-		processInput: {
-			...launchPlan.processInput,
-			title,
-		},
-	};
-}
-
-function normalizeLaunchPlanTitle(launchPlan: ProcessLaunchPlan): ProcessLaunchPlan {
-	return applyNormalizedTitle(
-		launchPlan,
-		normalizeProcessTitleInput(launchPlan.processInput.title),
-	);
-}
-
+/** @internal */
 export function buildProcessTitleRetryPolicy(config: LeitwerkConfig): ProcessTitleRetryPolicy {
 	return {
 		maxAttempts: Math.max(1, Math.trunc(config.pi.process_title_generation.retry.max_attempts)),
@@ -259,6 +249,7 @@ export function buildProcessTitleRetryPolicy(config: LeitwerkConfig): ProcessTit
 	};
 }
 
+/** @internal */
 export function computeProcessTitleRetryDelayMs(
 	attemptCount: number,
 	policy: ProcessTitleRetryPolicy,
@@ -271,11 +262,16 @@ export function computeProcessTitleRetryDelayMs(
 class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 	private readonly configuredProfileId: string | null;
 	private readonly retryPolicy: ProcessTitleRetryPolicy;
-	private readonly pendingOperations = new Set<Promise<void>>();
-	private readonly pollIntervalMs: number;
-	private timer: ReturnType<typeof setInterval> | null = null;
-	private tickInProgress = false;
-	private tickScheduled = false;
+	private readonly readyQueue = new Set<QueuedTitleJob>();
+	private readonly activeByTarget = new Map<string, QueuedTitleJob>();
+	private readonly processStatuses = new Map<
+		string,
+		{ launchRunId: string | null; status: ProcessTitleStatus }
+	>();
+	private nextJobId = 1;
+	private runningJobId: number | null = null;
+	private draining?: Promise<void>;
+	private drainScheduled = false;
 	private closed = false;
 
 	constructor(
@@ -286,21 +282,11 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 		private readonly runtime: ProcessTitleGeneratorRuntimeDeps,
 		private readonly extensionHost?: ExtensionHost,
 		private readonly futureExecutionTitleApplier?: FutureExecutionTitleApplier,
-		private readonly getLaunchCoordinator?: () => LaunchCoordinator | undefined,
+		private readonly refreshLaunchStep?: (processId: string) => void,
 		private readonly modelPolicyError?: (processId: string, profileId: string) => string | null,
 	) {
 		this.configuredProfileId = trimToNull(config.pi.process_title_generation.model_profile);
 		this.retryPolicy = buildProcessTitleRetryPolicy(config);
-		this.pollIntervalMs = Math.max(1, Math.trunc(runtime.pollIntervalMs));
-	}
-
-	async start(): Promise<void> {
-		if (this.closed) {
-			return;
-		}
-		this.ensurePollingStarted();
-		this.requestImmediateTick();
-		await Promise.resolve();
 	}
 
 	queueProcessTitleGeneration(input: {
@@ -314,21 +300,22 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 		const queued = this.buildQueuedJobBase(input.launchPlan);
 		if (!queued) {
 			if (!input.launchPlan.processInput.title) {
-				this.getLaunchCoordinator?.()?.refresh(input.processId);
+				this.refreshLaunchStep?.(input.processId);
 			}
 			return;
 		}
-		this.repos.titleJobs.enqueue({
-			processInstanceId: input.processId,
+		this.enqueue({
+			targetKey: `process:${input.processId}`,
+			targetKind: "process",
 			processDefinitionId: queued.processDefinitionId,
-			launchRunId: input.launchRunId,
+			processInstanceId: input.processId,
+			launchRunId: input.launchRunId ?? null,
+			futureExecutionId: null,
+			expectedPayloadJson: null,
 			modelProfileId: queued.modelProfileId,
 			prompt: queued.prompt,
 			maxAttempts: this.retryPolicy.maxAttempts,
-			nextRunAt: this.runtime.now().toISOString(),
 		});
-		this.ensurePollingStarted();
-		this.requestImmediateTick();
 	}
 
 	queueFutureExecutionTitleGeneration(input: {
@@ -350,154 +337,178 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 		if (!expectedPayloadJson) {
 			return;
 		}
-		this.repos.titleJobs.enqueue({
-			futureExecutionId: input.futureExecutionId,
+		this.enqueue({
+			targetKey: `future:${input.futureExecutionId}`,
+			targetKind: "future_execution",
 			processDefinitionId: queued.processDefinitionId,
+			processInstanceId: null,
+			launchRunId: null,
+			futureExecutionId: input.futureExecutionId,
+			expectedPayloadJson,
 			modelProfileId: queued.modelProfileId,
 			prompt: queued.prompt,
-			expectedPayloadJson,
 			maxAttempts: this.retryPolicy.maxAttempts,
-			nextRunAt: this.runtime.now().toISOString(),
 		});
-		this.ensurePollingStarted();
-		this.requestImmediateTick();
+	}
+
+	getProcessTitleStatus(processId: string, launchRunId?: string): ProcessTitleStatus | null {
+		const pending = this.activeByTarget.get(`process:${processId}`);
+		const entry = pending
+			? { status: "pending" as const, launchRunId: pending.launchRunId }
+			: this.processStatuses.get(processId);
+		if (!entry) return null;
+		if (launchRunId && entry.launchRunId !== null && entry.launchRunId !== launchRunId) {
+			return null;
+		}
+		return entry.status;
 	}
 
 	async close(): Promise<void> {
 		this.closed = true;
-		if (this.timer) {
-			clearInterval(this.timer);
-			this.timer = null;
-		}
-		await Promise.allSettled(this.pendingOperations);
+		for (const job of this.activeByTarget.values()) job.retry?.cancel();
+		this.activeByTarget.clear();
+		this.readyQueue.clear();
+		await this.draining;
 	}
 
 	private buildQueuedJobBase(
 		launchPlan: ProcessLaunchPlan,
 	): { processDefinitionId: string; modelProfileId: string; prompt: string } | null {
-		const normalizedLaunchPlan = normalizeLaunchPlanTitle(launchPlan);
-		if (normalizedLaunchPlan.processInput.title || !this.configuredProfileId) {
+		if (normalizeProcessTitleInput(launchPlan.processInput.title) || !this.configuredProfileId) {
 			return null;
 		}
 		const policyError = this.modelPolicyError
-			? this.modelPolicyError(normalizedLaunchPlan.processId, this.configuredProfileId)
-			: this.config.process_configs?.[
-					normalizedLaunchPlan.processId
-				]?.allowed_model_profiles?.includes(this.configuredProfileId) === false;
+			? this.modelPolicyError(launchPlan.processId, this.configuredProfileId)
+			: this.config.process_configs?.[launchPlan.processId]?.allowed_model_profiles?.includes(
+					this.configuredProfileId,
+				) === false;
 		if (policyError) {
 			this.logger?.warn(
 				"Skipping process title generation because the configured model profile is not allowed for this process",
 				{
-					processId: normalizedLaunchPlan.processId,
+					processId: launchPlan.processId,
 					modelProfileId: this.configuredProfileId,
 				},
 			);
 			return null;
 		}
-		const prompt = buildProcessTitlePrompt(normalizedLaunchPlan);
+		const prompt = buildProcessTitlePrompt(launchPlan);
 		if (!prompt) {
 			return null;
 		}
 		return {
-			processDefinitionId: normalizedLaunchPlan.processId,
+			processDefinitionId: launchPlan.processId,
 			modelProfileId: this.configuredProfileId,
 			prompt,
 		};
 	}
 
-	private ensurePollingStarted(): void {
-		if (this.closed || this.timer) {
-			return;
+	private enqueue(input: Omit<QueuedTitleJob, "id" | "attemptCount" | "retry">): void {
+		const existing = this.activeByTarget.get(input.targetKey);
+		if (existing) {
+			this.removeJob(existing);
 		}
-		this.timer = setInterval(() => {
-			this.trackOperation(this.tick());
-		}, this.pollIntervalMs);
-		this.timer.unref?.();
+		if (this.activeByTarget.size >= MAX_QUEUED_JOBS) {
+			const victim = [...this.activeByTarget.values()].find(
+				(candidate) => candidate.id !== this.runningJobId,
+			);
+			if (victim) {
+				this.finishJob(victim);
+				this.logger?.warn("Evicted oldest queued process title job after hitting queue bound", {
+					jobId: victim.id,
+					targetKind: victim.targetKind,
+					processDefinitionId: victim.processDefinitionId,
+				});
+			}
+		}
+
+		const job: QueuedTitleJob = {
+			...input,
+			id: this.nextJobId++,
+			attemptCount: 0,
+		};
+		this.activeByTarget.set(job.targetKey, job);
+		this.readyQueue.add(job);
+		if (job.processInstanceId) this.processStatuses.delete(job.processInstanceId);
+		this.scheduleDrain();
 	}
 
-	private requestImmediateTick(): void {
-		if (this.closed || this.tickScheduled) {
+	private removeJob(job: QueuedTitleJob): void {
+		job.retry?.cancel();
+		this.activeByTarget.delete(job.targetKey);
+		this.readyQueue.delete(job);
+	}
+
+	private finishJob(job: QueuedTitleJob, status?: "completed" | "failed"): void {
+		this.removeJob(job);
+		const id = job.processInstanceId;
+		if (!id) return;
+		if (status) {
+			this.processStatuses.set(id, { launchRunId: job.launchRunId, status });
+			if (this.processStatuses.size > MAX_STATUS_ENTRIES) {
+				const oldest = this.processStatuses.keys().next().value;
+				if (oldest !== undefined) this.processStatuses.delete(oldest);
+			}
+		}
+		this.refreshLaunchStep?.(id);
+	}
+
+	private scheduleDrain(): void {
+		if (this.closed || this.drainScheduled || this.draining) {
 			return;
 		}
-		this.tickScheduled = true;
+		this.drainScheduled = true;
 		const handle = this.runtime.defer(() => {
-			this.tickScheduled = false;
+			this.drainScheduled = false;
 			if (this.closed) {
 				return;
 			}
-			this.trackOperation(this.tick());
+			this.draining = this.drain().finally(() => {
+				this.draining = undefined;
+				if (this.readyQueue.size) this.scheduleDrain();
+			});
 		});
 		handle.unref?.();
 	}
 
-	private trackOperation(promise: Promise<void>): void {
-		this.pendingOperations.add(promise);
-		void promise.finally(() => {
-			this.pendingOperations.delete(promise);
-		});
+	private isJobActive(job: QueuedTitleJob): boolean {
+		return this.activeByTarget.get(job.targetKey) === job;
 	}
 
-	private async tick(): Promise<void> {
-		if (this.closed || this.tickInProgress) {
-			return;
-		}
-		this.tickInProgress = true;
-		try {
-			while (!this.closed) {
-				const job = this.claimDueJob();
-				if (!job) {
-					return;
-				}
-				try {
-					await this.performJob(job);
-				} catch (error) {
-					this.logger?.warn("Process title generation job failed unexpectedly", {
-						jobId: job.id,
-						targetKind: job.targetKind,
-						processDefinitionId: job.processDefinitionId,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
-			}
-		} finally {
-			this.tickInProgress = false;
-		}
-	}
-
-	private claimDueJob(): ProcessTitleJob | null {
-		for (const job of this.repos.titleJobs.listDuePending(this.runtime.now().toISOString(), 1)) {
-			const running = this.repos.titleJobs.markRunning(job.id);
-			if (running) {
-				return running;
+	private async drain(): Promise<void> {
+		for (const job of this.readyQueue) {
+			this.readyQueue.delete(job);
+			this.runningJobId = job.id;
+			try {
+				await this.performJob(job);
+			} catch (error) {
+				if (this.isJobActive(job)) this.finishJob(job, "failed");
+				this.logger?.warn("Process title generation job failed unexpectedly", {
+					jobId: job.id,
+					targetKind: job.targetKind,
+					processDefinitionId: job.processDefinitionId,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			} finally {
+				this.runningJobId = null;
 			}
 		}
-		return null;
 	}
 
-	private async performJob(job: ProcessTitleJob): Promise<void> {
+	private async performJob(job: QueuedTitleJob): Promise<void> {
 		const targetState = this.getTargetState(job);
-		if (targetState.kind === "superseded") {
-			this.repos.titleJobs.markSuperseded(job.id);
-			return;
-		}
-		if (targetState.kind === "failed") {
-			if (this.repos.titleJobs.markFailed(job.id, targetState.error)) {
-				this.updateLaunchTitleStep(
-					job.processInstanceId,
-					"failed",
-					"Process started, but title generation is unavailable. You can rename it later.",
-					job.launchRunId,
-				);
-			}
+		if (targetState.kind !== "ready") {
+			this.finishJob(job, targetState.kind === "failed" ? "failed" : undefined);
 			return;
 		}
 
+		job.attemptCount += 1;
 		const generated = await this.generateTitle(job);
-		if (!this.isJobStillRunning(job.id)) {
+		if (!this.isJobActive(job)) {
 			return;
 		}
 		if (!generated.ok) {
-			this.handleFailedAttempt(job.id, generated.error);
+			this.handleFailedAttempt(job, generated.error);
 			return;
 		}
 
@@ -505,24 +516,17 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 			job.targetKind === "process"
 				? this.applyProcessTitle(job, generated.title)
 				: await this.applyFutureExecutionTitle(job, generated.title);
-		if (applied.kind === "superseded") {
-			this.repos.titleJobs.markSuperseded(job.id);
-			return;
-		}
+		if (!this.isJobActive(job)) return;
 		if (applied.kind === "failed") {
-			this.handleFailedAttempt(job.id, applied.error);
+			this.handleFailedAttempt(job, applied.error);
 			return;
 		}
-		if (!this.repos.titleJobs.markCompleted(job.id)) {
-			return;
-		}
-		if (job.targetKind === "process") {
-			this.updateLaunchTitleStep(job.processInstanceId, "completed", undefined, job.launchRunId);
-		}
+		if (applied.kind === "superseded") return this.finishJob(job);
+		this.finishJob(job, "completed");
 		await applied.postCommit?.();
 	}
 
-	private getTargetState(job: ProcessTitleJob): TitleTargetState {
+	private getTargetState(job: QueuedTitleJob): TitleTargetState {
 		if (job.targetKind === "process") {
 			if (!job.processInstanceId) {
 				return { kind: "failed", error: "Process title job is missing processInstanceId" };
@@ -534,10 +538,14 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 			return { kind: "ready" };
 		}
 
-		const target = getFutureExecutionTitleJobTarget(job);
-		if (!target.ok) return { kind: "failed", error: target.error };
-		const execution = this.repos.futureExecutions.getById(target.futureExecutionId);
-		if (execution?.kind !== "launch" || execution.payloadJson !== target.expectedPayloadJson) {
+		if (!job.futureExecutionId) {
+			return { kind: "failed", error: "Process title job is missing futureExecutionId" };
+		}
+		if (!job.expectedPayloadJson) {
+			return { kind: "failed", error: "Future-execution title job is missing expectedPayloadJson" };
+		}
+		const execution = this.repos.futureExecutions.getById(job.futureExecutionId);
+		if (execution?.kind !== "launch" || execution.payloadJson !== job.expectedPayloadJson) {
 			return { kind: "superseded" };
 		}
 		const parsedPayload = parseFutureLaunchPayloadJson(execution.payloadJson);
@@ -553,7 +561,7 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 		return { kind: "ready" };
 	}
 
-	private applyProcessTitle(job: ProcessTitleJob, title: string): ApplyGeneratedTitleResult {
+	private applyProcessTitle(job: QueuedTitleJob, title: string): ApplyGeneratedTitleResult {
 		if (!job.processInstanceId) {
 			return { kind: "failed", error: "Process title job is missing processInstanceId" };
 		}
@@ -580,23 +588,27 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 	}
 
 	private async applyFutureExecutionTitle(
-		job: ProcessTitleJob,
+		job: QueuedTitleJob,
 		title: string,
 	): Promise<ApplyGeneratedTitleResult> {
-		const target = getFutureExecutionTitleJobTarget(job);
-		if (!target.ok) return { kind: "failed", error: target.error };
+		if (!job.futureExecutionId) {
+			return { kind: "failed", error: "Process title job is missing futureExecutionId" };
+		}
+		if (!job.expectedPayloadJson) {
+			return { kind: "failed", error: "Future-execution title job is missing expectedPayloadJson" };
+		}
 		if (!this.futureExecutionTitleApplier) {
 			return { kind: "failed", error: "Future-execution title applier is unavailable" };
 		}
 		const applied = await this.futureExecutionTitleApplier({
-			futureExecutionId: target.futureExecutionId,
-			expectedPayloadJson: target.expectedPayloadJson,
+			futureExecutionId: job.futureExecutionId,
+			expectedPayloadJson: job.expectedPayloadJson,
 			title,
 		});
 		if (applied.kind === "superseded" || applied.kind === "failed") return applied;
 		if (applied.kind === "applied_with_reaction_error") {
 			this.logger?.warn("Generated future-execution title committed with a reaction error", {
-				futureExecutionId: target.futureExecutionId,
+				futureExecutionId: job.futureExecutionId,
 				code: applied.code,
 				error: applied.error,
 			});
@@ -622,7 +634,7 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 		}
 	}
 
-	private async generateTitle(job: ProcessTitleJob): Promise<GeneratedTitleAttemptResult> {
+	private async generateTitle(job: QueuedTitleJob): Promise<GeneratedTitleAttemptResult> {
 		const policyError = this.modelPolicyError?.(job.processDefinitionId, job.modelProfileId);
 		if (policyError) return { ok: false, error: policyError };
 		const configuredProfile = this.config.pi.model_profiles.find(
@@ -675,59 +687,44 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 		};
 	}
 
-	private updateLaunchTitleStep(
-		processInstanceId: string | null,
-		_status: "completed" | "skipped" | "failed",
-		_safeSummary?: string,
-		_launchRunId?: string | null,
-	): void {
-		if (!processInstanceId) return;
-		this.getLaunchCoordinator?.()?.refresh(processInstanceId);
-	}
-
-	private isJobStillRunning(jobId: string): boolean {
-		return this.repos.titleJobs.getById(jobId)?.status === "running";
-	}
-
-	private handleFailedAttempt(jobId: string, error: string): void {
-		const current = this.repos.titleJobs.getById(jobId);
-		if (!current || current.status !== "running") {
-			return;
-		}
-		if (current.attemptCount >= current.maxAttempts) {
-			if (this.repos.titleJobs.markFailed(jobId, error)) {
-				this.updateLaunchTitleStep(
-					current.processInstanceId,
-					"failed",
-					"Process started, but a title could not be generated. You can rename it later.",
-					current.launchRunId,
-				);
-				this.logger?.warn("Process title generation exhausted its retry budget", {
-					jobId,
-					targetKind: current.targetKind,
-					processDefinitionId: current.processDefinitionId,
-					attemptCount: current.attemptCount,
-					maxAttempts: current.maxAttempts,
-					error,
-				});
-			}
-			return;
-		}
-		const nextRunAt = new Date(
-			this.runtime.now().getTime() +
-				computeProcessTitleRetryDelayMs(current.attemptCount, this.retryPolicy),
-		).toISOString();
-		if (this.repos.titleJobs.reschedule(jobId, nextRunAt, error)) {
-			this.logger?.warn("Process title generation scheduled a retry", {
-				jobId,
-				targetKind: current.targetKind,
-				processDefinitionId: current.processDefinitionId,
-				attemptCount: current.attemptCount,
-				maxAttempts: current.maxAttempts,
-				nextRunAt,
+	private handleFailedAttempt(job: QueuedTitleJob, error: string): void {
+		if (job.attemptCount >= job.maxAttempts) {
+			this.finishJob(job, "failed");
+			this.logger?.warn("Process title generation exhausted its retry budget", {
+				jobId: job.id,
+				targetKind: job.targetKind,
+				processDefinitionId: job.processDefinitionId,
+				attemptCount: job.attemptCount,
+				maxAttempts: job.maxAttempts,
 				error,
 			});
+			return;
 		}
+
+		const delayMs = computeProcessTitleRetryDelayMs(job.attemptCount, this.retryPolicy);
+		let firedSynchronously = false;
+		const timer = this.runtime.schedule(() => {
+			firedSynchronously = true;
+			job.retry = undefined;
+			if (!this.isJobActive(job)) {
+				return;
+			}
+			this.readyQueue.add(job);
+			this.scheduleDrain();
+		}, delayMs);
+		if (!firedSynchronously) {
+			job.retry = timer;
+			timer.unref?.();
+		}
+		this.logger?.warn("Process title generation scheduled a retry", {
+			jobId: job.id,
+			targetKind: job.targetKind,
+			processDefinitionId: job.processDefinitionId,
+			attemptCount: job.attemptCount,
+			maxAttempts: job.maxAttempts,
+			delayMs,
+			error,
+		});
 	}
 }
 
@@ -749,14 +746,19 @@ export function createProcessTitleGenerator(options: {
 	/** @internal */
 	futureExecutionTitleApplier?: FutureExecutionTitleApplier;
 	/** @internal */
-	getLaunchCoordinator?: () => LaunchCoordinator | undefined;
+	refreshLaunchStep?: (processId: string) => void;
 	/** Fixed title profile validation at queue and dispatch. @internal */
 	modelPolicyError?: (processId: string, profileId: string) => string | null;
 }): ProcessTitleGenerator {
 	const runtime: ProcessTitleGeneratorRuntimeDeps = {
 		defer: (work) => setImmediate(work),
-		now: () => new Date(),
-		pollIntervalMs: DEFAULT_TITLE_GENERATION_POLL_INTERVAL_MS,
+		schedule: (work, delayMs) => {
+			const handle = setTimeout(work, delayMs);
+			return {
+				cancel: () => clearTimeout(handle),
+				unref: () => handle.unref?.(),
+			};
+		},
 		...options.runtime,
 	};
 	return new DefaultProcessTitleGenerator(
@@ -767,7 +769,7 @@ export function createProcessTitleGenerator(options: {
 		runtime,
 		options.extensionHost,
 		options.futureExecutionTitleApplier,
-		options.getLaunchCoordinator,
+		options.refreshLaunchStep,
 		options.modelPolicyError,
 	);
 }

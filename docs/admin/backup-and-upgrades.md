@@ -42,6 +42,10 @@ On startup against an existing file-backed database, the server checks `KNOWN_MI
 
 Never delete or reset configured storage to bypass a migration or schema error.
 
+Upgrading from a release with a SQLite title queue removes `process_title_jobs`
+after backup. Pending title requests and retries expire. Existing titles,
+processes, and launch history survive the upgrade.
+
 ### Upgrade checklist
 
 1. Review target release compatibility notes and keep server/worker versions compatible; keep previous image digests.

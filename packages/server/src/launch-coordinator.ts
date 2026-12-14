@@ -39,6 +39,7 @@ import {
 	bindLaunchPreparationChecks,
 	toLaunchPipelineCommit,
 } from "./process-launch-pipeline-adapter.js";
+import type { ProcessTitleStatus } from "./process-title-generator.js";
 import { buildStartupEvidence, projectLaunchRunStartup } from "./startup-evidence.js";
 
 const MAX_PROGRAMMATIC_METADATA_BYTES = 16 * 1024;
@@ -183,7 +184,7 @@ interface LaunchCoordinatorDeps {
 	leases: RepositoryBundle["leases"];
 	turnRecords: RepositoryBundle["turnRecords"];
 	turnStarts: RepositoryBundle["turnStarts"];
-	titleJobs: RepositoryBundle["titleJobs"];
+	getProcessTitleStatus?: (processId: string, launchRunId?: string) => ProcessTitleStatus | null;
 	commands: Pick<ProcessEngine, "run">;
 	launcherService: ProcessLauncherService;
 	futureExecutionLifecycle: FutureExecutionLifecycle;
@@ -220,21 +221,23 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 
 	function titleState(run: LaunchRun, process: ProcessInstance) {
 		if (process.title) return { status: "completed" as const };
-		if (!deps.titleGenerationAvailable) return { status: "skipped" as const };
-		const job = [...deps.titleJobs.listByProcessInstance(process.id)]
-			.reverse()
-			.find((candidate) => candidate.launchRunId === run.id || candidate.launchRunId === null);
-		if (job?.status === "failed") {
+		const status = deps.getProcessTitleStatus?.(process.id, run.id);
+		if (!status) {
+			const step = run.steps.find((item) => item.id === "choose_title");
+			if (step?.status === "failed")
+				return { status: step.status, safeSummary: step.safeSummary ?? "Title generation failed" };
+			return {
+				status: step?.status === "completed" ? ("completed" as const) : ("skipped" as const),
+			};
+		}
+		if (status === "failed") {
 			return {
 				status: "failed" as const,
 				safeSummary:
 					"Process started, but a title could not be generated. You can rename it later.",
 			};
 		}
-		if (job?.status === "completed") return { status: "completed" as const };
-		if (job?.status === "pending" || job?.status === "running")
-			return { status: "pending" as const };
-		return { status: "skipped" as const };
+		return { status };
 	}
 
 	function project(run: LaunchRun): LaunchRun {

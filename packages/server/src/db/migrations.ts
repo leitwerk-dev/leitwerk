@@ -68,7 +68,6 @@ const ALL_TABLES = [
 	schema.futureExecutions,
 	schema.launcherRecentValues,
 	schema.ticketDestinationRecents,
-	schema.processTitleJobs,
 	schema.pendingExternalSourceFires,
 	schema.processLeafOutcomeSnapshots,
 	schema.turnRecords,
@@ -316,6 +315,13 @@ function assertMigrationSource(
 		throw new DatabaseSchemaMismatchError(sqlitePath, `triggers:${tableName}`);
 	}
 }
+
+const TITLE_JOB_INDEXES = {
+	idx_process_title_jobs_due: "status, next_run_at",
+	idx_process_title_jobs_process_instance: "process_instance_id",
+	idx_process_title_jobs_future_execution: "future_execution_id",
+	idx_process_title_jobs_launch_run: "launch_run_id",
+};
 
 const SESSION_TRANSFER_ATTEMPTS_WITH_PROGRESS_SQL = `CREATE TABLE session_transfer_attempts (
 	id text PRIMARY KEY NOT NULL,
@@ -580,12 +586,11 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 	},
 	{
 		id: "20260826_add_launch_runs",
-		tableNames: ["launch_runs", "launch_run_replays", "process_title_jobs"],
+		tableNames: ["launch_runs", "launch_run_replays"],
 		matches: (sqlite) =>
 			hasExistingSchema(sqlite) &&
 			(existingTableSql(sqlite, "launch_runs") === null ||
-				existingTableSql(sqlite, "launch_run_replays") === null ||
-				!tableHasColumn(sqlite, "process_title_jobs", "launch_run_id")),
+				existingTableSql(sqlite, "launch_run_replays") === null),
 		apply(sqlite) {
 			if (existingTableSql(sqlite, "launch_runs") === null) {
 				createTableWithIndexes(sqlite, schema.launchRuns);
@@ -593,14 +598,6 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 			if (existingTableSql(sqlite, "launch_run_replays") === null) {
 				createTableWithIndexes(sqlite, schema.launchRunReplays);
 			}
-			if (!tableHasColumn(sqlite, "process_title_jobs", "launch_run_id")) {
-				sqlite.exec(
-					"ALTER TABLE process_title_jobs ADD COLUMN launch_run_id text REFERENCES launch_runs(id) ON DELETE SET NULL",
-				);
-			}
-			sqlite.exec(
-				"CREATE INDEX IF NOT EXISTS idx_process_title_jobs_launch_run ON process_title_jobs(launch_run_id)",
-			);
 		},
 	},
 	{
@@ -970,6 +967,44 @@ CREATE INDEX IF NOT EXISTS idx_turn_annotations_created ON turn_annotations(inst
 CREATE INDEX IF NOT EXISTS idx_worker_leases_started ON worker_leases(instance_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_worker_leases_exited ON worker_leases(instance_id, exited_at);
 DROP INDEX IF EXISTS idx_leaf_outcomes_anchored;`);
+		},
+	},
+	{
+		id: "20261214_drop_process_title_jobs",
+		tableNames: ["process_title_jobs"],
+		legacyIndexNames: Object.keys(TITLE_JOB_INDEXES),
+		matches: (sqlite) => existingTableSql(sqlite, "process_title_jobs") !== null,
+		validateSource(sqlite, sqlitePath) {
+			const hasLaunch = tableHasColumn(sqlite, "process_title_jobs", "launch_run_id");
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"process_title_jobs",
+				`CREATE TABLE process_title_jobs (
+				id text PRIMARY KEY NOT NULL,
+				target_kind text NOT NULL,
+				process_definition_id text NOT NULL,
+				process_instance_id text REFERENCES process_instances(id) ON DELETE CASCADE,
+				future_execution_id text REFERENCES future_executions(id) ON DELETE CASCADE,
+				${hasLaunch ? "launch_run_id text REFERENCES launch_runs(id) ON DELETE SET NULL," : ""}
+				model_profile_id text NOT NULL,
+				prompt text NOT NULL,
+				expected_payload_json text,
+				status text NOT NULL,
+				attempt_count integer NOT NULL DEFAULT 0,
+				max_attempts integer NOT NULL,
+				next_run_at text NOT NULL,
+				last_error text,
+				created_at text NOT NULL,
+				updated_at text NOT NULL
+			)`,
+				Object.entries(TITLE_JOB_INDEXES)
+					.filter(([name]) => hasLaunch || name !== "idx_process_title_jobs_launch_run")
+					.map(([name, columns]) => `CREATE INDEX ${name} ON process_title_jobs(${columns})`),
+			);
+		},
+		apply(sqlite) {
+			sqlite.exec("DROP TABLE IF EXISTS process_title_jobs");
 		},
 	},
 ];

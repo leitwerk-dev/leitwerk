@@ -460,42 +460,6 @@ export const ticketDestinationRecents = sqliteTable(
 	],
 );
 
-export const processTitleJobs = sqliteTable(
-	"process_title_jobs",
-	{
-		id: text("id").primaryKey(),
-		targetKind: text("target_kind", { enum: ["process", "future_execution"] }).notNull(),
-		processDefinitionId: text("process_definition_id").notNull(),
-		processInstanceId: text("process_instance_id").references(() => processInstances.id, {
-			onDelete: "cascade",
-		}),
-		futureExecutionId: text("future_execution_id").references(() => futureExecutions.id, {
-			onDelete: "cascade",
-		}),
-		launchRunId: text("launch_run_id").references(() => launchRuns.id, {
-			onDelete: "set null",
-		}),
-		modelProfileId: text("model_profile_id").notNull(),
-		prompt: text("prompt").notNull(),
-		expectedPayloadJson: text("expected_payload_json"),
-		status: text("status", {
-			enum: ["pending", "running", "completed", "superseded", "failed"],
-		}).notNull(),
-		attemptCount: integer("attempt_count").notNull().default(0),
-		maxAttempts: integer("max_attempts").notNull(),
-		nextRunAt: text("next_run_at").notNull(),
-		lastError: text("last_error"),
-		createdAt: text("created_at").notNull(),
-		updatedAt: text("updated_at").notNull(),
-	},
-	(t) => [
-		index("idx_process_title_jobs_due").on(t.status, t.nextRunAt),
-		index("idx_process_title_jobs_process_instance").on(t.processInstanceId),
-		index("idx_process_title_jobs_future_execution").on(t.futureExecutionId),
-		index("idx_process_title_jobs_launch_run").on(t.launchRunId),
-	],
-);
-
 export const processHandoffDedupKeys = sqliteTable(
 	"process_handoff_dedup_keys",
 	{

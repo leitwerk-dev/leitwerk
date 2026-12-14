@@ -9,7 +9,6 @@ import {
 	createProcessInstanceRepo,
 	createProcessLeafOutcomeSnapshotRepo,
 	createProcessProjectRepo,
-	createProcessTitleJobRepo,
 	createProcessTurnAnnotationRepo,
 	createProcessTurnRecordRepo,
 	createWorkerLeaseRepo,
@@ -174,7 +173,6 @@ describe("ProcessInstanceRepo", () => {
 		const turnRecords = createProcessTurnRecordRepo(db);
 		const leafOutcomeSnapshots = createProcessLeafOutcomeSnapshotRepo(db);
 		const turnAnnotations = createProcessTurnAnnotationRepo(db);
-		const titleJobs = createProcessTitleJobRepo(db);
 		const leases = createWorkerLeaseRepo(db);
 		const externalWrites = createExternalWriteLogRepo(db);
 		const process = processes.create({
@@ -227,14 +225,6 @@ describe("ProcessInstanceRepo", () => {
 			payload: { turnId: "generate_plan" },
 		});
 		leases.create({ instanceId: process.id, workerId: "wrk_cascade", state: "busy" });
-		titleJobs.enqueue({
-			processInstanceId: process.id,
-			processDefinitionId: process.processId,
-			modelProfileId: "claude_fast",
-			prompt: "Prompt",
-			maxAttempts: 6,
-			nextRunAt: new Date().toISOString(),
-		});
 		externalWrites.record({
 			instanceId: process.id,
 			writeType: "ticket.remote_link.agent_detail",
@@ -250,9 +240,6 @@ describe("ProcessInstanceRepo", () => {
 		expect(leafOutcomeSnapshots.listByInstance(process.id)).toHaveLength(0);
 		expect(turnRecords.listByInstance(process.id)).toHaveLength(0);
 		expect(turnAnnotations.listByInstance(process.id)).toHaveLength(0);
-		expect(titleJobs.listAll().filter((job) => job.processInstanceId === process.id)).toHaveLength(
-			0,
-		);
 		expect(leases.getByInstance(process.id)).toBeNull();
 		expect(externalWrites.listByInstance(process.id)).toHaveLength(0);
 	});
@@ -704,91 +691,6 @@ describe("FutureExecutionRepo", () => {
 				JSON.stringify({ launchPlan: { processInput: { title: "Later title" } } }),
 			),
 		).toBeNull();
-	});
-});
-
-describe("ProcessTitleJobRepo", () => {
-	it.each([
-		"process",
-		"future_execution",
-	])("supersedes older active jobs for the same %s target", (kind) => {
-		const processes = createProcessInstanceRepo(db);
-		const repo = createProcessTitleJobRepo(db);
-		const process = processes.create({
-			processId: "ticket_issue_process",
-			lifecycleStatus: "discovered",
-		});
-		const target =
-			kind === "process"
-				? { processInstanceId: process.id }
-				: {
-						futureExecutionId: createFutureExecutionRepo(db).create({
-							kind: "launch",
-							scheduleKind: "once",
-							processId: process.processId,
-							payloadJson: "{}",
-							nextRunAt: new Date().toISOString(),
-						}).id,
-						expectedPayloadJson: "{}",
-					};
-
-		const first = repo.enqueue({
-			...target,
-			processDefinitionId: process.processId,
-			modelProfileId: "claude_fast",
-			prompt: "Prompt one",
-			maxAttempts: 6,
-			nextRunAt: new Date().toISOString(),
-		});
-		expect(repo.markRunning(first.id)?.status).toBe("running");
-
-		const second = repo.enqueue({
-			...target,
-			processDefinitionId: process.processId,
-			modelProfileId: "claude_fast",
-			prompt: "Prompt two",
-			maxAttempts: 6,
-			nextRunAt: new Date().toISOString(),
-		});
-
-		expect(repo.getById(first.id)?.status).toBe("superseded");
-		expect(repo.getById(second.id)?.status).toBe("pending");
-		expect(second).toMatchObject(target);
-		expect(repo.markCompleted(first.id)).toBeNull();
-	});
-
-	it("claims due jobs, tracks attempts, and reschedules retries", () => {
-		const processes = createProcessInstanceRepo(db);
-		const repo = createProcessTitleJobRepo(db);
-		const process = processes.create({
-			processId: "ticket_issue_process",
-			lifecycleStatus: "discovered",
-		});
-		const job = repo.enqueue({
-			processInstanceId: process.id,
-			processDefinitionId: process.processId,
-			modelProfileId: "claude_fast",
-			prompt: "Prompt",
-			maxAttempts: 6,
-			nextRunAt: "2026-01-01T00:00:00.000Z",
-		});
-
-		expect(repo.listDuePending("2025-12-31T23:59:59.000Z", 10)).toEqual([]);
-		expect(repo.listDuePending("2026-01-01T00:00:00.000Z", 10).map((entry) => entry.id)).toEqual([
-			job.id,
-		]);
-		expect(repo.markCompleted(job.id)).toBeNull();
-		expect(repo.markRunning(job.id)?.attemptCount).toBe(1);
-		expect(repo.markRunning(job.id)).toBeNull();
-		expect(repo.reschedule(job.id, "2026-01-01T00:00:05.000Z", "provider timeout")?.status).toBe(
-			"pending",
-		);
-		expect(repo.getById(job.id)?.lastError).toBe("provider timeout");
-		expect(repo.markRunning(job.id)).toMatchObject({ attemptCount: 2, lastError: null });
-		expect(repo.markCompleted(job.id)?.status).toBe("completed");
-		expect(repo.markRunning(job.id)).toBeNull();
-		expect(repo.markFailed(job.id, "late failure")).toBeNull();
-		expect(repo.markSuperseded(job.id)).toBeNull();
 	});
 });
 

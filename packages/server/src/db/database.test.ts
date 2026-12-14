@@ -1229,3 +1229,100 @@ function createTempRoot(prefix: string) {
 	});
 	return root;
 }
+
+describe("process_title_jobs removal migration", () => {
+	it("preserves an unrecognized title table and its data on startup failure", () => {
+		const sqlitePath = path.join(
+			createTempRoot(path.join(tmpdir(), "leitwerk-title-drift-")),
+			"db.sqlite",
+		);
+		closeDatabase(createDatabase({ sqlitePath }));
+		const seed = openOwnedSqlite(sqlitePath);
+		seed.exec(
+			"CREATE TABLE process_title_jobs (note text); INSERT INTO process_title_jobs VALUES ('keep')",
+		);
+		seed.close();
+
+		expect(() => createDatabase({ sqlitePath })).toThrow(DatabaseSchemaMismatchError);
+		const unchanged = openOwnedSqlite(sqlitePath);
+		expect(unchanged.prepare("SELECT note FROM process_title_jobs").get()).toEqual({
+			note: "keep",
+		});
+		unchanged.close();
+	});
+
+	it.each([
+		true,
+		false,
+	])("removes the legacy title queue and preserves durable records (launch reference: %s)", (hasLaunch) => {
+		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-drop-title-jobs-"));
+		const sqlitePath = path.join(tempRoot, "leitwerk.sqlite");
+		closeDatabase(createDatabase({ sqlitePath, enableWAL: false }));
+		const seed = openOwnedSqlite(sqlitePath);
+		seed.exec("PRAGMA foreign_keys = ON");
+		insertProcess(seed, "title-process");
+		seed
+			.prepare(
+				`INSERT INTO launch_runs (id, launcher_id, origin, instance_id, status, steps_json, created_at, updated_at, revision)
+				 VALUES ('lnr_1', 'demo.ui', 'ui', 'title-process', 'completed', '[]', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 0)`,
+			)
+			.run();
+		seed.exec(`
+			CREATE TABLE process_title_jobs (
+				id text PRIMARY KEY NOT NULL,
+				target_kind text NOT NULL,
+				process_definition_id text NOT NULL,
+				process_instance_id text REFERENCES process_instances(id) ON DELETE CASCADE,
+				future_execution_id text REFERENCES future_executions(id) ON DELETE CASCADE,
+				launch_run_id text REFERENCES launch_runs(id) ON DELETE SET NULL,
+				model_profile_id text NOT NULL,
+				prompt text NOT NULL,
+				expected_payload_json text,
+				status text NOT NULL,
+				attempt_count integer NOT NULL DEFAULT 0,
+				max_attempts integer NOT NULL,
+				next_run_at text NOT NULL,
+				last_error text,
+				created_at text NOT NULL,
+				updated_at text NOT NULL
+			);
+			CREATE INDEX idx_process_title_jobs_due ON process_title_jobs(status, next_run_at);
+			CREATE INDEX idx_process_title_jobs_process_instance ON process_title_jobs(process_instance_id);
+			CREATE INDEX idx_process_title_jobs_future_execution ON process_title_jobs(future_execution_id);
+			CREATE INDEX idx_process_title_jobs_launch_run ON process_title_jobs(launch_run_id);
+		`);
+		seed
+			.prepare(
+				`INSERT INTO process_title_jobs
+					(id, target_kind, process_definition_id, process_instance_id, launch_run_id,
+					 model_profile_id, prompt, status, attempt_count, max_attempts, next_run_at,
+					 created_at, updated_at)
+				 VALUES ('ptj_1', 'process', 'test_process', 'title-process', 'lnr_1',
+					 'fast', 'Generate title', 'pending', 1, 6, '2026-12-01T00:00:00.000Z',
+					 '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+			)
+			.run();
+		if (!hasLaunch) {
+			seed.exec(
+				"DROP INDEX idx_process_title_jobs_launch_run; ALTER TABLE process_title_jobs DROP COLUMN launch_run_id",
+			);
+		}
+		seed.close();
+
+		closeDatabase(createDatabase({ sqlitePath, enableWAL: false }));
+		const migrated = createDatabase({ sqlitePath, enableWAL: false });
+		const sqlite = migrated.$client;
+		expect(tableNames(sqlite)).not.toContain("process_title_jobs");
+		expect(sqlite.prepare("SELECT id FROM process_instances").all()).toEqual([
+			{ id: "title-process" },
+		]);
+		expect(sqlite.prepare("SELECT id, instance_id FROM launch_runs").all()).toEqual([
+			{ id: "lnr_1", instance_id: "title-process" },
+		]);
+		expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+		expect(readdirSync(path.join(tempRoot, "backups")).some((name) => name.endsWith(".bak"))).toBe(
+			true,
+		);
+		closeDatabase(migrated);
+	});
+});
