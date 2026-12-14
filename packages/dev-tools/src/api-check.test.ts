@@ -107,6 +107,94 @@ export function untagged(): void {}
 		expect(diagnostics).toContain("ae-missing-release-tag");
 	});
 
+	it("checks every declaration target and reports unmatched wildcard exports", () => {
+		const root = createWorkspaceFixture({
+			"package.json": JSON.stringify({
+				name: "@example/dual",
+				type: "module",
+				types: "./dist/index.d.ts",
+				exports: {
+					".": "./dist/index.js",
+					"./feature": {
+						import: { types: "./dist/feature.d.mts" },
+						require: { types: "./dist/feature.d.cts" },
+					},
+					"./plugins/*": { types: "./dist/plugins/*.d.ts" },
+				},
+			}),
+			"dist/index.d.ts": "export interface Root {}",
+			"dist/feature.d.mts": "export interface Modern {}",
+			"dist/feature.d.cts": "export interface Legacy {}",
+		});
+
+		const diagnostics = checkApi(root).join("\n");
+		expect(diagnostics).toContain("Root");
+		expect(diagnostics).toContain("Modern");
+		expect(diagnostics).toContain("Legacy");
+		expect(diagnostics).toContain("@example/dual/plugins/*: missing declaration");
+	});
+
+	it("rejects unsupported, conflicting and missing classifications in emitted exports", () => {
+		const root = createWorkspaceFixture({
+			"package.json": packageManifest("@example/sdk"),
+			"dist/index.d.ts": `
+/** @beta */
+export interface Preview {}
+/** @alpha */
+export interface Experimental {}
+/** @public */
+export interface Merged { a: string }
+/** @internal */
+export interface Merged { b: number }
+declare const _default: string;
+export default _default;
+/** @internal */
+export { Shared as Renamed } from "./shared.js";
+`,
+			"dist/shared.d.ts": "/** @public */ export interface Shared {}",
+		});
+		const diagnostics = checkApi(root).join("\n");
+		expect(diagnostics).toContain("Preview");
+		expect(diagnostics).toContain("Experimental");
+		expect(diagnostics).toContain("Merged");
+		expect(diagnostics).toContain("default");
+		expect(diagnostics).toContain("Renamed");
+	});
+
+	it("rejects internal supporting types outside the entry point, including workspace imports", () => {
+		const root = createWorkspaceFixture({
+			"package.json": JSON.stringify({
+				name: "@example/root",
+				workspaces: ["packages/*"],
+			}),
+			"packages/lib/package.json": packageManifest("@example/lib"),
+			"packages/lib/dist/index.d.ts": `
+/** @internal */
+export interface PrivateDetail {}
+/** @internal */
+export interface AllowedOnInternalMember {}
+`,
+			"packages/sdk/package.json": packageManifest("@example/sdk"),
+			"packages/sdk/dist/index.d.ts": `
+import type { PrivateDetail, AllowedOnInternalMember } from "@example/lib";
+/** @internal */
+interface LocalDetail { value: string }
+/** @public */
+export interface Contract {
+  local(): LocalDetail;
+  remote(): PrivateDetail;
+  /** @internal */
+  safe(): AllowedOnInternalMember;
+}
+export {};
+`,
+		});
+		const diagnostics = checkApi(root).join("\n");
+		expect(diagnostics).toContain("LocalDetail");
+		expect(diagnostics).toContain("PrivateDetail");
+		expect(diagnostics).not.toContain("AllowedOnInternalMember");
+	});
+
 	it("reports missing declaration files when dist/*.d.ts has not been emitted", () => {
 		const root = createWorkspaceFixture({
 			"package.json": packageManifest("@example/sdk"),

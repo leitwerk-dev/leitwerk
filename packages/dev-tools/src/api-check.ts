@@ -1,4 +1,5 @@
 import { existsSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -7,7 +8,13 @@ import {
 	ExtractorConfig,
 	ExtractorLogLevel,
 } from "@microsoft/api-extractor";
+import type ts from "typescript";
 import { listWorkspacePackageDirs, type PackageManifest, readJson } from "./workspace.js";
+
+// Node kinds must match the TypeScript version that created Extractor's program.
+const compiler: typeof ts = createRequire(import.meta.resolve("@microsoft/api-extractor"))(
+	"typescript",
+);
 
 interface ExportManifest extends PackageManifest {
 	exports?: unknown;
@@ -34,23 +41,10 @@ function walkDeclarationFiles(dir: string): string[] {
 		.sort();
 }
 
-function resolveTypesCondition(value: unknown): string | undefined {
-	if (typeof value === "string") {
-		return /\.d\.[cm]?ts$/.test(value) ? value : undefined;
-	}
-	if (!value || typeof value !== "object") return undefined;
-	const conditions = value as Record<string, unknown>;
-	if ("types" in conditions) {
-		const target = resolveTypesCondition(conditions.types);
-		if (target) return target;
-	}
-	for (const key of ["import", "default", "require"]) {
-		if (key in conditions) {
-			const target = resolveTypesCondition(conditions[key]);
-			if (target) return target;
-		}
-	}
-	return undefined;
+function declarationTargets(value: unknown): string[] {
+	if (typeof value === "string") return /\.d\.[cm]?ts$/.test(value) ? [value] : [];
+	if (!value || typeof value !== "object") return [];
+	return Object.values(value).flatMap(declarationTargets);
 }
 
 function discoverTypedEntryPoints(root: string): TypedEntryPoint[] {
@@ -71,38 +65,32 @@ function discoverTypedEntryPoints(root: string): TypedEntryPoint[] {
 			rawExports !== null &&
 			Object.keys(rawExports).some((k) => k === "." || k.startsWith("./"))
 				? (rawExports as Record<string, unknown>)
-				: { ".": rawExports ?? manifest.types };
+				: { ".": rawExports };
+		if (manifest.types) exportMap["."] = [manifest.types, exportMap["."]];
 
 		for (const [subpath, value] of Object.entries(exportMap)) {
-			const target = resolveTypesCondition(value);
-			if (!target) continue;
 			const specifier = manifest.name + (subpath === "." ? "" : subpath.slice(1));
-			if (target.includes("*")) {
-				const [before, after] = path.resolve(folder, target).split("*");
-				for (const file of walkDeclarationFiles(path.dirname(before))) {
-					if (
-						file.startsWith(before) &&
-						file.endsWith(after) &&
-						!/\.(test|integration\.test)\./.test(file)
-					) {
+			for (const target of new Set(declarationTargets(value))) {
+				const dtsPath = path.resolve(folder, target);
+				if (target.includes("*")) {
+					const [before, after] = dtsPath.split("*");
+					const base = before.endsWith(path.sep) ? before : path.dirname(before);
+					const matches = walkDeclarationFiles(base).filter(
+						(file) => file.startsWith(before) && file.endsWith(after),
+					);
+					for (const file of matches) {
+						const match = file.slice(before.length, file.length - after.length);
 						entries.push({
-							specifier: specifier.replace(
-								"*",
-								file.slice(before.length, file.length - after.length),
-							),
+							specifier: specifier.replace("*", match),
 							folder,
 							manifestPath,
 							dtsPath: file,
 						});
 					}
+					if (matches.length) continue;
 				}
-			} else {
-				entries.push({
-					specifier,
-					folder,
-					manifestPath,
-					dtsPath: path.resolve(folder, target),
-				});
+				// Keep unmatched patterns so the same missing-build diagnostic applies.
+				entries.push({ specifier, folder, manifestPath, dtsPath });
 			}
 		}
 	}
@@ -110,7 +98,10 @@ function discoverTypedEntryPoints(root: string): TypedEntryPoint[] {
 	return entries;
 }
 
-function prepareExtractorConfig(entry: TypedEntryPoint): ExtractorConfig {
+function prepareExtractorConfig(
+	entry: TypedEntryPoint,
+	paths: Record<string, string[]>,
+): ExtractorConfig {
 	return ExtractorConfig.prepare({
 		configObject: {
 			projectFolder: entry.folder,
@@ -121,6 +112,7 @@ function prepareExtractorConfig(entry: TypedEntryPoint): ExtractorConfig {
 						target: "ES2022",
 						module: "NodeNext",
 						moduleResolution: "NodeNext",
+						paths,
 						skipLibCheck: true,
 						strict: true,
 						esModuleInterop: true,
@@ -138,6 +130,8 @@ function prepareExtractorConfig(entry: TypedEntryPoint): ExtractorConfig {
 					default: { logLevel: ExtractorLogLevel.None },
 					"ae-missing-release-tag": { logLevel: ExtractorLogLevel.Error },
 					"ae-incompatible-release-tags": { logLevel: ExtractorLogLevel.Error },
+					"ae-different-release-tags": { logLevel: ExtractorLogLevel.Error },
+					"ae-internal-mixed-release-tag": { logLevel: ExtractorLogLevel.Error },
 					"ae-extra-release-tag": { logLevel: ExtractorLogLevel.Error },
 				},
 				tsdocMessageReporting: { default: { logLevel: ExtractorLogLevel.None } },
@@ -146,6 +140,66 @@ function prepareExtractorConfig(entry: TypedEntryPoint): ExtractorConfig {
 		configObjectFullPath: undefined,
 		packageJsonFullPath: entry.manifestPath,
 	});
+}
+
+// Extractor permits preview tags, exempts synthetic defaults and only compares
+// release tags for references exported from the same entry point.
+function checkEntryPolicy(program: ts.Program, entry: TypedEntryPoint): string[] {
+	const checker = program.getTypeChecker();
+	const file = program.getSourceFile(entry.dtsPath);
+	const module = file && checker.getSymbolAtLocation(file);
+	if (!module) return [];
+	const diagnostics = new Set<string>();
+	const resolve = (symbol: ts.Symbol) =>
+		symbol.flags & compiler.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+	const exports = checker.getExportsOfModule(module);
+	const local = new Set(exports.map(resolve));
+	const tags = (symbol: ts.Symbol) => symbol.getJsDocTags(checker).map((tag) => tag.name);
+
+	for (const binding of exports) {
+		const symbol = resolve(binding);
+		const release = tags(symbol);
+		const label = `${entry.specifier}#${binding.name}`;
+		if (
+			release.includes("alpha") ||
+			release.includes("beta") ||
+			(binding.name === "default" && !release.includes("internal") && !release.includes("public"))
+		) {
+			diagnostics.add(`${label}: expected @public or @internal`);
+		}
+		for (const decl of binding.declarations ?? []) {
+			if (!compiler.isExportSpecifier(decl)) continue;
+			for (const tag of compiler.getJSDocTags(decl.parent.parent)) {
+				const name = tag.tagName.text;
+				if ((name === "public" || name === "internal") && !release.includes(name)) {
+					diagnostics.add(`${label}: conflicting re-export annotation @${name}`);
+				}
+			}
+		}
+		if (!release.includes("public")) continue;
+		function checkSignature(node: ts.Node): void {
+			if (compiler.getJSDocTags(node).some((tag) => tag.tagName.text === "internal")) return;
+			if (
+				compiler.canHaveModifiers(node) &&
+				compiler
+					.getModifiers(node)
+					?.some((modifier) => modifier.kind === compiler.SyntaxKind.PrivateKeyword)
+			)
+				return;
+			if (compiler.isIdentifier(node)) {
+				const ref = checker.getSymbolAtLocation(node);
+				if (!ref) return;
+				const target = resolve(ref);
+				if (!local.has(target) && tags(target).includes("internal")) {
+					diagnostics.add(`${label}: public signature references @internal ${target.name}`);
+				}
+			} else {
+				node.forEachChild(checkSignature);
+			}
+		}
+		for (const decl of symbol.declarations ?? []) checkSignature(decl);
+	}
+	return [...diagnostics];
 }
 
 /** Validate `@public` / `@internal` release tags across built declaration entry points. @internal */
@@ -161,6 +215,16 @@ export function checkApi(root: string): string[] {
 	const diagnostics: string[] = [];
 	const prepared: Array<{ entry: TypedEntryPoint; config: ExtractorConfig }> = [];
 
+	// Link uninstalled workspace siblings. Let NodeNext select the correct
+	// import/require condition when a specifier has multiple declaration targets.
+	const paths: Record<string, string[]> = Object.create(null);
+	for (const { specifier, dtsPath } of entries) {
+		paths[specifier] ??= [];
+		paths[specifier].push(dtsPath);
+	}
+	for (const specifier of Object.keys(paths)) {
+		if (paths[specifier].length > 1) delete paths[specifier];
+	}
 	for (const entry of entries) {
 		if (!existsSync(entry.dtsPath)) {
 			diagnostics.push(
@@ -168,7 +232,7 @@ export function checkApi(root: string): string[] {
 			);
 			continue;
 		}
-		prepared.push({ entry, config: prepareExtractorConfig(entry) });
+		prepared.push({ entry, config: prepareExtractorConfig(entry, paths) });
 	}
 
 	if (prepared.length === 0) {
@@ -180,6 +244,7 @@ export function checkApi(root: string): string[] {
 	});
 
 	for (const { entry, config } of prepared) {
+		diagnostics.push(...checkEntryPolicy(state.program as ts.Program, entry));
 		const entryErrors: string[] = [];
 		const result = Extractor.invoke(config, {
 			localBuild: true,

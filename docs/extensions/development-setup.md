@@ -149,7 +149,7 @@ To use `leitwerk-dev typecheck`, provide a root TypeScript configuration that in
 - `leitwerk:before-test` runs repository-specific checks before the test suite.
 - `leitwerk:after-typecheck` runs auxiliary type builds after typechecking.
 
-For packages with typed exports, run `npm exec -- leitwerk-dev api:check --workspace .` to check API classifications and public signature dependencies. See [API compatibility](process-sdk.md#api-compatibility) for `@public` and `@internal` rules.
+For packages with typed exports, build the declarations first. Then run `npm exec -- leitwerk-dev api:check --workspace .` to check API classifications and public signature dependencies. See [API compatibility](process-sdk.md#api-compatibility) for `@public` and `@internal` rules.
 
 ## Optional local core
 

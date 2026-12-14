@@ -1,5 +1,5 @@
 /** @public */
-export type FormFieldKind = "text" | "textarea" | "number" | "boolean" | "select";
+type FormFieldKind = "text" | "textarea" | "number" | "boolean" | "select";
 
 /** @public */
 export interface FormFieldOptionDefinition {
@@ -58,7 +58,7 @@ export interface FormFieldDefinition<TKind extends FormFieldKind = FormFieldKind
 }
 
 /** @public */
-export type ActionFormFieldKind = Exclude<FormFieldKind, "select">;
+type ActionFormFieldKind = Exclude<FormFieldKind, "select">;
 /** @public */
 export type ActionFormFieldDefinition = Omit<
 	FormFieldDefinition<ActionFormFieldKind>,

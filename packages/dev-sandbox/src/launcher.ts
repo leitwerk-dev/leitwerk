@@ -9,7 +9,7 @@ import type { SandboxCompositionFactory, SandboxInput } from "./index.js";
 import { assertSandboxPath, processIdentity, resetSandbox, sandboxDirectory } from "./storage.js";
 
 /** @public */
-export interface SandboxLauncherOptions {
+interface SandboxLauncherOptions {
 	/** @public */
 	publicRoot?: string;
 	/** @public */
@@ -22,7 +22,7 @@ export interface SandboxLauncherOptions {
 	cliEntry?: string;
 }
 
-/** Only these ambient values enter the sandbox process tree. @public */
+/** Only these ambient values enter the sandbox process tree. @internal */
 export function sandboxEnvironment(
 	directory: string,
 	ambient: NodeJS.ProcessEnv = process.env,
