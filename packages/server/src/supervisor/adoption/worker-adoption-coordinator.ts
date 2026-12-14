@@ -1,9 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { ProcessInstance } from "@leitwerk-dev/domain";
 import type { InputDelivery, IpcEnvelope } from "@leitwerk-dev/worker-protocol";
-import type { WorkerUnit, WorkerUnitDescriptor } from "@leitwerk-dev/worker-runners/types";
 import type { RepositoryBundle } from "../../db/repositories.js";
 import { toInputDelivery } from "../../process-input-dispatch.js";
+import type { WorkerUnit, WorkerUnitDescriptor } from "../../worker-runners/types.js";
 import type { WorkerHandle } from "../worker-supervisor.js";
 import type { WorkerUnitReclaimer } from "../worker-unit-reclaimer.js";
 import type { WorkerWebSocketIpcManager } from "../worker-websocket-ipc.js";
@@ -12,7 +12,7 @@ import { classifyWorkerDescriptor, workerDescriptorKey } from "./adoption-plan.j
 export interface WorkerAdoptionCoordinatorDeps {
 	startupObserver?: (
 		descriptor: WorkerUnitDescriptor,
-	) => import("@leitwerk-dev/worker-runners/types").WorkerStartObserver;
+	) => import("../../worker-runners/types.js").WorkerStartObserver;
 	startupTimeoutMs: number;
 	serverEpoch: string;
 	adoptionRetry?: {
@@ -25,7 +25,7 @@ export interface WorkerAdoptionCoordinatorDeps {
 			list(): Promise<WorkerUnitDescriptor[]>;
 			adopt(
 				descriptor: WorkerUnitDescriptor,
-				observer?: import("@leitwerk-dev/worker-runners/types").WorkerStartObserver,
+				observer?: import("../../worker-runners/types.js").WorkerStartObserver,
 			): Promise<WorkerUnit>;
 		};
 		webSocketIpc: WorkerWebSocketIpcManager;

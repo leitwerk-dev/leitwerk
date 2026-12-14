@@ -1,13 +1,11 @@
 import path from "node:path";
 import { Readable } from "node:stream";
-import {
-	parseSessionTransferHelperSpec,
-	prepareTransferArchive,
-} from "@leitwerk-dev/session-transfer";
+import { prepareTransferArchive } from "./archive.js";
+import { parseSessionTransferHelperSpec } from "./format.js";
 
 /** @internal */
 export const SESSION_TRANSFER_HELPER_ENTRY_PATH =
-	"/app/packages/worker-runners/dist/session-transfer-helper-cli.js";
+	"/app/packages/session-transfer/dist/session-transfer-helper-cli.js";
 /** @internal */
 export const SESSION_TRANSFER_HELPER_MOUNT_PATH = "/state";
 

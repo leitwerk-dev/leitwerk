@@ -9,10 +9,6 @@ import {
 	parsePiSessionHeader,
 	type SessionTransferLimits,
 } from "@leitwerk-dev/session-transfer";
-import type {
-	PreparedProcessStateExport,
-	ProcessStateExporter,
-} from "@leitwerk-dev/worker-runners";
 import type { LeitwerkConfig } from "./config/config-types.js";
 import type {
 	RepositoryBundle,
@@ -24,6 +20,7 @@ import type { ProcessSessionSource } from "./process-session-store.js";
 import type { SessionTransferHelperRelays } from "./session-transfer-helper-relays.js";
 import { createWorkerStorageLayout } from "./supervisor/worker-storage-layout.js";
 import type { WorkerSupervisor } from "./supervisor/worker-supervisor.js";
+import type { PreparedProcessStateExport, ProcessStateExporter } from "./worker-runners/types.js";
 
 const GRANT_LIFETIME_MS = 60 * 60 * 1000;
 const ATTEMPT_LEASE_MS = 90 * 1000;

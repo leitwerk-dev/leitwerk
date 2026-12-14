@@ -5,13 +5,13 @@ import {
 	type SessionTransferLimits,
 	sessionTransferPreflightReportSchema,
 } from "@leitwerk-dev/session-transfer";
-import type {
-	ProcessStateExportHelperRelay,
-	ProcessStateExportHelperReport,
-} from "@leitwerk-dev/worker-runners";
 import * as v from "valibot";
 import { createOpaqueToken, hashOpaqueToken, verifyOpaqueToken } from "./auth/auth-tokens.js";
 import type { RepositoryBundle } from "./db/repositories.js";
+import type {
+	ProcessStateExportHelperRelay,
+	ProcessStateExportHelperReport,
+} from "./worker-runners/types.js";
 
 interface HelperRuntime {
 	attemptId: string;

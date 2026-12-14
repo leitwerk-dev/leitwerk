@@ -2,7 +2,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Actor } from "@leitwerk-dev/domain";
-import type { ProcessVolume } from "@leitwerk-dev/worker-runners";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createProcessDeletionService } from "./process-deletion-service.js";
 import type { ProcessEngine } from "./process-engine/types.js";
@@ -11,6 +10,7 @@ import { createFileBackedProcessSessionSnapshotStore } from "./process-session-s
 import { ResultImageStore } from "./result-image-store.js";
 import type { WorkerSupervisor } from "./supervisor/worker-supervisor.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
+import type { ProcessVolume } from "./worker-runners/types.js";
 
 const ACTOR: Actor = { id: "operator", source: "auth" };
 

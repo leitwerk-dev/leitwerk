@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { DEFAULT_SESSION_TRANSFER_LIMITS } from "@leitwerk-dev/session-transfer";
-import type { ProcessStateExportHelperRelay } from "@leitwerk-dev/worker-runners";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LeitwerkConfig } from "./config/config-types.js";
 import { closeDatabase, createInMemoryDatabase, type LeitwerkDb } from "./db/database.js";
@@ -12,6 +11,7 @@ import {
 	createSessionTransferService,
 	type SessionTransferService,
 } from "./session-transfer-service.js";
+import type { ProcessStateExportHelperRelay } from "./worker-runners/types.js";
 
 const databases: LeitwerkDb[] = [];
 const services: SessionTransferService[] = [];

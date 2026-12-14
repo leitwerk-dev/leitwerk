@@ -5,6 +5,7 @@
 		"outDir": "dist",
 		"composite": true,
 		"types": ["node"],
+		"lib": ["ES2024", "DOM", "DOM.Iterable"],
 		"tsBuildInfoFile": "tsconfig.tsbuildinfo"
 	},
 	"include": ["src"],

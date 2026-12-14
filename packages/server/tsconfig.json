@@ -6,7 +6,7 @@
 		"lib": ["ES2024", "DOM", "DOM.Iterable"]
 	},
 	"include": ["src"],
-	"exclude": ["src/**/*.test.ts"],
+	"exclude": ["src/**/*.test.ts", "src/**/*.test-helper.ts"],
 	"references": [
 		{
 			"path": "../domain"
@@ -31,9 +31,6 @@
 		},
 		{
 			"path": "../worker-protocol"
-		},
-		{
-			"path": "../worker-runners"
 		},
 		{
 			"path": "../wiki"

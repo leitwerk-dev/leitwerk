@@ -25,13 +25,6 @@ import {
 	type WorkerQuestionResponsePayload,
 	type WorkerTurnTerminalRecordedPayload,
 } from "@leitwerk-dev/worker-protocol";
-import type {
-	ProcessVolume,
-	WorkerExitInfo,
-	WorkerRunner,
-	WorkerUnit,
-} from "@leitwerk-dev/worker-runners/types";
-import { WorkerStartDiagnosticError } from "@leitwerk-dev/worker-runners/types";
 import type { LeitwerkConfig } from "../config/config-types.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { LaunchCoordinator } from "../launch-coordinator.js";
@@ -39,6 +32,13 @@ import type { ProcessActionRegistry } from "../process-action-registry.js";
 import { getProcessTurnGraph, type ProcessGraphRegistry } from "../process-graph.js";
 import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
 import { resolveProcessStorageSize } from "../process-storage-size.js";
+import type {
+	ProcessVolume,
+	WorkerExitInfo,
+	WorkerRunner,
+	WorkerUnit,
+} from "../worker-runners/types.js";
+import { WorkerStartDiagnosticError } from "../worker-runners/types.js";
 import {
 	buildRuntimeProfileSelectionInput,
 	selectWorkerRuntimeProfile,

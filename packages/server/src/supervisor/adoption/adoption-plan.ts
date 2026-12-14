@@ -1,5 +1,5 @@
 import type { ProcessInstance, WorkerLease } from "@leitwerk-dev/domain";
-import type { WorkerUnitDescriptor } from "@leitwerk-dev/worker-runners/types";
+import type { WorkerUnitDescriptor } from "../../worker-runners/types.js";
 
 export type AdoptionClassification = "adopt" | "stop_stale" | "ignore_foreign";
 

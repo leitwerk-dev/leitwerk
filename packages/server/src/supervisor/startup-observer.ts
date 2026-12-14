@@ -1,6 +1,6 @@
 import type { StartupMilestone } from "@leitwerk-dev/domain";
-import type { WorkerStartObserver } from "@leitwerk-dev/worker-runners/types";
 import type { RepositoryBundle } from "../db/repositories.js";
+import type { WorkerStartObserver } from "../worker-runners/types.js";
 
 type Deps = Pick<RepositoryBundle, "leases" | "processes"> &
 	Partial<Pick<RepositoryBundle, "startupObservations">>;

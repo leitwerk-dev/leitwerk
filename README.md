@@ -25,7 +25,7 @@ Leitwerk runs software delivery workflows that combine AI work with human decisi
 
 ## Key packages
 
-Primary workspace packages under `packages/`; see [Architecture](docs/maintainers/architecture.md) for the full 18-package inventory.
+Primary workspace packages under `packages/`; see [Architecture](docs/maintainers/architecture.md) for the full 17-package inventory.
 
 | Package | Description |
 |---------|-------------|
@@ -36,8 +36,7 @@ Primary workspace packages under `packages/`; see [Architecture](docs/maintainer
 | **[@leitwerk-dev/extension-runtime](packages/extension-runtime)** | Extension discovery, catalog loading, and runtime definition assembly |
 | **[@leitwerk-dev/watcher-utils](packages/watcher-utils)** | Shared watcher orchestration |
 | **[@leitwerk-dev/external-writes](packages/external-writes)** | Idempotent external-write coordination |
-| **[@leitwerk-dev/server](packages/server)** | Fastify API, SQLite persistence, worker supervision, extension host |
-| **[@leitwerk-dev/worker-runners](packages/worker-runners)** | Local, Docker, and Kubernetes worker execution adapters |
+| **[@leitwerk-dev/server](packages/server)** | Fastify API, SQLite persistence, worker supervision, local/Docker/Kubernetes worker runners, extension host |
 | **[@leitwerk-dev/worker](packages/worker)** | Pi-backed selected-turn runtime and workspace manager |
 | **[@leitwerk-dev/ui](packages/ui)** | Svelte 5 operator UI |
 | **[@leitwerk-dev/test-support](packages/test-support)** | Fakes and integration-test helpers |

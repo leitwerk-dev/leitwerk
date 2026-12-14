@@ -20,14 +20,6 @@ import { DEFAULT_SESSION_TRANSFER_LIMITS } from "@leitwerk-dev/session-transfer"
 import { createPollingCoordinator, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import { topicWikiCapability } from "@leitwerk-dev/wiki/integration";
 import { createTopicWikiRepo, registerWikiTools } from "@leitwerk-dev/wiki/server";
-import {
-	cleanupRetainedProcessVolumes,
-	type ProcessStateExporter,
-	type ProcessStateExportHelperRelayProvider,
-	type ProcessVolume,
-	planProcessVolumeRetentionCleanup,
-	type WorkerRunner,
-} from "@leitwerk-dev/worker-runners";
 import Fastify, { type FastifyInstance } from "fastify";
 import { createAuthService } from "./auth/auth-service.js";
 import { getDefaultConfig, type LeitwerkConfig, validateConfig } from "./config/index.js";
@@ -134,6 +126,16 @@ import { createToolApprovalGate } from "./tool-approval-gate.js";
 import { recordTurnProgress } from "./turn-progress.js";
 import { createTurnWaitService } from "./turn-wait-service.js";
 import { createWatcherCheckService } from "./watcher-check-service.js";
+import {
+	cleanupRetainedProcessVolumes,
+	planProcessVolumeRetentionCleanup,
+} from "./worker-runners/process-volume-retention.js";
+import type {
+	ProcessStateExporter,
+	ProcessStateExportHelperRelayProvider,
+	ProcessVolume,
+	WorkerRunner,
+} from "./worker-runners/types.js";
 import { defaultWorkerRuntimeProfile } from "./worker-runtime-profile-selection.js";
 import { type Broadcaster, createBroadcaster } from "./ws/broadcast.js";
 
@@ -264,7 +266,7 @@ async function createConfiguredWorkerRunnerRuntime(input: {
 	onVolumePoolError: (error?: unknown) => void;
 	onImagePreparationEvent: NonNullable<
 		Parameters<
-			typeof import("@leitwerk-dev/worker-runners/kubernetes").createKubernetesWorkerRunner
+			typeof import("./worker-runners/kubernetes-worker-runner.js").createKubernetesWorkerRunner
 		>[0]["imagePreload"]
 	>["onEvent"];
 	localWorkerSpawnImpl?: AppOptions["localWorkerSpawnImpl"];
@@ -283,7 +285,7 @@ async function createConfiguredWorkerRunnerRuntime(input: {
 		};
 	}
 	if (input.config.workers.runner === "local") {
-		const { createLocalWorkerRunner } = await import("@leitwerk-dev/worker-runners/local");
+		const { createLocalWorkerRunner } = await import("./worker-runners/local-worker-runner.js");
 		const created = createLocalWorkerRunner({
 			command: input.config.local_worker?.command,
 			args: input.config.local_worker?.args,
@@ -298,8 +300,8 @@ async function createConfiguredWorkerRunnerRuntime(input: {
 	if (input.config.workers.runner === "kubernetes") {
 		const [{ createKubernetesWorkerRunner }, { createInClusterKubernetesApiClient }] =
 			await Promise.all([
-				import("@leitwerk-dev/worker-runners/kubernetes"),
-				import("@leitwerk-dev/worker-runners/kubernetes-client"),
+				import("./worker-runners/kubernetes-worker-runner.js"),
+				import("./worker-runners/kubernetes-http-client.js"),
 			]);
 		const processVolume = input.config.kubernetes?.process_volume;
 		const kubernetesDocker = resolveKubernetesDockerConfig(input.config);
@@ -359,8 +361,8 @@ async function createConfiguredWorkerRunnerRuntime(input: {
 		return { ...created, webSocketIpc: input.webSocketIpc };
 	}
 	const [{ createDockerWorkerRunner }, { createDockerEngineHttpClient }] = await Promise.all([
-		import("@leitwerk-dev/worker-runners/docker"),
-		import("@leitwerk-dev/worker-runners/docker-client"),
+		import("./worker-runners/docker-worker-runner.js"),
+		import("./worker-runners/docker-engine-http-client.js"),
 	]);
 	const dockerVolume = input.config.docker?.process_volume;
 	const exporterProfile = configuredExporterProfile(input.config);

@@ -5,7 +5,7 @@ import type {
 	WorkerRunner,
 	WorkerUnit,
 	WorkerUnitRef,
-} from "@leitwerk-dev/worker-runners/types";
+} from "../worker-runners/types.js";
 
 /** @internal */
 export interface WorkerUnitCleanupLogger {

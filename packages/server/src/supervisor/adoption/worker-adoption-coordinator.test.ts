@@ -1,8 +1,8 @@
 import type { ProcessInput, ProcessInstance } from "@leitwerk-dev/domain";
 import type { IpcEnvelope } from "@leitwerk-dev/worker-protocol";
-import type { WorkerUnit, WorkerUnitDescriptor } from "@leitwerk-dev/worker-runners/types";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RepositoryBundle } from "../../db/repositories.js";
+import type { WorkerUnit, WorkerUnitDescriptor } from "../../worker-runners/types.js";
 import type { WorkerHandle } from "../worker-supervisor.js";
 import { createWorkerUnitReclaimer } from "../worker-unit-reclaimer.js";
 import type { WorkerWebSocketIpcManager } from "../worker-websocket-ipc.js";

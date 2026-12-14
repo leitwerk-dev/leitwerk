@@ -1,7 +1,7 @@
 import type { ProcessInstance, ProcessProject } from "@leitwerk-dev/domain";
 import type { ExtensionProcessDefinition } from "@leitwerk-dev/process-sdk";
-import { WorkerStartDiagnosticError } from "@leitwerk-dev/worker-runners/types";
 import type { LeitwerkConfig } from "./config/config-types.js";
+import { WorkerStartDiagnosticError } from "./worker-runners/types.js";
 
 /** Positive Kubernetes resource quantity; whitespace and negative sizes are invalid. */
 export function isValidStorageSize(value: unknown): value is string {
