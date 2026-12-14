@@ -1,9 +1,7 @@
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
 import { describe, expect, it } from "vitest";
-import {
-	shouldPreservePersistedLeafForActiveTurnResume,
-	validateRepositoryCredentials,
-} from "./bootstrap.js";
+import { shouldPreservePersistedLeafForActiveTurnResume } from "../turn-tree-planning.js";
+import { validateRepositoryCredentials } from "./bootstrap.js";
 
 function acceptedTurnStart(turnRecordId: string): TurnStartRecord {
 	return {

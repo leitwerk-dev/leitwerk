@@ -212,20 +212,21 @@ export async function executeSelectedTurn(
 			turnDef: LlmTurnDefinition<TOutcome, unknown, unknown>,
 			_options?: TurnOptions,
 		): Promise<TurnResult<TOutcome>> {
-			if (selectedTurnType !== "llm") {
+			if (input.session.kind !== "llm") {
 				throw new TurnExecutionError(
 					currentTurnId,
 					"protocol_error",
 					`Selected turn '${currentTurnId}' of type '${selectedTurnType}' cannot call run.turn()`,
 				);
 			}
+			const llmSession = input.session;
 			turnDef = applyOutcomeContract(
 				turnDef,
-				input.session.outcomeContract ??
+				llmSession.outcomeContract ??
 					resolveOutcomeContract(
 						turnDef,
 						{ params: ctx.params, state: ctx.state },
-						input.session.iteration,
+						llmSession.iteration,
 					),
 			);
 			assertValidLlmTurnDefinition(currentTurnId, turnDef);
@@ -236,8 +237,8 @@ export async function executeSelectedTurn(
 					`Turn '${currentTurnId}' requires a Pi handle`,
 				);
 			}
-			let prepared = input.session.llmPreparation?.data;
-			if (turnDef.prepare && !input.session.llmPreparation) {
+			let prepared = llmSession.llmPreparation?.data;
+			if (turnDef.prepare && !llmSession.llmPreparation) {
 				try {
 					prepared = normalizePreparedData(
 						await turnDef.prepare({
@@ -277,15 +278,15 @@ export async function executeSelectedTurn(
 				turnDef,
 				turnId: currentTurnId,
 				acceptedTurnRecordId: input.turnRecordId,
-				turnStartRecordId: input.session.startRecordId,
-				preparedTurnStart: input.session.kind === "llm" ? input.session.preparedTurnStart : null,
-				configSnapshot: input.session.kind === "llm" ? input.session.configSnapshot : undefined,
+				turnStartRecordId: llmSession.startRecordId,
+				preparedTurnStart: llmSession.preparedTurnStart,
+				configSnapshot: llmSession.configSnapshot,
 				preTurnTargetedInputs: input.targetedInputs,
 				scheduler: input.scheduler,
 				resultImageTools: input.resultImageTools,
-				turnMaxDurationMs: input.session.settings.turnMaxDurationMs,
-				turnInactivityTimeoutMs: input.session.settings.turnInactivityTimeoutMs,
-				turnAbortGracePeriodMs: input.session.settings.turnAbortGracePeriodMs,
+				turnMaxDurationMs: llmSession.settings.turnMaxDurationMs,
+				turnInactivityTimeoutMs: llmSession.settings.turnInactivityTimeoutMs,
+				turnAbortGracePeriodMs: llmSession.settings.turnAbortGracePeriodMs,
 				operatorAbortSignal: input.signal,
 				callbacks: {
 					requestQuestions: input.requestQuestions,

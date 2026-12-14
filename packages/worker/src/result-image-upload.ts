@@ -9,7 +9,7 @@ import {
 	parseWorkerResultImageUploadResponse,
 	WORKER_RESULT_IMAGE_WORKER_ID_HEADER,
 } from "@leitwerk-dev/worker-protocol";
-import { resolveWorkerHttpUrl } from "./worker-http.js";
+import { resolveWorkerHttpUrl } from "./ipc.js";
 
 type ImageEntry = { path: string; alt: string };
 type FailedImage = ImageEntry & { status: "failed"; code: string; message: string };

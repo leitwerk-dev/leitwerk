@@ -7,12 +7,7 @@ import {
 	type WorkerErrorClass,
 } from "@leitwerk-dev/domain";
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
-import type {
-	LlmTurnDefinition,
-	PiTreeNode,
-	WorkerProcessContext,
-} from "@leitwerk-dev/process-sdk";
-import { resolveLlmTurnRestorePrimaryLeafAfterTurn } from "@leitwerk-dev/process-sdk";
+import type { LlmTurnDefinition, WorkerProcessContext } from "@leitwerk-dev/process-sdk";
 import type { ConfigSnapshot } from "@leitwerk-dev/protocol";
 import type { WorkerDiagnosticPayload, WorkerOperationEmitter } from "../diagnostics.js";
 import {
@@ -22,27 +17,21 @@ import {
 } from "../identified-pi-entry.js";
 import {
 	type LogicalTurnPromptPlan,
-	executeLogicalPromptPlan as runLogicalPromptPlan,
-} from "../logical-prompt-runner.js";
-import {
 	MAX_MISSING_TOOL_CALL_RECOVERY_ATTEMPTS,
+	executeLogicalPromptPlan as runLogicalPromptPlan,
 	runMissingToolRecovery,
-} from "../missing-tool-recovery-runner.js";
+} from "../logical-prompt-runner.js";
 import type { PiTreeHandle } from "../pi-adapter.js";
 import {
 	type AppliedTargetedInputMetadata,
 	applyPreTurnTargetedInputs,
 	type PreTurnTargetedInput,
-	resolvePreTurnTargetStartSelection,
 	validatePreTurnTargetedInputs,
 } from "../pre-turn-targeted-inputs.js";
 import type { WorkerQuestionRequest } from "../question-tool.js";
 import {
-	resolvePromptlessTurnResumeReason,
-	resolveTurnContinuationState,
-} from "../turn-continuation.js";
-import {
-	buildTurnFailureReport,
+	failTurnFromError,
+	resolveTurnRecordIdForExecution,
 	TurnExecutionError,
 	type TurnFailureReportOptions,
 	toErrorMessage,
@@ -52,14 +41,13 @@ import {
 	createTurnOutcomeToolSession,
 	type ToolCompletionSnapshot,
 } from "../turn-outcome-tool-session.js";
-import { resolveTurnRecordIdForExecution } from "../turn-record-id.js";
 import {
-	planTurnTreeExecution,
 	positionHandleForTurn,
+	resolveAcceptedTurnTreePlan,
 	resolveRootEntryIdFromHandle,
+	resolveTurnContinuationState,
 	restoreHandleAfterTurn,
-	type TurnTreePlan,
-} from "../turn-tree-strategy.js";
+} from "../turn-tree-planning.js";
 import { readProcessProductRefs, readProcessSemanticEntryRefs } from "../worker-payloads.js";
 import type { ResultImageToolFactory, WorkerRuntimeScheduler } from "./adapters.js";
 
@@ -117,79 +105,6 @@ export interface LlmTurnExecutorCallbacks {
 	reportProgress?: import("@leitwerk-dev/process-sdk").LlmTurnPreparationContext["reportProgress"];
 }
 
-/** Pi writes these on new sessions before any conversational content exists. */
-const PI_SESSION_BOOTSTRAP_ENTRY_TYPES = new Set(["model_change", "thinking_level_change"]);
-
-/**
- * Empty-tree prepared starts mean "no conversational fork yet". Pi still appends
- * model/thinking bootstrap entries when activating a new session, so those alone
- * must not invalidate the receipt.
- */
-export function isPiTreeEmptyForPreparedEmptyPlan(
-	piHandle: Pick<PiTreeHandle, "getTree">,
-): boolean {
-	const isBootstrapOnly = (node: PiTreeNode): boolean =>
-		PI_SESSION_BOOTSTRAP_ENTRY_TYPES.has(node.entry.type) && node.children.every(isBootstrapOnly);
-	return piHandle.getTree().every(isBootstrapOnly);
-}
-
-/**
- * Convert the bootstrap receipt into the executor plan without consulting the
- * current process state. The receipt is the pre-acceptance decision; runtime
- * may only verify that the retained tree still supports it.
- */
-function treePlanFromPreparedStart(input: {
-	preparedStart: PreparedTurnStart;
-	turnDef: LlmTurnDefinition<string, unknown, unknown>;
-	piHandle: PiTreeHandle;
-	allowRetainedExecution?: boolean;
-}): TurnTreePlan {
-	const { preparedStart, turnDef, piHandle } = input;
-	if (preparedStart.pathType !== turnDef.branchType) {
-		throw new Error("Accepted tree plan path type no longer matches the selected turn");
-	}
-	if (preparedStart.contextMode !== turnDef.context) {
-		throw new Error("Accepted tree plan context mode no longer matches the selected turn");
-	}
-
-	switch (preparedStart.startTarget.kind) {
-		case "current_leaf":
-			if (preparedStart.forkPiEntryId === null) {
-				if (!input.allowRetainedExecution && !isPiTreeEmptyForPreparedEmptyPlan(piHandle)) {
-					throw new Error("Accepted empty-tree plan no longer has an empty Pi tree");
-				}
-			} else if (
-				!piHandle
-					.getBranch(piHandle.getLeafId() ?? undefined)
-					.some((entry) => entry.id === preparedStart.forkPiEntryId)
-			) {
-				throw new Error("Pi tree leaf no longer matches the accepted tree plan");
-			}
-			break;
-		case "entry":
-			if (
-				preparedStart.forkPiEntryId !== preparedStart.startTarget.entryId ||
-				!piHandle.getEntry(preparedStart.startTarget.entryId)
-			) {
-				throw new Error("Pi tree entry no longer matches the accepted tree plan");
-			}
-			break;
-		case "root":
-			if (preparedStart.forkPiEntryId !== null) {
-				throw new Error("Accepted root tree plan must not retain a fork entry");
-			}
-			break;
-	}
-
-	return {
-		pathType: preparedStart.pathType,
-		forkPiEntryId: preparedStart.forkPiEntryId,
-		savedPrimaryLeafId: piHandle.getLeafId(),
-		restorePrimaryLeafAfterTurn: resolveLlmTurnRestorePrimaryLeafAfterTurn(turnDef),
-		startTarget: preparedStart.startTarget,
-	};
-}
-
 export async function executeLlmTurn<TOutcome extends string>(input: {
 	resolvedWorkerProcess: ResolvedWorkerProcess;
 	ctx: WorkerProcessContext;
@@ -199,7 +114,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 	turnId: string;
 	acceptedTurnRecordId: string | null;
 	turnStartRecordId?: string | null;
-	preparedTurnStart?: PreparedTurnStart | null;
+	preparedTurnStart: PreparedTurnStart;
 	configSnapshot?: ConfigSnapshot;
 	preTurnTargetedInputs?: readonly PreTurnTargetedInput[];
 	scheduler: WorkerRuntimeScheduler;
@@ -215,7 +130,6 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		input.callbacks.emit?.({ kind: "trace", payload });
 	const reportError = (payload: WorkerDiagnosticPayload) =>
 		input.callbacks.emit?.({ kind: "error", payload });
-	const taint = (reason: string) => input.callbacks.emit?.({ kind: "session_tainted", reason });
 	const activePiHandle = input.piHandle;
 	const turnType: ProcessTurnType = "llm";
 	const rootEntryId = resolveRootEntryIdFromHandle(activePiHandle);
@@ -249,89 +163,23 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		typeof input.acceptedTurnRecordId === "string" &&
 		input.acceptedTurnRecordId.trim() !== "";
 	const semanticEntryRefs = readProcessSemanticEntryRefs(input.ctx.state);
-	const preTurnStartSelection = resolvePreTurnTargetStartSelection(preTurnTargetedInputs);
-	if (
-		input.acceptedTurnRecordId !== null &&
-		input.acceptedTurnRecordId !== undefined &&
-		turnStartRecordId &&
-		!input.preparedTurnStart
-	) {
-		throw new TurnExecutionError(
-			turnId,
-			"infrastructure",
-			`Accepted LLM turn '${turnId}' lacks its prepared tree start`,
-		);
-	}
-	const preparedTreePlan = input.preparedTurnStart
-		? treePlanFromPreparedStart({
-				preparedStart: input.preparedTurnStart,
-				turnDef: input.turnDef,
-				piHandle: activePiHandle,
-				allowRetainedExecution: hasActiveTurnResume,
-			})
-		: null;
-	let treePlan: TurnTreePlan;
-	if (hasActiveTurnResume) {
-		const persistedPrimaryLeafId = semanticEntryRefs?.currentPrimaryPathLeaf?.entryId ?? null;
-		treePlan = {
-			// A replacement continues the already identified accepted kickoff. It
-			// must not reposition to the original pre-kickoff target.
-			pathType: input.turnDef.branchType,
-			// Preserve the acceptance receipt's provenance in all lifecycle callbacks.
-			// Only positioning changes for an in-flight replacement.
-			forkPiEntryId: preparedTreePlan?.forkPiEntryId ?? currentLeafIdBeforePlan,
-			savedPrimaryLeafId:
-				input.turnDef.branchType === "primary"
-					? null
-					: persistedPrimaryLeafId && activePiHandle.getEntry(persistedPrimaryLeafId)
-						? persistedPrimaryLeafId
-						: currentLeafIdBeforePlan,
-			restorePrimaryLeafAfterTurn: resolveLlmTurnRestorePrimaryLeafAfterTurn(input.turnDef),
-			startTarget: { kind: "current_leaf" },
-		};
-	} else if (preparedTreePlan) {
-		treePlan = {
-			...preparedTreePlan,
-			// Failed-turn continuation owns restoration of the pre-failure primary
-			// path; receipt preparation remains authoritative for the start target.
-			savedPrimaryLeafId:
-				continuationState && input.turnDef.branchType !== "primary"
-					? continuationState.savedPrimaryLeafId
-					: preparedTreePlan.savedPrimaryLeafId,
-		};
-	} else if (continuationState) {
-		treePlan = {
-			pathType: input.turnDef.branchType,
-			forkPiEntryId: continuationState.continueFromPiEntryId,
-			savedPrimaryLeafId:
-				input.turnDef.branchType === "primary" ? null : continuationState.savedPrimaryLeafId,
-			restorePrimaryLeafAfterTurn: resolveLlmTurnRestorePrimaryLeafAfterTurn(input.turnDef),
-			startTarget: {
-				kind: "entry",
-				entryId: continuationState.continueFromPiEntryId,
-			},
-		};
-	} else {
-		treePlan = planTurnTreeExecution({
-			turnDef: input.turnDef,
-			currentLeafId: currentLeafIdBeforePlan,
-			rootEntryId,
-			semanticEntryRefs,
-			productRefs: readProcessProductRefs(input.ctx.state),
-			entryExists: (entryId) => activePiHandle.getEntry(entryId) !== undefined,
-			preTurnStartSelection,
-			hasPreTurnTargetedInputs: preTurnTargetedInputs.length > 0,
-		});
-	}
-	const initialPromptlessTurnResumeReason = resolvePromptlessTurnResumeReason({
-		process: input.ctx.process,
-		acceptedTurnRecordId: input.acceptedTurnRecordId,
-		turnId,
-		hasFailedTurnContinuation: continuationState !== null,
-		preTurnTargetedInputs,
-		piHandleIsResumed: hasActiveTurnResume,
-		hasCurrentLeaf: activePiHandle.getLeafId() !== null,
+	const treePlan = resolveAcceptedTurnTreePlan({
+		preparedStart: input.preparedTurnStart,
+		turnDef: input.turnDef,
+		piHandle: activePiHandle,
+		hasActiveTurnResume,
+		continuationState,
+		semanticEntryRefs,
+		currentLeafIdBeforePlan,
 	});
+	const initialPromptlessTurnResumeReason = continuationState
+		? "failed_turn_continue"
+		: preTurnTargetedInputs.length &&
+				preTurnTargetedInputs.every((item) => item.source === "action_prompt")
+			? "targeted_follow_up"
+			: hasActiveTurnResume
+				? "active_turn_resume"
+				: null;
 	const toolSession = createTurnOutcomeToolSession({
 		turnId,
 		turnRecordId,
@@ -453,22 +301,17 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		currentLeafId: string | null,
 		messagePrefix: string,
 		options: { restorePrimaryLeaf?: boolean } = {},
-	): Promise<never> => {
-		const failure = buildTurnFailureReport(error, { turnId, currentLeafId, messagePrefix });
-		if (failure.taintReason) {
-			taint(failure.taintReason);
-		}
-		return failWithWorkerError(
+	): Promise<never> =>
+		failTurnFromError(error, {
+			turnId,
+			turnRecordId,
+			currentLeafId,
 			code,
-			failure.errorClass,
-			failure.message,
-			failure.resultPiEntryId,
-			options.restorePrimaryLeaf === undefined
-				? (failure.options ?? {})
-				: { ...(failure.options ?? {}), restorePrimaryLeaf: options.restorePrimaryLeaf },
-			failure.details,
-		);
-	};
+			emit: input.callbacks.emit,
+			messagePrefix,
+			restorePrimaryLeaf: options.restorePrimaryLeaf,
+			reportFailedTurn,
+		});
 
 	let promptText: string | null = null;
 	if (
@@ -510,14 +353,14 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		}
 		try {
 			const expectedParentId = hasActiveTurnResume
-				? (preparedTreePlan?.forkPiEntryId ?? null)
+				? input.preparedTurnStart.forkPiEntryId
 				: activePiHandle.getLeafId();
 			await ensureIdentifiedCompaction({
 				piHandle: activePiHandle,
 				identity: { kind: "turn_compaction", startRecordId: turnStartRecordId },
 				expectedParentId,
 				allowDescendantParent:
-					hasActiveTurnResume && preparedTreePlan?.startTarget.kind === "current_leaf",
+					hasActiveTurnResume && input.preparedTurnStart.startTarget.kind === "current_leaf",
 				requireOnCurrentBranch: hasActiveTurnResume,
 				reuseWithoutBranching: hasActiveTurnResume,
 			});
@@ -539,12 +382,11 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		}
 	}
 	if (preTurnTargetedInputs.length > 0) {
-		const semanticEntryRefs = readProcessSemanticEntryRefs(input.ctx.state);
 		const productRefs = readProcessProductRefs(input.ctx.state);
 		const targetValidationError = validatePreTurnTargetedInputs({
 			turnId,
 			inputs: preTurnTargetedInputs,
-			treePlan: hasActiveTurnResume ? (preparedTreePlan ?? treePlan) : treePlan,
+			startTarget: input.preparedTurnStart.startTarget,
 			semanticEntryRefs,
 			productRefs,
 			currentLeafId: prePositionLeafId,
@@ -561,7 +403,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 				pathType,
 				...(hasActiveTurnResume
 					? {
-							recoveryBaseEntryId: preparedTreePlan?.forkPiEntryId ?? null,
+							recoveryBaseEntryId: input.preparedTurnStart.forkPiEntryId,
 							reuseExistingWithoutBranching: true,
 							requireExisting: true,
 						}
@@ -603,7 +445,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 							kind: "turn_compaction",
 							startRecordId: turnStartRecordId,
 						})?.id ?? null)
-					: (preparedTreePlan?.forkPiEntryId ?? null),
+					: input.preparedTurnStart.forkPiEntryId,
 			allowDescendantParent: hasActiveTurnResume,
 			requireOnCurrentBranch: true,
 		});

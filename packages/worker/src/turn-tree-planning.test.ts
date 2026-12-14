@@ -7,12 +7,13 @@ import {
 import { StubPiTreeHandle } from "@leitwerk-dev/test-support/worker-testing";
 import { describe, expect, it, vi } from "vitest";
 import {
+	isPiTreeEmptyForPreparedEmptyPlan,
 	planTurnTreeExecution,
 	positionHandleForTurn,
 	resolveRootEntryId,
 	resolveRootEntryIdFromHandle,
 	restoreHandleAfterTurn,
-} from "./turn-tree-strategy.js";
+} from "./turn-tree-planning.js";
 
 function messageEntry(id: string, parentId: string | null): PiTreeEntry {
 	return {
@@ -451,5 +452,41 @@ describe("restoreHandleAfterTurn", () => {
 
 		expect(piHandle.branch).not.toHaveBeenCalled();
 		expect(piHandle.branchFromRoot).toHaveBeenCalled();
+	});
+});
+
+function emptyTreeNode(type: string, children: PiTreeNode[] = []): PiTreeNode {
+	return {
+		entry: {
+			id: type,
+			parentId: null,
+			type,
+			timestamp: "2026-01-01T00:00:00.000Z",
+			...(type === "message" ? { message: { role: "user", content: "draft a poem" } } : {}),
+		},
+		children: children.map((child) => ({
+			...child,
+			entry: { ...child.entry, parentId: type },
+		})),
+	};
+}
+
+describe("isPiTreeEmptyForPreparedEmptyPlan", () => {
+	it("treats a literally empty Pi tree as empty", () => {
+		expect(isPiTreeEmptyForPreparedEmptyPlan({ getTree: () => [] })).toBe(true);
+	});
+
+	it("treats Pi bootstrap model/thinking entries alone as empty", () => {
+		const tree = [emptyTreeNode("model_change", [emptyTreeNode("thinking_level_change")])];
+		expect(isPiTreeEmptyForPreparedEmptyPlan({ getTree: () => tree })).toBe(true);
+	});
+
+	it("treats trees with conversational messages as non-empty", () => {
+		const tree = [
+			emptyTreeNode("model_change", [
+				emptyTreeNode("thinking_level_change", [emptyTreeNode("message")]),
+			]),
+		];
+		expect(isPiTreeEmptyForPreparedEmptyPlan({ getTree: () => tree })).toBe(false);
 	});
 });

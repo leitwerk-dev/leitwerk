@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import type {
 	FailedTurnRecoveryContext,
+	ProcessInstance,
 	TurnFailureCode,
 	WorkerErrorClass,
 } from "@leitwerk-dev/domain";
 import { isWorkerErrorClass, toErrorMessage } from "@leitwerk-dev/domain";
+import type { WorkerOperationEmitter } from "./diagnostics.js";
 import { isPiBranchDriftError } from "./pi-branch-guard.js";
 
 export type TurnFailureReportOptions = {
@@ -89,6 +92,76 @@ export function buildTurnFailureReport(
 				}
 			: {}),
 	};
+}
+
+/** @internal */
+export function resolveTurnRecordIdForExecution(
+	process: Pick<ProcessInstance, "selectedTurnId">,
+	turnId: string,
+	acceptedTurnRecordId?: string | null,
+): string {
+	if (
+		process.selectedTurnId === turnId &&
+		typeof acceptedTurnRecordId === "string" &&
+		acceptedTurnRecordId.trim() !== ""
+	) {
+		return acceptedTurnRecordId;
+	}
+	return `trn_${randomUUID().replace(/-/g, "")}`;
+}
+
+/** @internal */
+export function failTurnFromError(
+	error: unknown,
+	input: {
+		turnId: string;
+		turnRecordId: string;
+		currentLeafId: string | null;
+		code: string;
+		emit?: WorkerOperationEmitter;
+		emitWorkerError?: boolean;
+		fallbackErrorClass?: WorkerErrorClass;
+		messagePrefix?: string;
+		restorePrimaryLeaf?: boolean;
+		reportFailedTurn: (
+			errorClass: WorkerErrorClass,
+			message: string,
+			resultPiEntryId: string | null,
+			options?: TurnFailureReportOptions,
+		) => Promise<never>;
+	},
+): Promise<never> {
+	const failure = buildTurnFailureReport(error, {
+		turnId: input.turnId,
+		currentLeafId: input.currentLeafId,
+		fallbackErrorClass: input.fallbackErrorClass,
+		messagePrefix: input.messagePrefix,
+	});
+	if (failure.taintReason) {
+		input.emit?.({ kind: "session_tainted", reason: failure.taintReason });
+	}
+	if (input.emitWorkerError ?? true) {
+		input.emit?.({
+			kind: "error",
+			payload: {
+				level: "error",
+				code: input.code,
+				message: failure.message,
+				turnRecordId: input.turnRecordId,
+				turnId: input.turnId,
+				errorClass: failure.errorClass,
+				...(failure.details ? { details: failure.details } : {}),
+			},
+		});
+	}
+	return input.reportFailedTurn(
+		failure.errorClass,
+		failure.message,
+		failure.resultPiEntryId,
+		input.restorePrimaryLeaf === undefined
+			? failure.options
+			: { ...(failure.options ?? {}), restorePrimaryLeaf: input.restorePrimaryLeaf },
+	);
 }
 
 export { toErrorMessage } from "@leitwerk-dev/domain";

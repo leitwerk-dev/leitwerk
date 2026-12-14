@@ -4,10 +4,13 @@ import type {
 	ProcessTurnType,
 } from "@leitwerk-dev/domain";
 import type { PiTreeHandle } from "./pi-adapter.js";
-import { classifyRuntimeError, TurnExecutionError } from "./turn-execution-error.js";
+import {
+	classifyRuntimeError,
+	resolveTurnRecordIdForExecution,
+	TurnExecutionError,
+} from "./turn-execution-error.js";
 import { TurnExecutionFailure, type TurnExecutionMeta } from "./turn-execution-result.js";
-import { resolveTurnRecordIdForExecution } from "./turn-record-id.js";
-import { resolveRootEntryIdFromHandle } from "./turn-tree-strategy.js";
+import { resolveRootEntryIdFromHandle } from "./turn-tree-planning.js";
 import { readProcessSemanticEntryRefs } from "./worker-payloads.js";
 
 export interface AutomaticTurnResult {

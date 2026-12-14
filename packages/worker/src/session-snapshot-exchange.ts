@@ -9,7 +9,7 @@ import {
 	WORKER_SESSION_SNAPSHOT_WORKER_ID_HEADER,
 	WORKER_SNAPSHOT_TOKEN_ENV,
 } from "@leitwerk-dev/worker-protocol";
-import { resolveWorkerHttpUrl } from "./worker-http.js";
+import { resolveWorkerHttpUrl } from "./ipc.js";
 
 /** @internal */
 export type SessionSnapshotUploadResult =

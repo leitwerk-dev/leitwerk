@@ -1,7 +1,7 @@
 import { createTestQuestion } from "@leitwerk-dev/test-support/fixtures";
 import type { ServerToWorkerMessage } from "@leitwerk-dev/worker-protocol";
 import { describe, expect, it, vi } from "vitest";
-import { WorkerQuestionBridge } from "./question-bridge.js";
+import { WorkerQuestionBridge } from "./replaying-request-bridge.js";
 
 const questions = [createTestQuestion()];
 
