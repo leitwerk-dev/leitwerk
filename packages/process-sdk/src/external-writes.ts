@@ -1,5 +1,67 @@
 import type { ExternalWriteType } from "@leitwerk-dev/domain";
-import type { ExternalWrites, WriteIdentity, WriteOperation } from "./contracts.js";
+
+/** @public */
+export interface WriteIdentity {
+	/** @public */
+	writeType: ExternalWriteType;
+	/** @public */
+	dedupKey: string;
+}
+
+/** @public */
+export interface WriteOperation<T extends NonNullable<unknown> = NonNullable<unknown>> {
+	/** @public */
+	execute(): Promise<T>;
+	/** @public */
+	reconcile(
+		phase: "before_execute" | "after_execute_error" | "already_recorded",
+	): Promise<T | null>;
+	/** @public */
+	toMetadata(value: T): Record<string, unknown>;
+}
+
+/** Process-bound write coordination supplied by the server. @public */
+export interface ExternalWrites {
+	/** Return the recovered or newly created remote value. @public */
+	ensure<T extends NonNullable<unknown>>(
+		identity: WriteIdentity,
+		operation: WriteOperation<T>,
+	): Promise<T>;
+	/** Record completion without remote reconciliation. @public */
+	logOnly(identity: WriteIdentity, execute: () => Promise<Record<string, unknown>>): Promise<void>;
+}
+
+/** Durable cross-process publication identity and retained binding. @internal */
+export interface PublicationReceipt {
+	/** @internal */
+	triggered?: boolean;
+	/** @internal */
+	key: string;
+	/** @internal */
+	topicId: string;
+	/** @internal */
+	binding: Record<string, unknown>;
+	/** @internal */
+	externalId: string | null;
+	/** @internal */
+	url: string | null;
+}
+
+/** @internal */
+export interface PublicationStore {
+	/** @internal */
+	publication(key: string): PublicationReceipt | null;
+	/** @internal */
+	publicationByExternalId(externalId: string): PublicationReceipt | null;
+	/** @internal */
+	reservePublication(input: PublicationReceipt): boolean;
+	/** @internal */
+	finishPublication(key: string, externalId: string, url: string): void;
+	/** @internal */
+	releaseRejectedPublication(key: string): void;
+	/** @internal */
+	markPublicationTriggered(key: string): void;
+}
 
 /** @internal */
 export class ExternalWriteMissingRemoteError extends Error {
@@ -15,23 +77,23 @@ export class ExternalWriteMissingRemoteError extends Error {
 	}
 }
 
-/** @internal */
+/** @public */
 export interface ExternalWriteLogRecordInput {
-	/** @internal */
+	/** @public */
 	instanceId: string;
-	/** @internal */
+	/** @public */
 	writeType: ExternalWriteType;
-	/** @internal */
+	/** @public */
 	dedupKey: string;
-	/** @internal */
+	/** @public */
 	metadata?: Record<string, unknown>;
 }
 
-/** @internal */
+/** @public */
 export interface ExternalWriteLogRepoLike {
-	/** @internal */
+	/** @public */
 	hasDedupKey(dedupKey: string): boolean;
-	/** @internal */
+	/** @public */
 	record(input: ExternalWriteLogRecordInput): unknown;
 }
 

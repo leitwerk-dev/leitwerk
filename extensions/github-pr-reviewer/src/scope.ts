@@ -2,9 +2,9 @@ import type { GitHubPullRequest, GitHubRepository, GitHubReviewClient } from "@l
 import {
 	defineProcessWatcherSource,
 	type LaunchPreparationCheck,
+	parseDurationMs,
 	parseProcessWatcherLaunchModelConfig,
 } from "@leitwerk-dev/process-sdk";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import type { Revision } from "./revision.js";
 
 /** @internal */

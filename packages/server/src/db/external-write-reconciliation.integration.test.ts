@@ -1,10 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	bindExternalWrites,
-	ExternalWriteMissingRemoteError,
-} from "@leitwerk-dev/external-writes/internal";
+import { bindExternalWrites, ExternalWriteMissingRemoteError } from "@leitwerk-dev/process-sdk";
 import { expect, it } from "vitest";
 import { createOwnedDatabaseScope } from "../test-helpers/owned-test-deps.js";
 import { closeDatabase } from "./database.js";

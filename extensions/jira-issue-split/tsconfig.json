@@ -10,9 +10,6 @@
 	"references": [
 		{
 			"path": "../../packages/wiki"
-		},
-		{
-			"path": "../../packages/external-writes"
 		}
 	]
 }

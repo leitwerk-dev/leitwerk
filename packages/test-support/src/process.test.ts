@@ -1,4 +1,3 @@
-import type { ExternalWriteLogRepoLike } from "@leitwerk-dev/external-writes";
 import {
 	coreHostCapabilities,
 	emptyParamsCodec,
@@ -94,7 +93,7 @@ describe("supported process harness", () => {
 					setupServer(api) {
 						const deps = api.get(coreHostCapabilities.serverSetup);
 						if (!deps || Array.isArray(deps)) throw new Error("Missing server setup");
-						const writes = deps.externalWrites as ExternalWriteLogRepoLike;
+						const writes = deps.externalWrites;
 						api.events.on("process_created", async (event) => {
 							await Promise.resolve();
 							delivered.push(event.instanceId);

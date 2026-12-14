@@ -1,15 +1,13 @@
 import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	type CoreServerSetupDeps,
+	createPollSchedule,
 	defineProcessWatcherSource,
+	type emptyPollResult,
+	parseDurationMs,
 	parseProcessWatcherLaunchModelConfig,
 	runDueProcessWatcherChecks,
 } from "@leitwerk-dev/process-sdk";
-import {
-	createPollSchedule,
-	type emptyPollResult,
-	parseDurationMs,
-} from "@leitwerk-dev/watcher-utils";
 import type { GitLabIntegration } from "./capability.js";
 import type { GitLabIssue, GitLabProject } from "./client.js";
 import { type GitLabSelection, parseGitLabSelection, selectGitLabProjects } from "./selection.js";

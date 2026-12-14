@@ -1,8 +1,9 @@
 import { readFile, unlink } from "node:fs/promises";
-import { emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import type { CoreServerSetupDeps } from "./core-capabilities.js";
+import { parseDurationMs } from "./duration-parse.js";
 import type { ExternalActionSource } from "./extension-api.js";
 import { isEnoent } from "./fs-utils.js";
+import { emptyPollResult } from "./poll-schedule.js";
 
 /** @internal */
 export interface FileExternalInput {

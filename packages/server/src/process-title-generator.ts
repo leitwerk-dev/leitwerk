@@ -1,7 +1,10 @@
 import { type ProcessInstance, trimToNull } from "@leitwerk-dev/domain";
-import type { ProcessLaunchPlan, ProcessTitleSourceField } from "@leitwerk-dev/process-sdk";
+import {
+	type ProcessLaunchPlan,
+	type ProcessTitleSourceField,
+	parseDurationMs,
+} from "@leitwerk-dev/process-sdk";
 import { createDurableWsFrame, parseFutureLaunchPayloadJson } from "@leitwerk-dev/protocol";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import type { LeitwerkConfig } from "./config/config-types.js";
 import type { ProcessTitleJob, RepositoryBundle } from "./db/repositories.js";
 import type { ExtensionHost } from "./extensions/extension-host.js";
@@ -251,12 +254,8 @@ function normalizeLaunchPlanTitle(launchPlan: ProcessLaunchPlan): ProcessLaunchP
 export function buildProcessTitleRetryPolicy(config: LeitwerkConfig): ProcessTitleRetryPolicy {
 	return {
 		maxAttempts: Math.max(1, Math.trunc(config.pi.process_title_generation.retry.max_attempts)),
-		baseDelayMs: parseDurationMs(config.pi.process_title_generation.retry.base_delay, 5_000, {
-			allowHours: true,
-		}),
-		maxDelayMs: parseDurationMs(config.pi.process_title_generation.retry.max_delay, 300_000, {
-			allowHours: true,
-		}),
+		baseDelayMs: parseDurationMs(config.pi.process_title_generation.retry.base_delay, 5_000),
+		maxDelayMs: parseDurationMs(config.pi.process_title_generation.retry.max_delay, 300_000),
 	};
 }
 
@@ -666,17 +665,13 @@ class DefaultProcessTitleGenerator implements ProcessTitleGenerator {
 		return {
 			...(providerRetry.timeout
 				? {
-						timeoutMs: parseDurationMs(providerRetry.timeout, 0, {
-							allowHours: true,
-						}),
+						timeoutMs: parseDurationMs(providerRetry.timeout, 0),
 					}
 				: {}),
 			...(providerRetry.max_retries !== null && providerRetry.max_retries !== undefined
 				? { maxRetries: providerRetry.max_retries }
 				: {}),
-			maxRetryDelayMs: parseDurationMs(providerRetry.max_retry_delay ?? "60s", 60_000, {
-				allowHours: true,
-			}),
+			maxRetryDelayMs: parseDurationMs(providerRetry.max_retry_delay ?? "60s", 60_000),
 		};
 	}
 

@@ -1,4 +1,4 @@
-import type { ExternalWrites } from "@leitwerk-dev/external-writes";
+import type { ExternalWrites } from "@leitwerk-dev/process-sdk";
 import {
 	type GitLabClientLike,
 	GitLabError,

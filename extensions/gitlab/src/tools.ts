@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import type { ExternalWrites } from "@leitwerk-dev/external-writes";
-
 import {
+	type ExternalWrites,
 	type IntegrationToolExecutionContext,
 	numberArg,
 	projectParameters,

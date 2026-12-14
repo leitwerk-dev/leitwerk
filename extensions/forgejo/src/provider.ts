@@ -3,7 +3,9 @@ import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	type CoreServerSetupDeps,
 	createExternalSourcePollReporter,
+	createPollSchedule,
 	type ExternalSourceArmingLike,
+	emptyPollResult,
 	matchesRepository as matchesConfiguredRepository,
 	parseRepositoryFeedbackConfig as parseFeedbackConfig,
 	parseRepositoryIssueCancelledConfig as parseIssueCancelledConfig,
@@ -13,7 +15,6 @@ import {
 	runDueProcessWatcherChecks,
 	type WatcherCheck,
 } from "@leitwerk-dev/process-sdk";
-import { createPollSchedule, emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import type { ForgejoIntegration } from "./capability.js";
 import type { ForgejoIssue, ForgejoRepository } from "./client.js";
 import {

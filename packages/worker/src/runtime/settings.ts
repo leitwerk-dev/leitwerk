@@ -1,4 +1,4 @@
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { WorkerStartPayload } from "@leitwerk-dev/worker-protocol";
 import { isLlmWorkerStartPayload } from "../worker-start-payload.js";
 import type { WorkerRuntimeConfig } from "./adapters.js";
@@ -16,7 +16,7 @@ export interface WorkerRuntimeSettings {
 }
 
 function duration(value: string | undefined, fallback: number): number {
-	return value ? parseDurationMs(value, fallback, { allowHours: true }) : fallback;
+	return value ? parseDurationMs(value, fallback) : fallback;
 }
 
 /** Resolves immutable runtime settings at the worker.start boundary. */

@@ -1,4 +1,4 @@
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { resolveCurrentExecutionTurnRecordId } from "../process-execution.js";
 import type { IpcHandler } from "./ipc-handler.js";
@@ -25,7 +25,7 @@ export interface StaleHeartbeatWatchdogHandle {
 export function startStaleHeartbeatWatchdog(
 	deps: StaleHeartbeatWatchdogDeps,
 ): StaleHeartbeatWatchdogHandle {
-	const timeoutMs = parseDurationMs(deps.staleHeartbeatTimeout, 30_000, { allowHours: true });
+	const timeoutMs = parseDurationMs(deps.staleHeartbeatTimeout, 30_000);
 	const intervalMs = deps.checkIntervalMs ?? Math.max(1_000, Math.min(timeoutMs, 5_000));
 	const now = deps.now ?? (() => Date.now());
 	const setIntervalImpl = deps.setIntervalImpl ?? setInterval;

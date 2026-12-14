@@ -30,10 +30,10 @@ import {
 	hasErrorCode,
 	isEnoent,
 	type OutcomeToolParameterSpec,
+	parseDurationMs,
 } from "@leitwerk-dev/process-sdk";
 import { resolvePiAgentDir } from "@leitwerk-dev/process-sdk/pi-config";
 import type { ConfigSnapshot } from "@leitwerk-dev/protocol";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import type { WorkerMappedItem } from "@leitwerk-dev/worker-protocol";
 import type { ManagedPiResourceManifest } from "./managed-pi-bootstrap.js";
 import {
@@ -2000,24 +2000,18 @@ function applyPiRetryOverrides(
 	const retryOverrides = {
 		enabled: piRetryConfig?.enabled ?? true,
 		maxRetries: piRetryConfig?.max_retries ?? 3,
-		baseDelayMs: parseDurationMs(piRetryConfig?.base_delay ?? "2s", 2_000, {
-			allowHours: true,
-		}),
+		baseDelayMs: parseDurationMs(piRetryConfig?.base_delay ?? "2s", 2_000),
 		provider: {
 			...(piRetryConfig?.provider.timeout
 				? {
-						timeoutMs: parseDurationMs(piRetryConfig.provider.timeout, 0, {
-							allowHours: true,
-						}),
+						timeoutMs: parseDurationMs(piRetryConfig.provider.timeout, 0),
 					}
 				: {}),
 			...(piRetryConfig?.provider.max_retries !== null &&
 			piRetryConfig?.provider.max_retries !== undefined
 				? { maxRetries: piRetryConfig.provider.max_retries }
 				: {}),
-			maxRetryDelayMs: parseDurationMs(piRetryConfig?.provider.max_retry_delay ?? "60s", 60_000, {
-				allowHours: true,
-			}),
+			maxRetryDelayMs: parseDurationMs(piRetryConfig?.provider.max_retry_delay ?? "60s", 60_000),
 		},
 	};
 	services.settingsManager.applyOverrides({ retry: retryOverrides as never });

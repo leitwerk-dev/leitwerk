@@ -1,11 +1,11 @@
 import type { ExternalWriteType } from "@leitwerk-dev/domain";
 import { describe, expect, it } from "vitest";
-import type { WriteIdentity } from "./contracts.js";
 import {
 	bindExternalWrites,
 	type ExternalWriteLogRecordInput,
 	type ExternalWriteLogRepoLike,
 	recordWriteIfMissing,
+	type WriteIdentity,
 } from "./external-writes.js";
 
 const instanceId = "agt_1";
@@ -31,6 +31,7 @@ function createWriteLogRepo(
 		},
 	};
 }
+
 describe("logOnly", () => {
 	it("performs the async write on first call and skips the duplicate", async () => {
 		const state = new Map<string, ExternalWriteLogRecordInput>();

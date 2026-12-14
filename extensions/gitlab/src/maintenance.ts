@@ -1,19 +1,17 @@
 import { asUnknownRecord, type ProcessInstance, type ProcessProject } from "@leitwerk-dev/domain";
-import type { ExternalWrites } from "@leitwerk-dev/external-writes";
 import {
 	bindExternalWrites,
-	type ExternalWriteLogRepoLike,
-} from "@leitwerk-dev/external-writes/internal";
-import {
 	type Codec,
 	type CoreServerSetupDeps,
 	type CurrentTurnFailureEvidence,
 	createCapabilityToken,
 	type ExternalActionSource,
+	type ExternalWrites,
+	emptyPollResult,
 	type ProcessObservationUpdate,
+	parseDurationMs,
 	type ServerExtensionAPI,
 } from "@leitwerk-dev/process-sdk";
-import { emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import type { GitLabIntegration } from "./capability.js";
 import { type GitLabFeedback, type GitLabObservation, observeMergeRequest } from "./client.js";
 import {
@@ -249,7 +247,7 @@ export function createGitLabMaintenance(
 			process.lifecycleStatus,
 			process.currentExecution,
 		]);
-	const repo = deps.externalWrites as ExternalWriteLogRepoLike;
+	const repo = deps.externalWrites;
 	const observe = (expected: ProcessInstance, update: Omit<ProcessObservationUpdate, "expected">) =>
 		deps.commands.applyProcessObservation(expected.id, { expected, ...update });
 	const context = (

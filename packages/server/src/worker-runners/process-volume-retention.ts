@@ -1,5 +1,5 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { ProcessVolume } from "./types.js";
 
 /** @internal */
@@ -25,7 +25,7 @@ export interface PlanProcessVolumeRetentionCleanupInput {
 }
 
 function retentionMs(value: string): number {
-	return parseDurationMs(value, Number.POSITIVE_INFINITY, { allowHours: true });
+	return parseDurationMs(value, Number.POSITIVE_INFINITY);
 }
 
 function closedAtMs(process: ProcessInstance): number | null {

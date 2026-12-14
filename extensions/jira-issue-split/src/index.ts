@@ -15,14 +15,16 @@ import {
 } from "@leitwerk-dev/jira";
 import {
 	coreHostCapabilities,
+	createPollSchedule,
 	defineProcessWatcherSource,
+	emptyPollResult,
 	type LeitwerkExtensionModule,
 	type ProcessLauncherDefinition,
+	parseDurationMs,
 	runDueProcessWatcherChecks,
 	scopedSettingsCapability,
 	stringArg,
 } from "@leitwerk-dev/process-sdk";
-import { createPollSchedule, emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import { topicWikiCapability } from "@leitwerk-dev/wiki/integration";
 import type { SplitParams } from "./model.js";
 import { createSplitProcess } from "./process.js";

@@ -1,5 +1,4 @@
-import type { ExtensionProcessDefinition } from "@leitwerk-dev/process-sdk";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { type ExtensionProcessDefinition, parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { LeitwerkConfig } from "./config/config-types.js";
 import { resolveKubernetesDockerIsolation } from "./config/kubernetes-docker-isolation.js";
 import { preflightHostDocker } from "./worker-runners/local-worker-runner.js";
@@ -71,7 +70,7 @@ export async function assertProcessRuntimeAvailable(
 			}
 			try {
 				await (deps.dockerInfo ?? preflightHostDocker)(
-					parseDurationMs(deps.config.workers.startup_timeout, 30_000, { allowHours: true }),
+					parseDurationMs(deps.config.workers.startup_timeout, 30_000),
 				);
 			} catch (error) {
 				throw new Error("This process requires Docker, but `docker info` failed", { cause: error });

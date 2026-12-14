@@ -1,5 +1,5 @@
+import { emptyPollResult } from "@leitwerk-dev/process-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { emptyPollResult } from "./poll-loop.js";
 import { createPollingCoordinator } from "./polling-coordinator.js";
 
 afterEach(() => {

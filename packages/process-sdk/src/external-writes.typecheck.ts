@@ -1,4 +1,4 @@
-import type { ExternalWrites, WriteIdentity } from "./index.js";
+import type { ExternalWrites, WriteIdentity } from "./external-writes.js";
 
 // Compiled but never called: preserve value inference and reject legacy usage.
 async function check(writes: ExternalWrites, identity: WriteIdentity) {

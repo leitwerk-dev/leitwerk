@@ -3,9 +3,12 @@ import {
 	coreHostCapabilities,
 	createCapabilityToken,
 	createExternalSourcePollReporter,
+	createPollSchedule,
 	defineProcessWatcherSource,
 	type ExternalActionSource,
+	emptyPollResult,
 	type LeitwerkExtensionModule,
+	parseDurationMs,
 	parseProcessWatcherLaunchModelConfig,
 	parseTicketCreationConfig,
 	runDueProcessWatcherChecks,
@@ -13,7 +16,6 @@ import {
 	scopedSettingsCapability,
 	type TicketCreationConfig,
 } from "@leitwerk-dev/process-sdk";
-import { createPollSchedule, emptyPollResult, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import {
 	JiraClient,
 	type JiraClientLike,

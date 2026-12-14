@@ -1,10 +1,8 @@
 import {
 	bindExternalWrites,
-	type ExternalWriteLogRepoLike,
-} from "@leitwerk-dev/external-writes/internal";
-import {
 	type CoreServerSetupDeps,
 	coreHostCapabilities,
+	type ExternalWriteLogRepoLike,
 	type IntegrationToolDefinition,
 	type LeitwerkExtensionModule,
 	type ServerExtensionAPI,

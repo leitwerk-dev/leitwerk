@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { PublicationStore } from "@leitwerk-dev/external-writes";
 import type { GitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
 	type GitLabIntegration,
@@ -25,6 +24,7 @@ import {
 import { createJiraGitLabLauncher, type RepositoryMapping } from "@leitwerk-dev/jira-gitlab-change";
 import {
 	type ProcessLaunchConfig,
+	type PublicationStore,
 	type ScopedSettingsResolver,
 	type ServerExtensionAPI,
 	stringArg,

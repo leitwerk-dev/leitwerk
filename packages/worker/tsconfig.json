@@ -13,7 +13,6 @@
 		{ "path": "../extension-runtime" },
 		{ "path": "../protocol" },
 		{ "path": "../process-sdk" },
-		{ "path": "../watcher-utils" },
 		{ "path": "../worker-protocol" }
 	]
 }

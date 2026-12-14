@@ -5,7 +5,7 @@ import {
 	RUNTIME_EXTENSION_ALLOWED_ROOTS_ENV,
 	RUNTIME_EXTENSION_ENTRIES_ENV,
 } from "@leitwerk-dev/extension-runtime";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { PiResourceBundle } from "@leitwerk-dev/worker-protocol";
 import {
 	createIpcMessage,
@@ -258,13 +258,9 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 	}
 	const startPayloadBuilder = createWorkerStartPayloadBuilder(deps);
 	const serverEpoch = deps.serverEpoch ?? `epoch_${Date.now().toString(36)}`;
-	const startupTimeoutMs = parseDurationMs(deps.config.workers.startup_timeout, 30_000, {
-		allowHours: true,
-	});
+	const startupTimeoutMs = parseDurationMs(deps.config.workers.startup_timeout, 30_000);
 	const startupDiagnosticMarginMs = Math.min(5_000, Math.max(1, Math.floor(startupTimeoutMs / 2)));
-	const idleWorkerTtlMs = parseDurationMs(deps.config.workers.idle_worker_ttl, 0, {
-		allowHours: true,
-	});
+	const idleWorkerTtlMs = parseDurationMs(deps.config.workers.idle_worker_ttl, 0);
 	let adoptionCoordinator: ReturnType<typeof createWorkerAdoptionCoordinator>;
 
 	function observeWorkerLease(

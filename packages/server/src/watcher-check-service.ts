@@ -1,14 +1,14 @@
-import type {
-	ProcessWatcherPresentation,
-	RegisteredProcessWatcherLike,
-	WatcherCheckReporter,
+import {
+	type ProcessWatcherPresentation,
+	parseDurationMs,
+	type RegisteredProcessWatcherLike,
+	type WatcherCheckReporter,
 } from "@leitwerk-dev/process-sdk";
 import type {
 	WatcherCheckSummary,
 	WatcherStatus,
 	WatcherTelemetry,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import {
 	completedWatcherCheckFields,
 	type createWatcherCheckRepo,

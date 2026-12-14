@@ -13,7 +13,6 @@ import type {
 	TurnId,
 	WorkerErrorClass,
 } from "@leitwerk-dev/domain";
-import type { PublicationStore } from "@leitwerk-dev/external-writes";
 import type {
 	KnownDurableWsFrameType,
 	KnownEphemeralWsFrameType,
@@ -35,6 +34,7 @@ import type {
 	ProcessWatcherSource,
 	RepositoryCredentialRegistrar,
 } from "./extension-api.js";
+import type { ExternalWriteLogRepoLike, PublicationStore } from "./external-writes.js";
 
 /** @internal */
 export interface ProcessCreateInputLike {
@@ -975,8 +975,8 @@ export interface CoreServerSetupDeps {
 	processWorkspacesDir?: string;
 	/** @internal */
 	components: Record<string, ComponentConfigLike>;
-	/** Typed by consuming extensions via watcher-utils ExternalWriteLogRepoLike. @public */
-	externalWrites: unknown;
+	/** Durable external write deduplication log supplied by the server. @public */
+	externalWrites: ExternalWriteLogRepoLike;
 	/** Cross-process publication reservations and receipts. @internal */
 	publications: PublicationStore;
 	/** @public */

@@ -13,9 +13,9 @@ import type {
 	TurnId,
 	TurnProgressReport,
 } from "@leitwerk-dev/domain";
-import type { ExternalWrites } from "@leitwerk-dev/external-writes";
 import type { WatcherPresentationField } from "@leitwerk-dev/protocol";
 import type { CapabilityToken } from "./capabilities.js";
+import type { ExternalWrites } from "./external-writes.js";
 import type { FormDefinition } from "./form-contract.js";
 import type { ScopedSettingsDeclaration } from "./scoped-settings.js";
 

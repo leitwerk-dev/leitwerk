@@ -1,5 +1,4 @@
-import type { ExternalWrites } from "@leitwerk-dev/external-writes";
-import { bindExternalWrites } from "@leitwerk-dev/external-writes/internal";
+import { bindExternalWrites, type ExternalWrites } from "@leitwerk-dev/process-sdk";
 import { createInMemoryExternalWriteLog } from "@leitwerk-dev/test-support";
 import { describe, expect, it, vi } from "vitest";
 import {

@@ -1,4 +1,3 @@
-import { bindExternalWrites } from "@leitwerk-dev/external-writes/internal";
 import type { ExtensionTestCapability } from "./test-capability.js";
 
 export type { ExtensionTestCapability } from "./test-capability.js";
@@ -17,6 +16,7 @@ import {
 	createTestServerProcessContext,
 } from "@leitwerk-dev/extension-runtime/testing";
 import {
+	bindExternalWrites,
 	buildProcessLaunchers,
 	buildProcessWatchers,
 	coreHostCapabilities,

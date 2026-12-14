@@ -2,12 +2,12 @@ import type { ApiTokenPolicy } from "@leitwerk-dev/protocol/http-contracts";
 
 export type { ApiTokenPolicy } from "@leitwerk-dev/protocol/http-contracts";
 
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { ApiTokensConfig } from "../config/config-types.js";
 
 export function resolveApiTokenPolicy(config?: ApiTokensConfig): ApiTokenPolicy {
 	const duration = (value: string, key: string): number => {
-		const ms = parseDurationMs(value, -1, { allowHours: true });
+		const ms = parseDurationMs(value, -1);
 		if (!Number.isSafeInteger(ms) || ms <= 0)
 			throw new Error(`auth.api_tokens.${key} must be a positive duration`);
 		return ms;

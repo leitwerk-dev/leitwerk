@@ -19,11 +19,9 @@ const repoRoot = process.cwd();
 const coreRuntimePackages = [
 	"domain",
 	"extension-runtime",
-	"external-writes",
 	"process-sdk",
 	"protocol",
 	"server",
-	"watcher-utils",
 	"worker",
 	"worker-protocol",
 ];

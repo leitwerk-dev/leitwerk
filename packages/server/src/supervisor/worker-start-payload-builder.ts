@@ -6,8 +6,8 @@ import type {
 	TurnStartRecord,
 } from "@leitwerk-dev/domain";
 import { parseProductRefsFromStateJsonLenient } from "@leitwerk-dev/domain";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { ConfigSnapshot } from "@leitwerk-dev/protocol";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import {
 	createIpcMessage,
 	type InputDelivery,
@@ -414,7 +414,6 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 					installTimeoutMs: parseDurationMs(
 						deps.config.development_tools.install_timeout,
 						30 * 60 * 1_000,
-						{ allowHours: true },
 					),
 					processStorageRoot:
 						deps.config.workers.runner === "local"

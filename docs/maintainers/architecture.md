@@ -57,18 +57,16 @@ Workers are disposable execution units, not owners of business state. Their reta
 containers
 ```
 
-All 17 workspace packages under `packages/`:
+All 15 workspace packages under `packages/`:
 
 | Package | Responsibility |
 | --- | --- |
 | `domain` | Durable entities and pure domain rules. |
 | `protocol` | HTTP contracts, browser WebSocket frames, forms, launchers, and read models. |
 | `worker-protocol` | Server–worker WebSocket IPC messages, snapshots, and worker API version. |
-| `process-sdk` | Code-defined processes, `flow.*` builders, tool/watcher/settings/provider/UI extension contracts. |
+| `process-sdk` | Code-defined processes, `flow.*` builders, tool/watcher/settings/provider/UI contracts, poll schedules, and external-write helpers. |
 | `extension-runtime` | Dynamic extension discovery (`jiti`), catalog assembly, and runtime setup. |
-| `watcher-utils` | Polling schedules and coordination for extension watchers. |
-| `external-writes` | Idempotent `ensure` / `logOnly` external-write contracts and publication receipts. |
-| `server` | Fastify HTTP/WS API, `ProcessEngine`, SQLite/Drizzle persistence, auth, worker supervisor, and local/Docker/Kubernetes worker runners. |
+| `server` | Fastify HTTP/WS API, `ProcessEngine`, SQLite/Drizzle persistence, auth, polling coordinator, worker supervisor, and local/Docker/Kubernetes worker runners. |
 | `worker` | Isolated worker entry, Pi SDK tree driver, workspace prep, and snapshot upload. |
 | `ui` | Svelte 5 SPA (Dashboard, Launcher, Chronicle, Turn Rail, Inspector, Settings, Skills, Watchers). |
 | `wiki` | Topic solution wiki models, SQLite storage, HTTP routes, tools, and Svelte UI. |

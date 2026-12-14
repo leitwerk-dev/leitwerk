@@ -3,9 +3,9 @@ import {
 	coreHostCapabilities,
 	type ExternalSourceArmingLike,
 	type ExternalSourceServiceLike,
+	emptyPollResult,
 } from "@leitwerk-dev/process-sdk";
 import { createTestAppContext } from "@leitwerk-dev/test-support/integration";
-import { emptyPollResult } from "@leitwerk-dev/watcher-utils";
 import { describe, expect, it, vi } from "vitest";
 import type { AppContext, AppOptions } from "./app.js";
 import { getDefaultConfig } from "./config/index.js";

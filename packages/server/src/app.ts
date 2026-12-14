@@ -14,10 +14,9 @@ import type {
 	ProvidedCapability,
 	ServerExtensionEventMap,
 } from "@leitwerk-dev/process-sdk";
-import { scopedSettingsCapability } from "@leitwerk-dev/process-sdk";
+import { parseDurationMs, scopedSettingsCapability } from "@leitwerk-dev/process-sdk";
 import type { ModelProfileSnapshot } from "@leitwerk-dev/protocol";
 import { DEFAULT_SESSION_TRANSFER_LIMITS } from "@leitwerk-dev/session-transfer";
-import { createPollingCoordinator, parseDurationMs } from "@leitwerk-dev/watcher-utils";
 import { topicWikiCapability } from "@leitwerk-dev/wiki/integration";
 import { createTopicWikiRepo, registerWikiTools } from "@leitwerk-dev/wiki/server";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -63,6 +62,7 @@ import {
 	createPiResourceBundleCache,
 	createPiResourceBundlePinReconciler,
 } from "./pi-resources/index.js";
+import { createPollingCoordinator } from "./polling-coordinator.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessDeletionService } from "./process-deletion-service.js";
 import { createProcessEngine } from "./process-engine/engine.js";
@@ -789,9 +789,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		let supervisor: WorkerSupervisor | undefined;
 		let isNewTurnBlocked = (_instanceId: string): boolean => false;
 		const afterSuccessHooks = new Set<(instanceId: string) => void | Promise<void>>();
-		const toastTtlMs = parseDurationMs(config.server.websocket.toast_ttl, 6_000, {
-			allowHours: true,
-		});
+		const toastTtlMs = parseDurationMs(config.server.websocket.toast_ttl, 6_000);
 		const processEngine = createProcessEngine({
 			processes: baseDeps.processes,
 			events: baseDeps.events,
@@ -1135,7 +1133,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			retentionWork = runRetainedVolumeCleanup();
 			const cleanupIntervalMs = Math.max(
 				60_000,
-				parseDurationMs(config.workers.cleanup.transient_ttl, 3_600_000, { allowHours: true }),
+				parseDurationMs(config.workers.cleanup.transient_ttl, 3_600_000),
 			);
 			retainedVolumeCleanupTimer = setInterval(() => {
 				if (!retainedVolumeCleanupRunning) retentionWork = runRetainedVolumeCleanup();

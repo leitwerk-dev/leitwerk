@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseDurationMs } from "@leitwerk-dev/watcher-utils";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import { createIpcMessage, type ServerToWorkerMessage } from "@leitwerk-dev/worker-protocol";
 import type { LeitwerkConfig } from "../config/config-types.js";
 import type { ApplyWorkerLeaseObservationResult } from "./worker-lease-observer.js";
@@ -54,9 +54,7 @@ export function createWorkerShutdownController(input: {
 			});
 			handle.send(msg);
 
-			const graceMs = parseDurationMs(input.config.workers.shutdown_grace_period, 30_000, {
-				allowHours: true,
-			});
+			const graceMs = parseDurationMs(input.config.workers.shutdown_grace_period, 30_000);
 			const deadline = Date.now() + graceMs;
 			const cleanupPromise = new Promise<"cleanup">((resolve) => {
 				input.pendingCleanup.set(instanceId, () => resolve("cleanup"));

@@ -138,7 +138,7 @@ once, before validating process tool declarations.
 
 The package retains the existing `wiki_topics`, `wiki_pages`, and `wiki_revisions`
 schema and identities. Cross-process ticket reservations and receipts are separate
-`PublicationStore` infrastructure from `@leitwerk-dev/external-writes`; they are not
+`PublicationStore` infrastructure from `@leitwerk-dev/process-sdk`; they are not
 wiki entries. Their existing records and topic associations remain intact.
 
 | HTTP operation | Contract |
