@@ -1,5 +1,5 @@
 import type { FutureExecution } from "@leitwerk-dev/domain";
-import type { ProcessLaunchPlan, ProcessLaunchPlanServiceLike } from "@leitwerk-dev/process-sdk";
+import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import {
 	type FutureLaunchPayload,
 	parseFutureActionPayloadJson,
@@ -9,14 +9,13 @@ import type { RepositoryBundle } from "../db/repositories.js";
 import { nextCronOccurrenceUtc } from "../domain-logic/cron.js";
 import type { PostCommitEffect } from "../effects/post-commit-effect.js";
 import type { ExtensionHost } from "../extensions/extension-host.js";
-import { scheduledLaunchOccurrenceKey } from "../launch-idempotency.js";
-import type { LaunchPipeline } from "../launch-pipeline.js";
+import { type LaunchPipeline, toLaunchPipelineCommit } from "../launch-pipeline.js";
 import type { ModelStatusCache } from "../model-providers/model-status-cache.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessEngine, ProcessEngineLogger } from "../process-engine/types.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
 import { createScheduledProcessFromLaunchPlan } from "../process-launch-executor.js";
-import { toLaunchPipelineCommit } from "../process-launch-pipeline-adapter.js";
+import { scheduledLaunchOccurrenceKey } from "../process-launch-plan.js";
 import {
 	isPinnedModelSelection,
 	type ServerProcessModelPolicy,
@@ -78,8 +77,6 @@ export interface FutureExecutionExecutorDeps
 	processActionRegistry?: ProcessActionRegistry;
 	/** Required for every server-owned scheduled execution. @internal */
 	processModelPolicy: ServerProcessModelPolicy;
-	/** @internal */
-	launchPlans: ProcessLaunchPlanServiceLike;
 	/** @internal */
 	modelStatusCache: Pick<ModelStatusCache, "snapshot">;
 	/** @internal */
@@ -187,7 +184,7 @@ async function executeScheduledLaunch(
 					};
 		},
 		async prepare(payload) {
-			const prepared = await deps.launchPlans.prepare(payload.launchPlan, {
+			const prepared = deps.processModelPolicy.prepareLaunchPlan(payload.launchPlan, {
 				modelConfig: payload.modelConfig,
 				invalidModelConfig: "retain",
 			});

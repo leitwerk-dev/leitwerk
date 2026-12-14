@@ -4,41 +4,38 @@ import type {
 	LaunchPreparationCheck,
 	ProcessLauncherService,
 	ProcessLaunchPlan,
-	ProcessLaunchPlanServiceLike,
 	ProgrammaticLaunchRequestLike,
 	ProgrammaticLaunchResultLike,
 	RegisteredProcessWatcherLike,
 	ResolvedProcessLauncher,
 } from "@leitwerk-dev/process-sdk";
+import type { ParsedLauncherRequestBody } from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "./db/repositories.js";
-import type {
-	FutureExecutionLifecycle,
-	LaunchMutationOutcome,
-	NormalizedScheduledLaunchInput,
-	PreparedLaunch,
-} from "./future-execution/index.js";
-import { watcherAdmissionKey, withWatcherHandoffDedupKey } from "./launch-idempotency.js";
 import {
+	bindLaunchPreparationChecks,
 	completeCommittedLaunch,
 	failLaunchRun,
 	finishLaunchRun,
 	type LaunchPipeline,
 	type LaunchStageFailure,
 	presentPipelineResult,
+	toLaunchPipelineCommit,
 } from "./launch-pipeline.js";
+import type { LauncherRecentValuesService } from "./launcher-recent-values-service.js";
 import { StartProcess } from "./process-engine/ops/start-process.js";
 import type { ProcessEngine } from "./process-engine/types.js";
-import type {
-	CommittedLaunchReplay,
-	ProcessLaunchExecutionResult,
-	ProcessLaunchOptions,
-	ProcessLaunchPlanExecutor,
-	ProcessLaunchRelationInput,
-} from "./process-launch-executor.js";
 import {
-	bindLaunchPreparationChecks,
-	toLaunchPipelineCommit,
-} from "./process-launch-pipeline-adapter.js";
+	type CommittedLaunchReplay,
+	type PreparedResolvedLaunch,
+	type PrepareResolvedLaunchDeps,
+	type ProcessLaunchExecutionResult,
+	type ProcessLaunchOptions,
+	type ProcessLaunchPlanExecutor,
+	type ProcessLaunchRelationInput,
+	prepareResolvedLaunch,
+	recordLauncherRecentsBestEffort,
+} from "./process-launch-executor.js";
+import { watcherAdmissionKey, withWatcherHandoffDedupKey } from "./process-launch-plan.js";
 import type { ProcessTitleStatus } from "./process-title-generator.js";
 import { buildStartupEvidence, projectLaunchRunStartup } from "./startup-evidence.js";
 
@@ -94,7 +91,7 @@ export interface StartLaunchRequest {
 	/** @internal */
 	idempotencyKey?: string | null;
 	/** @internal */
-	request: NormalizedScheduledLaunchInput;
+	request: ParsedLauncherRequestBody;
 	/** @internal */
 	actor: Actor;
 	/** @internal */
@@ -177,7 +174,7 @@ export interface LaunchCoordinator {
 	reconcileIncomplete(): Promise<void>;
 }
 
-interface LaunchCoordinatorDeps {
+interface LaunchCoordinatorDeps extends PrepareResolvedLaunchDeps {
 	events?: RepositoryBundle["events"];
 	launchRuns: RepositoryBundle["launchRuns"];
 	processes: RepositoryBundle["processes"];
@@ -187,12 +184,15 @@ interface LaunchCoordinatorDeps {
 	getProcessTitleStatus?: (processId: string, launchRunId?: string) => ProcessTitleStatus | null;
 	commands: Pick<ProcessEngine, "run">;
 	launcherService: ProcessLauncherService;
-	futureExecutionLifecycle: FutureExecutionLifecycle;
+	launcherRecentValues?: LauncherRecentValuesService;
 	launchPipeline: LaunchPipeline;
-	launchPlans: ProcessLaunchPlanServiceLike;
 	createProcessFromLaunchPlan: ProcessLaunchPlanExecutor;
 	titleGenerationAvailable?: boolean;
-	logger?: { info(message: string): void; warn(message: string): void };
+	logger?: {
+		info(message: string): void;
+		warn(message: string): void;
+		error?(payload: Record<string, unknown>, message: string): void;
+	};
 }
 
 export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoordinator {
@@ -281,83 +281,54 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 		};
 	}
 
-	function presentProgrammaticResult(
-		launchRunId: string,
-		result: LaunchMutationOutcome,
-	): ProgrammaticLaunchResultLike {
-		if (result.kind === "launched" || result.kind === "committed_with_reaction_error") {
-			return {
-				launchRunId,
-				process: "process" in result ? result.process : null,
-				error: result.kind === "committed_with_reaction_error" ? result.error : null,
-			};
-		}
-		return {
-			launchRunId,
-			process: null,
-			error:
-				result.kind === "invalid"
-					? (result.issues[0]?.message ?? "Launch input is invalid")
-					: "issue" in result
-						? result.issue.message
-						: "The launch could not be completed",
-		};
-	}
-
 	async function commitLaunchPlan(
-		createProcess: ProcessLaunchPlanExecutor,
 		launchPlan: ProcessLaunchPlan,
 		launchRunId: string,
 		opts: ProcessLaunchOptions,
 	) {
-		const created = await createProcess(launchPlan, {
+		const created = await deps.createProcessFromLaunchPlan(launchPlan, {
 			...opts,
 			launchRunId,
 		});
 		return toLaunchPipelineCommit(created, {
 			startTurnId: launchPlan.startTurnId,
 			preCommitSummary: "The process could not be created. Try again later.",
-			postCommitSummary:
-				"Process was created, but the worker could not be started cleanly. Review the process error and retry startup.",
 			mapPreCommitFailure: (failed) => failed,
 		});
 	}
 
-	async function execute(runId: string, input: StartLaunchRequest): Promise<LaunchMutationOutcome> {
+	async function execute(
+		runId: string,
+		input: StartLaunchRequest,
+	): Promise<ProgrammaticLaunchResultLike> {
 		const pipelineResult = await deps.launchPipeline.run<
 			ResolvedProcessLauncher,
-			PreparedLaunch,
-			LaunchMutationOutcome,
-			unknown
+			PreparedResolvedLaunch,
+			ProgrammaticLaunchResultLike,
+			string
 		>(runId, {
 			async resolve() {
-				const request = input;
-				if (request.request.schedule.mode !== "now") {
+				if (input.request.schedule.mode !== "now") {
 					return {
 						kind: "failed" as const,
-						failure: failure("Use the scheduling controls to save a future launch.", {
-							kind: "invalid",
-							issues: [
-								{
-									code: "invalid_schedule",
-									message: "Immediate launches require schedule mode 'now'",
-								},
-							],
-						} as LaunchMutationOutcome),
+						failure: failure(
+							"Use the scheduling controls to save a future launch.",
+							"Immediate launches require schedule mode 'now'",
+						),
 					};
 				}
 				const resolved = await deps.launcherService.resolveUiLauncher(
-					request.launcherId,
-					request.request.launcherInput,
+					input.launcherId,
+					input.request.launcherInput,
 				);
 				return resolved.ok
 					? { kind: "resolved" as const, value: resolved.launcher }
 					: {
 							kind: "failed" as const,
-							failure: failure("Review the highlighted launcher fields and try again.", {
-								kind: "invalid",
-								issues: resolved.errors,
-							} as LaunchMutationOutcome),
+							failure: failure(
+								"Review the highlighted launcher fields and try again.",
+								resolved.errors[0]?.message ?? "Launch input is invalid",
+							),
 						};
 			},
 			preparationChecks(resolved) {
@@ -370,84 +341,79 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				return bindLaunchPreparationChecks(checks, resolved.launchConfig);
 			},
 			preparationCheckFailure() {
-				return {
-					kind: "invalid",
-					issues: [{ code: "preparation_failed", message: "Launch preparation failed" }],
-				} as LaunchMutationOutcome;
+				return "Launch preparation failed";
 			},
 			async prepare(resolved) {
-				const prepared = await deps.futureExecutionLifecycle.prepareLaunch(
-					input.launcherId,
-					input.request,
-					{ resolvedLauncher: resolved },
-				);
-				return prepared.ok
-					? {
-							ok: true as const,
-							value: input.processMetadata
-								? {
-										...prepared.prepared,
-										launchPlan: {
-											...prepared.prepared.launchPlan,
-											processInput: {
-												...prepared.prepared.launchPlan.processInput,
-												metadata: mergeProcessMetadata(
-													prepared.prepared.launchPlan.processInput.metadata,
-													input.processMetadata,
-												),
-											},
-										},
-									}
-								: prepared.prepared,
-						}
-					: {
-							ok: false as const,
-							failure: failure("Review the launch configuration and try again.", prepared.outcome),
-						};
-			},
-			async commit(prepared, ctx) {
-				const result = await deps.futureExecutionLifecycle.commitPreparedLaunch(prepared, {
-					actor: input.actor,
-					launchRunId: ctx.launchRunId,
+				const prepared = prepareResolvedLaunch(deps, {
+					resolvedLauncher: resolved,
+					request: input.request,
 				});
-				if (result.kind === "launched") {
+				if (!prepared.ok) {
 					return {
-						kind: "committed" as const,
-						result,
-						process: result.process,
-						startTurnId: prepared.launchPlan.startTurnId,
-						reused: false,
-					};
-				}
-				if (result.kind === "committed_with_reaction_error" && "process" in result) {
-					return {
-						kind: "committed_with_reaction_error" as const,
-						result,
-						process: result.process,
-						startTurnId: prepared.launchPlan.startTurnId,
-						safeSummary:
-							"Process was created, but the worker could not be started cleanly. Review the process error and retry startup.",
+						ok: false as const,
+						failure: failure(
+							"Review the launch configuration and try again.",
+							prepared.issues[0]?.message ?? "Launch input is invalid",
+						),
 					};
 				}
 				return {
-					kind: "failed" as const,
-					failure: failure(
-						"The process could not be created. Check availability and try again.",
-						result,
-					),
+					ok: true as const,
+					value: input.processMetadata
+						? {
+								...prepared.prepared,
+								launchPlan: {
+									...prepared.prepared.launchPlan,
+									processInput: {
+										...prepared.prepared.launchPlan.processInput,
+										metadata: mergeProcessMetadata(
+											prepared.prepared.launchPlan.processInput.metadata,
+											input.processMetadata,
+										),
+									},
+								},
+							}
+						: prepared.prepared,
 				};
 			},
+			async commit(prepared, ctx) {
+				const created = await deps.createProcessFromLaunchPlan(prepared.launchPlan, {
+					actor: input.actor,
+					resourceSelections: prepared.resourceSelections,
+					launchIntent: { launcherInput: prepared.launcherInput },
+					launchRunId: ctx.launchRunId,
+				});
+				if (created.ok) {
+					recordLauncherRecentsBestEffort(deps, prepared.launcherId, prepared.launcherInput);
+				}
+				return toLaunchPipelineCommit(created, {
+					startTurnId: prepared.launchPlan.startTurnId,
+					preCommitSummary: "The process could not be created. Check availability and try again.",
+					mapPreCommitFailure: (failed) =>
+						typeof failed.body.error === "string" ? failed.body.error : "Failed to launch process",
+					mapCommittedResult: (outcome) => ({
+						launchRunId: ctx.launchRunId,
+						process: outcome.process,
+						error: outcome.ok
+							? null
+							: typeof outcome.body.error === "string"
+								? outcome.body.error
+								: "Failed to launch process",
+					}),
+				});
+			},
 			unexpectedFailure() {
-				return failure("The launch could not be completed. Try again.", {
-					kind: "failed",
-					issue: { code: "launch_failed", message: "The launch could not be completed" },
-				} as LaunchMutationOutcome);
+				return failure(
+					"The launch could not be completed. Try again.",
+					"The launch could not be completed",
+				);
 			},
 		});
-		if (pipelineResult.kind === "failed")
-			return pipelineResult.failure.value as LaunchMutationOutcome;
+		if (pipelineResult.kind === "failed") {
+			return { launchRunId: runId, process: null, error: pipelineResult.failure.value };
+		}
 		if (pipelineResult.kind === "skipped") {
-			return { kind: "failed", issue: { code: "launch_skipped", message: "Launch skipped" } };
+			return { launchRunId: runId, process: null, error: "Launch skipped" };
 		}
 		persistProjection(deps.launchRuns.getById(runId) as LaunchRun);
 		return pipelineResult.result;
@@ -546,7 +512,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 					return { ok: true, value: launchPlan };
 				},
 				commit: (launchPlan, ctx) =>
-					commitLaunchPlan(deps.createProcessFromLaunchPlan, launchPlan, ctx.launchRunId, {
+					commitLaunchPlan(launchPlan, ctx.launchRunId, {
 						actor: request.actor,
 						...(request.relation ? { relation: request.relation } : {}),
 					}),
@@ -593,10 +559,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				origin: "programmatic",
 			});
 			deps.launchRuns.saveReplay(opened.launchRunId, input);
-			return presentProgrammaticResult(
-				opened.launchRunId,
-				await execute(opened.launchRunId, input),
-			);
+			return execute(opened.launchRunId, input);
 		},
 
 		async startWatcher(watcher, event, request) {
@@ -639,7 +602,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				},
 				async prepare(attempt) {
 					const eventProfile = attempt.launchConfig.defaultModelProfileId;
-					const prepared = await deps.launchPlans.prepare(
+					const prepared = deps.processModelPolicy.prepareLaunchPlan(
 						withWatcherHandoffDedupKey(attempt.launchPlan, admissionKey),
 						{
 							modelConfig: {
@@ -662,7 +625,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 							};
 				},
 				commit: (launchPlan, ctx) =>
-					commitLaunchPlan(deps.createProcessFromLaunchPlan, launchPlan, ctx.launchRunId, {
+					commitLaunchPlan(launchPlan, ctx.launchRunId, {
 						actor: request.actor,
 					}),
 			});

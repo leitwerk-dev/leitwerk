@@ -29,7 +29,7 @@ function createServiceHarness(
 		launcherRecentValues?: Parameters<
 			typeof createFutureExecutionLifecycle
 		>[0]["launcherRecentValues"];
-		launchPlans?: Parameters<typeof createFutureExecutionLifecycle>[0]["launchPlans"];
+		prepareLaunchPlan?: ReturnType<typeof createServerProcessModelPolicy>["prepareLaunchPlan"];
 		preparationChecks?: readonly LaunchPreparationCheck[];
 		processActionRegistry?: ProcessActionRegistry;
 		startTurnId?: string | null;
@@ -44,7 +44,7 @@ function createServiceHarness(
 	const config = getDefaultConfig();
 	config.pi.default_model_profile = "test";
 	config.pi.model_profiles = [{ id: "test", provider: "test", model_id: "test" }];
-	const processModelPolicy = createServerProcessModelPolicy({
+	const baseProcessModelPolicy = createServerProcessModelPolicy({
 		config,
 		processGraphs,
 		processActionRegistry: {
@@ -52,6 +52,9 @@ function createServiceHarness(
 			resolveContextData: () => ({ params: {}, state: {} }),
 		},
 	});
+	const processModelPolicy = options.prepareLaunchPlan
+		? { ...baseProcessModelPolicy, prepareLaunchPlan: options.prepareLaunchPlan }
+		: baseProcessModelPolicy;
 	const modelStatusCache = {
 		snapshot: () => ({
 			revision: 1,
@@ -117,7 +120,6 @@ function createServiceHarness(
 		processOperations,
 		launcherService: launcherService as never,
 		launcherRecentValues: options.launcherRecentValues,
-		launchPlans: options.launchPlans ?? deps.launchPlans,
 		processGraphs,
 		processActionRegistry: options.processActionRegistry,
 		extensionHost: options.extensionHost,
@@ -148,7 +150,7 @@ describe("default skills for launches and schedules", () => {
 		return parsed.value;
 	}
 
-	it.each(["now", "once", "cron"])("pins defaults on new %s launches", async (mode) => {
+	it.each(["once", "cron"])("pins defaults on new %s launches", async (mode) => {
 		const skillDefaults = { default_skills: ["shared"] };
 		const { deps, service } = createServiceHarness({ skillDefaults });
 		const pinned = installTestSkill(deps, "shared");
@@ -162,14 +164,11 @@ describe("default skills for launches and schedules", () => {
 		expect(prepared.prepared.selectedSkillIds).toEqual([]);
 		expect(prepared.prepared.resourceSelections).toEqual(pinned);
 		const result = await service.commitPreparedLaunch(prepared.prepared);
-		if (result.kind === "launched") {
-			expect(deps.processSkills.listSelections(result.process.id)).toEqual(pinned);
-		} else if (result.kind === "scheduled") {
-			expect(parseFutureLaunchPayloadJson(result.execution.payloadJson)).toMatchObject({
-				ok: true,
-				value: { selectedSkillIds: [], resourceSelections: pinned },
-			});
-		} else throw new Error(JSON.stringify(result));
+		if (result.kind !== "scheduled") throw new Error(JSON.stringify(result));
+		expect(parseFutureLaunchPayloadJson(result.execution.payloadJson)).toMatchObject({
+			ok: true,
+			value: { selectedSkillIds: [], resourceSelections: pinned },
+		});
 	});
 
 	it("fails unavailable defaults without creating a process or schedule", async () => {
@@ -369,61 +368,6 @@ function createDueAction(
 }
 
 describe("FutureExecutionLifecycle", () => {
-	it("emits process-created extension events for launch-now requests", async () => {
-		const emittedEvents: unknown[] = [];
-		const { service } = createServiceHarness({
-			extensionHost: {
-				on() {},
-				off() {},
-				emit: async (event, payload) => {
-					emittedEvents.push({ event, payload });
-				},
-			},
-		});
-
-		const result = await launch(service, "demo.launcher", {
-			title: null,
-			titleProvided: false,
-			launcherInput: {},
-			launcherInputProvided: true,
-			modelConfig: {},
-			modelConfigProvided: false,
-			schedule: { mode: "now" },
-			scheduleProvided: true,
-		});
-
-		if (result.kind !== "launched") throw new Error("Expected launched process");
-		expect(emittedEvents).toMatchObject([
-			{ event: "process_created", payload: { instanceId: result.process.id } },
-		]);
-	});
-
-	it("records launcher recent values after successful launch-now requests", async () => {
-		const recorded: Array<{ launcherId: string; launcherInput: Record<string, unknown> }> = [];
-		const { service } = createServiceHarness({
-			launcherRecentValues: {
-				list: () => ({}),
-				record: (launcherId, launcherInput) => recorded.push({ launcherId, launcherInput }),
-			},
-		});
-
-		const result = await launch(service, "demo.launcher", {
-			title: null,
-			titleProvided: false,
-			launcherInput: { repoLocator: "/tmp/repo" },
-			launcherInputProvided: true,
-			modelConfig: {},
-			modelConfigProvided: false,
-			schedule: { mode: "now" },
-			scheduleProvided: true,
-		});
-
-		expect(result.kind).toBe("launched");
-		expect(recorded).toEqual([
-			{ launcherId: "demo.launcher", launcherInput: { repoLocator: "/tmp/repo" } },
-		]);
-	});
-
 	it("attests scheduled launches to the caller actor", async () => {
 		const { deps, service } = createServiceHarness();
 
@@ -1148,15 +1092,13 @@ describe("FutureExecutionLifecycle", () => {
 
 	it("retries a scheduled preparation rejection without creating a process", async () => {
 		const { deps, service } = createServiceHarness({
-			launchPlans: {
-				async prepare(launchPlan) {
-					return {
-						ok: false as const,
-						launchPlan,
-						modelConfig: {},
-						errors: [{ code: "invalid_model_config" as const, message: "Model unavailable" }],
-					};
-				},
+			prepareLaunchPlan(launchPlan) {
+				return {
+					ok: false as const,
+					launchPlan,
+					modelConfig: {},
+					errors: [{ code: "invalid_model_config" as const, message: "Model unavailable" }],
+				};
 			},
 		});
 		const execution = createDueLaunch(deps);
@@ -1180,12 +1122,10 @@ describe("FutureExecutionLifecycle", () => {
 	it("maps unexpected preparation failures to retry and continues the batch", async () => {
 		let preparation = 0;
 		const { deps, service } = createServiceHarness({
-			launchPlans: {
-				async prepare(launchPlan) {
-					preparation += 1;
-					if (preparation === 1) throw new Error("preparation infrastructure failed");
-					return { ok: true as const, launchPlan };
-				},
+			prepareLaunchPlan(launchPlan) {
+				preparation += 1;
+				if (preparation === 1) throw new Error("preparation infrastructure failed");
+				return { ok: true as const, launchPlan, modelConfig: {}, warnings: [] };
 			},
 		});
 		const failing = createDueLaunch(deps);

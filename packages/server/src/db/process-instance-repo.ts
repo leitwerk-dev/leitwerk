@@ -12,7 +12,7 @@ import {
 } from "@leitwerk-dev/domain";
 import { and, asc, count, desc, eq, inArray, notInArray, or, type SQL, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
-import { normalizeProcessTitleInput } from "../launch-title.js";
+import { normalizeProcessTitleInput } from "../process-launch-plan.js";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, now, sqliteLikePatterns } from "./repo-helpers.js";
 import * as s from "./schema.js";

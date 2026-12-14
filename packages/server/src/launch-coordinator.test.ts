@@ -3,9 +3,18 @@ import { type ProcessLaunchPlan, SafeLaunchPreparationError } from "@leitwerk-de
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { closeDatabase, createInMemoryDatabase } from "./db/database.js";
 import { createAllRepos } from "./db/repositories.js";
+import { createExtensionHost } from "./extensions/extension-host.js";
 import { createLaunchCoordinator } from "./launch-coordinator.js";
 import { createLaunchPipeline, initialLaunchSteps } from "./launch-pipeline.js";
-import type { ProcessLaunchPlanExecutor } from "./process-launch-executor.js";
+import { createProcessEngine } from "./process-engine/engine.js";
+import {
+	createProcessFromLaunchPlan,
+	type ProcessLaunchPlanExecutor,
+} from "./process-launch-executor.js";
+import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
+import { createDefaultTestProcessGraphRegistry } from "./test-helpers/process-fixtures.js";
+import { createTestLaunchPlan } from "./test-helpers/process-model-fixtures.js";
+import { installTestSkill } from "./test-helpers/skill-fixtures.js";
 
 const startupSteps = initialLaunchSteps()
 	.filter(
@@ -44,8 +53,8 @@ function createCoordinatorHarness(
 	input: {
 		resolve?: () => Promise<unknown>;
 		checks?: readonly unknown[];
-		prepare?: () => Promise<unknown>;
-		commit?: () => Promise<unknown>;
+		prepareLaunchPlan?: (launchPlan: ProcessLaunchPlan) => unknown;
+		createProcessFromLaunchPlan?: ProcessLaunchPlanExecutor;
 		processLaunches?: Record<string, unknown>;
 	} = {},
 ) {
@@ -57,27 +66,40 @@ function createCoordinatorHarness(
 		processId: "demo",
 		launcherId: "demo.ui",
 		launchConfig: { processId: "demo", params: {} },
-		launchPlan: {
+		launchPlan: createTestLaunchPlan({
 			processId: "demo",
-			processInput: { metadata: { existing: true } },
+			launcherId: "demo.ui",
+			processInput: {
+				processId: "demo",
+				selectedTurnId: null,
+				paramsJson: "{}",
+				stateJson: "{}",
+				metadata: { existing: true },
+			},
 			startTurnId: null,
-		},
+		}),
 	};
-	const prepareLaunch = vi.fn(
-		input.prepare ??
-			(async () => ({
-				ok: true,
-				prepared: { launchPlan: resolvedLauncher.launchPlan },
+	const prepareLaunchPlan = vi.fn(
+		input.prepareLaunchPlan ??
+			((launchPlan: ProcessLaunchPlan) => ({
+				ok: true as const,
+				launchPlan,
+				modelConfig: {},
+				warnings: [],
 			})),
 	);
-	const commitPreparedLaunch = vi.fn(
-		input.commit ??
-			(async () => {
-				const process = repos.processes.create({ processId: "demo" });
-				return { kind: "launched", process, projects: [], operation: "created" };
-			}),
-	);
 	const processLaunches = input.processLaunches ?? {};
+	const defaultCreateProcess: ProcessLaunchPlanExecutor = async (launchPlan, opts) => {
+		const configured = processLaunches.createProcessFromLaunchPlan as
+			| ProcessLaunchPlanExecutor
+			| undefined;
+		if (configured) return configured(launchPlan, opts);
+		if (input.createProcessFromLaunchPlan)
+			return input.createProcessFromLaunchPlan(launchPlan, opts);
+		const process = repos.processes.create({ processId: "demo" });
+		return { ok: true as const, process, projects: [], reused: false };
+	};
+	const createProcess = vi.fn(defaultCreateProcess);
 	const coordinator = createLaunchCoordinator({
 		...repos,
 		commands: { run: vi.fn() } as never,
@@ -85,10 +107,20 @@ function createCoordinatorHarness(
 			resolveUiLauncher: input.resolve ?? (async () => ({ ok: true, launcher: resolvedLauncher })),
 			resolvePreparationChecks: () => input.checks ?? [],
 		} as never,
-		futureExecutionLifecycle: { prepareLaunch, commitPreparedLaunch } as never,
+		processModelPolicy: {
+			prepareLaunchPlan: prepareLaunchPlan as never,
+			project: () => ({ turns: [] }) as never,
+		},
+		modelStatusCache: {
+			snapshot: () => ({
+				revision: 1,
+				capturedAt: "2026-01-01T00:00:00.000Z",
+				availabilityTransitions: [],
+				profiles: [],
+			}),
+		},
 		launchPipeline: createLaunchPipeline({ launchRuns: repos.launchRuns, broadcaster }),
-		launchPlans: {} as never,
-		createProcessFromLaunchPlan: launchExecutor(processLaunches),
+		createProcessFromLaunchPlan: createProcess,
 	});
 	const request = {
 		launcherId: "demo.ui",
@@ -107,8 +139,8 @@ function createCoordinatorHarness(
 	};
 	return {
 		coordinator,
-		commitPreparedLaunch,
-		prepareLaunch,
+		createProcessFromLaunchPlan: createProcess,
+		prepareLaunchPlan,
 		repos,
 		request,
 		processLaunches,
@@ -122,7 +154,10 @@ function createCoordinatorHarness(
 }
 
 function createWatcherHarness(
-	overrides: { launchPlans?: unknown; processLaunches?: unknown } = {},
+	overrides: {
+		prepareLaunchPlan?: (launchPlan: ProcessLaunchPlan, opts?: unknown) => unknown;
+		processLaunches?: Record<string, unknown>;
+	} = {},
 ) {
 	const db = createInMemoryDatabase();
 	onTestFinished(() => closeDatabase(db));
@@ -144,19 +179,36 @@ function createWatcherHarness(
 		status: "starting",
 	}));
 	const broadcaster = { sendDurable: vi.fn() } as never;
-	const launchPlans = (overrides.launchPlans ?? {}) as Record<string, unknown>;
+	const processModelPolicy = {
+		prepareLaunchPlan:
+			overrides.prepareLaunchPlan ??
+			((launchPlan: ProcessLaunchPlan) => ({
+				ok: true as const,
+				launchPlan,
+				modelConfig: {},
+				warnings: [],
+			})),
+		project: () => ({ turns: [] }),
+	};
 	const processLaunches = (overrides.processLaunches ?? {}) as Record<string, unknown>;
 	const coordinator = createLaunchCoordinator({
 		...repos,
 		commands: { run: vi.fn() } as never,
 		launcherService: {} as never,
-		futureExecutionLifecycle: {} as never,
+		processModelPolicy: processModelPolicy as never,
+		modelStatusCache: {
+			snapshot: () => ({
+				revision: 1,
+				capturedAt: "2026-01-01T00:00:00.000Z",
+				availabilityTransitions: [],
+				profiles: [],
+			}),
+		},
 		launchPipeline: createLaunchPipeline({ launchRuns: repos.launchRuns, broadcaster }),
-		launchPlans: launchPlans as never,
 		createProcessFromLaunchPlan: launchExecutor(processLaunches),
 	});
 	const run = () => repos.launchRuns.getById(created.id) as LaunchRun;
-	return { broadcaster, coordinator, process, repos, run, launchPlans, processLaunches };
+	return { broadcaster, coordinator, process, repos, run, processModelPolicy, processLaunches };
 }
 
 describe("LaunchCoordinator prepared-plan admission", () => {
@@ -230,7 +282,7 @@ describe("LaunchCoordinator UI adapter failures", () => {
 		const result = await harness.runProgrammatic();
 
 		expect(result).toMatchObject({ process: null, error: "Launch preparation failed" });
-		expect(harness.prepareLaunch).not.toHaveBeenCalled();
+		expect(harness.prepareLaunchPlan).not.toHaveBeenCalled();
 		expect(harness.run()).toMatchObject({ status: "failed" });
 		expectLaunchStep(
 			harness.run(),
@@ -255,12 +307,11 @@ describe("LaunchCoordinator UI adapter failures", () => {
 		{
 			name: "launch preparation",
 			overrides: {
-				prepare: async () => ({
+				prepareLaunchPlan: (launchPlan: ProcessLaunchPlan) => ({
 					ok: false,
-					outcome: {
-						kind: "invalid",
-						issues: [{ code: "invalid_model_config", message: "Model unavailable" }],
-					},
+					launchPlan,
+					modelConfig: {},
+					errors: [{ code: "invalid_model_config", message: "Model unavailable" }],
 				}),
 			},
 			error: "Model unavailable",
@@ -269,9 +320,11 @@ describe("LaunchCoordinator UI adapter failures", () => {
 		{
 			name: "pre-commit creation",
 			overrides: {
-				commit: async () => ({
-					kind: "failed",
-					issue: { code: "process_launch_failed", message: "Database unavailable" },
+				createProcessFromLaunchPlan: async () => ({
+					ok: false as const,
+					stage: "pre_commit" as const,
+					status: 500,
+					body: { error: "Database unavailable" },
 				}),
 			},
 			error: "Database unavailable",
@@ -305,20 +358,104 @@ describe("LaunchCoordinator programmatic admission", () => {
 			origin: "programmatic",
 			instanceId: first.process?.id,
 		});
-		expect(harness.prepareLaunch).toHaveBeenCalledOnce();
-		expect(harness.commitPreparedLaunch).toHaveBeenCalledWith(
+		expect(harness.prepareLaunchPlan).toHaveBeenCalledOnce();
+		expect(harness.createProcessFromLaunchPlan).toHaveBeenCalledWith(
 			expect.objectContaining({
-				launchPlan: expect.objectContaining({
-					processInput: expect.objectContaining({
-						metadata: {
-							existing: true,
-							delivery: { channelId: "channel-1", threadId: 7 },
-						},
-					}),
+				processInput: expect.objectContaining({
+					metadata: {
+						existing: true,
+						delivery: { channelId: "channel-1", threadId: 7 },
+					},
 				}),
 			}),
 			expect.objectContaining({ launchRunId: first.launchRunId }),
 		);
+	});
+
+	it("pins defaults, emits process_created, and records recent values on immediate launch", async () => {
+		const db = createInMemoryDatabase();
+		onTestFinished(() => closeDatabase(db));
+		const repos = createAllRepos(db);
+		const broadcaster = { sendDurable: vi.fn() } as never;
+		const processGraphs = createDefaultTestProcessGraphRegistry();
+		const commands = createProcessEngine({
+			...repos,
+			broadcaster,
+			processOperations: createProcessOperationCoordinator(),
+			getSupervisor: () => undefined,
+			processGraphs,
+		});
+		const emittedEvents: unknown[] = [];
+		const extensionHost = createExtensionHost();
+		extensionHost.on("process_created", (payload) => {
+			emittedEvents.push(payload);
+		});
+		const recorded: Array<{ launcherId: string; launcherInput: Record<string, unknown> }> = [];
+		const pinned = installTestSkill(repos, "shared");
+		const coordinator = createLaunchCoordinator({
+			...repos,
+			skillDefaults: { default_skills: ["shared"] },
+			commands,
+			launcherService: {
+				resolveUiLauncher: async () => ({
+					ok: true,
+					launcher: {
+						processId: "ticket_issue_process",
+						launcherId: "demo.ui",
+						launchConfig: { processId: "ticket_issue_process", params: {} },
+						launchPlan: createTestLaunchPlan({
+							launcherId: "demo.ui",
+							processId: "ticket_issue_process",
+							startTurnId: null,
+							processInput: {
+								processId: "ticket_issue_process",
+								selectedTurnId: null,
+								paramsJson: "{}",
+								stateJson: "{}",
+							},
+						}),
+					},
+				}),
+			} as never,
+			processModelPolicy: {
+				prepareLaunchPlan: (launchPlan: ProcessLaunchPlan) =>
+					({ ok: true, launchPlan, modelConfig: {}, warnings: [] }) as never,
+				project: () => ({ turns: [] }) as never,
+			},
+			modelStatusCache: {
+				snapshot: () => ({
+					revision: 1,
+					capturedAt: "2026-01-01T00:00:00.000Z",
+					availabilityTransitions: [],
+					profiles: [],
+				}),
+			},
+			launcherRecentValues: {
+				list: () => ({}),
+				record: (launcherId, launcherInput) => recorded.push({ launcherId, launcherInput }),
+			},
+			launchPipeline: createLaunchPipeline({ launchRuns: repos.launchRuns, broadcaster }),
+			createProcessFromLaunchPlan: createProcessFromLaunchPlan.bind(null, {
+				...repos,
+				broadcaster,
+				commands,
+				extensionHost,
+			}),
+		});
+
+		const result = await coordinator.startProgrammatic(
+			{ launcherId: "demo.ui", launcherInput: { repoLocator: "/tmp/repo" } },
+			{ idempotencyKey: "programmatic:direct-now", actor: SYSTEM_ACTOR },
+		);
+
+		expect(result.error).toBeNull();
+		expect(result.process).not.toBeNull();
+		if (!result.process) throw new Error("Expected immediate launched process");
+		expect(repos.processSkills.listSelections(result.process.id)).toEqual(pinned);
+		expect(emittedEvents).toMatchObject([{ process: { id: result.process.id } }]);
+		expect(recorded).toEqual([
+			{ launcherId: "demo.ui", launcherInput: { repoLocator: "/tmp/repo" } },
+		]);
 	});
 });
 
@@ -326,15 +463,15 @@ describe("LaunchCoordinator reconciliation", () => {
 	it("resumes a pre-commit UI launch from its server-private replay", async () => {
 		let harness!: ReturnType<typeof createCoordinatorHarness>;
 		harness = createCoordinatorHarness({
-			commit: async () => ({
-				kind: "launched",
+			createProcessFromLaunchPlan: async () => ({
+				ok: true as const,
 				process: harness.repos.processes.create({
 					processId: "demo",
 					selectedTurnId: null,
 					lifecycleStatus: "completed",
 				}),
 				projects: [],
-				operation: "created",
+				reused: false,
 			}),
 		});
 		const run = harness.repos.launchRuns.create({
@@ -348,7 +485,7 @@ describe("LaunchCoordinator reconciliation", () => {
 
 		await harness.coordinator.reconcileIncomplete();
 
-		expect(harness.commitPreparedLaunch).toHaveBeenCalledOnce();
+		expect(harness.createProcessFromLaunchPlan).toHaveBeenCalledOnce();
 		expect(harness.repos.processes.listAll()).toHaveLength(1);
 		expect(harness.repos.launchRuns.getById(run.id)).toMatchObject({
 			instanceId: harness.repos.processes.listAll()[0]?.id,
@@ -375,7 +512,7 @@ describe("LaunchCoordinator reconciliation", () => {
 
 		await harness.coordinator.reconcileIncomplete();
 
-		expect(harness.commitPreparedLaunch).not.toHaveBeenCalled();
+		expect(harness.createProcessFromLaunchPlan).not.toHaveBeenCalled();
 		expect(harness.repos.processes.listAll()).toEqual([
 			expect.objectContaining({ id: process.id }),
 		]);
@@ -388,8 +525,8 @@ describe("LaunchCoordinator reconciliation", () => {
 		undefined,
 		"ticket-model",
 	])("validates event model %s ahead of inherited watcher defaults", async (eventProfile) => {
-		const prepare = vi.fn(async () => ({ ok: false, errors: [] }));
-		const { coordinator } = createWatcherHarness({ launchPlans: { prepare } });
+		const prepareLaunchPlan = vi.fn(() => ({ ok: false, errors: [] }));
+		const { coordinator } = createWatcherHarness({ prepareLaunchPlan });
 		await coordinator.startWatcher(
 			{
 				processId: "demo",
@@ -407,7 +544,7 @@ describe("LaunchCoordinator reconciliation", () => {
 			{},
 			{ idempotencyKey: "watcher:model", actor: SYSTEM_ACTOR },
 		);
-		expect(prepare).toHaveBeenCalledWith(expect.anything(), {
+		expect(prepareLaunchPlan).toHaveBeenCalledWith(expect.anything(), {
 			modelConfig: {
 				defaultModelProfileId: eventProfile ?? "watcher-default",
 				turnConfigs: { repair: { modelProfileId: "repair-model" } },
@@ -419,7 +556,7 @@ describe("LaunchCoordinator reconciliation", () => {
 	it("retains safe watcher remediation without committing a process", async () => {
 		const createProcess = vi.fn();
 		const { coordinator } = createWatcherHarness({
-			launchPlans: { prepare: vi.fn() },
+			prepareLaunchPlan: vi.fn(),
 			processLaunches: {
 				createProcessFromLaunchPlan: createProcess,
 			},
@@ -461,8 +598,11 @@ describe("LaunchCoordinator reconciliation", () => {
 		false,
 		true,
 	])("reports whether post-commit startup failure reused a process (%s)", async (reused) => {
-		const { coordinator, process, launchPlans, processLaunches } = createWatcherHarness();
-		launchPlans.prepare = async (launchPlan: ProcessLaunchPlan) => ({ ok: true, launchPlan });
+		const { coordinator, process, processModelPolicy, processLaunches } = createWatcherHarness();
+		processModelPolicy.prepareLaunchPlan = (launchPlan: ProcessLaunchPlan) => ({
+			ok: true,
+			launchPlan,
+		});
 		processLaunches.createProcessFromLaunchPlan = async () => ({
 			ok: false,
 			stage: "post_commit",
@@ -494,7 +634,8 @@ describe("LaunchCoordinator reconciliation", () => {
 	});
 
 	it("keeps the stable watcher key and cancels deduplicated startup progress", async () => {
-		const { coordinator, process, repos, launchPlans, processLaunches } = createWatcherHarness();
+		const { coordinator, process, repos, processModelPolicy, processLaunches } =
+			createWatcherHarness();
 		const failed = repos.launchRuns.create({
 			launcherId: "demo.issues",
 			idempotencyKey: "watcher:demo:retry",
@@ -524,8 +665,8 @@ describe("LaunchCoordinator reconciliation", () => {
 			}),
 		} as never;
 		const services = {
-			launchPlans: {
-				prepare: vi.fn(async (launchPlan) => ({ ok: true, launchPlan })),
+			processModelPolicy: {
+				prepareLaunchPlan: vi.fn((launchPlan) => ({ ok: true, launchPlan })),
 			},
 			processLaunches: {
 				createProcessFromLaunchPlan: createProcess,
@@ -533,7 +674,7 @@ describe("LaunchCoordinator reconciliation", () => {
 		};
 		const request = { idempotencyKey: "watcher:demo:retry", actor: SYSTEM_ACTOR };
 
-		Object.assign(launchPlans, services.launchPlans);
+		Object.assign(processModelPolicy, services.processModelPolicy);
 		Object.assign(processLaunches, services.processLaunches);
 		const retried = await coordinator.startWatcher(watcher, {}, request);
 		const replayed = await coordinator.startWatcher(watcher, {}, request);
@@ -560,7 +701,8 @@ describe("LaunchCoordinator reconciliation", () => {
 	});
 
 	it("fails a deduplicated watcher run when the existing process has no worker", async () => {
-		const { coordinator, process, repos, launchPlans, processLaunches } = createWatcherHarness();
+		const { coordinator, process, repos, processModelPolicy, processLaunches } =
+			createWatcherHarness();
 		const lease = repos.leases.getByInstance(process.id);
 		if (!lease) throw new Error("Expected worker lease");
 		repos.leases.update(lease.id, { state: "exited", exitedAt: new Date().toISOString() });
@@ -575,8 +717,8 @@ describe("LaunchCoordinator reconciliation", () => {
 			status: "failed",
 			completedAt: new Date().toISOString(),
 		}));
-		Object.assign(launchPlans, {
-			prepare: async (launchPlan: unknown) => ({ ok: true, launchPlan }),
+		Object.assign(processModelPolicy, {
+			prepareLaunchPlan: (launchPlan: unknown) => ({ ok: true, launchPlan }),
 		});
 		Object.assign(processLaunches, {
 			createProcessFromLaunchPlan: async () => ({

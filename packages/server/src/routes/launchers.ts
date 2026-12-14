@@ -65,7 +65,7 @@ export function registerLauncherRoutes(
 					);
 					if (resolved.ok) {
 						title = resolved.launcher.launchPlan.processInput.title ?? null;
-						const preparedLaunchPlan = await deps.launchPlans.prepare(
+						const preparedLaunchPlan = deps.processModelPolicy.prepareLaunchPlan(
 							resolved.launcher.launchPlan,
 							{ invalidModelConfig: "retain" },
 						);
@@ -171,7 +171,6 @@ export function registerLauncherRoutes(
 				previewResult = await buildLauncherModelConfigPreviewForLauncher({
 					launcherService: deps.launcherService,
 					scopedSettingsService: deps.scopedSettingsService,
-					launchPlans: deps.launchPlans,
 					launcherId: req.params.launcherId,
 					launcherInput: normalized.request.launcherInput,
 					modelConfig: normalized.request.modelConfig,

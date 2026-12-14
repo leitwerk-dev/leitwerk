@@ -11,7 +11,6 @@ import {
 	type LaunchPlanPreparationIssue,
 	type ProcessLauncherService,
 	type ProcessLaunchPlan,
-	type ProcessLaunchPlanServiceLike,
 	type ProcessModelSelectionServiceLike,
 } from "@leitwerk-dev/process-sdk";
 import type { ParsedInstanceTree } from "./instance-tree.js";
@@ -151,7 +150,6 @@ export function createProcessModelSelection(
 type LauncherModelConfigDeps = {
 	scopedSettingsService?: ScopedSettingsService;
 	launcherService: ProcessLauncherService;
-	launchPlans: ProcessLaunchPlanServiceLike;
 	/** Server construction always supplies the authoritative model policy and availability view. */
 	processModelPolicy: ServerProcessModelPolicy;
 	modelStatusCache: Pick<ModelStatusCache, "snapshot">;
@@ -231,7 +229,7 @@ export async function buildLauncherModelConfigPreviewForLauncher(
 		if (!input.ignoreResolveErrors) throw error;
 	}
 	if (resolved?.ok) {
-		const prepared = await input.launchPlans.prepare(resolved.launcher.launchPlan, {
+		const prepared = input.processModelPolicy.prepareLaunchPlan(resolved.launcher.launchPlan, {
 			modelConfig: input.modelConfig,
 			replaceModelConfig: input.replaceModelConfig,
 			invalidModelConfig: "reject",

@@ -12,7 +12,6 @@ import {
 	findUiLauncherById,
 	type OutcomeToolParameterSpec,
 	type ProcessLauncherService,
-	type ProcessLaunchPlanServiceLike,
 	type ProcessToolOutcomeSpec,
 } from "@leitwerk-dev/process-sdk";
 import {
@@ -47,7 +46,6 @@ import {
 	getScheduledActionDetailForProcess,
 } from "../future-execution-presenter.js";
 import type { LaunchCoordinator } from "../launch-coordinator.js";
-import { normalizeSubmittedProcessTitle } from "../launch-title.js";
 import type { LauncherRecentValuesService } from "../launcher-recent-values-service.js";
 import type {
 	ModelProviderCredentialStatusResolver,
@@ -62,6 +60,7 @@ import {
 } from "../process-engine/internal-failures.js";
 import type { ProcessEngine } from "../process-engine/types.js";
 import { getProcessGraph, type ProcessGraphRegistry } from "../process-graph.js";
+import { normalizeSubmittedProcessTitle } from "../process-launch-plan.js";
 import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { getSelectedTurnSummaryForProcess } from "../process-operator-attention.js";
@@ -146,8 +145,6 @@ export interface RouteDeps
 	launchCoordinator: LaunchCoordinator;
 	/** @internal */
 	launcherRecentValues: LauncherRecentValuesService;
-	/** @internal */
-	launchPlans: ProcessLaunchPlanServiceLike;
 	/** @internal */
 	processTitles?: ProcessTitleGenerator;
 	/** @internal */

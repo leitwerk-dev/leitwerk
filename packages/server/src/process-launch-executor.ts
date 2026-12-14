@@ -1,6 +1,17 @@
-import type { Actor, ProcessInstance, ProcessProject, ProcessRelation } from "@leitwerk-dev/domain";
-import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
-import type { SkillSelection } from "@leitwerk-dev/protocol";
+import {
+	type Actor,
+	normalizeLaunchModelConfigInput,
+	type ProcessInstance,
+	type ProcessProject,
+	type ProcessRelation,
+} from "@leitwerk-dev/domain";
+import type { ProcessLaunchPlan, ResolvedProcessLauncher } from "@leitwerk-dev/process-sdk";
+import type {
+	LauncherModelConfigDefaults,
+	LauncherValidationError,
+	ParsedLauncherRequestBody,
+	SkillSelection,
+} from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "./db/repositories.js";
 import { buildExtensionEventEffect, type PostCommitEffect } from "./effects/post-commit-effect.js";
 import { runPostCommitEffectList } from "./effects/post-commit-runner.js";
@@ -9,11 +20,25 @@ import {
 	applyRequiredFutureExecutionTransitionPlan,
 	type FutureExecutionTransitionPlan,
 } from "./future-execution/transition-planner.js";
+import type { LauncherRecentValuesService } from "./launcher-recent-values-service.js";
+import type {
+	ModelStatusCache,
+	ModelStatusCacheSnapshot,
+} from "./model-providers/model-status-cache.js";
 import {
 	isInternalEngineFailureCode,
 	publicInternalEngineFailureMessage,
 } from "./process-engine/internal-failures.js";
 import type { EngineFailure, ProcessEngine, ProcessEngineLogger } from "./process-engine/types.js";
+import {
+	applyStoredLaunchPlanModelConfig,
+	applySubmittedProcessTitleToLaunchPlan,
+	clearLaunchPlanModelConfig,
+} from "./process-launch-plan.js";
+import {
+	presentLaunchPlanPreparationIssues,
+	type ServerProcessModelPolicy,
+} from "./process-model-policy/index.js";
 import type { ProcessTitleGenerator } from "./process-title-generator.js";
 import { buildProjectUpdatedEffect } from "./project-mutation-service.js";
 import { type LaunchSkillDefaults, resolveLaunchSkills } from "./skills/launch-skills.js";
@@ -80,6 +105,153 @@ export interface CommittedLaunchReplay {
 	kind: "committed_start";
 	startTurnId: string | null;
 	actor?: Actor;
+}
+
+/** @internal */
+export interface PreparedResolvedLaunch {
+	/** @internal */
+	processId: string;
+	/** @internal */
+	launcherId: string;
+	/** @internal */
+	launcherInput: Record<string, unknown>;
+	/** @internal */
+	modelConfig: LauncherModelConfigDefaults;
+	/** @internal */
+	launchPlan: ProcessLaunchPlan;
+	/** @internal */
+	selectedSkillIds: readonly string[];
+	/** @internal */
+	resourceSelections: readonly SkillSelection[];
+	/** @internal */
+	availability: ModelStatusCacheSnapshot;
+}
+
+/** @internal */
+export interface PrepareResolvedLaunchDeps {
+	/** @internal */
+	skills: RepositoryBundle["skills"];
+	/** @internal */
+	skillDefaults?: LaunchSkillDefaults;
+	/** @internal */
+	processModelPolicy: Pick<ServerProcessModelPolicy, "prepareLaunchPlan" | "project">;
+	/** @internal */
+	modelStatusCache: Pick<ModelStatusCache, "snapshot">;
+}
+
+/**
+ * Prepares a resolved launcher into an executable launch plan with resolved
+ * skill pins, validated model configuration, submitted title, and availability readiness.
+ * @internal
+ */
+export function prepareResolvedLaunch(
+	deps: PrepareResolvedLaunchDeps,
+	input: {
+		resolvedLauncher: ResolvedProcessLauncher;
+		request: Pick<
+			ParsedLauncherRequestBody,
+			| "title"
+			| "titleProvided"
+			| "launcherInput"
+			| "skillIds"
+			| "modelConfig"
+			| "modelConfigProvided"
+		>;
+		baseLaunchPlan?: ProcessLaunchPlan;
+		resourceSelections?: readonly SkillSelection[];
+	},
+):
+	| { ok: true; prepared: PreparedResolvedLaunch }
+	| { ok: false; issues: readonly LauncherValidationError[] } {
+	let resourceSelections = input.resourceSelections;
+	if (resourceSelections === undefined) {
+		try {
+			resourceSelections = resolveLaunchSkills(
+				deps,
+				input.resolvedLauncher.processId,
+				input.request.skillIds ?? [],
+			);
+		} catch (error) {
+			return {
+				ok: false,
+				issues: [
+					{
+						code: "invalid_skill_selection",
+						message: error instanceof Error ? error.message : "Invalid skill selection",
+					},
+				],
+			};
+		}
+	}
+
+	// A revised scheduled launch uses its stored plan for model defaults, while an explicit request overrides both.
+	const baseLaunchPlan = input.request.modelConfigProvided
+		? clearLaunchPlanModelConfig(input.resolvedLauncher.launchPlan)
+		: input.baseLaunchPlan
+			? applyStoredLaunchPlanModelConfig(
+					input.resolvedLauncher.launchPlan,
+					input.baseLaunchPlan.processInput,
+				)
+			: input.resolvedLauncher.launchPlan;
+	const preparedPlan = deps.processModelPolicy.prepareLaunchPlan(baseLaunchPlan, {
+		modelConfig: normalizeLaunchModelConfigInput(input.request.modelConfig),
+		invalidModelConfig: "reject",
+	});
+	if (!preparedPlan.ok) {
+		return { ok: false, issues: presentLaunchPlanPreparationIssues(preparedPlan.errors) };
+	}
+
+	const launchPlan = applySubmittedProcessTitleToLaunchPlan(preparedPlan.launchPlan, input.request);
+	const availability = deps.modelStatusCache.snapshot();
+	const preview = deps.processModelPolicy.project({
+		kind: "launcher_preview",
+		processId: launchPlan.processId,
+		plan: launchPlan,
+		modelConfig: preparedPlan.modelConfig,
+		availability,
+	});
+	const modelIssues = preview.turns
+		.filter((turn) => turn.effective.error)
+		.map((turn) => ({
+			code: "model_not_ready",
+			message: `${turn.turnId}: ${turn.effective.error}`,
+		}));
+	if (modelIssues.length > 0) {
+		return { ok: false, issues: modelIssues };
+	}
+
+	return {
+		ok: true,
+		prepared: {
+			processId: input.resolvedLauncher.processId,
+			launcherId: input.resolvedLauncher.launcherId,
+			launcherInput: input.request.launcherInput,
+			modelConfig: input.request.modelConfig,
+			launchPlan,
+			selectedSkillIds: input.request.skillIds ?? [],
+			resourceSelections,
+			availability,
+		},
+	};
+}
+
+/** @internal */
+export function recordLauncherRecentsBestEffort(
+	deps: {
+		launcherRecentValues?: LauncherRecentValuesService;
+		logger?: { error?(obj: Record<string, unknown>, msg: string): void };
+	},
+	launcherId: string,
+	launcherInput: Record<string, unknown>,
+): void {
+	try {
+		deps.launcherRecentValues?.record(launcherId, launcherInput);
+	} catch (error) {
+		deps.logger?.error?.(
+			{ err: error instanceof Error ? error.message : String(error), launcherId },
+			"Failed to record launcher recent values",
+		);
+	}
 }
 
 function mapLaunchStartFailure<T>(result: EngineFailure<T>): {
