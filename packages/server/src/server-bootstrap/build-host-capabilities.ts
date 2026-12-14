@@ -5,12 +5,16 @@ import {
 	createCapabilityAccessor,
 	createWikiIntegration,
 	type ExternalSourceServiceLike,
+	type LauncherModelConfigServiceLike,
+	type LauncherRecentValuesServiceLike,
 	type PollingServiceLike,
 	type ProcessActionServiceLike,
 	type ProcessActionSummaryLike,
+	type ProcessLauncherService,
 	type ProcessLaunchPlanServiceLike,
 	type ProcessModelSelectionServiceLike,
 	type ProcessQuestionServiceLike,
+	type ProcessWatcherServiceLike,
 	type ProgrammaticLaunchRequestLike,
 	type ProvidedCapability,
 	type RegisteredProcessWatcherLike,
@@ -25,22 +29,19 @@ import type { LaunchCoordinator } from "../launch-coordinator.js";
 import type { ProcessEngine } from "../process-engine/types.js";
 import type { ProjectMutationService } from "../project-mutation-service.js";
 import type { ResultImageStore } from "../result-image-store.js";
-import type { WorkerSupervisor } from "../supervisor/worker-supervisor.js";
-import type { Broadcaster } from "../ws/broadcast.js";
 
 export function buildHostCapabilities(input: {
 	config: LeitwerkConfig;
-	baseDeps: RepositoryBundle & { broadcaster: Broadcaster };
+	baseDeps: RepositoryBundle;
 	projectMutations: ProjectMutationService;
 	commands: ProcessEngine;
 	integrationTools: IntegrationToolRegistry;
-	getSupervisor: () => WorkerSupervisor | undefined;
 	listVisibleActionsForProcess: (instanceId: string) => readonly ProcessActionSummaryLike[];
-	launcherService: unknown;
-	launcherRecentValues: unknown;
-	launcherModelConfigs: unknown;
+	launcherService: ProcessLauncherService;
+	launcherRecentValues: LauncherRecentValuesServiceLike;
+	launcherModelConfigs: LauncherModelConfigServiceLike;
 	launchPlans: ProcessLaunchPlanServiceLike;
-	processWatcherService: unknown;
+	processWatcherService: ProcessWatcherServiceLike;
 	watcherChecks: WatcherCheckReporter;
 	polling: PollingServiceLike;
 	externalSourceService: ExternalSourceServiceLike;
@@ -101,34 +102,13 @@ export function buildHostCapabilities(input: {
 				get processWorkspacesDir() {
 					return path.resolve(input.config.storage.process_workspaces_dir);
 				},
-				components: input.config.components,
 				externalWrites: input.baseDeps.externalWrites,
 				publications: input.baseDeps.publications,
 				processes: input.baseDeps.processes,
 				projects: input.projectMutations,
 				events: input.baseDeps.events,
-				broadcaster: input.baseDeps.broadcaster,
 				commands: input.commands,
-				processActions: {
-					listVisibleActions(instanceId: string) {
-						return input.listVisibleActionsForProcess(instanceId);
-					},
-					async executeAction(
-						instanceId: string,
-						actionId: string,
-						inputValue: Record<string, unknown>,
-						opts?: NonNullable<Parameters<ProcessActionServiceLike["executeAction"]>[3]>,
-					) {
-						return input.commands.executeProcessAction(instanceId, actionId, inputValue, opts);
-					},
-				},
 				externalSources: input.externalSourceService,
-				getSupervisor: input.getSupervisor,
-				launcherService: input.launcherService,
-				launcherRecentValues: input.launcherRecentValues,
-				launcherModelConfigs: input.launcherModelConfigs,
-				launchPlans: input.launchPlans,
-				handoffDedupKeys: input.baseDeps.handoffDedupKeys,
 				processWatchers: input.processWatcherService,
 				watcherChecks: input.watcherChecks,
 				launchRuns: {
@@ -153,19 +133,37 @@ export function buildHostCapabilities(input: {
 					},
 				},
 				polling: input.polling,
+				repositoryCredentials: input.repositoryCredentials,
+			},
+		},
+		{
+			token: coreHostCapabilities.operatorChannel,
+			value: {
+				processActions: {
+					listVisibleActions(instanceId: string) {
+						return input.listVisibleActionsForProcess(instanceId);
+					},
+					async executeAction(
+						instanceId: string,
+						actionId: string,
+						inputValue: Record<string, unknown>,
+						opts?: NonNullable<Parameters<ProcessActionServiceLike["executeAction"]>[3]>,
+					) {
+						return input.commands.executeProcessAction(instanceId, actionId, inputValue, opts);
+					},
+				},
+				launcherService: input.launcherService,
+				launcherRecentValues: input.launcherRecentValues,
+				launcherModelConfigs: input.launcherModelConfigs,
+				launchPlans: input.launchPlans,
 				processModelSelection: input.processModelSelection,
 				processQuestions: input.processQuestions,
-				repositoryCredentials: input.repositoryCredentials,
 				resultImages: {
 					async get(instanceId: string, turnRecordId: string, imageId: string) {
 						return (await input.resultImages.get(instanceId, turnRecordId, imageId))?.bytes ?? null;
 					},
 				},
 			},
-		},
-		{
-			token: coreHostCapabilities.processModelSelection,
-			value: input.processModelSelection,
 		},
 	]);
 

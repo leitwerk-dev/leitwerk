@@ -11,15 +11,12 @@ import type {
 	ProcessProject,
 	TurnFailureCode,
 	TurnId,
-	WorkerErrorClass,
 } from "@leitwerk-dev/domain";
 import type {
-	KnownDurableWsFrameType,
-	KnownEphemeralWsFrameType,
 	LauncherModelConfigPreview,
 	LauncherModelConfigSchema,
+	ModelProfileOptionSummary,
 	ProcessActionModelPreview,
-	WsPayloadByType,
 } from "@leitwerk-dev/protocol";
 import { createCapabilityToken } from "./capabilities.js";
 import type {
@@ -155,41 +152,18 @@ export interface ProcessEventRepoLike {
 }
 
 /** @internal */
-export interface BroadcasterLike {
-	/** @internal */
-	sendDurable<T extends KnownDurableWsFrameType>(
-		type: T,
-		payload: WsPayloadByType[T],
-		instanceId?: string,
-	): void;
-	/** @internal */
-	sendEphemeral?<T extends KnownEphemeralWsFrameType>(
-		type: T,
-		payload: WsPayloadByType[T],
-		instanceId?: string,
-	): void;
-}
-
-/** @internal */
-export type LaunchModelConfigInputLike = LaunchModelConfigInput;
-/** @internal */
-export type LauncherModelConfigSchemaLike = LauncherModelConfigSchema;
-/** @internal */
-export type LauncherModelConfigPreviewLike = LauncherModelConfigPreview;
-
-/** @internal */
 export interface LauncherModelConfigServiceLike {
 	/** @internal */
-	getSchema(launcherId: string): Promise<LauncherModelConfigSchemaLike | null>;
+	getSchema(launcherId: string): Promise<LauncherModelConfigSchema | null>;
 	/** @internal */
 	preview(
 		launcherId: string,
 		launcherInput: Record<string, unknown>,
 		opts?: {
 			/** @internal */
-			modelConfig?: LaunchModelConfigInputLike;
+			modelConfig?: LaunchModelConfigInput;
 		},
-	): Promise<LauncherModelConfigPreviewLike | null>;
+	): Promise<LauncherModelConfigPreview | null>;
 }
 
 /** Stable, machine-readable codes returned while preparing a launch. @internal */
@@ -219,7 +193,7 @@ export type LaunchPlanPreparationResultLike =
 			/** @internal */
 			launchPlan: ProcessLaunchPlan;
 			/** @internal */
-			modelConfig: LaunchModelConfigInputLike;
+			modelConfig: LaunchModelConfigInput;
 			/** @internal */
 			warnings: readonly LaunchPlanPreparationIssue[];
 	  }
@@ -229,7 +203,7 @@ export type LaunchPlanPreparationResultLike =
 			/** Normalized durable plan retained when a scheduled launch is blocked. @internal */
 			launchPlan: ProcessLaunchPlan;
 			/** @internal */
-			modelConfig: LaunchModelConfigInputLike;
+			modelConfig: LaunchModelConfigInput;
 			/** @internal */
 			errors: readonly LaunchPlanPreparationIssue[];
 	  };
@@ -241,39 +215,13 @@ export interface ProcessLaunchPlanServiceLike {
 		launchPlan: ProcessLaunchPlan,
 		opts?: {
 			/** @internal */
-			modelConfig?: LaunchModelConfigInputLike;
+			modelConfig?: LaunchModelConfigInput;
 			/** @internal */
 			replaceModelConfig?: boolean;
 			/** @internal */
 			invalidModelConfig?: "reject" | "retain";
 		},
 	): Promise<LaunchPlanPreparationResultLike>;
-}
-
-/** @internal */
-export interface HandoffDedupKeyRecordLike {
-	/** @internal */
-	key: string;
-	/** @internal */
-	instanceId: string;
-	/** @internal */
-	createdAt: string;
-	/** @internal */
-	metadata: Record<string, unknown>;
-}
-
-/** @internal */
-export interface HandoffDedupKeyServiceLike {
-	/** @internal */
-	getByKey(key: string): HandoffDedupKeyRecordLike | null;
-}
-
-/** @internal */
-export interface WorkerSupervisorLike {
-	/** @internal */
-	spawnWorker(instanceId: string): Promise<unknown>;
-	/** @internal */
-	getWorker(instanceId: string): unknown | undefined;
 }
 
 /** @public */
@@ -293,121 +241,6 @@ export interface ProcessEngineResultLike {
 }
 
 /** @internal */
-export interface DeferredProcessActivationExpected {
-	/** @internal */
-	processId: string;
-	/** @internal */
-	lifecycleStatus: ProcessLifecycleStatus;
-	/** @internal */
-	selectedTurnId: TurnId | null;
-	/** @internal */
-	title: string | null;
-	/** @internal */
-	paramsJson: string | null;
-	/** @internal */
-	projectId: string;
-	/** @internal */
-	projectKey: string;
-	/** @internal */
-	repoLocator: string;
-	/** @internal */
-	baseBranch: string;
-	/** @internal */
-	workBranch: string | null;
-}
-
-/** @internal */
-export interface DeferredProcessActivationSnapshot extends DeferredProcessActivationExpected {
-	/** @internal */
-	instanceId: string;
-	/** @internal */
-	processMetadata: Record<string, unknown> | null;
-	/** @internal */
-	projectMetadata: Record<string, unknown> | null;
-}
-
-/** @internal */
-export interface DeferredProcessActivationSnapshotQuery {
-	/** @internal */
-	projectKey: string;
-	/** @internal */
-	instanceId?: string;
-	/** @internal */
-	processId?: string;
-}
-
-/** @internal */
-export type DeferredProcessActivationSnapshotResult =
-	| {
-			/** @internal */
-			outcome: "ready";
-			/** @internal */
-			snapshots: DeferredProcessActivationSnapshot[];
-	  }
-	| {
-			/** @internal */
-			outcome: "process_not_found";
-	  }
-	| {
-			/** @internal */
-			outcome: "project_not_found";
-	  };
-
-/** @internal */
-export interface DeferredProcessActivationEvent {
-	/** @internal */
-	eventType: string;
-	/** @internal */
-	data?: Record<string, unknown>;
-	/** @internal */
-	level: "info" | "warn" | "error";
-	/** @internal */
-	message: string;
-}
-
-/** @internal */
-export interface PreparedDeferredProcessActivation {
-	/** @internal */
-	expected: DeferredProcessActivationExpected;
-	/** @internal */
-	workBranch: string;
-	/** @internal */
-	paramsJson: string;
-	/** @internal */
-	projectMetadata: Record<string, unknown> | null;
-	/** @internal */
-	selectedTurnId: TurnId;
-	/** @internal */
-	event: DeferredProcessActivationEvent;
-	/** @internal */
-	actor?: Actor;
-}
-
-/** @internal */
-export type DeferredProcessActivationOutcome =
-	| "activated"
-	| "already_activated"
-	| "stale"
-	| "not_applicable"
-	| "project_not_found"
-	| "invalid_selected_turn";
-
-/** @internal */
-export interface DeferredProcessActivationFailure {
-	/** @internal */
-	expected: DeferredProcessActivationExpected;
-	/** @internal */
-	errorClass: WorkerErrorClass;
-	/** @internal */
-	event: DeferredProcessActivationEvent;
-}
-
-/** @internal */
-export type ProcessActionExecutionSource = "ui" | "external" | "scheduled";
-/** @internal */
-export type ProcessActionExecutionOrigin = "web_ui" | "external_interface" | "scheduled";
-
-/** @internal */
 export interface ProcessActionSummaryLike {
 	/** @internal */
 	id: string;
@@ -420,7 +253,9 @@ export interface ProcessActionSummaryLike {
 }
 
 /** @internal */
-export type ActionExecutionFailureStageLike = "pre_commit" | "post_commit";
+export type ProcessActionExecutionSource = "ui" | "external" | "scheduled";
+/** @internal */
+export type ProcessActionExecutionOrigin = "web_ui" | "external_interface" | "scheduled";
 
 /** @public */
 export type ActionExecutionResultLike =
@@ -616,36 +451,6 @@ export interface ProcessEngineLike {
 		input: ProcessObservationUpdate,
 	): Promise<ProcessEngineResultLike>;
 	/** @internal */
-	getDeferredProcessActivationSnapshots(
-		query: DeferredProcessActivationSnapshotQuery,
-	): DeferredProcessActivationSnapshotResult;
-	/** @internal */
-	activateDeferredProcess(
-		instanceId: string,
-		prepared: PreparedDeferredProcessActivation,
-	): Promise<
-		ProcessEngineResultLike & {
-			/** @internal */
-			data?: {
-				/** @internal */
-				outcome: DeferredProcessActivationOutcome;
-			};
-		}
-	>;
-	/** @internal */
-	parkDeferredProcessActivationFailure(
-		instanceId: string,
-		failure: DeferredProcessActivationFailure,
-	): Promise<
-		ProcessEngineResultLike & {
-			/** @internal */
-			data?: {
-				/** @internal */
-				outcome: "parked" | "stale" | "not_applicable" | "project_not_found";
-			};
-		}
-	>;
-	/** @internal */
 	startProcess(
 		instanceId: string,
 		startTurnId: TurnId,
@@ -756,14 +561,6 @@ export interface ProcessObservationInterruption {
 	reason: string;
 }
 
-/** @internal */
-export interface ComponentConfigLike {
-	/** @internal */
-	repo: string;
-	/** @internal */
-	default_branch: string;
-}
-
 /** @public */
 export interface RegisteredProcessWatcherLike<TConfig = unknown, TEvent = unknown> {
 	/** @public */
@@ -789,7 +586,7 @@ export interface RegisteredProcessWatcherLike<TConfig = unknown, TEvent = unknow
 	/** @internal */
 	readonly presentation: ProcessWatcherPresentation;
 	/** @internal */
-	readonly launchModelConfig: LaunchModelConfigInputLike;
+	readonly launchModelConfig: LaunchModelConfigInput;
 	/** @internal */
 	resolveLaunch(event: TEvent, ctx?: LauncherContext): Promise<ProcessLaunchPlan | null>;
 	/** @internal */
@@ -821,7 +618,7 @@ export interface ProgrammaticLaunchRequestLike {
 	/** @internal */
 	title?: string | null;
 	/** @internal */
-	modelConfig?: LaunchModelConfigInputLike;
+	modelConfig?: LaunchModelConfigInput;
 	/** @internal */
 	skillIds?: readonly string[];
 	/** Trusted, non-secret process metadata merged after launcher resolution. @internal */
@@ -973,8 +770,6 @@ export interface CoreServerSetupDeps {
 	serverBaseUrl: string;
 	/** @internal */
 	processWorkspacesDir?: string;
-	/** @internal */
-	components: Record<string, ComponentConfigLike>;
 	/** Durable external write deduplication log supplied by the server. @public */
 	externalWrites: ExternalWriteLogRepoLike;
 	/** Cross-process publication reservations and receipts. @internal */
@@ -985,16 +780,26 @@ export interface CoreServerSetupDeps {
 	projects: ProcessProjectRepoLike;
 	/** @public */
 	events: ProcessEventRepoLike;
-	/** @internal */
-	broadcaster: BroadcasterLike;
 	/** @public */
 	commands: ProcessEngineLike;
-	/** @internal */
-	processActions: ProcessActionServiceLike;
 	/** @public */
 	externalSources: ExternalSourceServiceLike;
+	/** @public */
+	processWatchers?: ProcessWatcherServiceLike;
+	/** @public */
+	watcherChecks?: WatcherCheckReporter;
+	/** @public */
+	launchRuns: LaunchRunServiceLike;
+	/** @public */
+	polling: PollingServiceLike;
+	/** Registration boundary for secret-backed repository credential extensions. @internal */
+	repositoryCredentials: RepositoryCredentialRegistrar;
+}
+
+/** Host capabilities exposed to operator-channel extensions. @internal */
+export interface OperatorChannelDeps {
 	/** @internal */
-	getSupervisor: () => WorkerSupervisorLike | undefined;
+	processActions: ProcessActionServiceLike;
 	/** @internal */
 	launcherService: ProcessLauncherService;
 	/** @internal */
@@ -1004,21 +809,9 @@ export interface CoreServerSetupDeps {
 	/** @internal */
 	launchPlans: ProcessLaunchPlanServiceLike;
 	/** @internal */
-	handoffDedupKeys?: HandoffDedupKeyServiceLike;
-	/** @public */
-	processWatchers?: ProcessWatcherServiceLike;
-	/** @public */
-	watcherChecks?: WatcherCheckReporter;
-	/** @public */
-	launchRuns: LaunchRunServiceLike;
-	/** @public */
-	polling: PollingServiceLike;
-	/** @internal */
 	processModelSelection?: ProcessModelSelectionServiceLike;
 	/** Durable active-turn questions for trusted operator-channel extensions. @internal */
 	processQuestions?: ProcessQuestionServiceLike;
-	/** Registration boundary for secret-backed repository credential extensions. @internal */
-	repositoryCredentials: RepositoryCredentialRegistrar;
 	/** Server-owned managed result images, available to trusted delivery extensions. @internal */
 	resultImages?: {
 		/** @internal */
@@ -1027,16 +820,13 @@ export interface CoreServerSetupDeps {
 }
 
 /** @internal */
-export type ProcessActionModelPreviewLike = ProcessActionModelPreview;
-
-/** @internal */
 export type ProcessModelSelectionPreviewFailureCode =
 	| "process_not_found"
 	| "instance_tree_unavailable";
 
 /** @internal */
 export type ProcessModelSelectionPreviewResultLike =
-	| ProcessActionModelPreviewLike
+	| ProcessActionModelPreview
 	| {
 			/** @internal */
 			kind: "operational_failure";
@@ -1045,21 +835,9 @@ export type ProcessModelSelectionPreviewResultLike =
 	  };
 
 /** @internal */
-export interface ModelProfileOptionSummaryLike {
-	/** @internal */
-	id: string;
-	/** @internal */
-	label: string;
-	/** @internal */
-	description: string;
-	/** @internal */
-	availability: "available" | "unavailable" | "stale";
-}
-
-/** @internal */
 export interface ProcessModelSelectionServiceLike {
 	/** @internal */
-	listAvailableProfiles(instanceId: string): readonly ModelProfileOptionSummaryLike[] | null;
+	listAvailableProfiles(instanceId: string): readonly ModelProfileOptionSummary[] | null;
 	/** @internal */
 	preview(
 		instanceId: string,
@@ -1073,7 +851,5 @@ export const coreHostCapabilities = {
 	/** @public */
 	serverSetup: createCapabilityToken<CoreServerSetupDeps>("core:serverSetup"),
 	/** @internal */
-	processModelSelection: createCapabilityToken<ProcessModelSelectionServiceLike>(
-		"core:processModelSelection",
-	),
+	operatorChannel: createCapabilityToken<OperatorChannelDeps>("core:operatorChannel"),
 } as const;

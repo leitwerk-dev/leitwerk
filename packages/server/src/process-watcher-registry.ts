@@ -1,9 +1,9 @@
+import type { LaunchModelConfigInput } from "@leitwerk-dev/domain";
 import type { ExtensionCatalog } from "@leitwerk-dev/extension-runtime";
 import type {
 	ExtensionProcessDefinition,
 	LauncherContext,
 	LauncherModelProfileSummary,
-	LaunchModelConfigInputLike,
 	ProcessLaunchConfig,
 	ProcessLaunchPlan,
 	ProcessWatcherDefinition,
@@ -28,7 +28,7 @@ interface RegisteredProcessWatcher {
 	enabled: boolean;
 	presentation: ProcessWatcherPresentation;
 	configPath: string;
-	launchModelConfig: LaunchModelConfigInputLike;
+	launchModelConfig: LaunchModelConfigInput;
 	launchSkillIds: readonly string[];
 }
 
@@ -106,7 +106,7 @@ function parseConfiguredWatcher(input: {
 
 function validateWatcherLaunchModelConfig(
 	processId: string,
-	modelConfig: LaunchModelConfigInputLike,
+	modelConfig: LaunchModelConfigInput,
 	policy: ServerProcessModelPolicy,
 ): string[] {
 	const errors: string[] = [];

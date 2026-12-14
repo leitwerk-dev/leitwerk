@@ -1,4 +1,5 @@
-import type { LauncherModelConfigSchemaLike, UiLauncherSummary } from "@leitwerk-dev/process-sdk";
+import type { UiLauncherSummary } from "@leitwerk-dev/process-sdk";
+import type { LauncherModelConfigSchema } from "@leitwerk-dev/protocol";
 import { describe, expect, it } from "vitest";
 import {
 	applyLaunchFieldText,
@@ -47,11 +48,11 @@ function launcher(): UiLauncherSummary {
 	};
 }
 
-function modelSchema(): LauncherModelConfigSchemaLike {
+function modelSchema(): LauncherModelConfigSchema {
 	return {
 		availableProfiles: [
-			{ id: "claude_fast", label: "Claude Fast", description: "fast" },
-			{ id: "local_qwen", label: "Local Qwen", description: "local" },
+			{ id: "claude_fast", label: "Claude Fast", description: "fast", availability: "available" },
+			{ id: "local_qwen", label: "Local Qwen", description: "local", availability: "available" },
 		],
 		llmTurns: [
 			{ turnId: "draft_plan", description: "Draft plan" },

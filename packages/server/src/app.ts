@@ -1338,7 +1338,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			baseDeps,
 			projectMutations,
 			commands: processEngine,
-			getSupervisor: () => supervisor,
 			listVisibleActionsForProcess(instanceId: string) {
 				const process = baseDeps.processes.getById(instanceId);
 				return process ? listVisibleOperatorActionsForProcess(processActionListDeps, process) : [];

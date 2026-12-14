@@ -10,9 +10,7 @@ import type {
 	CoreServerSetupDeps,
 	FormDefinition,
 	LauncherFieldOptionDefinition,
-	LauncherModelConfigPreviewLike,
-	LauncherModelConfigSchemaLike,
-	ModelProfileOptionSummaryLike,
+	OperatorChannelDeps,
 	ProcessActionSummaryLike,
 	ProcessLaunchPlan,
 	ProcessModelSelectionServiceLike,
@@ -20,6 +18,11 @@ import type {
 	ServerExtensionLogger,
 	UiLauncherSummary,
 } from "@leitwerk-dev/process-sdk";
+import type {
+	LauncherModelConfigPreview,
+	LauncherModelConfigSchema,
+	ModelProfileOptionSummary,
+} from "@leitwerk-dev/protocol";
 import { buildActionKeyboard, continuableFailedTurnRecordId, rows } from "./actions.js";
 import { TELEGRAM_ACTOR } from "./actor.js";
 import type { TelegramExtensionConfig } from "./config.js";
@@ -211,8 +214,8 @@ function parseCallbackCommand(data: string): TelegramCallbackCommand | null {
 
 function resolveProfileByTextOrIndex(
 	text: string,
-	profiles: readonly ModelProfileOptionSummaryLike[],
-): ModelProfileOptionSummaryLike | null {
+	profiles: readonly ModelProfileOptionSummary[],
+): ModelProfileOptionSummary | null {
 	const byIdOrLabel = profiles.find(
 		(p) => p.id === text || p.label.toLowerCase() === text.toLowerCase(),
 	);
@@ -227,7 +230,7 @@ function resolveProfileByTextOrIndex(
 function resolveModelProfileFromSession(
 	session: PendingTelegramSession | undefined,
 	profileIndex: number,
-): ModelProfileOptionSummaryLike | null {
+): ModelProfileOptionSummary | null {
 	return session?.kind === "action_model" || session?.kind === "recovery_model"
 		? (session.profiles?.[profileIndex - 1] ?? null)
 		: null;
@@ -320,13 +323,15 @@ export class TelegramBridge {
 			/** @internal */
 			deps: CoreServerSetupDeps;
 			/** @internal */
+			operatorChannel: OperatorChannelDeps;
+			/** @internal */
 			client: TelegramClient;
 			/** @internal */
 			logger?: ServerExtensionLogger;
 		},
 	) {
 		this.store = new ProcessThreadStore(input.deps);
-		this.processModelSelection = input.deps.processModelSelection ?? null;
+		this.processModelSelection = input.operatorChannel.processModelSelection ?? null;
 		input.client.onText((update) => this.handleText(update));
 		input.client.onCallback((update) => this.handleCallback(update));
 		input.client.onForumTopicCreated((update) => this.handleForumTopicCreated(update));
@@ -341,7 +346,7 @@ export class TelegramBridge {
 		}
 		this.seedLastTurnInfoFromEvents();
 		await this.input.client.start();
-		for (const request of this.input.deps.processQuestions?.listOpen() ?? []) {
+		for (const request of this.input.operatorChannel.processQuestions?.listOpen() ?? []) {
 			await this.onQuestionRequested({ instanceId: request.instanceId, request });
 		}
 	}
@@ -498,7 +503,7 @@ export class TelegramBridge {
 		return profile?.label ?? turnRecord.modelProfileId;
 	}
 
-	private filterProfiles<T extends ModelProfileOptionSummaryLike>(
+	private filterProfiles<T extends ModelProfileOptionSummary>(
 		profiles: readonly T[],
 	): readonly T[] {
 		const allowedIds = this.input.config.allowedModelProfileIds;
@@ -507,14 +512,14 @@ export class TelegramBridge {
 		return profiles.filter((p) => allowed.has(p.id));
 	}
 
-	private listSelectableProfiles(instanceId: string): readonly ModelProfileOptionSummaryLike[] {
+	private listSelectableProfiles(instanceId: string): readonly ModelProfileOptionSummary[] {
 		if (!this.input.config.actionModelSelection.enabled || !this.processModelSelection) return [];
 		return this.filterProfiles(this.processModelSelection.listAvailableProfiles(instanceId) ?? []);
 	}
 
 	private filterLaunchSchemaAvailableProfiles(
-		schema: LauncherModelConfigSchemaLike | null,
-	): LauncherModelConfigSchemaLike | null {
+		schema: LauncherModelConfigSchema | null,
+	): LauncherModelConfigSchema | null {
 		return schema
 			? { ...schema, availableProfiles: this.filterProfiles(schema.availableProfiles) }
 			: null;
@@ -723,7 +728,7 @@ export class TelegramBridge {
 		if (!thread) return;
 		const actions =
 			process.lifecycleStatus === "waiting"
-				? this.input.deps.processActions.listVisibleActions(process.id)
+				? this.input.operatorChannel.processActions.listVisibleActions(process.id)
 				: [];
 		const isRecoveryOrHumanWait = ["waiting", "error"].includes(process.lifecycleStatus);
 		if (!options.explicit && !isRecoveryOrHumanWait && actions.length === 0) return;
@@ -882,7 +887,7 @@ export class TelegramBridge {
 			if (process) {
 				const actions =
 					process.lifecycleStatus === "waiting"
-						? this.input.deps.processActions.listVisibleActions(process.id)
+						? this.input.operatorChannel.processActions.listVisibleActions(process.id)
 						: [];
 				const turnInfo = this.lastTurnInfo.get(instanceId);
 				await this.sendHtml(
@@ -1014,7 +1019,7 @@ export class TelegramBridge {
 
 	private getLauncher(launcherId: string): UiLauncherSummary | null {
 		return (
-			this.input.deps.launcherService
+			this.input.operatorChannel.launcherService
 				.listUiLaunchers()
 				.find((launcher) => launcher.id === launcherId) ?? null
 		);
@@ -1041,7 +1046,7 @@ export class TelegramBridge {
 		sessionKey: string,
 		options: { includeButtons: boolean },
 	): Promise<void> {
-		const launchers = this.input.deps.launcherService.listUiLaunchers();
+		const launchers = this.input.operatorChannel.launcherService.listUiLaunchers();
 		if (launchers.length === 0) {
 			await this.sendHtmlToChat(
 				update.chatId,
@@ -1105,7 +1110,7 @@ export class TelegramBridge {
 		}
 		let defaults: Record<string, unknown>;
 		try {
-			defaults = await this.input.deps.launcherService.resolveUiDefaults(launcher.id);
+			defaults = await this.input.operatorChannel.launcherService.resolveUiDefaults(launcher.id);
 		} catch (error) {
 			this.logError(error, "Failed to resolve Telegram launcher defaults");
 			await this.sendHtmlToChat(
@@ -1251,9 +1256,11 @@ export class TelegramBridge {
 
 	private async getLaunchModelSchema(
 		session: PendingLaunchSession,
-	): Promise<LauncherModelConfigSchemaLike | null> {
+	): Promise<LauncherModelConfigSchema | null> {
 		try {
-			const schema = await this.input.deps.launcherModelConfigs.getSchema(session.launcherId);
+			const schema = await this.input.operatorChannel.launcherModelConfigs.getSchema(
+				session.launcherId,
+			);
 			return this.filterLaunchSchemaAvailableProfiles(schema);
 		} catch (error) {
 			this.logError(error, "Failed to resolve Telegram launcher model schema");
@@ -1263,9 +1270,9 @@ export class TelegramBridge {
 
 	private async getLaunchModelPreview(
 		session: PendingLaunchSession,
-	): Promise<LauncherModelConfigPreviewLike | null> {
+	): Promise<LauncherModelConfigPreview | null> {
 		try {
-			return await this.input.deps.launcherModelConfigs.preview(
+			return await this.input.operatorChannel.launcherModelConfigs.preview(
 				session.launcherId,
 				buildLaunchInput(session),
 				{ modelConfig: buildLaunchModelConfig(session) },
@@ -1415,7 +1422,7 @@ export class TelegramBridge {
 	private async continueAfterLaunchModelResult(
 		sessionKey: string,
 		session: PendingLaunchSession,
-		schema: LauncherModelConfigSchemaLike,
+		schema: LauncherModelConfigSchema,
 		result: LaunchModelStepResult,
 		target: ChatTarget,
 	): Promise<void> {
@@ -1440,7 +1447,7 @@ export class TelegramBridge {
 		session: PendingLaunchSession,
 	): Record<string, readonly string[]> {
 		try {
-			return this.input.deps.launcherRecentValues.list(session.launcherId);
+			return this.input.operatorChannel.launcherRecentValues.list(session.launcherId);
 		} catch (error) {
 			this.logError(error, "Failed to resolve Telegram launcher recent values");
 			return {};
@@ -1449,7 +1456,10 @@ export class TelegramBridge {
 
 	private recordLaunchRecentValuesBestEffort(session: PendingLaunchSession): void {
 		try {
-			this.input.deps.launcherRecentValues.record(session.launcherId, buildLaunchInput(session));
+			this.input.operatorChannel.launcherRecentValues.record(
+				session.launcherId,
+				buildLaunchInput(session),
+			);
 		} catch (error) {
 			this.logError(error, "Failed to record Telegram launcher recent values");
 		}
@@ -1463,7 +1473,7 @@ export class TelegramBridge {
 			return {};
 		}
 		try {
-			return await this.input.deps.launcherService.resolveUiOptions(
+			return await this.input.operatorChannel.launcherService.resolveUiOptions(
 				session.launcherId,
 				buildLaunchInput(session),
 			);
@@ -1583,9 +1593,9 @@ export class TelegramBridge {
 	): Promise<
 		{ ok: true; launchPlan: ProcessLaunchPlan } | { ok: false; message: string; reprompt: boolean }
 	> {
-		let resolved: Awaited<ReturnType<CoreServerSetupDeps["launcherService"]["resolveUiLauncher"]>>;
+		let resolved: Awaited<ReturnType<OperatorChannelDeps["launcherService"]["resolveUiLauncher"]>>;
 		try {
-			resolved = await this.input.deps.launcherService.resolveUiLauncher(
+			resolved = await this.input.operatorChannel.launcherService.resolveUiLauncher(
 				launcher.id,
 				buildLaunchInput(session),
 			);
@@ -1606,13 +1616,16 @@ export class TelegramBridge {
 				reprompt: Boolean(field),
 			};
 		}
-		let prepared: Awaited<ReturnType<CoreServerSetupDeps["launchPlans"]["prepare"]>>;
+		let prepared: Awaited<ReturnType<OperatorChannelDeps["launchPlans"]["prepare"]>>;
 		try {
-			prepared = await this.input.deps.launchPlans.prepare(resolved.launcher.launchPlan, {
-				...(session.modelConfigTouched
-					? { modelConfig: buildLaunchModelConfig(session), replaceModelConfig: true }
-					: {}),
-			});
+			prepared = await this.input.operatorChannel.launchPlans.prepare(
+				resolved.launcher.launchPlan,
+				{
+					...(session.modelConfigTouched
+						? { modelConfig: buildLaunchModelConfig(session), replaceModelConfig: true }
+						: {}),
+				},
+			);
 		} catch (error) {
 			this.logError(error, "Failed to prepare Telegram launch plan");
 			return {
@@ -1788,7 +1801,7 @@ export class TelegramBridge {
 	private buildLaunchModelReplyMarkup(input: {
 		sessionKey: string;
 		step: LaunchModelStep;
-		schema: LauncherModelConfigSchemaLike;
+		schema: LauncherModelConfigSchema;
 	}): TelegramInlineKeyboard {
 		const buttons: Array<{ text: string; callbackData: string }> = [];
 		for (const profile of input.schema.availableProfiles.slice(0, MAX_MODEL_PROFILE_BUTTONS)) {
@@ -1980,7 +1993,7 @@ export class TelegramBridge {
 					);
 					return;
 				}
-				const action = this.input.deps.processActions
+				const action = this.input.operatorChannel.processActions
 					.listVisibleActions(process.id)
 					.find((candidate) => candidate.id === command.actionId);
 				if (!action) {
@@ -2393,7 +2406,7 @@ export class TelegramBridge {
 				await this.sendHtml(thread, escapeHtml(step.prompt ?? buildQuestionPrompt(session)));
 				return;
 			}
-			const service = this.input.deps.processQuestions;
+			const service = this.input.operatorChannel.processQuestions;
 			const result = service
 				? await service.submitAnswers(
 						session.instanceId,
@@ -2529,7 +2542,9 @@ export class TelegramBridge {
 		thread: TelegramProcessThread,
 		opts?: { nextTurnModelProfileId?: string | null },
 	): Promise<void> {
-		const executeOpts: Parameters<typeof this.input.deps.processActions.executeAction>[3] = {
+		const executeOpts: Parameters<
+			typeof this.input.operatorChannel.processActions.executeAction
+		>[3] = {
 			source: "ui",
 			origin: "external_interface",
 			actor: TELEGRAM_ACTOR,
@@ -2537,7 +2552,7 @@ export class TelegramBridge {
 		if (opts?.nextTurnModelProfileId !== undefined) {
 			executeOpts.nextTurnModelProfileId = opts.nextTurnModelProfileId;
 		}
-		const result = await this.input.deps.processActions.executeAction(
+		const result = await this.input.operatorChannel.processActions.executeAction(
 			instanceId,
 			action.id,
 			input,
@@ -2603,7 +2618,7 @@ export class TelegramBridge {
 				continue;
 			}
 			try {
-				const bytes = await this.input.deps.resultImages?.get(
+				const bytes = await this.input.operatorChannel.resultImages?.get(
 					instanceId,
 					turnRecordId,
 					part.imageId,
