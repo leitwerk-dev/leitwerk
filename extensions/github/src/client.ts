@@ -24,7 +24,7 @@ import type {
 
 export type { GitHubIssue, GitHubPullRequest };
 
-/** @internal */
+/** GitHub pull request feedback returned by the public client. @public */
 export interface GitHubFeedbackItem extends RepositoryFeedbackItem {
 	/** @internal */
 	updatedAt?: string;
