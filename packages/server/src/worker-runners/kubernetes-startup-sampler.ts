@@ -84,7 +84,7 @@ export function sampleKubernetesStartup(
 		const timeout = setTimeout(() => active?.abort(), 1500);
 		const signal = active.signal;
 		const collectPvc = async () => {
-			if (!seen.has("pvc_bound") && client.getPersistentVolumeClaim) {
+			if (!seen.has("pvc_bound")) {
 				const pvc = await client.getPersistentVolumeClaim(pvcName, namespace, { signal });
 				if (pvc?.uid) {
 					if (pvcUid && pvcUid !== pvc.uid) {

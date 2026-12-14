@@ -1,11 +1,17 @@
+import type { KubernetesResourceApi } from "./kubernetes-api-client.js";
 import { POOL_LABEL } from "./kubernetes-volume-pool.js";
-import type { VolumePoolApi } from "./kubernetes-volume-pool-api.js";
 import type { ProcessVolumeReclamation } from "./types.js";
+import {
+	WORKER_LABEL_COMPONENT,
+	WORKER_LABEL_INSTANCE_ID,
+	WORKER_LABEL_MANAGED_BY,
+	WORKER_LABEL_MANAGED_BY_VALUE,
+} from "./worker-labels.js";
 
 /** Persist ownership and any terminal disposal authorization before PVC deletion. @internal */
 export async function retireKubernetesProcessVolume(input: {
 	/** @internal */
-	api: VolumePoolApi;
+	api: KubernetesResourceApi;
 	/** @internal */
 	namespace: string;
 	/** @internal */
@@ -30,72 +36,66 @@ export async function retireKubernetesProcessVolume(input: {
 		throw new Error("Backing-storage reclamation requires a closed terminal process");
 	if (reclamation === "process-deleted" && input.reason !== "process-deleted")
 		throw new Error("Explicit storage deletion requires a process deletion request");
-	const pvc = await api.get("persistentvolumeclaims", namespace, name, signal);
+	const pvc = await api.getResource("persistentvolumeclaims", namespace, name, signal);
 	if (!pvc) return;
 	const labels = pvc.metadata.labels;
 	if (
 		!pvc.metadata.uid ||
-		labels?.["leitwerk.dev/managed-by"] !== "leitwerk" ||
-		labels["leitwerk.dev/component"] !== "process-volume" ||
-		labels["leitwerk.dev/instance-id"] !== instanceId ||
+		labels?.[WORKER_LABEL_MANAGED_BY] !== WORKER_LABEL_MANAGED_BY_VALUE ||
+		labels[WORKER_LABEL_COMPONENT] !== "process-volume" ||
+		labels[WORKER_LABEL_INSTANCE_ID] !== instanceId ||
 		pvc.metadata.ownerReferences?.length
 	)
 		throw new Error("Cannot retire a foreign or ambiguous process PVC");
-	if (reclamation && !pvc.spec.volumeName)
+	if (reclamation && !pvc.spec?.volumeName)
 		throw new Error(
 			"PVC is still provisioning; preserve its identity until the backing PV can be audited",
 		);
-	const pods = await api.list("pods", namespace, "", signal);
-	if (
-		pods.some(
-			(pod) =>
-				!["Succeeded", "Failed"].includes(pod.status?.phase ?? "") &&
-				Array.isArray(pod.spec.volumes) &&
-				pod.spec.volumes.some(
-					(volume) =>
-						(volume as { persistentVolumeClaim?: { claimName?: string } }).persistentVolumeClaim
-							?.claimName === name,
-				),
-		)
-	)
-		throw new Error("Cannot retire a process volume referenced by a live Pod");
-	if (pvc.spec.volumeName) {
-		const pv = await api.get("persistentvolumes", "", pvc.spec.volumeName, signal);
+	const pods = await api.listResources("pods", namespace, "", signal);
+	for (const pod of pods) {
+		if (["Succeeded", "Failed"].includes(pod.status?.phase ?? "")) continue;
+		if (!pod.spec || (pod.spec.volumes !== undefined && !Array.isArray(pod.spec.volumes)))
+			throw new Error("Cannot verify volume references for a live Pod");
+		if (pod.spec.volumes?.some((volume) => volume.persistentVolumeClaim?.claimName === name))
+			throw new Error("Cannot retire a process volume referenced by a live Pod");
+	}
+	if (pvc.spec?.volumeName) {
+		const pv = await api.getResource("persistentvolumes", "", pvc.spec.volumeName, signal);
 		if (
 			!pv ||
-			(pv.metadata.labels?.["leitwerk.dev/managed-by"] !== undefined &&
-				pv.metadata.labels["leitwerk.dev/managed-by"] !== "leitwerk") ||
-			(pv.metadata.labels?.["leitwerk.dev/instance-id"] !== undefined &&
-				pv.metadata.labels["leitwerk.dev/instance-id"] !== instanceId) ||
+			(pv.metadata.labels?.[WORKER_LABEL_MANAGED_BY] !== undefined &&
+				pv.metadata.labels[WORKER_LABEL_MANAGED_BY] !== WORKER_LABEL_MANAGED_BY_VALUE) ||
+			(pv.metadata.labels?.[WORKER_LABEL_INSTANCE_ID] !== undefined &&
+				pv.metadata.labels[WORKER_LABEL_INSTANCE_ID] !== instanceId) ||
 			pv.metadata.ownerReferences?.length ||
 			pv.metadata.deletionTimestamp ||
-			pv.spec.claimRef?.uid !== pvc.metadata.uid ||
-			pv.spec.claimRef?.name !== name ||
-			pv.spec.claimRef?.namespace !== namespace
+			pv.spec?.claimRef?.uid !== pvc.metadata.uid ||
+			pv.spec?.claimRef?.name !== name ||
+			pv.spec?.claimRef?.namespace !== namespace
 		)
 			throw new Error("Cannot retire a volume with ambiguous claim ownership");
-		const csi = pv.spec.csi as { driver?: string; volumeHandle?: string } | undefined;
+		const csi = pv.spec?.csi as { driver?: string; volumeHandle?: string } | undefined;
 		if (
 			reclamation &&
 			(!csi?.driver ||
 				!csi.volumeHandle ||
 				pv.metadata.annotations?.["pv.kubernetes.io/provisioned-by"] !== csi.driver ||
-				!["Retain", "Delete"].includes(pv.spec.persistentVolumeReclaimPolicy ?? ""))
+				!["Retain", "Delete"].includes(pv.spec?.persistentVolumeReclaimPolicy ?? ""))
 		)
 			throw new Error(
 				"Backing-storage reclamation requires an owned dynamically provisioned CSI volume",
 			);
 		const volumeLabels: Record<string, string> = {
 			...pv.metadata.labels,
-			"leitwerk.dev/managed-by": "leitwerk",
-			"leitwerk.dev/component": "process-volume",
-			"leitwerk.dev/instance-id": instanceId,
+			[WORKER_LABEL_MANAGED_BY]: WORKER_LABEL_MANAGED_BY_VALUE,
+			[WORKER_LABEL_COMPONENT]: "process-volume",
+			[WORKER_LABEL_INSTANCE_ID]: instanceId,
 			...(reclamation ? { "leitwerk.dev/reclamation": "terminal" } : {}),
 		};
 		// End pool ownership atomically: a stale pool reconciler must not restore
 		// Retain after a fast process closes. Both writers use resourceVersion tests.
 		delete volumeLabels[POOL_LABEL];
-		await api.patchVolume(
+		await api.patchPersistentVolume(
 			pv,
 			[
 				{
@@ -135,5 +135,5 @@ export async function retireKubernetesProcessVolume(input: {
 			signal,
 		);
 	}
-	await api.delete("persistentvolumeclaims", namespace, pvc, signal);
+	await api.deleteResource("persistentvolumeclaims", namespace, pvc, signal, 1);
 }

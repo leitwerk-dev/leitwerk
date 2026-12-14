@@ -8,10 +8,12 @@ import type {
 	KubernetesApiClient,
 	KubernetesApiRequestOptions,
 	KubernetesNamespaceSummary,
+	KubernetesObjectMetadata,
 	KubernetesPodSummary,
+	KubernetesResource,
 } from "./kubernetes-api-client.js";
-import { createImagePreloadApi } from "./kubernetes-image-preload-api.js";
 import {
+	boundedKubernetesDiagnostic,
 	type KubernetesConfigMapManifest,
 	type KubernetesDockerConfigJsonSecretManifest,
 	type KubernetesPersistentVolumeClaimManifest,
@@ -20,7 +22,6 @@ import {
 	type KubernetesProcessNamespaceManifest,
 	mapKubernetesPodExit,
 } from "./kubernetes-manifests.js";
-import { createVolumePoolApi } from "./kubernetes-volume-pool-api.js";
 import type { WorkerExitInfo } from "./types.js";
 
 const IN_CLUSTER_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token";
@@ -28,10 +29,12 @@ const IN_CLUSTER_CA_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
 const DEFAULT_IN_CLUSTER_API = "https://kubernetes.default.svc";
 const TRANSIENT_PLAIN_BAD_REQUEST_MAX_ATTEMPTS = 3;
 const TRANSIENT_PLAIN_BAD_REQUEST_BACKOFF_MS = 25;
-const MAX_API_ERROR_LENGTH = 2_048;
+const PREPARATION_REQUEST_TIMEOUT_MS = 10_000;
 
 function resourcePath(namespace: string, resource: string, name?: string): string {
-	return `/api/v1/namespaces/${encodeURIComponent(namespace)}/${resource}${name === undefined ? "" : `/${encodeURIComponent(name)}`}`;
+	const suffix = name === undefined ? "" : `/${encodeURIComponent(name)}`;
+	if (resource === "storageclasses") return `/apis/storage.k8s.io/v1/storageclasses${suffix}`;
+	return `/api/v1/${namespace ? `namespaces/${encodeURIComponent(namespace)}/` : ""}${resource}${suffix}`;
 }
 
 function boundedApiError(text: string): string {
@@ -44,10 +47,11 @@ function boundedApiError(text: string): string {
 	} catch {
 		// Plain-text API errors are already summaries.
 	}
-	if (!summary) return "no diagnostic";
-	return summary.length <= MAX_API_ERROR_LENGTH
-		? summary
-		: `${summary.slice(0, MAX_API_ERROR_LENGTH - 1)}…`;
+	return summary ? boundedKubernetesDiagnostic(summary) : "no diagnostic";
+}
+
+function boundedSignal(signal: AbortSignal): AbortSignal {
+	return AbortSignal.any([signal, AbortSignal.timeout(PREPARATION_REQUEST_TIMEOUT_MS)]);
 }
 
 interface KubernetesListResponse<T> {
@@ -55,51 +59,11 @@ interface KubernetesListResponse<T> {
 	items?: T[];
 }
 
-interface KubernetesTerminationState {
-	startedAt?: string;
-	exitCode?: number;
-	reason?: string;
-	signal?: number;
-	message?: string;
-}
-
-interface KubernetesObjectResponse {
+interface KubernetesApiObject extends Partial<KubernetesResource> {
 	series?: KubernetesPodEventSummary["series"];
-	spec?: {
-		nodeName?: string;
-		storageClassName?: string;
-		volumes?: Array<{ persistentVolumeClaim?: { claimName?: string } }>;
-		containers?: Array<{
-			name?: string;
-			resources?: { limits?: { cpu?: string; memory?: string } };
-		}>;
-	};
 	involvedObject?: { uid?: string; fieldPath?: string };
 	firstTimestamp?: string;
 	eventTime?: string;
-	metadata?: {
-		uid?: string;
-		creationTimestamp?: string;
-		name?: string;
-		namespace?: string;
-		labels?: Record<string, string>;
-	};
-	status?: {
-		conditions?: Array<{ type?: string; status?: string; lastTransitionTime?: string }>;
-		phase?: string;
-		reason?: string;
-		containerStatuses?: Array<{
-			name?: string;
-			imageID?: string;
-			state?: {
-				running?: { startedAt?: string };
-				terminated?: KubernetesTerminationState;
-			};
-			lastState?: {
-				terminated?: KubernetesTerminationState;
-			};
-		}>;
-	};
 	type?: string;
 	reason?: string;
 	message?: string;
@@ -221,10 +185,32 @@ export function createKubernetesHttpApiClient(options: {
 	}
 
 	function readObject(path: string, signal?: AbortSignal) {
-		return request<KubernetesObjectResponse>({ method: "GET", path, ok: [200, 404], signal });
+		return request<KubernetesApiObject>({ method: "GET", path, ok: [200, 404], signal });
 	}
 
-	async function exists(path: string): Promise<KubernetesObjectResponse | null> {
+	async function listPaginated<T>(
+		path: string,
+		params: Record<string, string>,
+		signal?: AbortSignal,
+	): Promise<T[]> {
+		const items: T[] = [];
+		let cursor = "";
+		do {
+			const query = new URLSearchParams({ ...params, limit: "100" });
+			if (cursor) query.set("continue", cursor);
+			const response = await request<KubernetesListResponse<T>>({
+				method: "GET",
+				path: `${path}?${query}`,
+				signal: signal && boundedSignal(signal),
+			});
+			if (!Array.isArray(response.body?.items)) throw new Error("Invalid Kubernetes list response");
+			items.push(...response.body.items);
+			cursor = response.body.metadata?.continue ?? "";
+		} while (cursor);
+		return items;
+	}
+
+	async function exists(path: string): Promise<KubernetesApiObject | null> {
 		const result = await readObject(path);
 		return result.status === 404 ? null : result.body;
 	}
@@ -255,13 +241,13 @@ export function createKubernetesHttpApiClient(options: {
 			.join(",");
 	}
 
-	function namespaceSummary(item: KubernetesObjectResponse): KubernetesNamespaceSummary | null {
+	function namespaceSummary(item: KubernetesApiObject): KubernetesNamespaceSummary | null {
 		const name = item.metadata?.name;
 		if (!name) return null;
 		return { name, labels: { ...(item.metadata?.labels ?? {}) } };
 	}
 
-	function podSummary(item: KubernetesObjectResponse): KubernetesPodSummary | null {
+	function podSummary(item: KubernetesApiObject): KubernetesPodSummary | null {
 		const name = item.metadata?.name;
 		const namespace = item.metadata?.namespace;
 		if (!name || !namespace) return null;
@@ -290,35 +276,27 @@ export function createKubernetesHttpApiClient(options: {
 		namespace: string,
 		options?: KubernetesApiRequestOptions,
 	): Promise<KubernetesPodEventSummary[]> {
-		const events: KubernetesPodEventSummary[] = [];
-		let continuation = "";
-		do {
-			const result = await request<KubernetesListResponse<KubernetesObjectResponse>>({
-				method: "GET",
-				signal: options?.signal,
-				path: `${resourcePath(namespace, "events")}?fieldSelector=${encodeURIComponent(`involvedObject.kind=Pod,involvedObject.name=${name}`)}&limit=100${continuation ? `&continue=${encodeURIComponent(continuation)}` : ""}`,
-			});
-			events.push(
-				...(result.body?.items ?? []).map((event) => ({
-					type: event.type,
-					reason: event.reason,
-					message: event.message,
-					count: event.count,
-					series: event.series,
-					lastTimestamp: event.lastTimestamp,
-					firstTimestamp: event.firstTimestamp,
-					eventTime: event.eventTime,
-					objectUid: event.involvedObject?.uid,
-					fieldPath: event.involvedObject?.fieldPath,
-				})),
-			);
-			continuation = result.body?.metadata?.continue ?? "";
-		} while (continuation);
-		return events;
+		const items = await listPaginated<KubernetesApiObject>(
+			resourcePath(namespace, "events"),
+			{ fieldSelector: `involvedObject.kind=Pod,involvedObject.name=${name}` },
+			options?.signal,
+		);
+		return items.map((event) => ({
+			type: event.type,
+			reason: event.reason,
+			message: event.message,
+			count: event.count,
+			series: event.series,
+			lastTimestamp: event.lastTimestamp,
+			firstTimestamp: event.firstTimestamp,
+			eventTime: event.eventTime,
+			objectUid: event.involvedObject?.uid,
+			fieldPath: event.involvedObject?.fieldPath,
+		}));
 	}
 
 	function podExitInfo(
-		item: KubernetesObjectResponse | null,
+		item: KubernetesApiObject | null,
 		events?: KubernetesPodEventSummary[],
 		sensitiveValues: readonly string[] = [],
 	): WorkerExitInfo {
@@ -349,8 +327,67 @@ export function createKubernetesHttpApiClient(options: {
 	}
 
 	return {
-		volumePool: createVolumePoolApi(request),
-		imagePreload: createImagePreloadApi(request),
+		async getResource(kind, namespace, name, signal) {
+			const response = await request<KubernetesApiObject>({
+				method: "GET",
+				path: resourcePath(namespace, kind, name),
+				ok: [200, 404],
+				signal: boundedSignal(signal),
+			});
+			return response.status === 404 ? null : (response.body as never);
+		},
+		listResources: (kind, namespace, selector, signal) =>
+			listPaginated(
+				resourcePath(namespace, kind),
+				selector ? { labelSelector: selector } : {},
+				signal,
+			),
+		async createResource(kind, namespace, object, signal) {
+			await request({
+				method: "POST",
+				path: resourcePath(namespace, kind),
+				body: object,
+				ok: [201, 409],
+				signal: boundedSignal(signal),
+			});
+		},
+		async deleteResource(
+			kind,
+			namespace,
+			object: { metadata: Pick<KubernetesObjectMetadata, "name" | "uid"> },
+			signal,
+			gracePeriodSeconds?: number,
+		) {
+			if (!object.metadata.uid) throw new Error(`${kind} resource identity is missing`);
+			await request({
+				method: "DELETE",
+				path: resourcePath(namespace, kind, object.metadata.name),
+				body: {
+					apiVersion: "v1",
+					kind: "DeleteOptions",
+					preconditions: { uid: object.metadata.uid },
+					...(gracePeriodSeconds === undefined ? {} : { gracePeriodSeconds }),
+				},
+				ok: [200, 202, 404],
+				signal: boundedSignal(signal),
+			});
+		},
+		async patchPersistentVolume(volume, operations, signal) {
+			if (!volume.metadata.uid || !volume.metadata.resourceVersion) {
+				throw new Error("PV identity is missing");
+			}
+			await request({
+				method: "PATCH",
+				path: resourcePath("", "persistentvolumes", volume.metadata.name),
+				contentType: "application/json-patch+json",
+				body: [
+					{ op: "test", path: "/metadata/uid", value: volume.metadata.uid },
+					{ op: "test", path: "/metadata/resourceVersion", value: volume.metadata.resourceVersion },
+					...operations,
+				],
+				signal: boundedSignal(signal),
+			});
+		},
 		async ensureNamespace(manifest: KubernetesProcessNamespaceManifest): Promise<void> {
 			const name = manifest.metadata.name;
 			await upsertResource({
@@ -368,12 +405,10 @@ export function createKubernetesHttpApiClient(options: {
 			});
 		},
 		async listNamespaces(labels: Record<string, string>): Promise<KubernetesNamespaceSummary[]> {
-			const selector = labelSelector(labels);
-			const result = await request<KubernetesListResponse<KubernetesObjectResponse>>({
-				method: "GET",
-				path: `/api/v1/namespaces?labelSelector=${encodeURIComponent(selector)}`,
+			const items = await listPaginated<KubernetesApiObject>("/api/v1/namespaces", {
+				labelSelector: labelSelector(labels),
 			});
-			return (result.body?.items ?? []).map(namespaceSummary).filter((item) => item !== null);
+			return items.map(namespaceSummary).filter((item) => item !== null);
 		},
 		async ensureServiceAccount(name, namespace, labels): Promise<void> {
 			await upsertResource({
@@ -451,13 +486,6 @@ export function createKubernetesHttpApiClient(options: {
 				});
 			}
 		},
-		async deletePersistentVolumeClaim(name: string, namespace: string): Promise<void> {
-			await request({
-				method: "DELETE",
-				path: resourcePath(namespace, "persistentvolumeclaims", name),
-				ok: [200, 202, 404],
-			});
-		},
 		async createPod(manifest: KubernetesPodManifest): Promise<void> {
 			await request({
 				method: "POST",
@@ -500,12 +528,10 @@ export function createKubernetesHttpApiClient(options: {
 			namespace: string,
 			labels: Record<string, string>,
 		): Promise<KubernetesPodSummary[]> {
-			const selector = labelSelector(labels);
-			const result = await request<KubernetesListResponse<KubernetesObjectResponse>>({
-				method: "GET",
-				path: `${resourcePath(namespace, "pods")}?labelSelector=${encodeURIComponent(selector)}`,
+			const items = await listPaginated<KubernetesApiObject>(resourcePath(namespace, "pods"), {
+				labelSelector: labelSelector(labels),
 			});
-			return (result.body?.items ?? []).map(podSummary).filter((item) => item !== null);
+			return items.map(podSummary).filter((item) => item !== null);
 		},
 		onPodExit(
 			name: string,

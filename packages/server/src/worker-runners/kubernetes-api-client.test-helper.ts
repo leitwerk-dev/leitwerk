@@ -2,9 +2,13 @@ import type {
 	KubernetesApiClient,
 	KubernetesApiRequestOptions,
 	KubernetesNamespaceSummary,
+	KubernetesObjectMetadata,
 	KubernetesPodDiagnosticOptions,
 	KubernetesPodSummary,
 	KubernetesPvcSummary,
+	KubernetesResource,
+	KubernetesResourceKind,
+	KubernetesStorageClass,
 } from "./kubernetes-api-client.js";
 import {
 	type KubernetesConfigMapManifest,
@@ -21,12 +25,27 @@ function labelsMatch(actual: Record<string, string>, selector: Record<string, st
 	return Object.entries(selector).every(([key, value]) => actual[key] === value);
 }
 
+function selectorMatches(labels: Record<string, string> | undefined, selector: string): boolean {
+	if (!selector) return true;
+	const parsed = Object.fromEntries(selector.split(",").map((entry) => entry.split("=", 2)));
+	return labelsMatch(labels ?? {}, parsed);
+}
+
 /** @internal */
 export class FakeKubernetesApiClient implements KubernetesApiClient {
+	private uidCounter = 0;
 	readonly namespaces = new Map<string, KubernetesProcessNamespaceManifest>();
 	readonly configMaps = new Map<string, KubernetesConfigMapManifest>();
 	readonly secrets = new Map<string, KubernetesDockerConfigJsonSecretManifest>();
-	readonly pvcs = new Map<string, KubernetesPersistentVolumeClaimManifest>();
+	readonly pvcs = new Map<
+		string,
+		KubernetesPersistentVolumeClaimManifest & {
+			metadata: KubernetesPersistentVolumeClaimManifest["metadata"] & { uid?: string };
+		}
+	>();
+	readonly persistentVolumes = new Map<string, KubernetesResource>();
+	readonly storageClasses = new Map<string, KubernetesStorageClass>();
+	readonly nodes = new Map<string, KubernetesResource>();
 	readonly pods = new Map<
 		string,
 		KubernetesPodManifest & {
@@ -102,24 +121,139 @@ export class FakeKubernetesApiClient implements KubernetesApiClient {
 		);
 	}
 
+	private resourceStore(
+		kind: KubernetesResourceKind,
+	): Map<string, KubernetesResource | KubernetesStorageClass> {
+		switch (kind) {
+			case "persistentvolumeclaims":
+				return this.pvcs as unknown as Map<string, KubernetesResource>;
+			case "persistentvolumes":
+				return this.persistentVolumes;
+			case "pods":
+				return this.pods as unknown as Map<string, KubernetesResource>;
+			case "nodes":
+				return this.nodes;
+			case "storageclasses":
+				return this.storageClasses;
+		}
+	}
+
+	async getResource<T extends KubernetesResource | KubernetesStorageClass = KubernetesResource>(
+		kind: KubernetesResourceKind,
+		namespace: string,
+		name: string,
+		signal: AbortSignal,
+	): Promise<T | null> {
+		signal.throwIfAborted();
+		const entry = this.resourceStore(kind).get(
+			kind === "storageclasses" || kind === "persistentvolumes" || kind === "nodes"
+				? name
+				: key(namespace, name),
+		);
+		return entry ? (structuredClone(entry) as T) : null;
+	}
+
+	async listResources<T extends KubernetesResource | KubernetesStorageClass = KubernetesResource>(
+		kind: KubernetesResourceKind,
+		namespace: string,
+		labelSelector: string,
+		signal: AbortSignal,
+	): Promise<T[]> {
+		signal.throwIfAborted();
+		const items: T[] = [];
+		for (const item of this.resourceStore(kind).values()) {
+			if (namespace && item.metadata.namespace !== namespace) continue;
+			if (!selectorMatches(item.metadata.labels, labelSelector)) continue;
+			items.push(structuredClone(item) as T);
+		}
+		return items;
+	}
+
+	async createResource(
+		kind: KubernetesResourceKind,
+		namespace: string,
+		object: KubernetesResource | KubernetesStorageClass,
+		signal: AbortSignal,
+	): Promise<void> {
+		signal.throwIfAborted();
+		const k =
+			kind === "storageclasses" || kind === "persistentvolumes" || kind === "nodes"
+				? object.metadata.name
+				: key(namespace, object.metadata.name);
+		this.resourceStore(kind).set(
+			k,
+			structuredClone({
+				...object,
+				metadata: {
+					...object.metadata,
+					uid: object.metadata.uid ?? `fake-uid-${++this.uidCounter}`,
+				},
+			}),
+		);
+	}
+
+	async deleteResource(
+		kind: KubernetesResourceKind,
+		namespace: string,
+		object: { metadata: Pick<KubernetesObjectMetadata, "name" | "uid"> },
+		signal: AbortSignal,
+	): Promise<void> {
+		signal.throwIfAborted();
+		if (!object.metadata.uid) throw new Error(`${kind} resource identity is missing`);
+		const k =
+			kind === "storageclasses" || kind === "persistentvolumes" || kind === "nodes"
+				? object.metadata.name
+				: key(namespace, object.metadata.name);
+		this.resourceStore(kind).delete(k);
+		if (kind === "persistentvolumeclaims") {
+			this.deletedPvcs.push({ name: object.metadata.name, namespace });
+		}
+	}
+
+	async patchPersistentVolume(
+		volume: KubernetesResource,
+		operations: Array<Record<string, unknown>>,
+		signal: AbortSignal,
+	): Promise<void> {
+		signal.throwIfAborted();
+		if (!volume.metadata.uid || !volume.metadata.resourceVersion) {
+			throw new Error("PV identity is missing");
+		}
+		const current = this.persistentVolumes.get(volume.metadata.name);
+		if (!current) throw new Error(`PersistentVolume ${volume.metadata.name} not found`);
+		for (const op of operations) {
+			if (op.op === "add" || op.op === "replace") {
+				const parts = String(op.path).slice(1).split("/");
+				const field = parts.pop() ?? "";
+				let target = current as unknown as Record<string, unknown>;
+				for (const part of parts) {
+					target[part] ??= {};
+					target = target[part] as Record<string, unknown>;
+				}
+				target[field] = structuredClone(op.value);
+			}
+		}
+	}
+
 	async getPersistentVolumeClaim(
 		name: string,
 		namespace: string,
 	): Promise<KubernetesPvcSummary | null> {
 		const pvc = this.pvcs.get(`${namespace}/${name}`);
-		return pvc ? { storageClass: pvc.spec.storageClassName } : null;
+		return pvc ? { uid: pvc.metadata.uid, storageClass: pvc.spec.storageClassName } : null;
 	}
 
 	async ensurePersistentVolumeClaim(
 		manifest: KubernetesPersistentVolumeClaimManifest,
 	): Promise<void> {
 		const pvcKey = key(manifest.metadata.namespace, manifest.metadata.name);
-		if (!this.pvcs.has(pvcKey)) this.pvcs.set(pvcKey, structuredClone(manifest));
-	}
-
-	async deletePersistentVolumeClaim(name: string, namespace: string): Promise<void> {
-		this.deletedPvcs.push({ name, namespace });
-		this.pvcs.delete(key(namespace, name));
+		if (!this.pvcs.has(pvcKey)) {
+			const cloned = structuredClone(manifest);
+			this.pvcs.set(pvcKey, {
+				...cloned,
+				metadata: { ...cloned.metadata, uid: `pvc-uid-${++this.uidCounter}` },
+			});
+		}
 	}
 
 	async createPod(manifest: KubernetesPodManifest): Promise<void> {
