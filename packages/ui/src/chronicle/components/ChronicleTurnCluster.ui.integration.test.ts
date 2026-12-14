@@ -20,7 +20,6 @@ function cluster(overrides: Partial<ChronicleTurnClusterItem> = {}): ChronicleTu
 		sections: [{ kind: "turn_result", markdown: "Update the garden notes." }],
 		modelProfileId: "sandbox",
 		usage: null,
-		triggeringInput: null,
 		piInput: null,
 		facts: {
 			startedAt: "2026-09-10T10:00:00Z",

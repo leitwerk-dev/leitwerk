@@ -1,3 +1,7 @@
+import type {
+	LeafOutcomeRendererMeta,
+	LeafOutcomeRendererRuntime,
+} from "@leitwerk-dev/process-sdk/leaf-outcome-renderer";
 import {
 	type LeafOutcomeRendererDescriptor,
 	type LeafOutcomeRendererFailure,
@@ -5,16 +9,38 @@ import {
 	leafOutcomeRendererFailureSchema,
 } from "@leitwerk-dev/protocol";
 import * as v from "valibot";
+import { formatRelativeTime } from "../../lib/format.js";
 import { tryReadJson as parseJsonResponse } from "../../lib/http-client.js";
-import { getFetchImpl, getModuleImporter, resolveServerUrl } from "../../lib/runtime-config.js";
+import { renderMarkdownToHtml } from "../../lib/markdown.js";
+import {
+	getFetchImpl,
+	getModuleImporter,
+	resolveApiUrl,
+	resolveServerUrl,
+} from "../../lib/runtime-config.js";
 
 export type { LeafOutcomeRendererDescriptor } from "@leitwerk-dev/protocol";
+export type { LeafOutcomeRendererMeta, LeafOutcomeRendererRuntime };
+
+/** @internal */
+export const leafOutcomeRuntime: LeafOutcomeRendererRuntime = {
+	apiVersion: 1,
+	markdown: { render: renderMarkdownToHtml },
+	server: {
+		resolveUrl: resolveApiUrl,
+		fetch(path, init) {
+			return getFetchImpl()(resolveApiUrl(path), init);
+		},
+	},
+	formatRelativeTime,
+};
 
 interface LeafOutcomeRendererLoadSuccess {
 	ok: true;
 	descriptor: LeafOutcomeRendererDescriptor;
 }
 
+/** @internal */
 export type LeafOutcomeRendererLoadResult =
 	| LeafOutcomeRendererLoadSuccess
 	| LeafOutcomeRendererFailure;
@@ -55,13 +81,11 @@ async function fetchRendererDescriptor(
 			message: error instanceof Error ? error.message : "Renderer lookup request failed",
 		};
 	}
-	const body = await parseJsonResponse(response);
-	if (
-		v.is(leafOutcomeRendererDescriptorSchema, body) ||
-		v.is(leafOutcomeRendererFailureSchema, body)
-	) {
-		return body;
-	}
+	const parsed = v.safeParse(
+		v.union([leafOutcomeRendererDescriptorSchema, leafOutcomeRendererFailureSchema]),
+		await parseJsonResponse(response),
+	);
+	if (parsed.success) return parsed.output;
 	if (!response.ok) {
 		return {
 			ok: false,
@@ -81,6 +105,7 @@ async function fetchRendererDescriptor(
 	};
 }
 
+/** @internal */
 export async function loadLeafOutcomeRenderer(
 	rendererId: string,
 ): Promise<LeafOutcomeRendererLoadResult> {

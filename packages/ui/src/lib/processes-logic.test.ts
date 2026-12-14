@@ -5,7 +5,8 @@ import {
 	WS_PRIMARY_PATH_TYPES,
 } from "@leitwerk-dev/protocol";
 import { describe, expect, it } from "vitest";
-import { classifyWsEvent, createRequestGuard } from "./processes-logic.js";
+import { createRequestGuard } from "./request-guard.js";
+import { classifyWsEvent } from "./ws-classifier.js";
 
 function durableFrame(input: Parameters<typeof createDurableWsFrame>[0]) {
 	return createDurableWsFrame({ ...input, sentAt: "2026-01-01T00:00:00Z" });

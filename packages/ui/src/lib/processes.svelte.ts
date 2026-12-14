@@ -19,7 +19,8 @@ import {
 import { applyPrimaryPathFrame, isFullPrimaryPathDetailFrame } from "./primary-path-detail.js";
 import { replayPrimaryPathFramesAfterSnapshot } from "./primary-path-replay.js";
 import { mergeProcessHistory, mergeUniqueBy } from "./process-history.js";
-import { classifyWsEvent, createRequestGuard, type WsAction } from "./processes-logic.js";
+import { createRequestGuard } from "./request-guard.js";
+import { classifyWsEvent, type WsAction } from "./ws-classifier.js";
 
 export const sidebarSummary = writable({
 	types: [] as ProcessSidebarType[],

@@ -71,6 +71,8 @@ describe("turn rail history", () => {
 		const rows = buildChronicleRailRows(items, records);
 		expect(rows.map((row) => row.kind)).toEqual(["item", "repeated", "item", "item"]);
 		expect(rows[1]).toMatchObject({ retryCount: 2, items: [items[1]] });
+		expect(rows[1]).toMatchObject({ items: [{ retry: { index: 1, total: 2 } }] });
+		expect(rows[2]).toMatchObject({ item: { retry: { index: 2, total: 2 } } });
 		const crossItemRecords = records.map((record, index) =>
 			index === 2 && record.iteration
 				? { ...record, iteration: { ...record.iteration, itemKey: "c" } }

@@ -17,13 +17,13 @@ import {
 
 import type { ProcessDetailData } from "../lib/api.js";
 import { getBrowserStorage } from "../lib/browser-storage.js";
+import type { ProcessTerminalStatus } from "../lib/format.js";
 import { shouldIgnorePlainShortcut } from "../lib/keyboard.js";
 import { getPrimaryPathActiveTurnOutput } from "../lib/primary-path-detail.js";
 import {
 	clearProcessLaunchNotice,
 	consumeProcessLaunchNotice,
 } from "../lib/process-launch-notices.svelte";
-import type { ProcessTerminalStatus } from "../lib/process-terminal-display.js";
 import { clearDetail, detailState, loadProcessDetail } from "../lib/processes.svelte";
 
 import { buildProcessesPath, locationStore, navigate } from "../lib/router.svelte";

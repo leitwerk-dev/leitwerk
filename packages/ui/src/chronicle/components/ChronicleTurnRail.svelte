@@ -12,7 +12,6 @@ import {
 	formatChronicleIterationProgress,
 	formatOperatorDecisionLabel,
 } from "../lib/chronicle-view-model.js";
-import { groupRetryChains } from "../lib/retry-groups.js";
 
 interface Props {
 	detail: ProcessDetailData | null;
@@ -41,22 +40,6 @@ const rows = $derived(buildChronicleRailRows(railItems, detail?.timeline.turns))
 const records = $derived(
 	new Map(detail?.timeline.turns.map((record) => [record.id, record]) ?? []),
 );
-const retryMembership = $derived.by(() => {
-	const result = new Map<string, { index: number; total: number }>();
-	for (const group of groupRetryChains(detail?.timeline.turns ?? [], (record) => ({
-		id: record.id,
-		turnId: record.turnId,
-		parentTurnRecordId: record.parentTurnRecordId,
-		failed: record.outcome === "failed",
-		itemKey: record.iteration?.itemKey,
-	}))) {
-		if (group.length > 1)
-			group.forEach((record, index) => {
-				result.set(record.id, { index: index + 1, total: group.length });
-			});
-	}
-	return result;
-});
 const upcomingTurn = $derived(
 	railItems.some((item) => item.kind === "turn" && item.status === "in_progress")
 		? (detail?.plannedNextTurn ?? null)
@@ -162,7 +145,7 @@ function itemDetail(item: ChronicleSelectableItem): string | null {
 		item.tone === "operator_decision" ? formatOperatorDecisionLabel(record?.outcome) : null;
 	const completedLabel = decision ?? "Completed";
 	const label = state === "live" ? "In progress" : state === "failed" ? "Failed" : completedLabel;
-	const retry = retryMembership.get(item.turnRecordId);
+	const { retry } = item;
 	return [
 		item.iteration ? formatChronicleIterationProgress(item.iteration) : null,
 		retry ? `Attempt ${retry.index} of ${retry.total}` : null,

@@ -3,11 +3,11 @@ import { copiedUnknownRecordSchema as unknownRecordSchema } from "@leitwerk-dev/
 import { onDestroy } from "svelte";
 import * as v from "valibot";
 import type { ChronicleLeafOutcomeItem } from "../lib/chronicle-projection.js";
-import { loadLeafOutcomeRenderer } from "../lib/leaf-outcome-loader.js";
 import {
-	getLeafOutcomeRendererRuntime,
 	type LeafOutcomeRendererMeta,
-} from "../lib/leaf-outcome-runtime.js";
+	loadLeafOutcomeRenderer,
+	leafOutcomeRuntime as runtime,
+} from "../lib/leaf-outcome-loader.js";
 import ChronicleMarkdown from "./ChronicleMarkdown.svelte";
 
 interface Props {
@@ -32,7 +32,7 @@ type RendererState =
 
 interface LeafOutcomeRendererElement extends HTMLElement {
 	payload?: Record<string, unknown>;
-	runtime?: ReturnType<typeof getLeafOutcomeRendererRuntime>;
+	runtime?: typeof runtime;
 	meta?: LeafOutcomeRendererMeta;
 }
 
@@ -56,7 +56,6 @@ let loadingReservedHeightPx = $state<number | null>(null);
 let mountedElement = $state<LeafOutcomeRendererElement | null>(null);
 
 const readyTimeoutMs = 1_000;
-const runtime = getLeafOutcomeRendererRuntime();
 const hasValidRendererPayload = $derived(v.safeParse(unknownRecordSchema, props).success);
 
 let readyTimeout: ReturnType<typeof setTimeout> | null = null;

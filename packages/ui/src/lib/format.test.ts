@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	formatChronicleCost,
-	formatChronicleDuration,
-	formatCompactTokenCount,
-} from "./formatting.js";
+import { formatChronicleCost, formatChronicleDuration, formatCompactTokenCount } from "./format.js";
 
 describe("chronicle formatting helpers", () => {
 	it("formats compact token counts", () => {

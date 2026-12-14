@@ -4,7 +4,7 @@ import type {
 	ProcessActionSummary,
 	ProcessExternalTriggerSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { describeActionPreview } from "../../chronicle/lib/action-preview.js";
+import { describeActionPreview } from "../../chronicle/lib/chronicle-view-model.js";
 import type { ProcessDetailData } from "../../lib/api.js";
 
 export interface CurrentTurnRecoveryViewModel extends CurrentTurnRecoverySummary {}

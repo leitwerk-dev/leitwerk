@@ -1,9 +1,8 @@
 <script lang="ts">
 import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
-import { formatDefinition, formatRelativeTime } from "../../lib/format.js";
+import { formatChronicleCost, formatDefinition, formatRelativeTime } from "../../lib/format.js";
 import type { ChronicleLiveTailItem } from "../lib/chronicle-projection.js";
 import { formatChronicleIterationProgress } from "../lib/chronicle-view-model.js";
-import { formatChronicleCost } from "../lib/formatting.js";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 import ChronicleThinkingSection from "./ChronicleThinkingSection.svelte";
 import ChronicleTurnDetailsButton from "./ChronicleTurnDetailsButton.svelte";
@@ -34,19 +33,9 @@ const openQuestionRequest = $derived(
 	questionRequests.find((request) => request.status === "open") ?? null,
 );
 const hasReasoning = $derived(
-	Boolean(
-		liveTail.reasoningSection &&
-			(liveTail.reasoningSection.text.trim() ||
-				liveTail.reasoningSection.preview.trim() ||
-				liveTail.reasoningSection.toolCallCount ||
-				liveTail.reasoningSection.traceItemCount),
-	),
+	Boolean(liveTail.reasoningSection?.preview.trim() || liveTail.reasoningSection?.text.trim()),
 );
-const isThinking = $derived(
-	!openQuestionRequest &&
-		liveTail.state === "thinking" &&
-		Boolean(liveTail.reasoningSection?.preview.trim() || liveTail.reasoningSection?.text.trim()),
-);
+const isThinking = $derived(!openQuestionRequest && liveTail.state === "thinking" && hasReasoning);
 const prepared = $derived(
 	liveTail.turnType === "llm" &&
 		Boolean(
@@ -55,7 +44,12 @@ const prepared = $derived(
 					? liveTail.progress.steps.every((step) => step.status === "completed")
 					: liveTail.progress.summary &&
 						!liveTail.activitySummary &&
-						(hasReasoning || liveTail.assistantTextPreview || liveTail.toolCall || liveTail.usage)),
+						(hasReasoning ||
+							liveTail.reasoningSection?.traceItemCount ||
+							liveTail.reasoningSection?.toolCallCount ||
+							liveTail.assistantTextPreview ||
+							liveTail.toolCall ||
+							liveTail.usage)),
 		),
 );
 const hasProgressDetails = $derived(

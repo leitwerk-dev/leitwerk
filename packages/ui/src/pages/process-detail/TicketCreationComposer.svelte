@@ -4,7 +4,7 @@ import type {
 	TicketCreationToolSummary,
 } from "@leitwerk-dev/protocol";
 import type { FormFieldDefinition } from "@leitwerk-dev/protocol/form-contract";
-import type { ChronicleTicketDraftArtifact } from "../../chronicle/lib/chronicle-ticket-artifact.js";
+import type { ChronicleTicketDraftArtifact } from "../../chronicle/lib/chronicle-view-model.js";
 import FormFieldRenderer from "../../components/FormFieldRenderer.svelte";
 import ModalShell from "../../components/ModalShell.svelte";
 import { fetchTicketCreationTools, launchTicketCreation } from "../../lib/api.js";

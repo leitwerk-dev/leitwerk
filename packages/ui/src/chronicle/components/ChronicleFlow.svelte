@@ -23,7 +23,7 @@ import {
 	CHRONICLE_ACTION_SECTION_ANCHOR_ID,
 	CHRONICLE_PROCESS_ERROR_SECTION_ANCHOR_ID,
 } from "../lib/chronicle-selectable-items.js";
-import type { ChronicleTicketArtifact } from "../lib/chronicle-ticket-artifact.js";
+import type { ChronicleTicketArtifact } from "../lib/chronicle-view-model.js";
 import { groupRetryChains } from "../lib/retry-groups.js";
 import ActionConfirmation from "./ActionConfirmation.svelte";
 import ChronicleActionSection from "./ChronicleActionSection.svelte";

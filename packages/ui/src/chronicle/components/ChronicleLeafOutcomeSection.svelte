@@ -1,7 +1,7 @@
 <script lang="ts">
 import { markdownToPlainText, truncateText } from "../../lib/markdown.js";
 import type { ChronicleLeafOutcomeItem } from "../lib/chronicle-projection.js";
-import type { ChronicleTicketArtifact } from "../lib/chronicle-ticket-artifact.js";
+import type { ChronicleTicketArtifact } from "../lib/chronicle-view-model.js";
 import ChronicleCreateIssueButton from "./ChronicleCreateIssueButton.svelte";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 import ChronicleExpandButton from "./ChronicleExpandButton.svelte";

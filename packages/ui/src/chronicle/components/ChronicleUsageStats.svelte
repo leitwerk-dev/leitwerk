@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { TurnUsageSnapshot } from "@leitwerk-dev/protocol";
 import { formatUsageSummaryTitle, formatUsdEstimate } from "../../lib/cost-estimates.js";
-import { formatCompactTokenCount } from "../lib/formatting.js";
+import { formatCompactTokenCount } from "../../lib/format.js";
 
 interface Props {
 	usage: TurnUsageSnapshot;

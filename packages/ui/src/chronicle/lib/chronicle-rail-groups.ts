@@ -52,7 +52,10 @@ export function buildChronicleRailRows(
 			}
 			rows.push(...buildChronicleRailRows(pending));
 			pending = [];
-			const attempts = group as ChronicleSelectableTurnItem[];
+			const attempts = (group as ChronicleSelectableTurnItem[]).map((item, index) => ({
+				...item,
+				retry: { index: index + 1, total: group.length },
+			}));
 			rows.push({
 				kind: "repeated",
 				id: attempts[0].anchorId,

@@ -30,9 +30,7 @@ function liveTail(overrides: Partial<ChronicleLiveTailItem> = {}): ChronicleLive
 		},
 		toolCall: null,
 		usage: null,
-		eventWindowTruncated: false,
 		modelProfileId: "sandbox",
-		triggeringInput: null,
 		piInput: null,
 		facts: { startedAt: "2026-10-07T10:00:00Z", endedAt: null },
 		progress: {
@@ -45,6 +43,29 @@ function liveTail(overrides: Partial<ChronicleLiveTailItem> = {}): ChronicleLive
 }
 
 describe("live investigation progress", () => {
+	it("opens the whole trace for a live retry without a reasoning target", async () => {
+		const onOpenReasoningDetails = vi.fn();
+		const { target } = mountTest(ChronicleLiveTail, {
+			liveTail: liveTail({
+				state: "waiting",
+				reasoningSection: {
+					kind: "thinking_preview",
+					text: "",
+					preview: "",
+					previewTruncated: false,
+					toolCallCount: 0,
+					traceItemCount: 1,
+				},
+			}),
+			isFocused: false,
+			onOpenReasoningDetails,
+		});
+		await tick();
+		expect(target.querySelector('[data-action="open-reasoning-details"]')).toBeNull();
+		target.querySelector<HTMLButtonElement>('[data-action="open-turn-details"]')?.click();
+		expect(onOpenReasoningDetails).toHaveBeenCalledWith("record-1");
+	});
+
 	it("shows the authored automatic activity once without fallback copy or an empty checklist", async () => {
 		const summary = "Creating ticket 3 of 8: Frontend — Add deployment checks";
 		const recordedAt = "2026-10-07T10:01:00Z";

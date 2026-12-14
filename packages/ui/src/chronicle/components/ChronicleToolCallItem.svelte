@@ -4,6 +4,7 @@ import type {
 	TurnTraceToolCallSnapshot,
 } from "@leitwerk-dev/protocol";
 import type { ToolCallRendererDefinition } from "@leitwerk-dev/protocol/tool-renderer-contract";
+import { elapsedMilliseconds } from "../../lib/elapsed-time.js";
 import { formatDefinition } from "../../lib/format";
 import { resolveToolRenderer, resolveToolRendererFields } from "../../lib/tool-call-rendering.js";
 import { formatStructuredValue, summarizeToolPayload } from "../lib/tool-call-summary.js";
@@ -52,14 +53,6 @@ function rendererFor(toolName: string): ToolCallRendererDefinition | null {
 	return resolveToolRenderer(toolRendererIndex, toolName);
 }
 
-function parseTimestamp(value: string | null | undefined): number | null {
-	if (!value) {
-		return null;
-	}
-	const timestamp = Date.parse(value);
-	return Number.isFinite(timestamp) ? timestamp : null;
-}
-
 function formatStartAndDurationLabel(
 	startedAt: string | null | undefined,
 	completedAt: string | null | undefined,
@@ -67,12 +60,11 @@ function formatStartAndDurationLabel(
 ): string {
 	const startedLabel =
 		typeof startedAt === "string" && startedAt.trim() !== "" ? startedAt : "Unknown";
-	const start = parseTimestamp(startedAt);
-	const end = parseTimestamp(completedAt);
-	if (start === null || end === null || end < start) {
+	const elapsed = elapsedMilliseconds(startedAt ?? null, completedAt ?? null, null);
+	if (elapsed === null) {
 		return `Started ${startedLabel} · Duration ${status === "running" ? "Running" : "Unknown"}`;
 	}
-	const totalSeconds = Math.max(0, Math.round((end - start) / 1000));
+	const totalSeconds = Math.max(0, Math.round(elapsed / 1000));
 	const durationLabel =
 		totalSeconds < 1
 			? "<1s"
