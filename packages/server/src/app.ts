@@ -47,7 +47,6 @@ import {
 } from "./integration-tool-registry.js";
 import { createLaunchCoordinator, type LaunchCoordinator } from "./launch-coordinator.js";
 import { createLaunchPipeline } from "./launch-pipeline.js";
-import { createLauncherModelConfigService } from "./launcher-model-config-service.js";
 import { createLauncherRecentValuesService } from "./launcher-recent-values-service.js";
 import {
 	createBuiltinPiServerAdapter,
@@ -74,11 +73,16 @@ import { prepareCreatedTurnStarts } from "./process-engine/turn-start-preflight.
 import type { ProcessGraphRegistry } from "./process-graph.js";
 import { createProcessFromLaunchPlan } from "./process-launch-executor.js";
 import { buildProcessLauncherRegistry } from "./process-launcher-registry.js";
-import { recoverModelAvailabilityFailures } from "./process-model-availability-recovery.js";
-import { applyProcessModelAvailabilityTransitions } from "./process-model-availability-transitions.js";
-import { reconcilePersistedProcessModelIntegrity } from "./process-model-integrity-reconciler.js";
 import { createServerProcessModelPolicy } from "./process-model-policy/index.js";
-import { createProcessModelSelection } from "./process-model-selection.js";
+import {
+	applyProcessModelAvailabilityTransitions,
+	reconcilePersistedProcessModelIntegrity,
+	recoverModelAvailabilityFailures,
+} from "./process-model-reconciliation.js";
+import {
+	createLauncherModelConfigService,
+	createProcessModelSelection,
+} from "./process-model-selection.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { listVisibleActionsForProcess as listVisibleOperatorActionsForProcess } from "./process-operator-attention.js";
 import { createProcessQuestionService } from "./process-question-service.js";

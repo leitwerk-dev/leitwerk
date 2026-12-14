@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-	presentLauncherModelConfigSchema,
-	presentProcessModelPolicyFailure,
-} from "../process-model-policy-presenter.js";
-import {
 	createModelAvailabilitySnapshot,
 	createTestModelPolicy,
 	createTestProcessInstance,
 } from "../test-helpers/process-model-fixtures.js";
+import { presentProcessModelPolicyFailure } from "./index.js";
 
 describe("server process model policy projection", () => {
 	it("projects the configured global default for launchers and existing processes", () => {
@@ -39,7 +36,7 @@ describe("server process model policy projection", () => {
 			source: "catalog_default",
 		});
 	});
-	it("returns the precise semantic result for each request kind", () => {
+	it("projects wire DTO shapes directly for each request kind", () => {
 		const { policy } = createTestModelPolicy();
 
 		const profiles = policy.project({
@@ -52,22 +49,25 @@ describe("server process model policy projection", () => {
 
 		expect(profiles[0]).toEqual({
 			id: "first",
-			providerId: "test",
-			modelId: "one",
-			thinkingLevel: "off",
+			label: "first — test/one",
+			description: "Thinking disabled",
 			labels: [],
 			default: false,
 			availability: "available",
-			safeReason: null,
+			safeReason: "Model status has not been refreshed",
 			checkedAt: null,
 		});
 		expect(schema).toMatchObject({
-			profiles: [{ id: "first" }, { id: "second" }],
-			turns: [{ turnId: "run" }],
+			availableProfiles: [{ id: "first" }, { id: "second" }],
+			llmTurns: [{ turnId: "run", description: "run" }],
 		});
 		expect(schema).not.toHaveProperty("kind");
-		expect(schema.profiles[0]).not.toHaveProperty("label");
-		expect(schema.profiles[0]).not.toHaveProperty("description");
+		expect(schema.availableProfiles[0]).toMatchObject({
+			id: "first",
+			label: "first — test/one",
+			description: "Thinking disabled",
+			safeReason: "Model status has not been refreshed",
+		});
 	});
 
 	it("projects process configuration using the definition id rather than the instance id", () => {
@@ -91,11 +91,8 @@ describe("server process model policy projection", () => {
 		});
 	});
 
-	it("leaves HTTP shapes and UI copy to the presenter", () => {
+	it("formats policy failures for callers", () => {
 		const { policy } = createTestModelPolicy();
-		const schema = presentLauncherModelConfigSchema(
-			policy.project({ kind: "launcher_schema", processId: "policy" }),
-		);
 		const failure = policy.evaluate({
 			kind: "runtime_selection",
 			target: { kind: "process_default" },
@@ -107,13 +104,6 @@ describe("server process model policy projection", () => {
 			availability: createModelAvailabilitySnapshot(),
 		});
 
-		expect(schema.availableProfiles[0]).toMatchObject({
-			id: "first",
-			label: "first — test/one",
-			description: "Thinking disabled",
-			safeReason: "Model status has not been refreshed",
-		});
-		expect(schema.llmTurns).toEqual([{ turnId: "run", description: "run" }]);
 		expect(failure).toMatchObject({
 			ok: false,
 			code: "unknown_model_profile",

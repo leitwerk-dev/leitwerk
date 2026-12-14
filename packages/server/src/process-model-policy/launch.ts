@@ -44,6 +44,16 @@ function issue(code: LaunchPlanPreparationIssueCode, message: string): LaunchPla
 	return { code, message };
 }
 
+/** @internal */
+export function presentLaunchPlanPreparationIssues(
+	issues: readonly LaunchPlanPreparationIssue[],
+): readonly { code: "invalid_model_config"; message: string }[] {
+	return issues.map((item) => ({
+		code: "invalid_model_config" as const,
+		message: item.message,
+	}));
+}
+
 function mergeModelConfig(
 	base: LaunchModelConfigInput,
 	override: LaunchModelConfigInput,

@@ -1,44 +1,21 @@
-import { type ProcessInstance, parseStrictInstanceTurnConfigsJson } from "@leitwerk-dev/domain";
-import type { ProcessModelConfigPatch } from "@leitwerk-dev/protocol/http-contracts";
-import type {
-	ProcessModelAvailabilitySnapshot,
-	ServerProcessModelPolicy,
-} from "./process-model-policy/index.js";
 import {
-	presentProcessModelConfiguration,
+	type ProcessInstance,
+	parseSparseModelConfigPatch,
+	parseStrictInstanceTurnConfigsJson,
+	serializeInstanceTurnConfigs,
+} from "@leitwerk-dev/domain";
+import type { ProcessModelConfigPatch } from "@leitwerk-dev/protocol/http-contracts";
+import {
+	type ProcessModelAvailabilitySnapshot,
 	presentProcessModelPolicyFailure,
-} from "./process-model-policy-presenter.js";
+	type ServerProcessModelPolicy,
+} from "./process-model-policy/index.js";
 
-function record(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function profile(value: unknown): value is string | null {
-	return value === null || (typeof value === "string" && value.trim().length > 0);
-}
 /** Parse sparse input without dropping explicit clears. @internal */
 export function parseProcessModelConfigPatch(value: unknown): ProcessModelConfigPatch {
-	if (
-		!record(value) ||
-		Object.keys(value).some((key) => key !== "defaultModelProfileId" && key !== "turnConfigs")
-	)
-		throw new Error("Expected defaultModelProfileId and/or turnConfigs");
-	const patch: ProcessModelConfigPatch = {};
-	if (Object.hasOwn(value, "defaultModelProfileId")) {
-		if (!profile(value.defaultModelProfileId))
-			throw new Error("defaultModelProfileId must be a profile ID or null");
-		patch.defaultModelProfileId = value.defaultModelProfileId?.trim() ?? null;
-	}
-	if (Object.hasOwn(value, "turnConfigs")) {
-		if (!record(value.turnConfigs)) throw new Error("turnConfigs must be an object");
-		patch.turnConfigs = Object.fromEntries(
-			Object.entries(value.turnConfigs).map(([id, config]) => {
-				if (!record(config) || Object.keys(config).length !== 1 || !profile(config.modelProfileId))
-					throw new Error(`Step '${id}' requires modelProfileId as a profile ID or null`);
-				return [id, { modelProfileId: config.modelProfileId?.trim() ?? null }];
-			}),
-		);
-	}
-	return patch;
+	const parsed = parseSparseModelConfigPatch(value);
+	if (!parsed.ok) throw new Error(parsed.error);
+	return parsed.value;
 }
 
 /** Shared preview/save validation and sparse merge against the latest persisted settings. @internal */
@@ -91,14 +68,16 @@ export function prepareProcessModelConfig(input: {
 			? (patch.defaultModelProfileId ?? null)
 			: process.defaultModelProfileId,
 		turnConfigsJson: Object.hasOwn(patch, "turnConfigs")
-			? JSON.stringify(turnConfigs)
+			? serializeInstanceTurnConfigs(turnConfigs)
 			: process.turnConfigsJson,
 	};
 	const candidate = { ...process, ...settings };
 	return {
 		settings,
-		modelConfiguration: presentProcessModelConfiguration(
-			policy.project({ kind: "process_configuration", process: candidate, availability }),
-		),
+		modelConfiguration: policy.project({
+			kind: "process_configuration",
+			process: candidate,
+			availability,
+		}),
 	};
 }

@@ -14,9 +14,9 @@ import type {
 } from "@leitwerk-dev/protocol/http-contracts";
 import type { FastifyInstance } from "fastify";
 import type { FutureExecutionLifecycle } from "../future-execution/index.js";
-import { buildLauncherModelConfigPreviewForLauncher } from "../launcher-model-config-service.js";
 import { buildProcessFlowViewForProcess } from "../process-graph.js";
-import { presentLaunchPlanPreparationIssues } from "../process-model-policy-presenter.js";
+import { presentLaunchPlanPreparationIssues } from "../process-model-policy/index.js";
+import { buildLauncherModelConfigPreviewForLauncher } from "../process-model-selection.js";
 import {
 	buildLauncherModelConfigSchema,
 	normalizeLauncherRequest,

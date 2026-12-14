@@ -10,11 +10,11 @@ import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-c
 import { planProcessAction } from "../process-action-planner.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
-import type {
-	ProcessModelPolicyEvaluation,
-	ServerProcessModelPolicy,
+import {
+	type ProcessModelPolicyEvaluation,
+	presentProcessModelPolicyFailure,
+	type ServerProcessModelPolicy,
 } from "../process-model-policy/index.js";
-import { presentProcessModelPolicyFailure } from "../process-model-policy-presenter.js";
 
 export interface FutureModelProjectionDeps {
 	processes: Pick<RepositoryBundle["processes"], "getById">;

@@ -2,6 +2,7 @@ import type {
 	Actor,
 	InputKind,
 	InputSource,
+	InstanceTurnConfigMap,
 	LaunchModelConfigInput,
 	ProcessCustomizableFields,
 	ProcessInputTarget,
@@ -153,13 +154,7 @@ export interface ProcessLaunchConfig<TParams = unknown> {
 	/** @internal */
 	defaultModelProfileId?: string | null;
 	/** @internal */
-	turnConfigs?: Record<
-		string,
-		{
-			/** @internal */
-			modelProfileId?: string | null;
-		}
-	>;
+	turnConfigs?: InstanceTurnConfigMap;
 	/** Skill ids resolved to active immutable revisions before process creation. @internal */
 	skillIds?: readonly string[];
 	/** @public */

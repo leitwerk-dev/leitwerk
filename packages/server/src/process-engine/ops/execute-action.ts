@@ -9,7 +9,7 @@ import { generateId, now } from "../../db/repo-helpers.js";
 import { evaluateScheduledActionLock } from "../../domain-logic/scheduled-action-lock.js";
 import { planConsumeFutureExecution } from "../../future-execution/transition-planner.js";
 import { planProcessAction } from "../../process-action-planner.js";
-import { presentProcessModelPolicyFailure } from "../../process-model-policy-presenter.js";
+import { presentProcessModelPolicyFailure } from "../../process-model-policy/index.js";
 import { mergeProductRefPatchIntoStateJson } from "../../product-ref-state.js";
 import { accept, reject } from "../decision.js";
 import { defineOperation } from "../operation.js";

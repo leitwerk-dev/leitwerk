@@ -3,7 +3,6 @@ import {
 	type AutomaticStartupRecoverySummary,
 	type DurableModelSelection,
 	type FutureExecutionBlockReason,
-	type InstanceTurnConfigMap,
 	type LaunchModelConfigInput,
 	type LaunchRun,
 	normalizeActor,
@@ -21,8 +20,10 @@ import {
 	type ProcessTurnAnnotation,
 	type ProcessTurnRecord,
 	type ProcessTurnType,
+	parseLaunchModelConfigInput,
 	type QuestionAnswerDraft,
 	type SerializedProcessGraph,
+	type SparseModelConfigPatch,
 	type TurnProgressReport,
 	trimToNull,
 	type WorkerLease,
@@ -475,18 +476,7 @@ export interface ModelProviderOptionsResponseBody {
 }
 
 /** @internal */
-export interface ProcessModelConfigPatch {
-	/** @internal */
-	defaultModelProfileId?: string | null;
-	/** @internal */
-	turnConfigs?: Record<
-		string,
-		{
-			/** @internal */
-			modelProfileId: string | null;
-		}
-	>;
-}
+export type ProcessModelConfigPatch = SparseModelConfigPatch;
 
 /** @internal */
 export interface ProcessModelConfigResponseBody {
@@ -2321,27 +2311,6 @@ function parseRecord(value: unknown, context: string): ParseResult<Record<string
 	return parseSchema(unknownRecordSchema, value, context);
 }
 
-function parseLauncherTurnConfigMap(
-	value: unknown,
-	context: string,
-): ParseResult<InstanceTurnConfigMap> {
-	const record = parseRecord(value, context);
-	if (!record.ok) {
-		return record;
-	}
-	const turnConfigs: InstanceTurnConfigMap = {};
-	for (const [turnId, turnConfigValue] of Object.entries(record.value)) {
-		const turnConfig = parseRecord(turnConfigValue, `${context}.${turnId}`);
-		if (!turnConfig.ok) {
-			return turnConfig;
-		}
-		const modelProfileId =
-			trimToNull(turnConfig.value.modelProfileId) ?? trimToNull(turnConfig.value.model_profile);
-		turnConfigs[turnId] = modelProfileId ? { modelProfileId } : {};
-	}
-	return ok(turnConfigs);
-}
-
 /** @internal */
 export function parseScheduleRequestInput(value: unknown): ParseResult<ParsedScheduleRequest> {
 	if (value === undefined || value === null) {
@@ -2408,17 +2377,6 @@ export function validateScheduleRequestInput(
 }
 
 /** @internal */
-export function parseLauncherTurnConfigsJson(
-	turnConfigsJson: string | null | undefined,
-): ParseResult<InstanceTurnConfigMap> {
-	if (!turnConfigsJson) {
-		return ok({});
-	}
-	const parsed = parseJsonPayload(turnConfigsJson, "turnConfigsJson");
-	return parsed.ok ? parseLauncherTurnConfigMap(parsed.value, "turnConfigsJson") : parsed;
-}
-
-/** @internal */
 export function parseLauncherInputJson(
 	launcherInputJson: string | null | undefined,
 	context = "launcherInputJson",
@@ -2435,33 +2393,7 @@ export function parseLauncherModelConfigInput(
 	value: unknown,
 	context = "modelConfig",
 ): ParseResult<LaunchModelConfigInput> {
-	if (value === undefined || value === null) {
-		return ok({});
-	}
-	const record = parseRecord(value, context);
-	if (!record.ok) {
-		return record;
-	}
-	const defaultModelProfileId = trimToNull(record.value.defaultModelProfileId);
-	if (
-		Object.hasOwn(record.value, "defaultModelProfileId") &&
-		record.value.defaultModelProfileId !== null &&
-		typeof record.value.defaultModelProfileId !== "string"
-	) {
-		return err(`${context}.defaultModelProfileId must be a string or null`);
-	}
-	const turnConfigs =
-		record.value.turnConfigs === undefined
-			? ok(undefined)
-			: parseLauncherTurnConfigMap(record.value.turnConfigs, `${context}.turnConfigs`);
-	return turnConfigs.ok
-		? ok(
-				normalizeLaunchModelConfigInput({
-					...(defaultModelProfileId ? { defaultModelProfileId } : {}),
-					...(turnConfigs.value ? { turnConfigs: turnConfigs.value } : {}),
-				}),
-			)
-		: turnConfigs;
+	return parseLaunchModelConfigInput(value, context);
 }
 
 function hasInlineScheduleFields(object: Record<string, unknown>): boolean {

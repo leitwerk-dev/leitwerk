@@ -1,8 +1,8 @@
+import { parseStrictInstanceTurnConfigsJson } from "@leitwerk-dev/domain";
 import { findUiLauncherById } from "@leitwerk-dev/process-sdk";
 import {
 	PRIMARY_PATH_OPERATIONAL_PI_EVENT_TYPES,
 	parseLauncherInputJson,
-	parseLauncherTurnConfigsJson,
 } from "@leitwerk-dev/protocol";
 import type {
 	LauncherModelConfigDefaults,
@@ -12,7 +12,6 @@ import type {
 import { getScheduledActionDetailForProcess } from "../future-execution-presenter.js";
 import { listVisibleActionsForProcess } from "../process-action-presenter.js";
 import { buildProcessFlowViewForProcess, serializeProcessGraph } from "../process-graph.js";
-import { presentProcessModelConfiguration } from "../process-model-policy-presenter.js";
 import { getProcessDisplayName } from "../process-operator-attention.js";
 import {
 	buildProcessLaunchConfigurationView,
@@ -63,13 +62,11 @@ export class ProcessDiagnosticsAssembler {
 			1_000,
 		);
 		const events = mergeProcessEventWindowsAscending([recentEvents, retainedOperationalEvents]);
-		const modelConfiguration = presentProcessModelConfiguration(
-			this.deps.processModelPolicy.project({
-				kind: "process_configuration",
-				process,
-				availability: this.deps.modelStatusCache.snapshot(),
-			}),
-		);
+		const modelConfiguration = this.deps.processModelPolicy.project({
+			kind: "process_configuration",
+			process,
+			availability: this.deps.modelStatusCache.snapshot(),
+		});
 		// Capture durable facts and their derived presentation before session I/O yields
 		// to a concurrent process mutation. The session tree is a separate snapshot.
 		const detail: Omit<ProcessDiagnosticsData, "piSessionEntries"> = {
@@ -133,7 +130,10 @@ export class ProcessDiagnosticsAssembler {
 			modelConfig.defaultModelProfileId = process.defaultModelProfileId;
 		}
 		if (process.turnConfigsJson) {
-			const parsedTurnConfigs = parseLauncherTurnConfigsJson(process.turnConfigsJson);
+			const parsedTurnConfigs = parseStrictInstanceTurnConfigsJson(
+				process.processId,
+				process.turnConfigsJson,
+			);
 			if (parsedTurnConfigs.ok) {
 				modelConfig.turnConfigs = parsedTurnConfigs.value;
 			}

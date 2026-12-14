@@ -60,7 +60,6 @@ import { pendingTurnWait } from "./process-engine/turn-wait-state.js";
 import { resolveCurrentExecutionTurnRecordId } from "./process-execution.js";
 import { buildProcessFlowViewForProcess, getProcessGraph } from "./process-graph.js";
 import { presentProcessInstanceTree } from "./process-instance-tree-presenter.js";
-import { presentProcessModelConfiguration } from "./process-model-policy-presenter.js";
 import { getProcessDisplayName } from "./process-operator-attention.js";
 import { presentProcessTurnNavigation } from "./process-turn-navigation.js";
 import { buildTurnTracePreviewsFromSession } from "./process-turn-trace.js";
@@ -1180,13 +1179,11 @@ export class ProcessUiSnapshotAssembler {
 				activeTurn,
 			},
 		};
-		const modelConfiguration = presentProcessModelConfiguration(
-			this.deps.processModelPolicy.project({
-				kind: "process_configuration",
-				process,
-				availability: this.deps.modelStatusCache.snapshot(),
-			}),
-		);
+		const modelConfiguration = this.deps.processModelPolicy.project({
+			kind: "process_configuration",
+			process,
+			availability: this.deps.modelStatusCache.snapshot(),
+		});
 		const projections = buildProcessUiSnapshotProjections({
 			process,
 			turnStarts: this.deps.turnStarts,

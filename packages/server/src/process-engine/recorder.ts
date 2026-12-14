@@ -10,8 +10,10 @@ import {
 } from "../process-engine/writes/commit-writes.js";
 import type { WorkerIntent, Writes } from "../process-engine/writes/writes.js";
 import { applyProcessPatchField } from "../process-engine/writes/writes.js";
-import { evaluateAtStableAvailabilityRevision } from "../process-model-policy/index.js";
-import { presentProcessModelPolicyFailure } from "../process-model-policy-presenter.js";
+import {
+	evaluateAtStableAvailabilityRevision,
+	presentProcessModelPolicyFailure,
+} from "../process-model-policy/index.js";
 import type { Decision, Reaction } from "./decision.js";
 import { logProcessEngineError, publicInternalEngineFailureMessage } from "./internal-failures.js";
 import { planMappedTurnEntries } from "./mapped-turns.js";
