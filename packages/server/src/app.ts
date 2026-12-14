@@ -639,7 +639,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 						broadcaster,
 						extensionHost,
 						futureExecutionTitleApplier: (input) => applyGeneratedFutureExecutionTitle(input),
-						getLaunchCoordinator: () => launchCoordinator,
+						refreshLaunchStep: (id) => launchCoordinator?.refresh(id),
 						logger: {
 							warn: (message, details) => app.log.warn(details ?? {}, message),
 						},
@@ -1163,9 +1163,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			await Promise.allSettled([...pendingVolumeReleases]);
 		});
 
-		if (processTitles?.start) {
-			startHooks.push(() => processTitles.start?.());
-		}
 		if (processTitles?.close) {
 			stopHooks.push(() => processTitles.close?.());
 		}
@@ -1235,7 +1232,8 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			leases: baseDeps.leases,
 			turnRecords: baseDeps.turnRecords,
 			turnStarts: baseDeps.turnStarts,
-			titleJobs: baseDeps.titleJobs,
+			getProcessTitleStatus: (processId, launchRunId) =>
+				processTitles?.getProcessTitleStatus?.(processId, launchRunId) ?? null,
 			launcherService,
 			futureExecutionLifecycle,
 			launchPipeline,

@@ -20,7 +20,6 @@ import { createProcessLeafOutcomeSnapshotRepo } from "./process-leaf-outcome-sna
 import { createProcessProjectRepo } from "./process-project-repo.js";
 import { createProcessQuestionRequestRepo } from "./process-question-request-repo.js";
 import { createProcessSkillRepo } from "./process-skill-repo.js";
-import { createProcessTitleJobRepo } from "./process-title-job-repo.js";
 import { createProcessToolApprovalRequestRepo } from "./process-tool-approval-request-repo.js";
 import { createProcessTurnAnnotationRepo } from "./process-turn-annotation-repo.js";
 import { createProcessTurnRecordRepo } from "./process-turn-record-repo.js";
@@ -51,7 +50,6 @@ export * from "./process-leaf-outcome-snapshot-repo.js";
 export * from "./process-project-repo.js";
 export * from "./process-question-request-repo.js";
 export * from "./process-skill-repo.js";
-export * from "./process-title-job-repo.js";
 export * from "./process-tool-approval-request-repo.js";
 export * from "./process-turn-annotation-repo.js";
 export * from "./process-turn-record-repo.js";
@@ -102,8 +100,6 @@ export interface RepositoryBundle {
 	ticketDestinationRecents: ReturnType<typeof createTicketDestinationRecentRepo>;
 	/** @internal */
 	launchRuns: ReturnType<typeof createLaunchRunRepo>;
-	/** @internal */
-	titleJobs: ReturnType<typeof createProcessTitleJobRepo>;
 	/** @internal */
 	pendingExternalSourceFires: ReturnType<typeof createPendingExternalSourceFireRepo>;
 	/** @internal */
@@ -176,7 +172,6 @@ export function createAllRepos(
 		launcherRecentValues: () => createLauncherRecentValueRepo(db),
 		ticketDestinationRecents: () => createTicketDestinationRecentRepo(db),
 		launchRuns: () => createLaunchRunRepo(db),
-		titleJobs: () => createProcessTitleJobRepo(db),
 		pendingExternalSourceFires: () => createPendingExternalSourceFireRepo(db),
 		leafOutcomeSnapshots: () => createProcessLeafOutcomeSnapshotRepo(db),
 		turnRecords: () => createProcessTurnRecordRepo(db),

@@ -33,8 +33,7 @@ function createGeneratorHarness(options: {
 	deps?: TestDeps;
 	outcomes: RuntimeOutcome[];
 	retryBaseDelayMs?: number;
-	pollIntervalMs?: number;
-	now?: () => Date;
+	schedule?: Parameters<typeof createProcessTitleGenerator>[0]["runtime"]["schedule"];
 }) {
 	const deps = options.deps ?? createTrackedDeps();
 	const config = getDefaultConfig();
@@ -58,8 +57,7 @@ function createGeneratorHarness(options: {
 			}
 			return outcome.title;
 		},
-		pollIntervalMs: options.pollIntervalMs ?? 5,
-		...(options.now ? { now: options.now } : {}),
+		...(options.schedule ? { schedule: options.schedule } : {}),
 	} satisfies Parameters<typeof createProcessTitleGenerator>[0]["runtime"];
 
 	const generator = createProcessTitleGenerator({
@@ -117,9 +115,7 @@ describe("process title generator retries", () => {
 			);
 
 			expect(harness.getCallCount()).toBe(2);
-			expect(
-				harness.deps.titleJobs.listAll().filter((job) => job.processInstanceId === process.id),
-			).toEqual([expect.objectContaining({ status: "completed", attemptCount: 2 })]);
+			expect(harness.generator.getProcessTitleStatus?.(process.id)).toBe("completed");
 			expect(
 				frames.some((frame) => {
 					if (frame.type !== "process.updated" || frame.instanceId !== process.id) {
@@ -135,14 +131,21 @@ describe("process title generator retries", () => {
 	});
 
 	it("does not overwrite a manual title added before the retry runs", async () => {
-		let nowMs = Date.parse("2026-08-23T00:00:00.000Z");
+		let pendingRetry: (() => void) | null = null;
 		const harness = createGeneratorHarness({
-			now: () => new Date(nowMs),
 			outcomes: [
 				{ kind: "throw", error: new Error("temporary timeout") },
 				{ kind: "return", title: "Generated retry title" },
 			],
 			retryBaseDelayMs: 40,
+			schedule(work) {
+				pendingRetry = work;
+				return {
+					cancel() {
+						if (pendingRetry === work) pendingRetry = null;
+					},
+				};
+			},
 		});
 		const process = harness.deps.processes.create(createLaunchPlan().processInput);
 
@@ -153,17 +156,16 @@ describe("process title generator retries", () => {
 			});
 
 			await waitFor(
-				() =>
-					harness.deps.titleJobs.listAll().filter((job) => job.processInstanceId === process.id)[0],
-				(job) => job?.status === "pending" && job.attemptCount === 1,
+				() => pendingRetry !== null,
+				(ready) => ready,
 			);
+			expect(harness.generator.getProcessTitleStatus?.(process.id)).toBe("pending");
 			harness.deps.processes.update(process.id, { title: "Manual title" });
-			nowMs += 100;
+			pendingRetry?.();
 
 			await waitFor(
-				() =>
-					harness.deps.titleJobs.listAll().filter((job) => job.processInstanceId === process.id)[0],
-				(job) => job?.status === "superseded",
+				() => harness.generator.getProcessTitleStatus?.(process.id),
+				(status) => status === null,
 			);
 
 			expect(harness.deps.processes.getById(process.id)?.title).toBe("Manual title");
@@ -173,51 +175,152 @@ describe("process title generator retries", () => {
 		}
 	});
 
-	it("retries persisted pending title jobs after the service restarts", async () => {
-		const deps = createTrackedDeps();
-		const process = deps.processes.create(createLaunchPlan().processInput);
-		let nowMs = Date.parse("2026-08-23T00:00:00.000Z");
-		const now = () => new Date(nowMs);
-		const firstHarness = createGeneratorHarness({
-			deps,
+	it("cancels pending retry timers cleanly when closed", async () => {
+		let cancelled = false;
+		const scheduled = Promise.withResolvers<void>();
+		let retryFired = false;
+		const harness = createGeneratorHarness({
 			outcomes: [{ kind: "throw", error: new Error("temporary timeout") }],
-			retryBaseDelayMs: 25,
-			now,
+			retryBaseDelayMs: 50,
+			schedule(work) {
+				scheduled.resolve();
+				const handle = setTimeout(() => {
+					retryFired = true;
+					work();
+				}, 100);
+				return {
+					cancel() {
+						cancelled = true;
+						clearTimeout(handle);
+					},
+				};
+			},
 		});
+		const process = harness.deps.processes.create(createLaunchPlan().processInput);
 
-		firstHarness.generator.queueProcessTitleGeneration?.({
+		harness.generator.queueProcessTitleGeneration?.({
 			processId: process.id,
 			launchPlan: createLaunchPlan(),
 		});
-		await waitFor(
-			() => deps.titleJobs.listAll().filter((job) => job.processInstanceId === process.id)[0],
-			(job) => job?.status === "pending" && job.attemptCount === 1,
-		);
-		await firstHarness.generator.close?.();
-		expect(firstHarness.getCallCount()).toBe(1);
-		nowMs += 25;
+		await scheduled.promise;
+		await harness.generator.close?.();
+		await new Promise((resolve) => setTimeout(resolve, 120));
 
-		const secondHarness = createGeneratorHarness({
-			deps,
-			outcomes: [{ kind: "return", title: "Recovered after restart" }],
-			retryBaseDelayMs: 25,
-			now,
+		expect(cancelled).toBe(true);
+		expect(retryFired).toBe(false);
+		expect(harness.getCallCount()).toBe(1);
+	});
+
+	it("supersedes an older pending retry when re-queued for the same process target", async () => {
+		const scheduled = Promise.withResolvers<void>();
+		let timerCount = 0;
+		const seenPrompts: string[] = [];
+		const deps = createTrackedDeps();
+		const config = getDefaultConfig();
+		config.pi.model_profiles = [
+			{ id: "claude_fast", provider: "anthropic", model_id: "claude-test" },
+		];
+		config.pi.process_title_generation.model_profile = "claude_fast";
+		config.pi.process_title_generation.retry = {
+			max_attempts: 3,
+			base_delay: "20ms",
+			max_delay: "20ms",
+		};
+		const generator = createProcessTitleGenerator({
+			config,
+			repos: deps,
+			broadcaster: deps.broadcaster,
+			runtime: {
+				async generateTitle(input) {
+					seenPrompts.push(input.prompt);
+					if (seenPrompts.length === 1) throw new Error("transient error");
+					return "Latest queued title";
+				},
+				schedule(work, delayMs) {
+					timerCount += 1;
+					scheduled.resolve();
+					const handle = setTimeout(work, delayMs);
+					return { cancel: () => clearTimeout(handle) };
+				},
+			},
+		});
+		generators.push(generator);
+
+		const process = deps.processes.create(createLaunchPlan().processInput);
+		generator.queueProcessTitleGeneration?.({
+			processId: process.id,
+			launchPlan: createLaunchPlan({
+				processInput: { ...createLaunchPlan().processInput, externalId: "OLD-1" },
+			}),
+		});
+		await scheduled.promise;
+
+		generator.queueProcessTitleGeneration?.({
+			processId: process.id,
+			launchPlan: createLaunchPlan({
+				processInput: { ...createLaunchPlan().processInput, externalId: "NEW-2" },
+			}),
 		});
 
-		try {
-			await secondHarness.generator.start?.();
-			await waitFor(
-				() => deps.processes.getById(process.id)?.title,
-				(value) => value === "Recovered after restart",
-				15_000,
-			);
+		await waitFor(
+			() => deps.processes.getById(process.id)?.title,
+			(title) => title === "Latest queued title",
+		);
+		expect(timerCount).toBe(1);
+		expect(seenPrompts).toHaveLength(2);
+		expect(seenPrompts[1]).toContain("NEW-2");
+	});
 
-			expect(secondHarness.getCallCount()).toBe(1);
-			expect(
-				deps.titleJobs.listAll().filter((job) => job.processInstanceId === process.id),
-			).toEqual([expect.objectContaining({ status: "completed", attemptCount: 2 })]);
-		} finally {
-			await secondHarness.generator.close?.();
+	it("evicts oldest queued jobs when exceeding the bounded queue limit", async () => {
+		const gate = Promise.withResolvers<void>();
+		const deps = createTrackedDeps();
+		const config = getDefaultConfig();
+		config.pi.model_profiles = [
+			{ id: "claude_fast", provider: "anthropic", model_id: "claude-test" },
+		];
+		config.pi.process_title_generation.model_profile = "claude_fast";
+		const generatedForPrompt: string[] = [];
+		const refreshed: string[] = [];
+		const generator = createProcessTitleGenerator({
+			config,
+			repos: deps,
+			broadcaster: deps.broadcaster,
+			refreshLaunchStep: (id) => refreshed.push(id),
+			runtime: {
+				async generateTitle(input) {
+					await gate.promise;
+					generatedForPrompt.push(input.prompt);
+					return "Bounded title";
+				},
+			},
+		});
+		generators.push(generator);
+
+		const processes = Array.from({ length: 130 }, (_, index) =>
+			deps.processes.create({ ...createLaunchPlan().processInput, externalId: `EX-${index}` }),
+		);
+		for (const [index, process] of processes.entries()) {
+			generator.queueProcessTitleGeneration?.({
+				processId: process.id,
+				launchPlan: createLaunchPlan({
+					processInput: { ...createLaunchPlan().processInput, externalId: `EX-${index}` },
+				}),
+			});
 		}
+
+		expect(refreshed).toEqual([processes[0].id, processes[1].id]);
+		expect(generator.getProcessTitleStatus?.(processes[0].id)).toBeNull();
+		expect(generator.getProcessTitleStatus?.(processes[1].id)).toBeNull();
+		expect(generator.getProcessTitleStatus?.(processes[2].id)).toBe("pending");
+		expect(generator.getProcessTitleStatus?.(processes[129].id)).toBe("pending");
+
+		gate.resolve();
+		await waitFor(
+			() => deps.processes.getById(processes[129].id)?.title,
+			(title) => title === "Bounded title",
+			15_000,
+		);
+		expect(deps.processes.getById(processes[0].id)?.title).toBeNull();
+		expect(generatedForPrompt).toHaveLength(128);
 	});
 });
