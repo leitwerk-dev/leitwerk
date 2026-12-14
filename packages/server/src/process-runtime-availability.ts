@@ -1,6 +1,6 @@
 import { type ExtensionProcessDefinition, parseDurationMs } from "@leitwerk-dev/process-sdk";
-import type { LeitwerkConfig } from "./config/config-types.js";
-import { resolveKubernetesDockerIsolation } from "./config/kubernetes-docker-isolation.js";
+import { resolveKubernetesDockerIsolation } from "./config/config-loader.js";
+import type { KubernetesDockerConfig, LeitwerkConfig } from "./config/config-types.js";
 import { preflightHostDocker } from "./worker-runners/local-worker-runner.js";
 
 export interface ProcessRuntimeAvailabilityDeps {
@@ -15,7 +15,7 @@ export interface ResolvedKubernetesDockerConfig {
 	hostUsers?: boolean;
 	isolation?: "gvisor" | "virtual-machine";
 	processStorageClassName: string;
-	network?: import("./config/config-types.js").KubernetesDockerConfig["network"];
+	network?: KubernetesDockerConfig["network"];
 }
 
 /** Resolves the complete trusted Kubernetes Docker block used by availability and launch. */

@@ -153,12 +153,9 @@ async function main(): Promise<void> {
 		extension.uiSource ? [extension.uiSource] : [],
 	);
 
-	const [configLoaderModule, runtimeServerConfigModule] = await Promise.all([
-		import("../packages/server/src/config/config-loader.ts"),
-		import("../packages/server/src/runtime-server-config.ts"),
-	]);
-	const { loadConfig } = configLoaderModule;
-	const { resolveRuntimeServerConfig } = runtimeServerConfigModule;
+	const { loadConfig, resolveRuntimeServerConfig } = await import(
+		"../packages/server/src/config/config-loader.ts"
+	);
 
 	const loadedConfig = loadConfig(process.env.LEITWERK_CONFIG_PATH);
 	if (!loadedConfig.ok) {

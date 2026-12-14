@@ -97,6 +97,23 @@ describe("validateConfig", () => {
 		expect(getDefaultConfig().default_skills).toEqual([]);
 	});
 
+	it("applies runner defaults only for the configured runner", () => {
+		const localConfig = applyConfigDefaults({ workers: { runner: "local" } });
+		expect(localConfig.local_worker).toBeDefined();
+		expect(localConfig.docker).toBeUndefined();
+		expect(localConfig.kubernetes).toBeUndefined();
+
+		const dockerConfig = applyConfigDefaults({ workers: { runner: "docker" } });
+		expect(dockerConfig.docker).toBeDefined();
+		expect(dockerConfig.local_worker).toBeUndefined();
+		expect(dockerConfig.kubernetes).toBeUndefined();
+
+		const k8sConfig = applyConfigDefaults({ workers: { runner: "kubernetes" } });
+		expect(k8sConfig.kubernetes).toBeDefined();
+		expect(k8sConfig.docker).toBeUndefined();
+		expect(k8sConfig.local_worker).toBeUndefined();
+	});
+
 	it.each([
 		"",
 		" ",
@@ -396,14 +413,17 @@ describe("validateConfig", () => {
 			};
 		}
 
-		expect(validateConfig(config as unknown as Record<string, unknown>)).toEqual(
-			size < 21
-				? [expect.stringContaining("kubernetes.docker.network.address_pools")]
-				: [
-						expect.stringContaining("kubernetes.docker.runtime_class_name"),
-						expect.stringContaining("kubernetes.docker.process_storage_class_name"),
-					],
-		);
+		expect(validateConfig(config as unknown as Record<string, unknown>)).toEqual([
+			expect.stringContaining("kubernetes.docker.runtime_class_name"),
+			expect.stringContaining("kubernetes.docker.process_storage_class_name"),
+			...(size < 21 ? [expect.stringContaining("kubernetes.docker.network.address_pools")] : []),
+		]);
+	});
+
+	it("ignores an unused Kubernetes API URL when running locally", () => {
+		const config = validConfig();
+		config.workers.runner = "local";
+		expect(validateConfig({ ...config, kubernetes: { api_server_url: "" } })).toEqual([]);
 	});
 
 	it("rejects Kubernetes runner config before pod creation when required wiring is missing", () => {

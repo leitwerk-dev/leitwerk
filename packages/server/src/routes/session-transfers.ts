@@ -1,6 +1,6 @@
 import { SESSION_TRANSFER_CONTENT_TYPE } from "@leitwerk-dev/session-transfer";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { isHttpsOrLoopbackHttpUrl } from "../config/url-policy.js";
+import { isHttpsOrLoopbackHttpUrl } from "../config/config-loader.js";
 import type { SessionTransferService } from "../session-transfer-service.js";
 import { bearerToken } from "./bearer-token.js";
 

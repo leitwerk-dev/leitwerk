@@ -11,7 +11,7 @@ import {
 	randomPKCECodeVerifier,
 	randomState,
 } from "openid-client";
-import { isLoopbackHttpUrl } from "../config/url-policy.js";
+import { isLoopbackHttpUrl } from "../config/config-loader.js";
 import type { AuthAuthorizationRequest, AuthCallbackRequest } from "./auth-client.js";
 import type { ResolvedOidcProvider } from "./auth-config.js";
 
