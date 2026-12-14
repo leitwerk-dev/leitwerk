@@ -1,4 +1,3 @@
-import type { ProcessLaunchPlanServiceLike } from "@leitwerk-dev/process-sdk";
 import { getDefaultConfig } from "../config/config-loader.js";
 import { createDatabase, createInMemoryDatabase, type LeitwerkDb } from "../db/database.js";
 import { createAllRepos, type RepositoryBundle } from "../db/repositories.js";
@@ -19,8 +18,6 @@ export interface TestDeps extends RepositoryBundle {
 	broadcaster: Broadcaster;
 	/** @internal */
 	processModelPolicy: ServerProcessModelPolicy;
-	/** @internal */
-	launchPlans: ProcessLaunchPlanServiceLike;
 	/** @internal */
 	getModelAvailabilitySnapshot: () => ModelStatusCacheSnapshot;
 }
@@ -62,11 +59,6 @@ export function createTestDeps(
 		processGraphs: createDefaultTestProcessGraphRegistry(),
 		processActionRegistry: { getTurnDefinition: () => undefined },
 	});
-	const launchPlans: ProcessLaunchPlanServiceLike = {
-		async prepare(launchPlan, opts = {}) {
-			return processModelPolicy.prepareLaunchPlan(launchPlan, opts);
-		},
-	};
 	const getModelAvailabilitySnapshot = (): ModelStatusCacheSnapshot => ({
 		revision: 1,
 		capturedAt: new Date().toISOString(),
@@ -118,7 +110,6 @@ export function createTestDeps(
 		...repos,
 		broadcaster: createBroadcaster(),
 		processModelPolicy,
-		launchPlans,
 		getModelAvailabilitySnapshot,
 	};
 }

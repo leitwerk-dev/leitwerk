@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { MAX_PROCESS_TITLE_LENGTH } from "../launch-title.js";
+import { MAX_PROCESS_TITLE_LENGTH } from "../process-launch-plan.js";
 import { closeDatabase, createInMemoryDatabase, type LeitwerkDb } from "./database.js";
 import {
 	createExternalWriteLogRepo,

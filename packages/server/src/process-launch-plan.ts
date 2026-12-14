@@ -7,7 +7,119 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { resolveCommitMessageMetadata } from "./commit-message-policy.js";
 import type { CommitMessageConfig } from "./config/config-types.js";
-import { normalizeProcessTitleInput } from "./launch-title.js";
+
+/** @internal */
+export const MAX_PROCESS_TITLE_LENGTH = 80;
+
+/** @internal */
+export interface SubmittedProcessTitleInput {
+	title: string | null;
+	titleProvided: boolean;
+}
+
+/** @internal */
+export function truncateTextAtWordBoundary(value: string, maxLength: number): string {
+	if (value.length <= maxLength) {
+		return value;
+	}
+	const sliced = value.slice(0, Math.max(1, maxLength - 1)).trimEnd();
+	const lastWhitespace = sliced.lastIndexOf(" ");
+	const base =
+		lastWhitespace >= Math.floor(maxLength * 0.6) ? sliced.slice(0, lastWhitespace) : sliced;
+	return `${base.trimEnd()}…`;
+}
+
+/** @internal */
+export function normalizeProcessTitleInput(value: string | null | undefined): string | null {
+	if (typeof value !== "string") {
+		return null;
+	}
+	const trimmed = value.trim();
+	if (trimmed === "") {
+		return null;
+	}
+	return truncateTextAtWordBoundary(trimmed.replace(/\s+/g, " "), MAX_PROCESS_TITLE_LENGTH);
+}
+
+/** @internal */
+export function normalizeSubmittedProcessTitle(value: unknown): string | null {
+	return typeof value === "string" ? normalizeProcessTitleInput(value) : null;
+}
+
+/** @internal */
+export function applySubmittedProcessTitleToLaunchPlan(
+	launchPlan: ProcessLaunchPlan,
+	input: SubmittedProcessTitleInput,
+): ProcessLaunchPlan {
+	if (!input.titleProvided) {
+		return launchPlan;
+	}
+	return {
+		...launchPlan,
+		processInput: {
+			...launchPlan.processInput,
+			title: input.title,
+		},
+	};
+}
+
+/** @internal */
+export function clearLaunchPlanModelConfig(launchPlan: ProcessLaunchPlan): ProcessLaunchPlan {
+	return {
+		...launchPlan,
+		processInput: {
+			...launchPlan.processInput,
+			defaultModelProfileId: null,
+			turnConfigsJson: null,
+		},
+	};
+}
+
+/** @internal */
+export function applyStoredLaunchPlanModelConfig(
+	launchPlan: ProcessLaunchPlan,
+	storedProcessInput: Pick<
+		ProcessLaunchPlan["processInput"],
+		"defaultModelProfileId" | "turnConfigsJson"
+	>,
+): ProcessLaunchPlan {
+	const defaultModelProfileId = storedProcessInput.defaultModelProfileId ?? null;
+	return {
+		...launchPlan,
+		processInput: {
+			...launchPlan.processInput,
+			defaultModelProfileId,
+			turnConfigsJson: storedProcessInput.turnConfigsJson ?? null,
+		},
+	};
+}
+
+/**
+ * Identifies one provider event at launch admission. A failed attempt may archive
+ * this key so a later poll can create a new launch run. @internal */
+export function watcherAdmissionKey(stableEventKey: string): string {
+	const key = stableEventKey.trim();
+	if (!key) throw new Error("Watcher admission key must not be empty");
+	return key;
+}
+
+/**
+ * Identifies process creation across watcher retries. Unlike launch admission,
+ * this key remains authoritative after a process commit. @internal */
+export function withWatcherHandoffDedupKey(
+	launchPlan: ProcessLaunchPlan,
+	stableEventKey: string,
+): ProcessLaunchPlan {
+	return { ...launchPlan, handoffDedupKey: watcherAdmissionKey(stableEventKey) };
+}
+
+/** Identifies one durable occurrence of a scheduled launch. @internal */
+export function scheduledLaunchOccurrenceKey(input: {
+	futureExecutionId: string;
+	nextRunAt: string;
+}): string {
+	return `scheduled:${input.futureExecutionId}:${input.nextRunAt}`;
+}
 
 export interface BuildProcessLaunchPlanInput {
 	processDef: ExtensionProcessDefinition;

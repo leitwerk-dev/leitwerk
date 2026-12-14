@@ -15,7 +15,7 @@ import {
 	waitForValue as waitFor,
 } from "@leitwerk-dev/test-support/integration";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { MAX_PROCESS_TITLE_LENGTH } from "./launch-title.js";
+import { MAX_PROCESS_TITLE_LENGTH } from "./process-launch-plan.js";
 import { installTestSkill } from "./test-helpers/skill-fixtures.js";
 
 function parseFutureLaunchPayloadOrThrow(payloadJson: string) {

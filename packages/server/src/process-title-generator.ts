@@ -8,7 +8,7 @@ import { createDurableWsFrame, parseFutureLaunchPayloadJson } from "@leitwerk-de
 import type { LeitwerkConfig } from "./config/config-types.js";
 import type { RepositoryBundle } from "./db/repositories.js";
 import type { ExtensionHost } from "./extensions/extension-host.js";
-import { normalizeProcessTitleInput, truncateTextAtWordBoundary } from "./launch-title.js";
+import { normalizeProcessTitleInput, truncateTextAtWordBoundary } from "./process-launch-plan.js";
 import type { Broadcaster } from "./ws/broadcast.js";
 
 /** @internal */

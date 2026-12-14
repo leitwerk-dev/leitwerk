@@ -4,9 +4,13 @@ import type {
 	LaunchRun,
 	ProcessInstance,
 } from "@leitwerk-dev/domain";
-import { SafeLaunchPreparationError } from "@leitwerk-dev/process-sdk";
+import { type LaunchPreparationCheck, SafeLaunchPreparationError } from "@leitwerk-dev/process-sdk";
 import type { RepositoryBundle } from "./db/repositories.js";
+import type { ProcessLaunchExecutionResult } from "./process-launch-executor.js";
 import type { Broadcaster } from "./ws/broadcast.js";
+
+const STARTUP_FAILURE_SUMMARY =
+	"Process was created, but the worker could not be started cleanly. Review the process error and retry startup.";
 
 const CORE_STEPS = [
 	["validate_request", "Validate launch request"],
@@ -186,10 +190,7 @@ export function presentPipelineResult<TResult, TFailure>(
 	return {
 		launchRunId,
 		process: result.process,
-		error:
-			result.kind === "committed_with_reaction_error"
-				? "Process was created, but the worker could not be started cleanly. Review the process error and retry startup."
-				: null,
+		error: result.kind === "committed_with_reaction_error" ? STARTUP_FAILURE_SUMMARY : null,
 	};
 }
 
@@ -461,4 +462,57 @@ export function createLaunchPipeline(deps: {
 			}
 		},
 	};
+}
+
+/** @internal */
+export function bindLaunchPreparationChecks(
+	checks: readonly LaunchPreparationCheck[],
+	launchConfig: Parameters<LaunchPreparationCheck["run"]>[0]["launchConfig"],
+): LaunchPipelineCheck[] {
+	return checks.map((check) => ({
+		id: check.id,
+		label: check.label,
+		run: ({ signal, logger }) => check.run({ signal, logger, launchConfig }),
+	}));
+}
+
+/** @internal */
+export function toLaunchPipelineCommit<TFailure, TResult = ProcessLaunchExecutionResult>(
+	created: ProcessLaunchExecutionResult,
+	input: {
+		startTurnId: string | null;
+		preCommitSummary: string;
+		postCommitSummary?: string;
+		mapPreCommitFailure(
+			created: Extract<ProcessLaunchExecutionResult, { ok: false; stage: "pre_commit" }>,
+		): TFailure;
+		mapCommittedResult?(
+			created: Exclude<ProcessLaunchExecutionResult, { stage: "pre_commit" }>,
+		): TResult;
+	},
+): LaunchCommit<TResult, TFailure> {
+	const mapResult = (value: Exclude<ProcessLaunchExecutionResult, { stage: "pre_commit" }>) =>
+		input.mapCommittedResult?.(value) ?? (value as TResult);
+	if (!created.ok && created.stage === "pre_commit") {
+		return {
+			kind: "failed",
+			failure: {
+				safeSummary: input.preCommitSummary,
+				value: input.mapPreCommitFailure(created),
+			} satisfies LaunchStageFailure<TFailure>,
+		};
+	}
+	const committed = {
+		result: mapResult(created),
+		process: created.process,
+		startTurnId: input.startTurnId,
+		reused: created.reused,
+	};
+	return created.ok
+		? { ...committed, kind: "committed" }
+		: {
+				...committed,
+				kind: "committed_with_reaction_error",
+				safeSummary: input.postCommitSummary ?? STARTUP_FAILURE_SUMMARY,
+			};
 }

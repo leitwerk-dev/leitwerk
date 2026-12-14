@@ -10,7 +10,6 @@ import {
 } from "@leitwerk-dev/extension-runtime";
 import type {
 	LauncherModelProfileSummary,
-	ProcessLaunchPlanServiceLike,
 	ProvidedCapability,
 	ServerExtensionEventMap,
 } from "@leitwerk-dev/process-sdk";
@@ -40,7 +39,6 @@ import {
 	createFutureExecutionLifecycle,
 	type FutureExecutionLifecycle,
 } from "./future-execution/index.js";
-import { startFutureExecutionScheduler } from "./future-execution-scheduler.js";
 import {
 	createIntegrationToolRequestService,
 	IntegrationToolRegistry,
@@ -675,15 +673,9 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			repos: baseDeps,
 			launcherService,
 		});
-		const launchPlans: ProcessLaunchPlanServiceLike = {
-			async prepare(launchPlan, opts = {}) {
-				return processModelPolicy.prepareLaunchPlan(launchPlan, opts);
-			},
-		};
 		const launcherModelConfigs = createLauncherModelConfigService({
 			scopedSettingsService: scopedSettings,
 			launcherService,
-			launchPlans,
 			processModelPolicy,
 			modelStatusCache,
 		});
@@ -1220,7 +1212,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			processGraphs,
 			processActionRegistry: processActionRegistry ?? undefined,
 			processModelPolicy,
-			launchPlans,
 			modelStatusCache,
 			launchPipeline,
 			assertRuntimeAvailable,
@@ -1236,20 +1227,38 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			leases: baseDeps.leases,
 			turnRecords: baseDeps.turnRecords,
 			turnStarts: baseDeps.turnStarts,
+			skills: baseDeps.skills,
+			skillDefaults: config,
 			getProcessTitleStatus: (processId, launchRunId) =>
 				processTitles?.getProcessTitleStatus?.(processId, launchRunId) ?? null,
 			launcherService,
-			futureExecutionLifecycle,
+			processModelPolicy,
+			modelStatusCache,
+			launcherRecentValues,
 			launchPipeline,
-			launchPlans,
 			createProcessFromLaunchPlan: createProcess,
 			titleGenerationAvailable: Boolean(processTitles),
 			logger: app.log,
 		});
 		startHooks.push(() => launchCoordinator?.reconcileIncomplete());
-		const futureExecutionScheduler = startFutureExecutionScheduler(futureExecutionLifecycle);
-		startHooks.push(() => futureExecutionScheduler.start());
-		stopHooks.push(() => futureExecutionScheduler.stop());
+		const futureExecutionPoller = polling.create({
+			id: "future-executions",
+			pollOnce: async () => {
+				const outcome = await futureExecutionLifecycle.runDueWork(new Date().toISOString());
+				return {
+					errors: outcome.items
+						.filter((item) => item.kind === "unexpected_error")
+						.map((item) => `${item.futureExecutionId}: ${item.error}`),
+				};
+			},
+			isEnabled: () => true,
+			pollInterval: () => "1s",
+			defaultIntervalMs: 1_000,
+		});
+		startHooks.push(async () => {
+			await futureExecutionLifecycle.reconcileMissedScheduleOccurrences(new Date().toISOString());
+			await futureExecutionPoller.poll();
+		});
 		const externalSourceService = createExternalSourceService({
 			events: baseDeps.events,
 			processes: baseDeps.processes,
@@ -1345,7 +1354,10 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			launcherService,
 			launcherRecentValues,
 			launcherModelConfigs,
-			launchPlans,
+			launchPlans: {
+				prepare: async (launchPlan, opts = {}) =>
+					processModelPolicy.prepareLaunchPlan(launchPlan, opts),
+			},
 			processWatcherService,
 			watcherChecks: watcherChecks.reporter,
 			polling,
@@ -1448,7 +1460,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			extensionHost,
 			launcherService,
 			launcherRecentValues,
-			launchPlans,
 			processTitles,
 			toolRenderers: extensionCatalog.toolRenderers,
 			config,

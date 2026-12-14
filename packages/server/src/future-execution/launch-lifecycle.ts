@@ -1,7 +1,6 @@
 import {
 	type Actor,
 	type FutureExecution,
-	normalizeLaunchModelConfigInput,
 	type ProcessInstance,
 	type ProcessProject,
 	SYSTEM_ACTOR,
@@ -9,51 +8,36 @@ import {
 import type {
 	ProcessLauncherService,
 	ProcessLaunchPlan,
-	ProcessLaunchPlanServiceLike,
 	ResolvedProcessLauncher,
 } from "@leitwerk-dev/process-sdk";
 import {
 	type FutureLaunchPayload,
-	type LauncherModelConfigDefaults,
 	type LauncherValidationError,
 	type ParsedLauncherRequestBody,
-	type ParsedScheduleRequest,
 	parseFutureLaunchPayloadJson,
 	type SkillSelection,
 	serializeFutureLaunchPayload,
 	validateScheduleRequestInput,
 } from "@leitwerk-dev/protocol";
-import type { RepositoryBundle } from "../db/repositories.js";
 import { nextCronOccurrenceUtc } from "../domain-logic/cron.js";
-import type { ExtensionHost } from "../extensions/extension-host.js";
-import type { LaunchPipeline } from "../launch-pipeline.js";
-import {
-	applySubmittedProcessTitleToLaunchPlan,
-	normalizeProcessTitleInput,
-} from "../launch-title.js";
-import type { LauncherRecentValuesService } from "../launcher-recent-values-service.js";
-import type { ModelStatusCache } from "../model-providers/model-status-cache.js";
-import type { ProcessEngineLogger } from "../process-engine/types.js";
-import {
-	createProcessFromLaunchPlan,
-	createScheduledProcessFromLaunchPlan,
-} from "../process-launch-executor.js";
 import {
 	bindLaunchPreparationChecks,
+	type LaunchPipeline,
 	toLaunchPipelineCommit,
-} from "../process-launch-pipeline-adapter.js";
+} from "../launch-pipeline.js";
+import type { LauncherRecentValuesService } from "../launcher-recent-values-service.js";
+import type { ModelStatusCache } from "../model-providers/model-status-cache.js";
 import {
-	applyStoredLaunchPlanModelConfig,
-	clearLaunchPlanModelConfig,
-} from "../process-launch-plan-model-config.js";
-import {
-	presentLaunchPlanPreparationIssues,
-	type ServerProcessModelPolicy,
-} from "../process-model-policy/index.js";
+	createScheduledProcessFromLaunchPlan,
+	type PreparedResolvedLaunch,
+	type ProcessLaunchExecutionResult,
+	type ProcessLaunchExecutorDeps,
+	prepareResolvedLaunch,
+	recordLauncherRecentsBestEffort,
+} from "../process-launch-executor.js";
+import { normalizeProcessTitleInput } from "../process-launch-plan.js";
+import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
-import type { ProcessTitleGenerator } from "../process-title-generator.js";
-import { type LaunchSkillDefaults, resolveLaunchSkills } from "../skills/launch-skills.js";
-import type { Broadcaster } from "../ws/broadcast.js";
 import { projectLaunchPlanModelState } from "./model-projection.js";
 import {
 	buildFutureExecutionUpdatedEffect,
@@ -156,23 +140,7 @@ export type ValidatedLaunchSchedule = Extract<
 >["value"];
 
 /** @internal */
-export interface PreparedLaunch {
-	/** @internal */
-	processId: string;
-	/** @internal */
-	launcherId: string;
-	/** @internal */
-	launcherInput: Record<string, unknown>;
-	/** @internal */
-	modelConfig: LauncherModelConfigDefaults;
-	/** @internal */
-	launchPlan: ProcessLaunchPlan;
-	/** @internal */
-	selectedSkillIds: readonly string[];
-	/** @internal */
-	resourceSelections: readonly SkillSelection[];
-	/** @internal */
-	modelState: ReturnType<typeof projectLaunchPlanModelState>;
+export interface PreparedLaunch extends PreparedResolvedLaunch {
 	/** @internal */
 	schedule: ValidatedLaunchSchedule;
 }
@@ -192,31 +160,14 @@ export type PreparedLaunchResult =
 			outcome: LaunchMutationOutcome;
 	  };
 
-export interface FutureLaunchLifecycleDeps
-	extends Pick<
-		RepositoryBundle,
-		| "futureExecutions"
-		| "processes"
-		| "projects"
-		| "processRelations"
-		| "skills"
-		| "processSkills"
-		| "handoffDedupKeys"
-		| "transaction"
-	> {
-	broadcaster: Broadcaster;
-	commands: Parameters<typeof createProcessFromLaunchPlan>[0]["commands"];
+/** @internal */
+export interface FutureLaunchLifecycleDeps extends ProcessLaunchExecutorDeps {
 	launcherService?: ProcessLauncherService;
 	processOperations: ProcessOperationCoordinator;
 	launcherRecentValues?: LauncherRecentValuesService;
-	launchPlans: ProcessLaunchPlanServiceLike;
 	launchPipeline: LaunchPipeline;
-	processTitles?: ProcessTitleGenerator;
-	extensionHost?: ExtensionHost;
 	processModelPolicy: ServerProcessModelPolicy;
 	modelStatusCache: Pick<ModelStatusCache, "snapshot">;
-	logger?: ProcessEngineLogger;
-	skillDefaults?: LaunchSkillDefaults;
 }
 
 function invalidOutcome(
@@ -224,26 +175,6 @@ function invalidOutcome(
 	message: string,
 ): Extract<LaunchFailure, { kind: "invalid" }> {
 	return { kind: "invalid", issues: [{ code, message }] };
-}
-
-function resolveSelectedSkills(
-	deps: FutureLaunchLifecycleDeps,
-	processId: string,
-	ids: readonly string[],
-):
-	| { ok: true; value: readonly SkillSelection[] }
-	| { ok: false; outcome: Extract<LaunchFailure, { kind: "invalid" }> } {
-	try {
-		return { ok: true, value: resolveLaunchSkills(deps, processId, ids) };
-	} catch (error) {
-		return {
-			ok: false,
-			outcome: invalidOutcome(
-				"invalid_skill_selection",
-				error instanceof Error ? error.message : "Invalid skill selection",
-			),
-		};
-	}
 }
 
 function launcherResolutionFailure(
@@ -260,7 +191,7 @@ function launcherResolutionFailure(
 }
 
 function launchFailureOutcome(
-	result: Exclude<Awaited<ReturnType<typeof createProcessFromLaunchPlan>>, { ok: true }>,
+	result: Exclude<ProcessLaunchExecutionResult, { ok: true }>,
 ): LaunchMutationOutcome {
 	const issue = {
 		code: typeof result.body.code === "string" ? result.body.code : "process_launch_failed",
@@ -342,75 +273,16 @@ export function createFutureLaunchLifecycle(
 ) {
 	const now = options.now ?? (() => new Date());
 
-	function recordLauncherRecentsBestEffort(
-		launcherId: string,
-		launcherInput: Record<string, unknown>,
-	): void {
-		try {
-			deps.launcherRecentValues?.record(launcherId, launcherInput);
-		} catch (error) {
-			deps.logger?.error?.(
-				{ err: error instanceof Error ? error.message : String(error), launcherId },
-				"Failed to record launcher recent values",
-			);
-		}
-	}
-
-	async function prepareResolvedLaunch(input: {
-		baseLaunchPlan: ProcessLaunchPlan;
-		modelConfig: LauncherModelConfigDefaults;
-		title: string | null;
-		titleProvided: boolean;
-		schedule: ParsedScheduleRequest;
-		operationTime?: Date;
-	}) {
-		const operationTime = input.operationTime ?? now();
-		const schedule = validateScheduleRequestInput(input.schedule, ["now", "once", "cron"], {
-			resolveCronNextRunAt: (expression) => nextCronOccurrenceUtc(expression, operationTime),
-		});
-		if (!schedule.ok)
-			return { ok: false as const, outcome: invalidOutcome("invalid_schedule", schedule.error) };
-		const prepared = await deps.launchPlans.prepare(input.baseLaunchPlan, {
-			modelConfig: normalizeLaunchModelConfigInput(input.modelConfig),
-			invalidModelConfig: "reject",
-		});
-		if (!prepared.ok) {
-			return {
-				ok: false as const,
-				outcome: {
-					kind: "invalid" as const,
-					issues: presentLaunchPlanPreparationIssues(prepared.errors),
-				},
-			};
-		}
-		const launchPlan = applySubmittedProcessTitleToLaunchPlan(prepared.launchPlan, input);
-		const preview = deps.processModelPolicy.project({
-			kind: "launcher_preview",
-			processId: launchPlan.processId,
-			plan: launchPlan,
-			modelConfig: prepared.modelConfig,
-			availability: deps.modelStatusCache.snapshot(),
-		});
-		const issues = preview.turns
-			.filter((turn) => turn.effective.error)
-			.map((turn) => ({
-				code: "model_not_ready",
-				message: `${turn.turnId}: ${turn.effective.error}`,
-			}));
-		if (issues.length) return { ok: false as const, outcome: { kind: "invalid" as const, issues } };
-		const modelState = projectLaunchPlanModelState(launchPlan, {
-			policy: deps.processModelPolicy,
-			availability: deps.modelStatusCache.snapshot(),
-			detectedAt: operationTime.toISOString(),
-		});
-		return { ok: true as const, launchPlan, modelState, schedule: schedule.value };
-	}
-
 	async function persistPreparedLaunch(
-		input: PreparedLaunch & { existing?: FutureExecution; actor: Actor },
+		input: PreparedLaunch & { existing?: FutureExecution; actor: Actor; operationTime?: Date },
 	): Promise<LaunchMutationOutcome> {
 		if (input.launchPlan.preview) throw new Error("Launcher previews cannot be committed");
 		if (input.schedule.mode === "now") throw new Error("Immediate launches cannot be persisted");
+		const modelState = projectLaunchPlanModelState(input.launchPlan, {
+			policy: deps.processModelPolicy,
+			availability: input.availability,
+			detectedAt: (input.operationTime ?? now()).toISOString(),
+		});
 		const values = {
 			scheduleKind: input.schedule.mode,
 			processId: input.processId,
@@ -425,7 +297,7 @@ export function createFutureLaunchLifecycle(
 			}),
 			cronExpression: input.schedule.cronExpression,
 			nextRunAt: input.schedule.nextRunAt,
-			...input.modelState,
+			...modelState,
 		};
 		const execution = input.existing
 			? deps.futureExecutions.update(input.existing.id, values)
@@ -436,7 +308,7 @@ export function createFutureLaunchLifecycle(
 			buildFutureExecutionUpdatedEffect(execution, operation),
 			buildQueueFutureExecutionTitleEffect(execution, input.launchPlan),
 		]);
-		recordLauncherRecentsBestEffort(input.launcherId, input.launcherInput);
+		recordLauncherRecentsBestEffort(deps, input.launcherId, input.launcherInput);
 		return reaction.ok
 			? { kind: "scheduled", execution, operation }
 			: {
@@ -465,43 +337,26 @@ export function createFutureLaunchLifecycle(
 			? { ok: true as const, launcher: input.resolvedLauncher }
 			: await deps.launcherService.resolveUiLauncher(input.launcherId, input.request.launcherInput);
 		if (!resolved.ok) return { ok: false, outcome: launcherResolutionFailure(resolved) };
-		const resourceSelections =
-			input.resourceSelections !== undefined
-				? { ok: true as const, value: input.resourceSelections }
-				: resolveSelectedSkills(deps, resolved.launcher.processId, input.request.skillIds ?? []);
-		if (!resourceSelections.ok) return { ok: false, outcome: resourceSelections.outcome };
-
-		// A revised launch uses its persisted plan as the source of stored model
-		// defaults, while an explicit request always wins over those defaults.
-		const baseLaunchPlan = input.request.modelConfigProvided
-			? clearLaunchPlanModelConfig(resolved.launcher.launchPlan)
-			: input.baseLaunchPlan
-				? applyStoredLaunchPlanModelConfig(
-						resolved.launcher.launchPlan,
-						input.baseLaunchPlan.processInput,
-					)
-				: resolved.launcher.launchPlan;
-		const result = await prepareResolvedLaunch({
-			baseLaunchPlan,
-			modelConfig: input.request.modelConfig,
-			title: input.request.title,
-			titleProvided: input.request.titleProvided,
-			schedule: input.request.schedule,
-			operationTime: input.operationTime,
+		const operationTime = input.operationTime ?? now();
+		const schedule = validateScheduleRequestInput(input.request.schedule, ["now", "once", "cron"], {
+			resolveCronNextRunAt: (expression) => nextCronOccurrenceUtc(expression, operationTime),
 		});
-		if (!result.ok) return { ok: false, outcome: result.outcome };
+		if (!schedule.ok)
+			return { ok: false, outcome: invalidOutcome("invalid_schedule", schedule.error) };
+		const result = prepareResolvedLaunch(deps, {
+			resolvedLauncher: resolved.launcher,
+			request: input.request,
+			baseLaunchPlan: input.baseLaunchPlan,
+			resourceSelections: input.resourceSelections,
+		});
+		if (!result.ok) {
+			return { ok: false, outcome: { kind: "invalid", issues: result.issues } };
+		}
 		return {
 			ok: true,
 			prepared: {
-				processId: resolved.launcher.processId,
-				launcherId: resolved.launcher.launcherId,
-				launcherInput: input.request.launcherInput,
-				modelConfig: input.request.modelConfig,
-				launchPlan: result.launchPlan,
-				selectedSkillIds: input.request.skillIds ?? [],
-				resourceSelections: resourceSelections.value,
-				modelState: result.modelState,
-				schedule: result.schedule,
+				...result.prepared,
+				schedule: schedule.value,
 			},
 		};
 	}
@@ -592,8 +447,6 @@ export function createFutureLaunchLifecycle(
 					{
 						startTurnId: prepared.launchPlan.startTurnId,
 						preCommitSummary: "The process could not be created. Try again later.",
-						postCommitSummary:
-							"Process was created, but the worker could not be started cleanly. Review the process error and retry startup.",
 						mapPreCommitFailure: launchFailureOutcome,
 						mapCommittedResult: (outcome) =>
 							outcome.ok
@@ -626,7 +479,7 @@ export function createFutureLaunchLifecycle(
 					};
 				}
 				if (committed.kind === "committed")
-					recordLauncherRecentsBestEffort(prepared.launcherId, prepared.launcherInput);
+					recordLauncherRecentsBestEffort(deps, prepared.launcherId, prepared.launcherInput);
 				return committed;
 			},
 			unexpectedFailure() {
@@ -677,25 +530,9 @@ export function createFutureLaunchLifecycle(
 			opts?: {
 				/** @internal */
 				actor?: Actor;
-				/** @internal */
-				launchRunId?: string;
 			},
 		): Promise<LaunchMutationOutcome> {
-			if (prepared.schedule.mode !== "now")
-				return persistPreparedLaunch({ ...prepared, actor: opts?.actor ?? SYSTEM_ACTOR });
-			const created = await createProcessFromLaunchPlan(deps, prepared.launchPlan, {
-				...opts,
-				resourceSelections: prepared.resourceSelections,
-				launchIntent: { launcherInput: prepared.launcherInput },
-			});
-			if (!created.ok) return launchFailureOutcome(created);
-			recordLauncherRecentsBestEffort(prepared.launcherId, prepared.launcherInput);
-			return {
-				kind: "launched",
-				process: created.process,
-				projects: created.projects,
-				operation: "created",
-			};
+			return persistPreparedLaunch({ ...prepared, actor: opts?.actor ?? SYSTEM_ACTOR });
 		},
 		/** @internal */
 		async applyGeneratedFutureLaunchTitleIfUnchanged(input: {
@@ -802,6 +639,7 @@ export function createFutureLaunchLifecycle(
 					...prepared.prepared,
 					existing,
 					actor: opts?.actor ?? update.value.request.actor ?? SYSTEM_ACTOR,
+					operationTime,
 				});
 			});
 		},

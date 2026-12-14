@@ -34,16 +34,17 @@ function setup(startTurnId: string | null = "requested_start") {
 			},
 		}),
 	]);
+	const processModelPolicy = createServerProcessModelPolicy({
+		config: getDefaultConfig(),
+		processGraphs,
+		processActionRegistry: { getTurnDefinition: () => undefined },
+	});
 	const commands = createProcessEngine({
 		...deps,
 		processOperations,
 		getSupervisor: () => supervisor,
 		processGraphs,
-		processModelPolicy: createServerProcessModelPolicy({
-			config: getDefaultConfig(),
-			processGraphs,
-			processActionRegistry: { getTurnDefinition: () => undefined },
-		}),
+		processModelPolicy,
 	});
 	const launcherResolution = vi.fn(() => {
 		throw new Error("A committed launch must not resolve or create its process again");
@@ -52,7 +53,8 @@ function setup(startTurnId: string | null = "requested_start") {
 		...deps,
 		commands,
 		launcherService: { resolveUiLauncher: launcherResolution } as never,
-		futureExecutionLifecycle: {} as never,
+		processModelPolicy,
+		modelStatusCache: { snapshot: deps.getModelAvailabilitySnapshot },
 		launchPipeline: createLaunchPipeline(deps),
 		createProcessFromLaunchPlan: launcherResolution,
 	});
