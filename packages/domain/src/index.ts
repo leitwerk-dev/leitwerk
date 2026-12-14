@@ -121,7 +121,11 @@ export {
 	type InstanceTurnConfigMap,
 	type LaunchModelConfigInput,
 	normalizeLaunchModelConfigInput,
+	parseInstanceTurnConfigMap,
+	parseLaunchModelConfigInput,
+	parseSparseModelConfigPatch,
 	parseStrictInstanceTurnConfigsJson,
+	type SparseModelConfigPatch,
 	serializeInstanceTurnConfigs,
 } from "./process-model-config.js";
 export { shortestSuccessfulTurnPath } from "./process-path.js";

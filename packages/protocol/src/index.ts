@@ -82,7 +82,6 @@ export {
 	parseFutureLaunchPayloadJson,
 	parseLauncherInputJson,
 	parseLauncherRequestBody,
-	parseLauncherTurnConfigsJson,
 	serializeFutureActionPayload,
 	serializeFutureLaunchPayload,
 	validateScheduleRequestInput,

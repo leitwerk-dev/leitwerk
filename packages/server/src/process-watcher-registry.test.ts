@@ -208,7 +208,10 @@ describe("buildProcessWatcherRegistry", () => {
 			turn_configs: { triage: { model_profile: "removed_turn_default" } },
 		};
 		const processModelPolicy = {
-			project: () => ({ profiles: [], turns: [{ turnId: "triage", description: "Triage" }] }),
+			project: () => ({
+				availableProfiles: [],
+				llmTurns: [{ turnId: "triage", description: "Triage" }],
+			}),
 			evaluate: () => {
 				throw new Error("inherited watcher profiles must not be validated as explicit selections");
 			},

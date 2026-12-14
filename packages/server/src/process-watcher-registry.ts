@@ -111,7 +111,7 @@ function validateWatcherLaunchModelConfig(
 ): string[] {
 	const errors: string[] = [];
 	const schema = policy.project({ kind: "launcher_schema", processId });
-	const llmTurnIds = new Set(schema.turns.map((turn) => turn.turnId));
+	const llmTurnIds = new Set(schema.llmTurns.map((turn) => turn.turnId));
 	for (const turnId of Object.keys(modelConfig.turnConfigs ?? {})) {
 		if (!llmTurnIds.has(turnId)) {
 			errors.push(`turn '${turnId}': is not a known LLM turn for process '${processId}'`);

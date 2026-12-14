@@ -1,22 +1,30 @@
-import type { ProcessInstance } from "@leitwerk-dev/domain";
+import { createHash } from "node:crypto";
+import { type ProcessInstance, trimToNull } from "@leitwerk-dev/domain";
 import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import type { LeitwerkConfig } from "../config/config-types.js";
+import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
 import type { ScopedSettingsService } from "../scoped-settings-service.js";
 import { constructPolicySnapshot, ProcessModelPolicyConfigurationError } from "./construct.js";
-import { recoverPreparation, resolveTurn, validateSelection } from "./evaluate.js";
-import { fingerprintPolicy } from "./fingerprint.js";
+import {
+	presentProcessModelPolicyFailure,
+	recoverPreparation,
+	resolveTurn,
+	validateSelection,
+} from "./evaluate.js";
 import {
 	existingTurnSelectionFromProcess,
+	modelConfigurationFromLaunchInput,
 	modelConfigurationFromPersistedInput,
 	modelConfigurationFromProcess,
 	modelOverride,
 } from "./input.js";
-import { inspectPersistedModelIntegrity } from "./integrity.js";
-import { prepareLaunchPlan } from "./launch.js";
+import { prepareLaunchPlan, presentLaunchPlanPreparationIssues } from "./launch.js";
 import { projectPolicy } from "./project.js";
 import type {
+	PersistedModelIntegrity,
+	PersistedModelIntegrityIssue,
 	PolicySnapshot,
 	PrepareLaunchPlanOptions,
 	ProcessModelPolicyEvaluation,
@@ -29,8 +37,6 @@ import type {
 	ServerProcessModelPolicy,
 } from "./types.js";
 
-export type { StableAvailabilityEvaluation } from "./stable-availability.js";
-export { evaluateAtStableAvailabilityRevision } from "./stable-availability.js";
 export type {
 	PersistedModelIntegrity,
 	PersistedModelIntegrityIssue,
@@ -42,16 +48,135 @@ export type {
 	ProcessModelPolicyProjectionKind,
 	ProcessModelPolicyProjectionSubject,
 	ProcessModelPolicyProjectionSubjectFor,
-	ProjectedLauncherModelPreview,
-	ProjectedLauncherModelSchema,
-	ProjectedModelDefault,
-	ProjectedModelProfile,
-	ProjectedModelResolutionSource,
-	ProjectedProcessModelConfiguration,
 	ServerProcessModelPolicy,
 } from "./types.js";
 export { isPinnedModelSelection } from "./types.js";
-export { ProcessModelPolicyConfigurationError };
+export {
+	ProcessModelPolicyConfigurationError,
+	presentLaunchPlanPreparationIssues,
+	presentProcessModelPolicyFailure,
+};
+
+/** @internal */
+export type StableAvailabilityEvaluation<T> =
+	| { ok: true; availability: ModelStatusCacheSnapshot; value: T }
+	| { ok: false; availability: ModelStatusCacheSnapshot };
+
+/** Evaluates against one availability revision, retrying once when that revision changes. @internal */
+export async function evaluateAtStableAvailabilityRevision<T>(input: {
+	availability: ModelStatusCacheSnapshot;
+	getModelAvailabilitySnapshot: () => ModelStatusCacheSnapshot;
+	evaluate: (availability: ModelStatusCacheSnapshot) => T | Promise<T>;
+	beforeRetry?: () => void | Promise<void>;
+}): Promise<StableAvailabilityEvaluation<T>> {
+	let availability = input.availability;
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		const value = await input.evaluate(availability);
+		const current = input.getModelAvailabilitySnapshot();
+		if (current.revision === availability.revision) {
+			return { ok: true, availability, value };
+		}
+		availability = current;
+		if (attempt === 0) await input.beforeRetry?.();
+	}
+	return { ok: false, availability };
+}
+
+function canonical(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(canonical);
+	if (typeof value !== "object" || value === null) return value;
+	return Object.fromEntries(
+		Object.entries(value as Record<string, unknown>)
+			.sort(([left], [right]) => left.localeCompare(right))
+			.map(([key, child]) => [key, canonical(child)]),
+	);
+}
+
+function fingerprintPolicy(
+	snapshot: PolicySnapshot,
+	request: ProcessModelPolicyFingerprintSubject,
+): string {
+	const start = request.currentStart;
+	const prepared =
+		start.state.kind === "starting" ||
+		start.state.kind === "accepted" ||
+		start.state.kind === "bootstrap_failed"
+			? { ...start.state.start, availabilityRevision: undefined }
+			: null;
+	const material = canonical({
+		version: 3,
+		workerStaticConfig: snapshot.workerStaticConfig,
+		process: {
+			id: request.process.id,
+			processId: request.process.processId,
+			selectedTurnId: request.process.selectedTurnId,
+		},
+		start: {
+			id: start.id,
+			turnId: start.turnId,
+			turnType: start.turnType,
+			proposedTurnRecordId: start.proposedTurnRecordId,
+			startKind: start.startKind,
+			recoveryTurnRecordId: start.recoveryTurnRecordId,
+			continuation: start.continuation,
+			prepared,
+		},
+	});
+	return createHash("sha256").update(JSON.stringify(material), "utf8").digest("hex");
+}
+
+/**
+ * Inspects only durable encoding and relational invariants. Catalog membership,
+ * allowlists, provider availability, and credentials are deliberately excluded:
+ * those are properties of the current server configuration, not persisted data.
+ */
+function inspectPersistedModelIntegrity(
+	snapshot: PolicySnapshot,
+	process: ProcessInstance,
+): PersistedModelIntegrity {
+	const issues: PersistedModelIntegrityIssue[] = [];
+	const configuration = modelConfigurationFromProcess(process);
+	if (configuration.kind === "invalid") {
+		issues.push(...configuration.issues);
+	} else {
+		const llmTurnIds = snapshot.processesById.get(process.processId)?.llmTurnIds ?? new Set();
+		for (const turnId of configuration.turnProfileIds.keys()) {
+			if (!llmTurnIds.has(turnId)) {
+				issues.push({ code: "model_config_requires_llm_turn", turnId });
+			}
+		}
+	}
+
+	const selectedProfileId = trimToNull(process.selectedTurnModelProfileId);
+	if (selectedProfileId) {
+		if (!process.selectedTurnId) {
+			const isPendingLaunchSelection =
+				process.lifecycleStatus === "discovered" &&
+				process.planRevision === 0 &&
+				process.selectedTurnModelKind === "explicit" &&
+				process.selectedTurnModelSource === "launch_override";
+			if (!isPendingLaunchSelection)
+				issues.push({
+					code: "selected_model_requires_selected_turn",
+					modelProfileId: selectedProfileId,
+				});
+		} else {
+			const llmTurnIds = snapshot.processesById.get(process.processId)?.llmTurnIds ?? new Set();
+			if (!llmTurnIds.has(process.selectedTurnId)) {
+				issues.push({
+					code: "selected_model_requires_llm_turn",
+					turnId: process.selectedTurnId,
+					modelProfileId: selectedProfileId,
+				});
+			} else {
+				const selection = existingTurnSelectionFromProcess(process);
+				if (selection.kind === "invalid") issues.push(...selection.issues);
+			}
+		}
+	}
+
+	return issues.length === 0 ? { kind: "valid" } : { kind: "malformed", issues };
+}
 
 function evaluateSubject(
 	snapshot: PolicySnapshot,
@@ -72,6 +197,17 @@ function evaluateSubject(
 				Object.hasOwn(request, "modelOverride"),
 				"action_override",
 			),
+			request.availability,
+		);
+	}
+	if (request.kind === "process_default_turn") {
+		return resolveTurn(
+			snapshot,
+			modelConfigurationFromLaunchInput(request.processId, {}),
+			request.turnId,
+			false,
+			{ kind: "none" },
+			{ kind: "inherit" },
 			request.availability,
 		);
 	}
@@ -160,7 +296,9 @@ export function createServerProcessModelPolicy(input: {
 					? scopedSnapshot(request.process.processId, request.process)
 					: request.kind === "launch_plan_turn"
 						? scopedSnapshot(request.plan.processId, undefined, request.plan)
-						: snapshot,
+						: request.kind === "process_default_turn"
+							? scopedSnapshot(request.processId)
+							: snapshot,
 				request,
 			),
 		project: <K extends ProcessModelPolicyProjectionKind>(

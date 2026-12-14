@@ -18,7 +18,7 @@ import type { LauncherRecentValuesService } from "../launcher-recent-values-serv
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
 import { isInternalEngineFailureCode } from "../process-engine/internal-failures.js";
 import type { ProcessEngine } from "../process-engine/types.js";
-import { presentProcessModelPolicyFailure } from "../process-model-policy-presenter.js";
+import { presentProcessModelPolicyFailure } from "../process-model-policy/index.js";
 import { preflightScheduledActionRequest } from "../scheduled-action-preflight.js";
 import {
 	createFutureExecutionExecutor,

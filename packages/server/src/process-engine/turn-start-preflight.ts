@@ -15,8 +15,10 @@ import type {
 import { resolveRegisteredProviderOptions } from "../model-providers/provider-options.js";
 import type { ModelProviderRegistry } from "../model-providers/registry.js";
 import { assemblePiResourceSnapshot, type PiResourceBundleCache } from "../pi-resources/index.js";
-import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
-import { presentProcessModelPolicyFailure } from "../process-model-policy-presenter.js";
+import {
+	presentProcessModelPolicyFailure,
+	type ServerProcessModelPolicy,
+} from "../process-model-policy/index.js";
 import type { ScopedSettingsService } from "../scoped-settings-service.js";
 import {
 	buildRuntimeProfileSelectionInput,

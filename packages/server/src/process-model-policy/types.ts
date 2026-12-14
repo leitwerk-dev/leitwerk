@@ -9,7 +9,9 @@ import type {
 } from "@leitwerk-dev/domain";
 import type { LaunchPlanPreparationResultLike, ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import type {
+	LauncherModelConfigPreview,
 	LauncherModelConfigSchema,
+	ModelProfileOptionSummary,
 	ProcessModelConfigurationView,
 } from "@leitwerk-dev/protocol/http-contracts";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
@@ -198,113 +200,17 @@ export interface ProcessModelPolicyResolution {
 export type ProcessModelPolicyEvaluation = ProcessModelPolicyResolution | ProcessModelPolicyFailure;
 
 /** @internal */
-export interface ProjectedModelProfile {
-	/** Independent of cached availability. @internal */
-	readonly policyReason?: string;
-	/** @internal */
-	readonly id: string;
-	/** @internal */
-	readonly providerId: string;
-	/** @internal */
-	readonly modelId: string;
-	/** @internal */
-	readonly thinkingLevel: string;
-	/** @internal */
-	readonly labels?: readonly string[];
-	/** @internal */
-	readonly default?: boolean;
-	/** @internal */
-	readonly availability: "available" | "unavailable" | "stale";
-	/** @internal */
-	readonly safeReason: string | null;
-	/** @internal */
-	readonly checkedAt: string | null;
-}
-
-/** @internal */
-export type ProjectedModelDefault = Readonly<ProcessModelConfigurationView["defaultModel"]>;
-
-/** @internal */
-export type ProjectedModelResolutionSource = ProcessSelectedTurnModelSource | "none";
-
-/** @internal */
-export interface ProjectedLauncherModelSchema {
-	/** Excluded candidates with policy origins, keyed by turn; empty key denotes the process preference. @internal */
-	readonly excludedProfiles?: Readonly<Record<string, readonly ProjectedModelProfile[]>>;
-	/** @internal */
-	readonly profilesByTurn?: Readonly<Record<string, readonly ProjectedModelProfile[]>>;
-	/** @internal */
-	readonly profiles: readonly ProjectedModelProfile[];
-	/** @internal */
-	readonly turns: LauncherModelConfigSchema["llmTurns"];
-}
-
-/** @internal */
-export interface ProjectedLauncherModelPreview {
-	/** @internal */
-	readonly defaultModel: {
-		/** @internal */
-		readonly source: ProjectedModelDefault["source"];
-		/** @internal */
-		readonly profile: ProjectedModelProfile | null;
-	};
-	/** @internal */
-	readonly turns: readonly {
-		/** @internal */
-		readonly turnId: string;
-		/** @internal */
-		readonly description: string;
-		/** @internal */
-		readonly effective: {
-			/** @internal */
-			readonly explanation?: string;
-			/** @internal */
-			readonly ranking?: ModelRankingEvidence;
-			/** @internal */
-			readonly error?: string;
-			/** @internal */
-			readonly source: ProjectedModelResolutionSource;
-			/** @internal */
-			readonly profile: ProjectedModelProfile | null;
-		};
-	}[];
-}
-
-/** @internal */
-type ProjectedTurnModelConfiguration = Readonly<ProcessModelConfigurationView["turns"][number]>;
-
-/** @internal */
-export type ProjectedProcessModelConfiguration = Readonly<
-	Omit<
-		ProcessModelConfigurationView,
-		"availableProfiles" | "profilesByTurn" | "excludedProfiles" | "turns"
-	>
-> &
-	Pick<ProjectedLauncherModelSchema, "profiles" | "profilesByTurn" | "excludedProfiles"> & {
-		/** @internal */
-		readonly turns: readonly Readonly<
-			ProjectedTurnModelConfiguration &
-				Required<
-					Pick<
-						ProjectedTurnModelConfiguration,
-						"fixedModelProfileId" | "effectiveModelProfileId" | "effectiveSource"
-					>
-				>
-		>[];
-	};
-
-/** @internal */
 export interface ProcessModelPolicyProjectionByKind {
 	/** @internal */
-	readonly profile_options: readonly ProjectedModelProfile[];
+	readonly profile_options: readonly ModelProfileOptionSummary[];
 	/** @internal */
 	readonly compatible_profiles: readonly string[];
 	/** @internal */
-	readonly launcher_schema: ProjectedLauncherModelSchema;
+	readonly launcher_schema: LauncherModelConfigSchema;
 	/** @internal */
-	readonly launcher_preview: ProjectedLauncherModelPreview;
+	readonly launcher_preview: LauncherModelConfigPreview;
 	/** @internal */
-	readonly process_configuration: ProjectedProcessModelConfiguration;
+	readonly process_configuration: ProcessModelConfigurationView;
 }
 
 /** @internal */
@@ -324,6 +230,16 @@ export type ProcessModelPolicyEvaluationSubject =
 			readonly initialSelection?: boolean;
 			/** @internal */
 			readonly modelOverride?: string | null;
+	  }
+	| {
+			/** @internal */
+			readonly kind: "process_default_turn";
+			/** @internal */
+			readonly processId: string;
+			/** @internal */
+			readonly turnId: string;
+			/** @internal */
+			readonly availability?: ProcessModelAvailabilitySnapshot;
 	  }
 	| {
 			/** @internal */

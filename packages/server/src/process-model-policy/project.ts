@@ -1,27 +1,57 @@
 import { trimToNull } from "@leitwerk-dev/domain";
 import { compareModelProfileIds, modelCostRank } from "@leitwerk-dev/protocol";
-import { presentProcessModelPolicyFailure } from "../process-model-policy-presenter.js";
-import { resolveDefault, resolveTurn } from "./evaluate.js";
+import type {
+	ModelProfileOptionSummary,
+	ProcessModelConfigurationView,
+} from "@leitwerk-dev/protocol/http-contracts";
+import {
+	presentProcessModelPolicyFailure,
+	profileRejections,
+	resolveDefault,
+	resolveTurn,
+} from "./evaluate.js";
 import {
 	existingTurnSelectionFromProcess,
 	modelConfigurationFromLaunchInput,
 	modelConfigurationFromProcess,
 } from "./input.js";
-import { profileRejections } from "./requirements.js";
 import type {
+	PolicyProfile,
 	PolicySnapshot,
+	ProcessModelAvailabilitySnapshot,
 	ProcessModelPolicyProjectionByKind,
 	ProcessModelPolicyProjectionKind,
 	ProcessModelPolicyProjectionSubject,
 	ProcessModelPolicyProjectionSubjectFor,
-	ProjectedModelDefault,
 	ValidModelConfiguration,
 } from "./types.js";
+
+function toModelProfileOption(
+	profile: PolicyProfile,
+	status: ProcessModelAvailabilitySnapshot["profiles"][number] | undefined,
+	policyReason?: string,
+): ModelProfileOptionSummary {
+	const thinkingLevel = profile.thinkingLevel.trim();
+	return {
+		id: profile.id,
+		...(policyReason ? { policyReason } : {}),
+		labels: profile.labels,
+		default: profile.default,
+		label: `${profile.id} — ${profile.provider}/${profile.modelId}`,
+		description:
+			thinkingLevel && thinkingLevel.toLowerCase() !== "off"
+				? `Thinking level: ${thinkingLevel}`
+				: "Thinking disabled",
+		availability: status?.availability ?? "stale",
+		safeReason: status?.safeReason ?? "Model status has not been refreshed",
+		checkedAt: status?.checkedAt ?? null,
+	};
+}
 
 function defaultProjection(
 	snapshot: PolicySnapshot,
 	configuration: ValidModelConfiguration,
-): ProjectedModelDefault {
+): ProcessModelConfigurationView["defaultModel"] {
 	const policy = snapshot.processesById.get(configuration.processId);
 	const { selection } = resolveDefault(snapshot, configuration);
 	return {
@@ -73,26 +103,16 @@ export function projectPolicy(
 			);
 			return {
 				source: profile,
-				id: profile.id,
-				providerId: profile.provider,
-				modelId: profile.modelId,
-				thinkingLevel: profile.thinkingLevel,
-				labels: profile.labels,
-				default: profile.default,
-				availability: status?.availability ?? ("stale" as const),
-				safeReason: status?.safeReason ?? null,
-				checkedAt: status?.checkedAt ?? null,
+				option: toModelProfileOption(profile, status),
 			};
 		});
 	const projectProfiles = (turnId?: string) => {
-		const projected = catalog.map(({ source, ...option }) => {
+		const projected = catalog.map(({ source, option }) => {
 			const rejections = policy ? profileRejections(policy, source, turnId) : [];
-			return {
-				...option,
-				policyReason:
-					rejections.map((r) => `${r.code} (${r.values.join(", ")}) from ${r.origin}`).join("; ") ||
-					undefined,
-			};
+			const policyReason =
+				rejections.map((r) => `${r.code} (${r.values.join(", ")}) from ${r.origin}`).join("; ") ||
+				undefined;
+			return policyReason ? { ...option, policyReason } : option;
 		});
 		return {
 			profiles: projected.filter((profile) => !profile.policyReason),
@@ -119,8 +139,8 @@ export function projectPolicy(
 	if (request.kind === "launcher_schema") {
 		return {
 			...profileMaps(),
-			profiles,
-			turns: [...(policy?.llmTurnIds ?? [])].map((turnId) => ({
+			availableProfiles: profiles,
+			llmTurns: [...(policy?.llmTurnIds ?? [])].map((turnId) => ({
 				turnId,
 				description: policy?.turnDescriptions[turnId] ?? turnId,
 			})),
@@ -134,7 +154,9 @@ export function projectPolicy(
 	if (configuration.kind === "invalid") {
 		return {
 			state: { kind: "blocked", issues: configuration.issues },
-			profiles,
+			profilesByTurn: {},
+			excludedProfiles: {},
+			availableProfiles: profiles,
 			defaultModel: {
 				processConfigModelProfileId: null,
 				instanceModelProfileId: null,
@@ -164,7 +186,6 @@ export function projectPolicy(
 			explanation: resolved.skippedPreferences?.length
 				? `Automatic — skipped ${resolved.skippedPreferences.map((preference) => `${preference.profileId}: ${preference.rejections.map((r) => `${r.code} (${r.values.join(", ")}) from ${r.origin}`).join("; ")}`).join("; ")}`
 				: undefined,
-			ranking: resolved.ranking,
 			effectiveModelProfileId: resolved.selection?.modelProfileId ?? null,
 			effectiveSource: resolved.selection?.provenance.source ?? ("none" as const),
 			...(!resolved.ok ? { effectiveError: presentProcessModelPolicyFailure(resolved) } : {}),
@@ -186,22 +207,24 @@ export function projectPolicy(
 	});
 
 	if (request.kind === "launcher_preview") {
-		const profilesById = new Map(
-			catalog.map(({ source: _source, ...profile }) => [profile.id, profile]),
-		);
+		const profilesById = new Map(catalog.map(({ option }) => [option.id, option]));
 		return {
 			defaultModel: {
-				source: defaultModel.source,
+				source:
+					defaultModel.source === "instance"
+						? "instance_default"
+						: defaultModel.source === "process_config"
+							? "process_config_default"
+							: defaultModel.source,
 				profile: profilesById.get(defaultModel.effectiveModelProfileId ?? "") ?? null,
 			},
 			turns: turns.map((turn) => ({
 				turnId: turn.turnId,
 				description: turn.description,
 				effective: {
-					explanation: turn.explanation,
-					ranking: turn.ranking,
-					source: turn.effectiveSource,
+					...(turn.explanation ? { explanation: turn.explanation } : {}),
 					...(turn.effectiveError ? { error: turn.effectiveError } : {}),
+					source: turn.effectiveSource,
 					profile: profilesById.get(turn.effectiveModelProfileId ?? "") ?? null,
 				},
 			})),
@@ -212,9 +235,9 @@ export function projectPolicy(
 	return {
 		state: { kind: "ready" },
 		...profileMaps(),
-		profiles,
+		availableProfiles: profiles,
 		defaultModel,
-		turns,
+		turns: turns.map(({ explanation: _explanation, ...turn }) => turn),
 		effectiveSelectedTurn:
 			selectedTurn.kind === "selected"
 				? {

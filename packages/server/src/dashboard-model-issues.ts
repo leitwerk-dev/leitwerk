@@ -1,7 +1,7 @@
 import { parseStrictInstanceTurnConfigsJson, trimToNull } from "@leitwerk-dev/domain";
 import { parseFutureActionPayloadJson, parseFutureLaunchPayloadJson } from "@leitwerk-dev/protocol";
 import type { DashboardConfigurationIssue } from "@leitwerk-dev/protocol/http-contracts";
-import { presentProcessModelPolicyFailure } from "./process-model-policy-presenter.js";
+import { presentProcessModelPolicyFailure } from "./process-model-policy/index.js";
 import type { ProcessWatcherServiceLike } from "./process-watcher-registry.js";
 import type { RouteDeps } from "./routes/process-route-helpers.js";
 
@@ -123,30 +123,31 @@ export function buildDashboardModelIssues(
 			{ label: `${processId}: title generation`, href: null },
 			processId,
 		);
-		const preview = deps.processModelPolicy.project({
-			kind: "launcher_preview",
-			processId,
-			modelConfig: {},
-			availability,
-		});
-		for (const turn of preview.turns) {
+		const schema = deps.processModelPolicy.project({ kind: "launcher_schema", processId });
+		for (const turn of schema.llmTurns) {
+			const evaluated = deps.processModelPolicy.evaluate({
+				kind: "process_default_turn",
+				processId,
+				turnId: turn.turnId,
+				availability,
+			});
 			if (
-				!turn.effective.error &&
-				(turn.effective.ranking?.kind === "cost_id" ||
-					(turn.effective.ranking?.tiedProfileIds.length ?? 0) > 1)
+				evaluated.ok &&
+				(evaluated.ranking?.kind === "cost_id" ||
+					(evaluated.ranking?.tiedProfileIds.length ?? 0) > 1)
 			)
 				add(
 					"automatic_model_tiebreak",
 					`${processId}/${turn.turnId}`,
-					`Selected '${turn.effective.profile?.id}' by ${turn.effective.ranking?.kind === "cost_id" ? "cost group and profile ID" : `cost group and profile ID among equal-specificity defaults: ${turn.effective.ranking?.tiedProfileIds.join(", ")}`}`,
+					`Selected '${evaluated.selection?.modelProfileId}' by ${evaluated.ranking?.kind === "cost_id" ? "cost group and profile ID" : `cost group and profile ID among equal-specificity defaults: ${evaluated.ranking?.tiedProfileIds.join(", ")}`}`,
 					{ label: `${processId}: ${turn.turnId}`, href: null },
 					"warning",
 				);
-			if (turn.effective.error)
+			if (!evaluated.ok)
 				add(
 					"model_policy_blocked",
-					turn.effective.profile?.id ?? `${processId}/${turn.turnId}`,
-					turn.effective.error,
+					evaluated.selection?.modelProfileId ?? `${processId}/${turn.turnId}`,
+					presentProcessModelPolicyFailure(evaluated),
 					{ label: `${processId}: ${turn.turnId}`, href: null },
 				);
 		}

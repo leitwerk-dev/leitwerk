@@ -63,7 +63,6 @@ import {
 import type { ProcessEngine } from "../process-engine/types.js";
 import { getProcessGraph, type ProcessGraphRegistry } from "../process-graph.js";
 import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
-import { presentLauncherModelConfigSchema } from "../process-model-policy-presenter.js";
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { getSelectedTurnSummaryForProcess } from "../process-operator-attention.js";
 import type { ProcessQuestionService } from "../process-question-service.js";
@@ -547,13 +546,11 @@ export function buildLauncherModelConfigSchema(
 	deps: RouteDeps,
 	processId: string,
 ): LauncherModelConfigSchema {
-	return presentLauncherModelConfigSchema(
-		deps.processModelPolicy.project({
-			kind: "launcher_schema",
-			processId,
-			availability: deps.modelStatusCache.snapshot(),
-		}),
-	);
+	return deps.processModelPolicy.project({
+		kind: "launcher_schema",
+		processId,
+		availability: deps.modelStatusCache.snapshot(),
+	});
 }
 
 export function sendLauncherLookupFailure(reply: FastifyReply, error: unknown): boolean {
