@@ -13,8 +13,8 @@ import {
 	type ProcessLaunchPlan,
 	type ProcessModelSelectionServiceLike,
 } from "@leitwerk-dev/process-sdk";
-import type { ParsedInstanceTree } from "./instance-tree.js";
 import type { ModelStatusCache } from "./model-providers/model-status-cache.js";
+import type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
 import { buildProcessActionNextTurnModelSummary } from "./process-action-next-turn-model.js";
 import { planProcessAction } from "./process-action-planner.js";
 import type { ProcessActionRegistry } from "./process-action-registry.js";
@@ -37,7 +37,7 @@ export interface ProcessModelSelectionDeps {
 	turnRecords: ProcessTurnRecordLookup;
 	turnStarts: TurnStartRecordLookup;
 	instanceTrees: {
-		readInstanceTree(instanceId: string): Promise<ParsedInstanceTree>;
+		readPiSessionTree(instanceId: string): Promise<ReadonlyPiSessionTree>;
 	};
 	processModelPolicy: ServerProcessModelPolicy;
 	modelStatusCache: Pick<ModelStatusCache, "snapshot">;
@@ -65,9 +65,9 @@ export function createProcessModelSelection(
 			const projects = deps.projects.listByInstance(instanceId);
 			const scheduledAction = deps.scheduledActions.getScheduledActionByInstance(instanceId);
 			const availability = deps.modelStatusCache.snapshot();
-			let tree: ParsedInstanceTree;
+			let tree: ReadonlyPiSessionTree;
 			try {
-				tree = await deps.instanceTrees.readInstanceTree(instanceId);
+				tree = await deps.instanceTrees.readPiSessionTree(instanceId);
 			} catch {
 				return { kind: "operational_failure", code: "instance_tree_unavailable" };
 			}
@@ -117,7 +117,10 @@ export function createProcessModelSelection(
 			const nextTurnModel = buildProcessActionNextTurnModelSummary({
 				process: planned.candidateProcess,
 				candidateTurnDef,
-				entryExists: (entryId) => tree.entriesById.has(entryId),
+				entryExists: (entryId) => {
+					const entry = tree.getEntry(entryId);
+					return entry !== undefined && entry.type !== "label";
+				},
 				turnRecords: deps.turnRecords,
 				turnStarts: deps.turnStarts,
 				resolveCompatibleModelProfileIds: (providerId, modelId) =>

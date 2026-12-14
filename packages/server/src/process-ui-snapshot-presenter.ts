@@ -8,6 +8,7 @@ import {
 	type ProcessEvent,
 	type ProcessInput,
 	type ProcessInstance,
+	type ProcessProject,
 	type ProcessTurnAnnotation,
 	type ProcessTurnRecord,
 	parseProcessStateJsonLenient,
@@ -31,7 +32,6 @@ import {
 	hasTurnContinuationProgress,
 	mergeUsageSnapshots,
 	type PiSessionEntry,
-	type PrimaryPathSnapshot,
 	type PrimaryPathUiSnapshot,
 	type ProcessDetailUiSnapshotResponseBody,
 	type ProcessExternalTriggerSignal,
@@ -42,9 +42,7 @@ import {
 	type ProcessTimelineTurnSummary,
 	type ProcessUiSnapshotProcess,
 	type ProcessUsageEstimateSnapshot,
-	REASONING_PREVIEW_MAX_CHARS,
 	type ReadonlyEntryTree,
-	reasoningPreviewTail,
 	resolveTurnContinuationUserPrompt,
 	type TurnTracePreview,
 	type TurnTraceSnapshot,
@@ -62,7 +60,10 @@ import { buildProcessFlowViewForProcess, getProcessGraph } from "./process-graph
 import { presentProcessInstanceTree } from "./process-instance-tree-presenter.js";
 import { getProcessDisplayName } from "./process-operator-attention.js";
 import { presentProcessTurnNavigation } from "./process-turn-navigation.js";
-import { buildTurnTracePreviewsFromSession } from "./process-turn-trace.js";
+import {
+	buildTurnTracePreviewFromCompactSummary,
+	buildTurnTracePreviewsFromSession,
+} from "./process-turn-trace.js";
 import {
 	buildProcessLaunchConfigurationView,
 	buildProcessRunDetailsView,
@@ -73,50 +74,6 @@ import {
 import { presentSessionTransferOperation } from "./session-transfer-service.js";
 import { buildStartupEvidence, presentProcessStartupSummary } from "./startup-evidence.js";
 import { normalizeTurnProgressLinks, normalizeTurnProgressReport } from "./turn-progress.js";
-
-function compactPrimaryPathSnapshot(
-	snapshot: PrimaryPathSnapshot | PrimaryPathUiSnapshot,
-): PrimaryPathUiSnapshot {
-	if ("entriesOmitted" in snapshot) return snapshot;
-	const active = snapshot.turnState.activeTurn;
-	const lastTool = active?.toolCalls.at(-1);
-	const activeTurn: CompactActiveTurnSnapshot | null = active
-		? {
-				...emptyCompactTurnSummary(),
-				turnRecordId: active.turnRecordId,
-				turnId: active.turnId,
-				turnType: active.turnType,
-				pathType: active.pathType,
-				startedAt: active.startedAt,
-				assistant: {
-					...active.assistant,
-					text: reasoningPreviewTail(active.assistant.text),
-					thinking: reasoningPreviewTail(active.assistant.thinking),
-				},
-				currentTool: lastTool
-					? {
-							toolCallId: lastTool.toolCallId,
-							toolName: lastTool.toolName,
-							status: lastTool.status,
-							isError: lastTool.isError,
-						}
-					: null,
-				toolCallCount: active.toolCalls.length,
-				traceItemCount: active.traceItems.length,
-				usage: active.usage,
-				summaryPending: false,
-			}
-		: null;
-	return {
-		...snapshot,
-		primaryPathEntries: [],
-		labels: {},
-		throughEventSequence: 0,
-		turnState: { ...snapshot.turnState, activeTurn },
-		entryCount: snapshot.primaryPathEntries.length,
-		entriesOmitted: true,
-	};
-}
 
 export function projectProcessForUiSnapshot(process: ProcessInstance): ProcessUiSnapshotProcess {
 	return {
@@ -331,7 +288,7 @@ export function presentProcessTimelineTurns(input: {
 	/** @internal */
 	events: readonly ProcessEvent[];
 	/** @internal */
-	activeTurn: PrimaryPathSnapshot["turnState"]["activeTurn"] | CompactActiveTurnSnapshot;
+	activeTurn: CompactActiveTurnSnapshot | null;
 	/** @internal */
 	selectedTurnType: ProcessTurnRecord["turnType"] | null;
 	/** @internal */
@@ -825,7 +782,7 @@ export function buildUsageEstimate(input: {
 	/** @internal */
 	turnRecords: readonly ProcessTurnRecord[];
 	/** @internal */
-	activeTurn: PrimaryPathSnapshot["turnState"]["activeTurn"] | CompactActiveTurnSnapshot;
+	activeTurn: CompactActiveTurnSnapshot | null;
 	/** @internal */
 	currentTurnRecordId: string | null;
 	/** @internal */
@@ -905,7 +862,7 @@ export function buildProcessUiSnapshotProjections(input: {
 	/** @internal */
 	selectedTurn: ProcessSelectedTurnSummary | null;
 	/** @internal */
-	primaryPathSnapshot: PrimaryPathSnapshot | PrimaryPathUiSnapshot;
+	primaryPathSnapshot: PrimaryPathUiSnapshot;
 	/** @internal */
 	sessionTree?: ReadonlyPiSessionTree;
 	/** @internal */
@@ -932,20 +889,10 @@ export function buildProcessUiSnapshotProjections(input: {
 		const summary = input.eventSummariesByTurnRecordId?.[turnRecordId];
 		if (turn.status === "running" || !summary || tracePreviewsByTurnRecordId[turnRecordId])
 			continue;
-		tracePreviewsByTurnRecordId[turnRecordId] = {
+		tracePreviewsByTurnRecordId[turnRecordId] = buildTurnTracePreviewFromCompactSummary(
 			turnRecordId,
-			assistantTextPreview: summary.assistant.text,
-			assistantTextTruncated: summary.assistant.text.length >= REASONING_PREVIEW_MAX_CHARS,
-			thinkingPreview: summary.assistant.thinking,
-			thinkingPreviewTruncated: summary.assistant.thinking.length >= REASONING_PREVIEW_MAX_CHARS,
-			toolCallCount: summary.toolCallCount,
-			traceItemCount: summary.traceItemCount,
-			hasReasoningDetails: Boolean(
-				summary.assistant.thinking || summary.traceItemCount || summary.usage,
-			),
-			usage: summary.usage,
-			piInput: null,
-		};
+			summary,
+		);
 	}
 	const currentLeafEntryId =
 		input.primaryPathSnapshot.currentLeaf?.entryId ??
@@ -994,7 +941,7 @@ export function buildProcessUiSnapshotProjections(input: {
 		/** @internal */
 		process: projectProcessForUiSnapshot(input.process),
 		/** @internal */
-		primaryPath: compactPrimaryPathSnapshot(input.primaryPathSnapshot),
+		primaryPath: input.primaryPathSnapshot,
 		/** @internal */
 		timeline: {
 			/** @internal */
@@ -1048,23 +995,13 @@ export function buildProcessUiSnapshotProjections(input: {
 	};
 }
 
-type ProcessUiSnapshotDeps = Pick<
+/** @internal */
+export type ProcessDetailMetadataDeps = Pick<
 	RouteDeps,
-	| "executionInspections"
 	| "processes"
 	| "projects"
-	| "inputs"
-	| "events"
 	| "turnRecords"
-	| "mappedRuns"
 	| "turnStarts"
-	| "turnAnnotations"
-	| "turnSummaries"
-	| "leafOutcomeSnapshots"
-	| "questionRequests"
-	| "toolApprovalRequests"
-	| "leases"
-	| "startupObservations"
 	| "futureExecutions"
 	| "processGraphs"
 	| "processActionRegistry"
@@ -1072,12 +1009,53 @@ type ProcessUiSnapshotDeps = Pick<
 	| "processModelPolicy"
 	| "modelStatusCache"
 	| "launcherService"
-	| "sessionReader"
-	| "sessionTransferService"
-	| "externalSourceService"
 	| "toolRenderers"
 	| "config"
 >;
+
+/** @internal */
+export function buildProcessDetailMetadataFields(
+	deps: ProcessDetailMetadataDeps,
+	process: ProcessInstance,
+	projects: readonly ProcessProject[],
+) {
+	const modelConfiguration = deps.processModelPolicy.project({
+		kind: "process_configuration",
+		process,
+		availability: deps.modelStatusCache.snapshot(),
+	});
+	return {
+		processDisplayName: getProcessDisplayName(deps, process.processId),
+		processFlow: buildProcessFlowViewForProcess(deps.processGraphs, process.processId),
+		definesLeafOutcome: processDefinesLeafOutcome(deps, process),
+		selectedTurn: getSelectedTurnSummaryForProcess(deps, process),
+		scheduledAction: getScheduledActionDetailForProcess(deps, process),
+		modelConfiguration,
+		runDetails: buildProcessRunDetailsView(deps, process, projects),
+		launchConfiguration: buildProcessLaunchConfigurationView(deps, process, projects),
+		actions: listVisibleActionsForProcess(deps, process),
+		toolRenderers: [...(deps.toolRenderers?.values() ?? [])],
+	};
+}
+
+type ProcessUiSnapshotDeps = ProcessDetailMetadataDeps &
+	Pick<
+		RouteDeps,
+		| "executionInspections"
+		| "inputs"
+		| "events"
+		| "mappedRuns"
+		| "turnAnnotations"
+		| "turnSummaries"
+		| "leafOutcomeSnapshots"
+		| "questionRequests"
+		| "toolApprovalRequests"
+		| "leases"
+		| "startupObservations"
+		| "sessionReader"
+		| "sessionTransferService"
+		| "externalSourceService"
+	>;
 
 function includeRecord<T extends { id: string }>(
 	records: T[],
@@ -1135,7 +1113,7 @@ export class ProcessUiSnapshotAssembler {
 			includeRecord(startupTurnStarts, turn.turnStartRecordId, this.deps.turnStarts);
 			includeRecord(workerLeases, turn.acceptedWorkerLeaseId, this.deps.leases);
 		}
-		const selectedTurn = getSelectedTurnSummaryForProcess(this.deps, process);
+		const metadata = buildProcessDetailMetadataFields(this.deps, process, projects);
 		const session = this.deps.turnSummaries.getSession(instanceId);
 		const summaries = this.deps.turnSummaries.listByInstance(instanceId, turnRecordIds);
 		const currentTurnRecordId = resolveCurrentExecutionTurnRecordId(process, this.deps.turnStarts);
@@ -1179,11 +1157,6 @@ export class ProcessUiSnapshotAssembler {
 				activeTurn,
 			},
 		};
-		const modelConfiguration = this.deps.processModelPolicy.project({
-			kind: "process_configuration",
-			process,
-			availability: this.deps.modelStatusCache.snapshot(),
-		});
 		const projections = buildProcessUiSnapshotProjections({
 			process,
 			turnStarts: this.deps.turnStarts,
@@ -1196,14 +1169,15 @@ export class ProcessUiSnapshotAssembler {
 			turnAnnotations,
 			events,
 			inputs,
-			selectedTurn,
+			selectedTurn: metadata.selectedTurn,
 			primaryPathSnapshot: primaryPath,
 			sessionSummary: session,
 			eventSummariesByTurnRecordId: summaries,
 			eventUsageByTurnRecordId: Object.fromEntries(
 				Object.entries(summaries).map(([id, summary]) => [id, summary.usage]),
 			),
-			activeModelProfileId: modelConfiguration.effectiveSelectedTurn?.modelProfileId ?? null,
+			activeModelProfileId:
+				metadata.modelConfiguration.effectiveSelectedTurn?.modelProfileId ?? null,
 		});
 		for (const current of this.deps.externalSourceService?.currentGenerations(instanceId) ?? []) {
 			const signal = projections.timeline.externalTriggerSignals.find(
@@ -1224,7 +1198,6 @@ export class ProcessUiSnapshotAssembler {
 			projections.usageEstimate.isPartial = true;
 			projections.usageEstimate.historyLimited = true;
 		}
-		const runDetails = buildProcessRunDetailsView(this.deps, process, projects);
 		const navigation = presentProcessTurnNavigation({
 			graph: getProcessGraph(this.deps.processGraphs, process.processId),
 			turns: projections.timeline.turns,
@@ -1247,22 +1220,13 @@ export class ProcessUiSnapshotAssembler {
 				turnRecords,
 				leases: workerLeases,
 				observations: this.deps.executionInspections.listContextFacts(instanceId, turnRecordIds),
-				turnDetails: runDetails.turns,
+				turnDetails: metadata.runDetails.turns,
 				currentPiEntryId: session?.leafId ?? null,
 			}),
 			leafOutcomeSnapshots,
 			questionRequests,
 			toolApprovalRequests,
-			processDisplayName: getProcessDisplayName(this.deps, process.processId),
-			processFlow: buildProcessFlowViewForProcess(this.deps.processGraphs, process.processId),
-			definesLeafOutcome: processDefinesLeafOutcome(this.deps, process),
-			selectedTurn,
-			scheduledAction: getScheduledActionDetailForProcess(this.deps, process),
-			modelConfiguration,
-			runDetails,
-			launchConfiguration: buildProcessLaunchConfigurationView(this.deps, process, projects),
-			actions: listVisibleActionsForProcess(this.deps, process),
-			toolRenderers: [...(this.deps.toolRenderers?.values() ?? [])],
+			...metadata,
 			persistedModelSelectionWarning: readPersistedModelSelectionWarning(process),
 			session: { signature: session?.signature ?? null },
 			sessionTransfer: presentSessionTransferOperation(

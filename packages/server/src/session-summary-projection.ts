@@ -8,7 +8,7 @@ import {
 	resolveTurnContinuationUserPrompt,
 } from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "./db/repositories.js";
-import { buildPrimaryPathSnapshotFromTree } from "./primary-path-snapshot.js";
+import { projectPrimaryPathSummaryFromTree } from "./primary-path-snapshot.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { ProcessSessionReader, type ProcessSessionSnapshotStore } from "./process-session-store.js";
 import { buildTurnTracePreviewsFromSession } from "./process-turn-trace.js";
@@ -25,13 +25,11 @@ export function createProjectedSessionSnapshotStore(
 		const process = repos.processes.getById(instanceId);
 		if (!process) return;
 		const turnRecords = repos.turnRecords.listByInstance(instanceId);
-		const primaryPath = buildPrimaryPathSnapshotFromTree({
+		const primaryPath = projectPrimaryPathSummaryFromTree({
 			process,
 			turnRecords,
 			turnAnnotations: repos.turnAnnotations.listByInstance(instanceId),
-			workerLease: null,
-			events: [],
-			tree: session.parsedTree,
+			tree: session.piTree,
 		});
 		const entries = session.piTree.entries as unknown as PiSessionEntry[];
 		repos.turnSummaries.putSession(instanceId, {
@@ -40,7 +38,7 @@ export function createProjectedSessionSnapshotStore(
 			primaryPath: {
 				currentLeaf: primaryPath.currentLeaf,
 				semanticEntryRefs: primaryPath.semanticEntryRefs,
-				entryCount: primaryPath.primaryPathEntries.length,
+				entryCount: primaryPath.displayedEntryIds.size,
 				turnAnnotations: primaryPath.turnAnnotations,
 			},
 			prompt: extractFirstUserPromptOnBranch(

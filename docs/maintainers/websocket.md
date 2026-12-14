@@ -69,6 +69,8 @@ On reconnect:
 - `trace` and `GET /api/processes/:instanceId/turn-records/:turnRecordId/reasoning` share the same durable activity read and watermark, with no lookback limit. Live `/reasoning` does not read the session tree. Committed `trace` uses retained messages once the result is available and keeps activity with no retained replacement.
 - `context` and `configuration` load independently; requested entry, item, or boundary targets must belong to the same process and execution.
 
+The initial process detail reads the primary path summary stored when the server accepted the session snapshot. Only an explicit primary path request builds the full path with entries and labels.
+
 Process diagnostics capture related SQLite records and presentation fields before reading the retained session tree, so a concurrent mutation cannot mix SQLite states within one response. SQLite and session storage remain separate snapshots, not a single atomic read.
 
 Deploy compatible `protocol`, `server`, SQLite schema, and `ui` artifacts together.

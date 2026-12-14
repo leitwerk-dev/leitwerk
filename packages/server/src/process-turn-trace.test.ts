@@ -462,7 +462,7 @@ describe("process turn trace projection", () => {
 			...createReadonlyEntryTree(treeEntries as unknown as PiSessionEntry[]),
 			treeFile: "large-trace-test",
 			header: null,
-			getTree: () => [],
+			labelsByEntryId: new Map(),
 		});
 		const tree = createTree(entries);
 		let indexedEntryReads = 0;

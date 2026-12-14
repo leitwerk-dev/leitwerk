@@ -8,6 +8,7 @@ import {
 import {
 	asWsEventPayloadRecord,
 	buildPrimaryPathOperationalTraceItem,
+	type CompactTurnSummary,
 	compareTimestampStrings,
 	createLiveTurnProjection,
 	createTurnContinuationIndex,
@@ -22,6 +23,7 @@ import {
 	type PrimaryPathOperationalTraceItemSnapshot,
 	type PrimaryPathStreamingAssistantSnapshot,
 	type PrimaryPathTraceItemSnapshot,
+	REASONING_PREVIEW_MAX_CHARS,
 	reasoningPreviewTail,
 	type TurnPiInputPart,
 	type TurnPiInputSnapshot,
@@ -464,6 +466,27 @@ export function buildTurnTracePreview(
 					userInputPreview,
 				}
 			: null,
+	};
+}
+
+/** @internal */
+export function buildTurnTracePreviewFromCompactSummary(
+	turnRecordId: string,
+	summary: CompactTurnSummary,
+): TurnTracePreview {
+	return {
+		turnRecordId,
+		assistantTextPreview: summary.assistant.text,
+		assistantTextTruncated: summary.assistant.text.length >= REASONING_PREVIEW_MAX_CHARS,
+		thinkingPreview: summary.assistant.thinking,
+		thinkingPreviewTruncated: summary.assistant.thinking.length >= REASONING_PREVIEW_MAX_CHARS,
+		toolCallCount: summary.toolCallCount,
+		traceItemCount: summary.traceItemCount,
+		hasReasoningDetails: Boolean(
+			summary.assistant.thinking || summary.traceItemCount || summary.usage,
+		),
+		usage: summary.usage,
+		piInput: null,
 	};
 }
 

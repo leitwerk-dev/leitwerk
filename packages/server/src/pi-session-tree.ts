@@ -5,36 +5,16 @@ import {
 	type SessionEntry,
 	type SessionHeader,
 } from "@earendil-works/pi-coding-agent";
-import { createReadonlyEntryTree } from "@leitwerk-dev/protocol";
+import { createReadonlyEntryTree, type ReadonlyEntryTree } from "@leitwerk-dev/protocol";
 
 /** @internal */
-export interface PiSessionTreeNode {
-	/** @internal */
-	entry: SessionEntry;
-	/** @internal */
-	children: PiSessionTreeNode[];
-	/** @internal */
-	label?: string;
-}
-
-/** @internal */
-export interface ReadonlyPiSessionTree {
+export interface ReadonlyPiSessionTree extends ReadonlyEntryTree<SessionEntry> {
 	/** Identifier of the parsed source (instance id or file path). @internal */
 	treeFile: string;
 	/** @internal */
 	header: SessionHeader | null;
 	/** @internal */
-	entries: SessionEntry[];
-	/** @internal */
-	leafId: string | null;
-	/** @internal */
-	getEntry(id: string): SessionEntry | undefined;
-	/** @internal */
-	getChildren(parentId: string): SessionEntry[];
-	/** @internal */
-	getBranch(fromId?: string): SessionEntry[];
-	/** @internal */
-	getTree(): PiSessionTreeNode[];
+	readonly labelsByEntryId: ReadonlyMap<string, string>;
 }
 
 function isFileRecord(entry: unknown): entry is FileEntry {
@@ -57,24 +37,13 @@ function isSessionEntry(entry: FileEntry): entry is SessionEntry {
 	);
 }
 
+/** @internal */
 export function createEmptyReadonlyPiSessionTree(treeFile: string): ReadonlyPiSessionTree {
 	return {
 		treeFile,
 		header: null,
-		entries: [],
-		leafId: null,
-		getEntry() {
-			return undefined;
-		},
-		getChildren() {
-			return [];
-		},
-		getBranch() {
-			return [];
-		},
-		getTree() {
-			return [];
-		},
+		...createReadonlyEntryTree<SessionEntry>([]),
+		labelsByEntryId: new Map(),
 	};
 }
 
@@ -87,11 +56,9 @@ function createReadonlyPiSessionTree(
 
 	const header = fileEntries.find(isSessionHeader) ?? null;
 	const entryTree = createReadonlyEntryTree(fileEntries.filter(isSessionEntry));
-	const { entries, leafId, getEntry, getChildren, getBranch } = entryTree;
-	const entriesById = new Map(entries.map((entry) => [entry.id, entry]));
 	const labelsByTargetId = new Map<string, string>();
 
-	for (const entry of entries) {
+	for (const entry of entryTree.entries) {
 		if (entry.type !== "label") {
 			continue;
 		}
@@ -99,49 +66,15 @@ function createReadonlyPiSessionTree(
 		if (!targetId) {
 			continue;
 		}
-		if (typeof entry.label === "string" && entry.label.trim() !== "") {
-			labelsByTargetId.set(targetId, entry.label);
+		const label = typeof entry.label === "string" ? entry.label.trim() : "";
+		if (label !== "") {
+			labelsByTargetId.set(targetId, label);
 		} else {
 			labelsByTargetId.delete(targetId);
 		}
 	}
 
-	const buildTreeNode = (entry: SessionEntry, visited: Set<string>): PiSessionTreeNode => {
-		visited.add(entry.id);
-		return {
-			entry,
-			children: getChildren(entry.id)
-				.filter((child) => !visited.has(child.id))
-				.map((child) => buildTreeNode(child, visited)),
-			...(labelsByTargetId.has(entry.id) ? { label: labelsByTargetId.get(entry.id) } : {}),
-		};
-	};
-
-	const getTree = (): PiSessionTreeNode[] => {
-		const visited = new Set<string>();
-		const rootEntries = entries.filter(
-			(entry) => entry.parentId === null || !entriesById.has(entry.parentId),
-		);
-		const roots = rootEntries.map((entry) => buildTreeNode(entry, visited));
-		for (const entry of entries) {
-			if (visited.has(entry.id)) {
-				continue;
-			}
-			roots.push(buildTreeNode(entry, visited));
-		}
-		return roots;
-	};
-
-	return {
-		treeFile,
-		header,
-		entries,
-		leafId,
-		getEntry,
-		getChildren,
-		getBranch,
-		getTree,
-	};
+	return { treeFile, header, ...entryTree, labelsByEntryId: labelsByTargetId };
 }
 
 /**
@@ -149,6 +82,7 @@ function createReadonlyPiSessionTree(
  *
  * Pure: the caller owns reading the content. `sourceLabel` is surfaced as
  * `treeFile` for diagnostics.
+ * @internal
  */
 export function parsePiSessionTreeContent(
 	sourceLabel: string,
