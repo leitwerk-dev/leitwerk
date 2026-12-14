@@ -67,11 +67,11 @@ Choose the audience and purpose of a page before drafting it. [AUTHORING.md](AUT
 
 ## API classification
 
-Annotate every exposed declaration and member with `@public` or `@internal`.
+Annotate every exported declaration with `@public` or `@internal`.
 Both categories stay exported and fully typed; do not enable `stripInternal`.
-Members are classified individually, including members of public interfaces
-and capability objects. Public signatures must use public supporting types.
-Re-exports preserve the original classification.
+Members inherit their container's classification unless overridden individually
+(for example on public interfaces or capability objects). Public signatures must
+use public supporting types. Re-exports preserve the original classification.
 
 New public commitments need review; absence of later usage never silently
 demotes an existing public API.
@@ -79,4 +79,5 @@ demotes an existing public API.
 Breaking public APIs, including removing support, requires release notes and a
 minor bump during `0.x`, or a major bump from `1.0`. Use a breaking Conventional
 Commit as described above. Review public signature and classification changes.
-External extension authors can run `leitwerk-dev api:check --workspace PATH`.
+External extension authors can build declarations and run
+`leitwerk-dev api:check --workspace PATH`.

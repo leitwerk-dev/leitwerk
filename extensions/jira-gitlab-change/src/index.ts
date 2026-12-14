@@ -288,7 +288,9 @@ export function createJiraGitLabChange(options: {
 	};
 }
 
+const defaultJiraGitLabChange = createJiraGitLabChange({ docker: true });
 /** @public */
-export const { extension: defaultExtension, process: jiraGitLabChangeProcess } =
-	createJiraGitLabChange({ docker: true });
+export const defaultExtension = defaultJiraGitLabChange.extension;
+/** @public */
+export const jiraGitLabChangeProcess = defaultJiraGitLabChange.process;
 export default defaultExtension;

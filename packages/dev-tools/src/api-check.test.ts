@@ -1,14 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkApi, classificationDiagnostics } from "./api-check.js";
-import { preserveDeclarationAnnotations } from "./api-declarations.js";
-import { apiPackages, apiProgram, apiSurface } from "./api-surface.js";
+import { checkApi } from "./api-check.js";
 
 const dirs: string[] = [];
-function fixture(files: Record<string, string>): string {
+
+function createWorkspaceFixture(files: Record<string, string>): string {
 	const dir = mkdtempSync(path.join(tmpdir(), "leitwerk-api-"));
 	dirs.push(dir);
 	for (const [file, text] of Object.entries(files)) {
@@ -17,125 +16,213 @@ function fixture(files: Record<string, string>): string {
 	}
 	return dir;
 }
-const manifest = (name: string) =>
+
+function emitDeclarations(root: string, entryPoints: string[]): void {
+	const program = ts.createProgram(
+		entryPoints.map((entry) => path.join(root, entry)),
+		{
+			declaration: true,
+			emitDeclarationOnly: true,
+			outDir: path.join(root, "dist"),
+			rootDir: path.join(root, "src"),
+			skipLibCheck: true,
+			strict: true,
+			target: ts.ScriptTarget.ESNext,
+			module: ts.ModuleKind.NodeNext,
+			moduleResolution: ts.ModuleResolutionKind.NodeNext,
+		},
+	);
+	const result = program.emit();
+	expect(result.emitSkipped).toBe(false);
+}
+
+const packageManifest = (name: string) =>
 	JSON.stringify({
 		name,
+		version: "0.1.0",
 		type: "module",
-		exports: { ".": { source: "./src/index.ts", types: "./dist/index.d.ts" } },
+		exports: {
+			".": {
+				source: "./src/index.ts",
+				types: "./dist/index.d.ts",
+			},
+		},
 	});
+
 afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("API classification", () => {
-	it("attributes nested workspace declarations to their own package, including installed roots", () => {
-		const container = fixture({
-			"node_modules/@example/root/package.json": JSON.stringify({
-				...JSON.parse(manifest("@example/root")),
-				workspaces: ["packages/*"],
-			}),
-			"node_modules/@example/root/src/index.ts":
-				"export { Shared } from '../packages/child/src/index.js';",
-			"node_modules/@example/root/packages/child/package.json": manifest("@example/child"),
-			"node_modules/@example/root/packages/child/src/index.ts":
-				"/** @public */ export interface Shared {\n/** @internal */ unused: string;\n}",
-		});
-		const packages = apiPackages(path.join(container, "node_modules/@example/root"));
-		const surface = apiSurface(apiProgram(packages), packages);
-		expect(classificationDiagnostics(surface)).toEqual([]);
-		expect(surface.items.map((item) => item.id)).toEqual([
-			"@example/child/src/index.ts#Shared",
-			"@example/child/src/index.ts#Shared.unused",
-		]);
-		for (const route of ["@example/root#Shared", "@example/child#Shared"]) {
-			expect(surface.exports.get(route)?.map((item) => item.id)).toEqual([
-				"@example/child/src/index.ts#Shared",
-			]);
-		}
-	});
-
-	it("requires individual tags, checks conflicts and signature dependencies across re-exports", () => {
-		const root = fixture({
-			"package.json": manifest("@example/sdk"),
-			"src/index.ts": `/** @internal */ export { Contract as Renamed, exposed } from './contract.js';`,
-			"src/contract.ts": `
-/** @internal */ export interface Detail { /** @internal */ value: string }
-/** @public */ export interface Contract {
-  /** @public */ used(): Detail;
-  /** @internal */ unused(): void;
-  missing(): void;
-}
-/** @public @internal */ export function exposed(): void {}
-`,
-		});
-		const packages = apiPackages(root);
-		const surface = apiSurface(apiProgram(packages), packages);
-		const errors = classificationDiagnostics(surface).join("\n");
-		expect(errors).toContain("Contract.missing: missing");
-		expect(errors).toContain("Renamed: conflicting re-export annotation");
-		expect(errors).toContain("exposed: conflicting");
-		expect(errors).toContain("Contract.used: supported signature depends on internal");
-		expect(errors).not.toContain("Contract.unused: supported");
-	});
-
-	it("accepts classified internal APIs and rejects missing classifications", () => {
-		const root = fixture({
-			"package.json": manifest("@example/sdk"),
-			"src/index.ts":
-				"/** @internal */ export function helper(value: string): string { return value; }",
-		});
-		expect(checkApi(root)).toEqual([]);
-		writeFileSync(
-			path.join(root, "src/index.ts"),
-			"export function helper(value: number): number { return value; }",
-		);
-		expect(checkApi(root).join("\n")).toContain("missing @public or @internal");
-	});
-
-	it("preserves public and internal declarations, including inferred members, through declaration emit", () => {
-		const root = fixture({
-			"package.json": manifest("@example/sdk"),
+describe("API classification (API Extractor)", () => {
+	it("accepts @public and @internal exports, member overrides, and inferred object literals", () => {
+		const root = createWorkspaceFixture({
+			"package.json": packageManifest("@example/sdk"),
 			"src/index.ts": `
 /** @public */
-export const api = {
+export interface Contract {
   /** @public */
-  supported(value: string) { return value; },
+  supported(value: string): string;
   /** @internal */
-  internal(value: number) { return value; },
-};
+  internalMethod(): void;
+}
 /** @public */
-export const projected = { ...api };
+export function buildSummary() {
+  return { ok: true, count: 1 };
+}
+/** @internal */
+export function helper(value: string): string {
+  return value;
+}
 `,
 		});
-		const program = ts.createProgram([path.join(root, "src/index.ts")], {
-			declaration: true,
-			declarationMap: true,
-			outDir: path.join(root, "dist"),
-			skipLibCheck: true,
-			module: ts.ModuleKind.ESNext,
-			target: ts.ScriptTarget.ESNext,
+		emitDeclarations(root, ["src/index.ts"]);
+
+		expect(checkApi(root)).toEqual([]);
+	});
+
+	it("rejects missing release tags, conflicting tags, and @public signatures referencing @internal types", () => {
+		const root = createWorkspaceFixture({
+			"package.json": packageManifest("@example/sdk"),
+			"src/index.ts": `
+/** @internal */
+export interface InternalDetail {
+  value: string;
+}
+/** @public */
+export interface Contract {
+  used(): InternalDetail;
+  /** @internal */
+  internalMethod(): InternalDetail;
+}
+/** @public @internal */
+export function conflicting(): void {}
+export function untagged(): void {}
+`,
 		});
-		expect(program.emit().emitSkipped).toBe(false);
-		const declaration = readFileSync(path.join(root, "dist/index.d.ts"), "utf8");
-		expect(declaration).toContain("@public");
-		expect(declaration).toContain("@internal");
-		expect(declaration).toContain("supported(value: string): string");
-		expect(declaration).toContain("internal(value: number): number");
-		expect(preserveDeclarationAnnotations(root, true)).toEqual([]);
-		expect(preserveDeclarationAnnotations(root, false)).toEqual([]);
-		const packages = apiPackages(root, "types");
-		const surface = apiSurface(apiProgram(packages), packages);
-		expect(surface.items.find((i) => i.name === "projected.internal")?.tags).toEqual(["internal"]);
-		expect(surface.items.find((i) => i.name === "projected.supported")?.tags).toEqual(["public"]);
-		writeFileSync(
-			path.join(root, "use.ts"),
-			"import { api, projected } from './dist/index.js'; const a: string = api.supported('a'); const b: number = api.internal(1); const c: number = projected.internal(2);",
-		);
-		const consumer = ts.createProgram([path.join(root, "use.ts")], {
-			noEmit: true,
-			skipLibCheck: true,
-			strict: true,
+		emitDeclarations(root, ["src/index.ts"]);
+
+		const diagnostics = checkApi(root).join("\n");
+		expect(diagnostics).toContain("ae-incompatible-release-tags");
+		expect(diagnostics).toContain("ae-extra-release-tag");
+		expect(diagnostics).toContain("ae-missing-release-tag");
+	});
+
+	it("checks every declaration target and reports unmatched wildcard exports", () => {
+		const root = createWorkspaceFixture({
+			"package.json": JSON.stringify({
+				name: "@example/dual",
+				type: "module",
+				types: "./dist/index.d.ts",
+				exports: {
+					".": "./dist/index.js",
+					"./feature": {
+						import: { types: "./dist/feature.d.mts" },
+						require: { types: "./dist/feature.d.cts" },
+					},
+					"./plugins/*": { types: "./dist/plugins/*.d.ts" },
+				},
+			}),
+			"dist/index.d.ts": "export interface Root {}",
+			"dist/feature.d.mts": "export interface Modern {}",
+			"dist/feature.d.cts": "export interface Legacy {}",
 		});
-		expect(consumer.getSemanticDiagnostics()).toEqual([]);
+
+		const diagnostics = checkApi(root).join("\n");
+		expect(diagnostics).toContain("Root");
+		expect(diagnostics).toContain("Modern");
+		expect(diagnostics).toContain("Legacy");
+		expect(diagnostics).toContain("@example/dual/plugins/*: missing declaration");
+	});
+
+	it("rejects unsupported, conflicting and missing classifications in emitted exports", () => {
+		const root = createWorkspaceFixture({
+			"package.json": packageManifest("@example/sdk"),
+			"dist/index.d.ts": `
+/** @beta */
+export interface Preview {}
+/** @alpha */
+export interface Experimental {}
+/** @public */
+export interface Merged { a: string }
+/** @internal */
+export interface Merged { b: number }
+declare const _default: string;
+export default _default;
+/** @internal */
+export { Shared as Renamed } from "./shared.js";
+`,
+			"dist/shared.d.ts": "/** @public */ export interface Shared {}",
+		});
+		const diagnostics = checkApi(root).join("\n");
+		expect(diagnostics).toContain("Preview");
+		expect(diagnostics).toContain("Experimental");
+		expect(diagnostics).toContain("Merged");
+		expect(diagnostics).toContain("default");
+		expect(diagnostics).toContain("Renamed");
+	});
+
+	it("rejects internal supporting types outside the entry point, including workspace imports", () => {
+		const root = createWorkspaceFixture({
+			"package.json": JSON.stringify({
+				name: "@example/root",
+				workspaces: ["packages/*"],
+			}),
+			"packages/lib/package.json": packageManifest("@example/lib"),
+			"packages/lib/dist/index.d.ts": `
+/** @internal */
+export interface PrivateDetail {}
+/** @internal */
+export interface AllowedOnInternalMember {}
+`,
+			"packages/sdk/package.json": packageManifest("@example/sdk"),
+			"packages/sdk/dist/index.d.ts": `
+import type { PrivateDetail, AllowedOnInternalMember } from "@example/lib";
+/** @internal */
+interface LocalDetail { value: string }
+/** @public */
+export interface Contract {
+  local(): LocalDetail;
+  remote(): PrivateDetail;
+  /** @internal */
+  safe(): AllowedOnInternalMember;
+}
+export {};
+`,
+		});
+		const diagnostics = checkApi(root).join("\n");
+		expect(diagnostics).toContain("LocalDetail");
+		expect(diagnostics).toContain("PrivateDetail");
+		expect(diagnostics).not.toContain("AllowedOnInternalMember");
+	});
+
+	it("reports missing declaration files when dist/*.d.ts has not been emitted", () => {
+		const root = createWorkspaceFixture({
+			"package.json": packageManifest("@example/sdk"),
+			"src/index.ts": "/** @public */ export function ok(): void {}\n",
+		});
+
+		const diagnostics = checkApi(root).join("\n");
+		expect(diagnostics).toContain("@example/sdk: missing declaration dist/index.d.ts");
+	});
+
+	it("validates workspace child packages cleanly", () => {
+		const root = createWorkspaceFixture({
+			"package.json": JSON.stringify({
+				name: "@example/root",
+				private: true,
+				workspaces: ["packages/*"],
+			}),
+			"packages/child/package.json": packageManifest("@example/child"),
+			"packages/child/src/index.ts": `
+/** @public */
+export interface Shared {
+  /** @internal */
+  hidden: string;
+}
+`,
+		});
+		emitDeclarations(path.join(root, "packages/child"), ["src/index.ts"]);
+
+		expect(checkApi(root)).toEqual([]);
 	});
 });

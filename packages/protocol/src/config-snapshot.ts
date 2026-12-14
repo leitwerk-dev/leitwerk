@@ -163,7 +163,7 @@ export interface PiProcessTitleGenerationRetryConfigSnapshot {
 }
 
 /** @public */
-export interface PiProcessTitleGenerationConfigSnapshot {
+interface PiProcessTitleGenerationConfigSnapshot {
 	/** @public */
 	model_profile: string | null;
 	/** @internal */
@@ -171,7 +171,7 @@ export interface PiProcessTitleGenerationConfigSnapshot {
 }
 
 /** @public */
-export interface PiConfigSnapshot {
+interface PiConfigSnapshot {
 	/** Leitwerk-managed Pi agent directory. Local workers use it as PI_CODING_AGENT_DIR. @public */
 	agent_dir: string;
 	/** @public */
@@ -195,7 +195,7 @@ export interface ProcessPiConfigSnapshot {
 }
 
 /** @public */
-export interface ProcessTurnConfigSnapshot {
+interface ProcessTurnConfigSnapshot {
 	/** Additional static restrictions; cannot widen code-defined requirements. @public */
 	model_requirements?: import("./model-requirements.js").ModelRequirements;
 	/** @internal */

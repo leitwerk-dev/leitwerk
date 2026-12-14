@@ -14,14 +14,14 @@
 			"types": "./dist/index.d.ts"
 		},
 		"./launcher": {
-			"source": "./src/launcher-entry.ts",
-			"import": "./dist/launcher-entry.js",
-			"types": "./dist/launcher-entry.d.ts"
+			"source": "./src/launcher.ts",
+			"import": "./dist/launcher.js",
+			"types": "./dist/launcher.d.ts"
 		},
 		"./storage": {
-			"source": "./src/storage-entry.ts",
-			"import": "./dist/storage-entry.js",
-			"types": "./dist/storage-entry.d.ts"
+			"source": "./src/storage.ts",
+			"import": "./dist/storage.js",
+			"types": "./dist/storage.d.ts"
 		},
 		"./testing": {
 			"source": "./src/testing.ts",
