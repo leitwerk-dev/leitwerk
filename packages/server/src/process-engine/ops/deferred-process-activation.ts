@@ -1,9 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type {
-	DeferredProcessActivationFailure,
-	DeferredProcessActivationOutcome,
-	PreparedDeferredProcessActivation,
-} from "@leitwerk-dev/process-sdk";
+import type { Actor, ProcessLifecycleStatus, TurnId, WorkerErrorClass } from "@leitwerk-dev/domain";
 import { accept } from "../decision.js";
 import { defineOperation } from "../operation.js";
 import { buildTurnSelectionWrites } from "../writes/build-turn-selection-writes.js";
@@ -14,6 +10,116 @@ import {
 	mergeWrites,
 	stampActorOnEvents,
 } from "../writes/writes.js";
+
+/** @internal */
+export interface DeferredProcessActivationExpected {
+	/** @internal */
+	processId: string;
+	/** @internal */
+	lifecycleStatus: ProcessLifecycleStatus;
+	/** @internal */
+	selectedTurnId: TurnId | null;
+	/** @internal */
+	title: string | null;
+	/** @internal */
+	paramsJson: string | null;
+	/** @internal */
+	projectId: string;
+	/** @internal */
+	projectKey: string;
+	/** @internal */
+	repoLocator: string;
+	/** @internal */
+	baseBranch: string;
+	/** @internal */
+	workBranch: string | null;
+}
+
+/** @internal */
+export interface DeferredProcessActivationSnapshot extends DeferredProcessActivationExpected {
+	/** @internal */
+	instanceId: string;
+	/** @internal */
+	processMetadata: Record<string, unknown> | null;
+	/** @internal */
+	projectMetadata: Record<string, unknown> | null;
+}
+
+/** @internal */
+export interface DeferredProcessActivationSnapshotQuery {
+	/** @internal */
+	projectKey: string;
+	/** @internal */
+	instanceId?: string;
+	/** @internal */
+	processId?: string;
+}
+
+/** @internal */
+export type DeferredProcessActivationSnapshotResult =
+	| {
+			/** @internal */
+			outcome: "ready";
+			/** @internal */
+			snapshots: DeferredProcessActivationSnapshot[];
+	  }
+	| {
+			/** @internal */
+			outcome: "process_not_found";
+	  }
+	| {
+			/** @internal */
+			outcome: "project_not_found";
+	  };
+
+/** @internal */
+export interface DeferredProcessActivationEvent {
+	/** @internal */
+	eventType: string;
+	/** @internal */
+	data?: Record<string, unknown>;
+	/** @internal */
+	level: "info" | "warn" | "error";
+	/** @internal */
+	message: string;
+}
+
+/** @internal */
+export interface PreparedDeferredProcessActivation {
+	/** @internal */
+	expected: DeferredProcessActivationExpected;
+	/** @internal */
+	workBranch: string;
+	/** @internal */
+	paramsJson: string;
+	/** @internal */
+	projectMetadata: Record<string, unknown> | null;
+	/** @internal */
+	selectedTurnId: TurnId;
+	/** @internal */
+	event: DeferredProcessActivationEvent;
+	/** @internal */
+	actor?: Actor;
+}
+
+/** @internal */
+export type DeferredProcessActivationOutcome =
+	| "activated"
+	| "already_activated"
+	| "stale"
+	| "not_applicable"
+	| "project_not_found"
+	| "invalid_selected_turn";
+
+/** @internal */
+export interface DeferredProcessActivationFailure {
+	/** @internal */
+	expected: DeferredProcessActivationExpected;
+	/** @internal */
+	errorClass: WorkerErrorClass;
+	/** @internal */
+	event: DeferredProcessActivationEvent;
+}
 
 function expectedFactsMatch(
 	process: Parameters<typeof buildTurnSelectionWrites>[1],

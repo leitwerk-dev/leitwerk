@@ -10,14 +10,8 @@ import type {
 	WorkerErrorClass,
 } from "@leitwerk-dev/domain";
 import type {
-	ActionExecutionFailureStageLike,
 	ActionExecutionResultLike,
 	AutomaticFailedTurnRetry,
-	DeferredProcessActivationFailure,
-	DeferredProcessActivationOutcome,
-	DeferredProcessActivationSnapshotQuery,
-	DeferredProcessActivationSnapshotResult,
-	PreparedDeferredProcessActivation,
 	ProcessActionServiceLike,
 	ProcessObservationUpdate,
 	WaitingProcessRestart,
@@ -44,6 +38,13 @@ import type {
 	OperationInputBase,
 	OperationSpec,
 } from "./operation.js";
+import type {
+	DeferredProcessActivationFailure,
+	DeferredProcessActivationOutcome,
+	DeferredProcessActivationSnapshotQuery,
+	DeferredProcessActivationSnapshotResult,
+	PreparedDeferredProcessActivation,
+} from "./ops/deferred-process-activation.js";
 import type { Writes } from "./writes/writes.js";
 
 /** @internal */
@@ -207,7 +208,8 @@ export interface EngineFailure<T> {
 /** @internal */
 export type EngineResult<T = undefined> = EngineSuccess<T> | EngineFailure<T>;
 
-export type ActionExecutionFailureStage = ActionExecutionFailureStageLike;
+/** @internal */
+export type ActionExecutionFailureStage = "pre_commit" | "post_commit";
 /** @internal */
 export type ActionExecutionResult = ActionExecutionResultLike;
 

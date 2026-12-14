@@ -33,7 +33,8 @@ const telegramExtension: LeitwerkExtensionModule = {
 		}
 
 		const deps = api.get(coreHostCapabilities.serverSetup);
-		if (!deps || Array.isArray(deps)) {
+		const operatorChannel = api.get(coreHostCapabilities.operatorChannel);
+		if (!deps || Array.isArray(deps) || !operatorChannel || Array.isArray(operatorChannel)) {
 			return;
 		}
 
@@ -52,6 +53,7 @@ const telegramExtension: LeitwerkExtensionModule = {
 		const bridge = new TelegramBridge({
 			config,
 			deps,
+			operatorChannel,
 			client: telegramClient,
 			logger: api.logger,
 		});

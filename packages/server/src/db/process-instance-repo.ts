@@ -10,7 +10,6 @@ import {
 	type ProcessSelectedTurnModelSource,
 	type TurnId,
 } from "@leitwerk-dev/domain";
-import type { HandoffDedupKeyRecordLike } from "@leitwerk-dev/process-sdk";
 import { and, asc, count, desc, eq, inArray, notInArray, or, type SQL, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import { normalizeProcessTitleInput } from "../launch-title.js";
@@ -500,7 +499,16 @@ export function createProcessRelationRepo(db: LeitwerkDb) {
 }
 
 /** @internal */
-export interface ProcessHandoffDedupKeyRecord extends HandoffDedupKeyRecordLike {}
+export interface ProcessHandoffDedupKeyRecord {
+	/** @internal */
+	key: string;
+	/** @internal */
+	instanceId: string;
+	/** @internal */
+	createdAt: string;
+	/** @internal */
+	metadata: Record<string, unknown>;
+}
 
 /** @internal */
 export interface CreateProcessHandoffDedupKeyInput {

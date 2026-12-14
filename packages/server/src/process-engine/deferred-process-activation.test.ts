@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PreparedDeferredProcessActivation } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { closeDatabase } from "../db/database.js";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
@@ -13,6 +12,7 @@ import {
 } from "../test-helpers/process-fixtures.js";
 import { createTestDeps } from "../test-helpers/unit-deps.js";
 import { createProcessEngine } from "./engine.js";
+import type { PreparedDeferredProcessActivation } from "./ops/deferred-process-activation.js";
 import type { ProcessEngineDeps } from "./types.js";
 
 function setup(overrides: Partial<ProcessEngineDeps> = {}, base = createOwnedTestDeps()) {

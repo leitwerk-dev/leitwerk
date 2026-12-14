@@ -1,9 +1,13 @@
-import { type ProcessInstance, type ProcessProject, trimToNull } from "@leitwerk-dev/domain";
+import {
+	type LaunchModelConfigInput,
+	type ProcessInstance,
+	type ProcessProject,
+	trimToNull,
+} from "@leitwerk-dev/domain";
 import {
 	findUiLauncherById,
 	isLlmTurnDefinition,
 	type LauncherModelConfigServiceLike,
-	type LaunchModelConfigInputLike,
 	type LaunchPlanPreparationIssue,
 	type ProcessLauncherService,
 	type ProcessLaunchPlan,
@@ -169,7 +173,7 @@ export function buildLauncherModelConfigSchemaForLauncher(
 function projectLauncherPreview(
 	input: LauncherModelConfigDeps,
 	processId: string,
-	modelConfig: LaunchModelConfigInputLike,
+	modelConfig: LaunchModelConfigInput,
 	plan?: ProcessLaunchPlan,
 ) {
 	const preview = input.processModelPolicy.project({
@@ -209,7 +213,7 @@ export async function buildLauncherModelConfigPreviewForLauncher(
 	input: LauncherModelConfigDeps & {
 		launcherId: string;
 		launcherInput: Record<string, unknown>;
-		modelConfig: LaunchModelConfigInputLike;
+		modelConfig: LaunchModelConfigInput;
 		replaceModelConfig?: boolean;
 		ignoreResolveErrors?: boolean;
 	},

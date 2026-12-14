@@ -3,12 +3,8 @@ import {
 	type ProcessQuestionRequest,
 	type QuestionAnswerDraft,
 } from "@leitwerk-dev/domain";
-import type {
-	FormDefinition,
-	FormFieldDefinition,
-	ModelProfileOptionSummaryLike,
-	ProcessActionModelPreviewLike,
-} from "@leitwerk-dev/process-sdk";
+import type { FormDefinition, FormFieldDefinition } from "@leitwerk-dev/process-sdk";
+import type { ModelProfileOptionSummary, ProcessActionModelPreview } from "@leitwerk-dev/protocol";
 import { resolvePromptCacheSwitch } from "@leitwerk-dev/protocol/http-contracts";
 
 /** @internal */
@@ -56,9 +52,9 @@ export type PendingTelegramSession = {
 			/** @internal */
 			formValues: Record<string, unknown>;
 			/** @internal */
-			preview: ProcessActionModelPreviewLike;
+			preview: ProcessActionModelPreview;
 			/** @internal */
-			profiles: readonly ModelProfileOptionSummaryLike[];
+			profiles: readonly ModelProfileOptionSummary[];
 	  })
 	| {
 			/** @internal */
@@ -70,7 +66,7 @@ export type PendingTelegramSession = {
 			/** @internal */
 			sessionId: string;
 			/** @internal */
-			profiles: readonly ModelProfileOptionSummaryLike[];
+			profiles: readonly ModelProfileOptionSummary[];
 			/** @internal */
 			selectedModelProfileId?: string | null;
 	  }
@@ -340,9 +336,9 @@ export function buildActionModelSession(input: {
 	/** @internal */
 	formValues: Record<string, unknown>;
 	/** @internal */
-	preview: ProcessActionModelPreviewLike;
+	preview: ProcessActionModelPreview;
 	/** @internal */
-	profiles: readonly ModelProfileOptionSummaryLike[];
+	profiles: readonly ModelProfileOptionSummary[];
 	/** @internal */
 	now?: number;
 	/** @internal */
@@ -434,7 +430,7 @@ export function buildRecoveryModelSession(input: {
 	/** @internal */
 	sessionId: string;
 	/** @internal */
-	profiles: readonly ModelProfileOptionSummaryLike[];
+	profiles: readonly ModelProfileOptionSummary[];
 	/** @internal */
 	now?: number;
 	/** @internal */

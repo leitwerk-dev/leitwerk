@@ -1,8 +1,8 @@
 import type {
-	ProcessActionModelPreviewLike,
 	ProcessModelSelectionPreviewResultLike,
 	ProcessModelSelectionServiceLike,
 } from "@leitwerk-dev/process-sdk";
+import type { ProcessActionModelPreview } from "@leitwerk-dev/protocol";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerProcessActionRoutes } from "./process-actions.js";
@@ -40,7 +40,7 @@ afterEach(async () => {
 
 describe("process action model preview route", () => {
 	it("returns a valid preview", async () => {
-		const projectedPreview: ProcessActionModelPreviewLike = {
+		const projectedPreview: ProcessActionModelPreview = {
 			kind: "llm_turn",
 			turnId: "implement",
 			description: "Implement",

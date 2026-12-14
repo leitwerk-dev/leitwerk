@@ -1,4 +1,5 @@
 import {
+	type LaunchModelConfigInput,
 	normalizeLaunchModelConfigInput,
 	parseStrictInstanceTurnConfigsJson,
 	trimToNull,
@@ -6,13 +7,11 @@ import {
 import type {
 	LauncherFieldDefinition,
 	LauncherFieldOptionDefinition,
-	LauncherModelConfigPreviewLike,
-	LauncherModelConfigSchemaLike,
 	LauncherValidationError,
-	LaunchModelConfigInputLike,
 	ProcessLaunchPlan,
 	UiLauncherSummary,
 } from "@leitwerk-dev/process-sdk";
+import type { LauncherModelConfigPreview, LauncherModelConfigSchema } from "@leitwerk-dev/protocol";
 
 /** @internal */
 export type LaunchFieldValue = string | number | boolean;
@@ -57,7 +56,7 @@ export interface PendingLaunchSession {
 	/** @internal */
 	values: Record<string, LaunchFieldValue>;
 	/** @internal */
-	modelConfig: LaunchModelConfigInputLike;
+	modelConfig: LaunchModelConfigInput;
 	/** @internal */
 	modelConfigTouched: boolean;
 	/** @internal */
@@ -174,7 +173,7 @@ export function buildLaunchInput(session: PendingLaunchSession): PendingLaunchSe
 }
 
 /** @internal */
-export function buildLaunchModelConfig(session: PendingLaunchSession): LaunchModelConfigInputLike {
+export function buildLaunchModelConfig(session: PendingLaunchSession): LaunchModelConfigInput {
 	return normalizeLaunchModelConfigInput(session.modelConfig);
 }
 
@@ -196,12 +195,12 @@ export function seedLaunchModelConfigFromPlan(
 
 /** @internal */
 export function hasLaunchModelControls(
-	schema: LauncherModelConfigSchemaLike | null | undefined,
-): schema is LauncherModelConfigSchemaLike {
+	schema: LauncherModelConfigSchema | null | undefined,
+): schema is LauncherModelConfigSchema {
 	return Boolean(schema && schema.availableProfiles.length > 0 && schema.llmTurns.length > 0);
 }
 
-function buildLaunchModelStepOrder(schema: LauncherModelConfigSchemaLike): LaunchModelStep[] {
+function buildLaunchModelStepOrder(schema: LauncherModelConfigSchema): LaunchModelStep[] {
 	return [
 		{ kind: "default", key: "default", label: "Default model" },
 		...schema.llmTurns.map((turn) => ({
@@ -216,7 +215,7 @@ function buildLaunchModelStepOrder(schema: LauncherModelConfigSchemaLike): Launc
 /** @internal */
 export function beginLaunchModelEdit(
 	session: PendingLaunchSession,
-	schema: LauncherModelConfigSchemaLike,
+	schema: LauncherModelConfigSchema,
 ): LaunchModelStepResult {
 	session.modelEdit = { stepIndex: 0 };
 	return { ok: true, done: false, step: buildLaunchModelStepOrder(schema)[0] as LaunchModelStep };
@@ -225,7 +224,7 @@ export function beginLaunchModelEdit(
 /** @internal */
 export function currentLaunchModelStep(
 	session: PendingLaunchSession,
-	schema: LauncherModelConfigSchemaLike,
+	schema: LauncherModelConfigSchema,
 ): LaunchModelStep | null {
 	if (!session.modelEdit) return null;
 	return buildLaunchModelStepOrder(schema)[session.modelEdit.stepIndex] ?? null;
@@ -313,11 +312,11 @@ export function buildLaunchFieldPrompt(input: {
 /** @internal */
 export function buildLaunchModelSummary(input: {
 	/** @internal */
-	schema: LauncherModelConfigSchemaLike;
+	schema: LauncherModelConfigSchema;
 	/** @internal */
 	session: PendingLaunchSession;
 	/** @internal */
-	preview?: LauncherModelConfigPreviewLike | null;
+	preview?: LauncherModelConfigPreview | null;
 }): string {
 	const config = buildLaunchModelConfig(input.session);
 	const lines = ["Model setup:"];
@@ -345,11 +344,11 @@ export function buildLaunchModelStepPrompt(input: {
 	/** @internal */
 	step: LaunchModelStep;
 	/** @internal */
-	schema: LauncherModelConfigSchemaLike;
+	schema: LauncherModelConfigSchema;
 	/** @internal */
 	session: PendingLaunchSession;
 	/** @internal */
-	preview?: LauncherModelConfigPreviewLike | null;
+	preview?: LauncherModelConfigPreview | null;
 	/** @internal */
 	maxOptionsInPrompt?: number;
 }): string {
@@ -377,7 +376,7 @@ export function buildLaunchModelStepPrompt(input: {
 /** @internal */
 export function applyLaunchModelStepText(
 	session: PendingLaunchSession,
-	schema: LauncherModelConfigSchemaLike,
+	schema: LauncherModelConfigSchema,
 	text: string,
 ): LaunchModelStepResult {
 	const step = currentLaunchModelStep(session, schema);
@@ -403,7 +402,7 @@ export function applyLaunchModelStepText(
 /** @internal */
 export function applyLaunchModelStepAction(
 	session: PendingLaunchSession,
-	schema: LauncherModelConfigSchemaLike,
+	schema: LauncherModelConfigSchema,
 	action: LaunchModelStepAction,
 ): LaunchModelStepResult {
 	const step = currentLaunchModelStep(session, schema);
@@ -532,7 +531,7 @@ export function buildLaunchReview(input: {
 }
 
 function formatLaunchModelProfile(
-	schema: LauncherModelConfigSchemaLike,
+	schema: LauncherModelConfigSchema,
 	modelProfileId: string,
 ): string {
 	return (
@@ -554,7 +553,7 @@ function getLaunchModelStepOverride(
 }
 
 function getLaunchModelStepPreview(
-	preview: LauncherModelConfigPreviewLike | null | undefined,
+	preview: LauncherModelConfigPreview | null | undefined,
 	step: LaunchModelStep,
 ): string | null {
 	if (!preview) return null;
@@ -566,7 +565,7 @@ function getLaunchModelStepPreview(
 
 function launchModelStepError(
 	step: LaunchModelStep,
-	schema: LauncherModelConfigSchemaLike,
+	schema: LauncherModelConfigSchema,
 	session: PendingLaunchSession,
 ): LaunchModelStepResult {
 	return {
@@ -605,7 +604,7 @@ function setLaunchModelStepOverride(
 
 function advanceLaunchModelStep(
 	session: PendingLaunchSession,
-	schema: LauncherModelConfigSchemaLike,
+	schema: LauncherModelConfigSchema,
 ): LaunchModelStepResult {
 	if (!session.modelEdit) return { ok: true, done: true };
 	session.modelEdit = { stepIndex: session.modelEdit.stepIndex + 1 };

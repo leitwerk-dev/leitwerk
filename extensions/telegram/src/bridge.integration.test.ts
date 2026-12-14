@@ -1,19 +1,21 @@
 import { formatPathTypeLabel, type QuestionAnswerDraft } from "@leitwerk-dev/domain";
 
 import {
-	type CoreServerSetupDeps,
 	emptyParamsCodec,
 	flow,
-	type LauncherModelConfigPreviewLike,
-	type LauncherModelConfigSchemaLike,
-	type ModelProfileOptionSummaryLike,
-	type ProcessActionModelPreviewLike,
+	type OperatorChannelDeps,
 	type ProcessActionSummaryLike,
 	type ProcessLaunchPlan,
 	type ProcessModelSelectionPreviewResultLike,
 	type ProcessModelSelectionServiceLike,
 	type UiLauncherSummary,
 } from "@leitwerk-dev/process-sdk";
+import type {
+	LauncherModelConfigPreview,
+	LauncherModelConfigSchema,
+	ModelProfileOptionSummary,
+	ProcessActionModelPreview,
+} from "@leitwerk-dev/protocol";
 import {
 	createProcessFixture,
 	createQuestionRequestFixture,
@@ -92,13 +94,51 @@ function testConfig(overrides: Partial<TelegramExtensionConfig> = {}): TelegramE
 	};
 }
 
+function createTestOperatorChannelDeps(
+	overrides: Partial<OperatorChannelDeps> = {},
+): OperatorChannelDeps {
+	return {
+		processActions: {
+			listVisibleActions: () => [],
+			executeAction: async () => ({ ok: true, process: null }),
+		},
+		launcherService: {
+			listUiLaunchers: () => [],
+			resolveUiDefaults: async () => ({}),
+			resolveUiOptions: async () => ({}),
+			resolveUiRelaunchInput: async (_launcherId, previousInput) => ({ ...previousInput }),
+			resolveUiLauncher: async () => ({ ok: false as const, errors: [] }),
+			resolveUiLauncherPreview: async () => ({ ok: false as const, errors: [] }),
+		},
+		launcherRecentValues: {
+			list: () => ({}),
+			record: () => {},
+		},
+		launcherModelConfigs: {
+			getSchema: async () => null,
+			preview: async () => null,
+		},
+		launchPlans: {
+			async prepare(launchPlan, opts) {
+				return {
+					ok: true as const,
+					launchPlan,
+					modelConfig: opts?.modelConfig ?? {},
+					warnings: [],
+				};
+			},
+		},
+		...overrides,
+	};
+}
+
 function createDeps(input: {
 	process: ReturnType<typeof createProcessFixture>;
 	actions?: readonly ProcessActionSummaryLike[];
 	resultImages?: {
 		get(instanceId: string, turnRecordId: string, imageId: string): Promise<Uint8Array | null>;
 	};
-	processQuestions?: CoreServerSetupDeps["processQuestions"];
+	processQuestions?: OperatorChannelDeps["processQuestions"];
 	processModelSelection?: ProcessModelSelectionServiceLike;
 }) {
 	const processEvents: Array<{
@@ -135,6 +175,8 @@ function createDeps(input: {
 			continueFailedTurn,
 			queueInputs,
 		},
+	});
+	const operatorChannel = createTestOperatorChannelDeps({
 		processActions: { listVisibleActions: () => input.actions ?? [], executeAction },
 		...(input.resultImages ? { resultImages: input.resultImages } : {}),
 		...(input.processQuestions ? { processQuestions: input.processQuestions } : {}),
@@ -142,6 +184,7 @@ function createDeps(input: {
 	});
 	return {
 		deps,
+		operatorChannel,
 		processEvents,
 		executeAction,
 		queueInputs,
@@ -158,7 +201,13 @@ async function setupBridge(
 	const client = new FakeTelegramClient();
 	const deps = createDeps(input);
 	const logger = { warn: vi.fn() };
-	const bridge = new TelegramBridge({ config, deps: deps.deps, client, logger });
+	const bridge = new TelegramBridge({
+		config,
+		deps: deps.deps,
+		operatorChannel: deps.operatorChannel,
+		client,
+		logger,
+	});
 	const events = await createExtensionTestHarness({
 		extensions: [
 			{
@@ -190,7 +239,7 @@ const defaultSelectionProfiles = [
 	},
 ];
 
-const defaultSelectionPreview: ProcessActionModelPreviewLike = {
+const defaultSelectionPreview: ProcessActionModelPreview = {
 	kind: "llm_turn",
 	turnId: "implement",
 	description: "Implement",
@@ -204,7 +253,7 @@ const defaultSelectionPreview: ProcessActionModelPreviewLike = {
 
 function modelSelection(
 	input: {
-		profiles?: readonly ModelProfileOptionSummaryLike[] | null;
+		profiles?: readonly ModelProfileOptionSummary[] | null;
 		result?: ProcessModelSelectionPreviewResultLike;
 	} = {},
 ): ProcessModelSelectionServiceLike {
@@ -246,11 +295,11 @@ function testLauncher(): UiLauncherSummary {
 	};
 }
 
-function testModelSchema(): LauncherModelConfigSchemaLike {
+function testModelSchema(): LauncherModelConfigSchema {
 	return {
 		availableProfiles: [
-			{ id: "claude_fast", label: "Claude Fast", description: "fast" },
-			{ id: "local_qwen", label: "Local Qwen", description: "local" },
+			{ id: "claude_fast", label: "Claude Fast", description: "fast", availability: "available" },
+			{ id: "local_qwen", label: "Local Qwen", description: "local", availability: "available" },
 		],
 		llmTurns: [
 			{ turnId: "draft_plan", description: "Draft plan" },
@@ -259,7 +308,7 @@ function testModelSchema(): LauncherModelConfigSchemaLike {
 	};
 }
 
-function testModelPreview(): LauncherModelConfigPreviewLike {
+function testModelPreview(): LauncherModelConfigPreview {
 	const schema = testModelSchema();
 	const profile = schema.availableProfiles[0] ?? null;
 	return {
@@ -295,8 +344,8 @@ async function setupLaunchBridge(
 	options: {
 		resolveUiLauncher?: ReturnType<typeof vi.fn>;
 		recentValues?: Record<string, readonly string[]>;
-		modelSchema?: LauncherModelConfigSchemaLike | null;
-		modelPreview?: LauncherModelConfigPreviewLike | null;
+		modelSchema?: LauncherModelConfigSchema | null;
+		modelPreview?: LauncherModelConfigPreview | null;
 		prepareLaunchPlan?: ReturnType<typeof vi.fn>;
 		config?: TelegramExtensionConfig;
 	} = {},
@@ -347,6 +396,9 @@ async function setupLaunchBridge(
 			getById: (id) => (id === launchedProcess.id ? launchedProcess : null),
 			listAll: () => [launchedProcess],
 		},
+		launchRuns: { startProgrammatic },
+	});
+	const operatorChannel = createTestOperatorChannelDeps({
 		launcherService: {
 			listUiLaunchers: () => [launcher],
 			resolveUiDefaults: async () => ({ branch: "main" }),
@@ -367,9 +419,13 @@ async function setupLaunchBridge(
 			preview: async () => options.modelPreview ?? null,
 		},
 		launchPlans: { prepare: prepareLaunchPlan },
-		launchRuns: { startProgrammatic },
 	});
-	const bridge = new TelegramBridge({ config: options.config ?? testConfig(), deps, client });
+	const bridge = new TelegramBridge({
+		config: options.config ?? testConfig(),
+		deps,
+		operatorChannel,
+		client,
+	});
 	const events = await createExtensionTestHarness({
 		extensions: [
 			{

@@ -130,7 +130,6 @@ export function createInMemoryExternalWriteLog(): InMemoryExternalWriteLog {
 function createDefaultServerSetupDeps(): CoreServerSetupDeps {
 	return {
 		serverBaseUrl: "https://leitwerk.example",
-		components: {},
 		externalWrites: createInMemoryExternalWriteLog(),
 		publications: {
 			publication: () => null,
@@ -171,20 +170,8 @@ function createDefaultServerSetupDeps(): CoreServerSetupDeps {
 			listByInstance: () => [],
 		},
 		events: { create: () => {}, listByInstance: () => [] },
-		broadcaster: { sendDurable: () => {} },
 		commands: {
 			applyProcessObservation: async () => ({ ok: true, process: null }),
-			getDeferredProcessActivationSnapshots: () => ({ outcome: "process_not_found" }),
-			activateDeferredProcess: async () => ({
-				ok: true,
-				process: null,
-				data: { outcome: "not_applicable" },
-			}),
-			parkDeferredProcessActivationFailure: async () => ({
-				ok: true,
-				process: null,
-				data: { outcome: "parked" },
-			}),
 			startProcess: async () => ({ ok: true, process: null }),
 			abortProcess: async () => ({ ok: true, process: null }),
 			retryProcess: async () => ({ ok: true, process: null }),
@@ -193,40 +180,9 @@ function createDefaultServerSetupDeps(): CoreServerSetupDeps {
 			continueFailedTurn: async () => ({ ok: true, process: null }),
 			queueInputs: async () => ({ ok: true, process: null }),
 		},
-		processActions: {
-			listVisibleActions: () => [],
-			executeAction: async () => ({ ok: true, process: null }),
-		},
 		externalSources: {
 			listArmed: () => [],
 			fire: async () => ({ ok: true, process: null }),
-		},
-		getSupervisor: () => undefined,
-		launcherService: {
-			listUiLaunchers: () => [],
-			resolveUiDefaults: async () => ({}),
-			resolveUiOptions: async () => ({}),
-			resolveUiRelaunchInput: async (_launcherId, previousInput) => ({ ...previousInput }),
-			resolveUiLauncher: async () => ({ ok: false as const, errors: [] }),
-			resolveUiLauncherPreview: async () => ({ ok: false as const, errors: [] }),
-		},
-		launcherRecentValues: {
-			list: () => ({}),
-			record: () => {},
-		},
-		launcherModelConfigs: {
-			getSchema: async () => null,
-			preview: async () => null,
-		},
-		launchPlans: {
-			async prepare(launchPlan, opts) {
-				return {
-					ok: true as const,
-					launchPlan,
-					modelConfig: opts?.modelConfig ?? {},
-					warnings: [],
-				};
-			},
 		},
 		launchRuns: {
 			async startProgrammatic() {
@@ -250,20 +206,8 @@ export function createTestServerSetupCapability(
 		processes: { ...defaults.processes, ...overrides.processes },
 		projects: { ...defaults.projects, ...overrides.projects },
 		events: { ...defaults.events, ...overrides.events },
-		broadcaster: { ...defaults.broadcaster, ...overrides.broadcaster },
 		commands: { ...defaults.commands, ...overrides.commands },
-		processActions: { ...defaults.processActions, ...overrides.processActions },
 		externalSources: { ...defaults.externalSources, ...overrides.externalSources },
-		launcherService: { ...defaults.launcherService, ...overrides.launcherService },
-		launcherRecentValues: {
-			...defaults.launcherRecentValues,
-			...overrides.launcherRecentValues,
-		},
-		launcherModelConfigs: {
-			...defaults.launcherModelConfigs,
-			...overrides.launcherModelConfigs,
-		},
-		launchPlans: { ...defaults.launchPlans, ...overrides.launchPlans },
 		launchRuns: { ...defaults.launchRuns, ...overrides.launchRuns },
 	};
 }
