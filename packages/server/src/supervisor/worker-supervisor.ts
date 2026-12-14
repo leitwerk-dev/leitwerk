@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { ProcessInstance, WorkerLease } from "@leitwerk-dev/domain";
 import {
 	parseResolvedExtensionEntries,
@@ -8,7 +7,6 @@ import {
 import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { PiResourceBundle } from "@leitwerk-dev/worker-protocol";
 import {
-	createIpcMessage,
 	type InputDelivery,
 	type IpcEnvelope,
 	type ServerToWorkerMessage,
@@ -19,11 +17,8 @@ import {
 	WORKER_IPC_SERVER_URL_ENV,
 	WORKER_SERVER_EPOCH_ENV,
 	WORKER_SNAPSHOT_TOKEN_ENV,
-	type WorkerCredentialUpdateResultPayload,
 	type WorkerHelloPayload,
-	type WorkerIntegrationToolResultPayload,
 	type WorkerQuestionResponsePayload,
-	type WorkerTurnTerminalRecordedPayload,
 } from "@leitwerk-dev/worker-protocol";
 import type { LeitwerkConfig } from "../config/config-types.js";
 import type { RepositoryBundle } from "../db/repositories.js";
@@ -44,20 +39,20 @@ import {
 	selectWorkerRuntimeProfile,
 } from "../worker-runtime-profile-selection.js";
 import type { Broadcaster } from "../ws/broadcast.js";
-import { resolveAcceptedTurnStartReplay } from "./accepted-turn-start-replay.js";
 import { createWorkerAdoptionCoordinator } from "./adoption/worker-adoption-coordinator.js";
-import { decideIdleWorkerStop } from "./idle-worker-ttl.js";
-import type { createIpcHandler } from "./ipc-handler.js";
-import { recordWorkerLifecycleEvent } from "./record-worker-lifecycle-event.js";
+import { type createIpcHandler, createServerObservedWorkerFailedMessage } from "./ipc-handler.js";
 import { createStartupObserver } from "./startup-observer.js";
-import { createServerObservedWorkerFailedMessage } from "./synthetic-worker-failure.js";
-import { checkWorkerApiCompatibility } from "./worker-api-compatibility.js";
 import { createWorkerCapacityQueue } from "./worker-capacity-queue.js";
-import { createWorkerConnectToken, hashWorkerConnectToken } from "./worker-connect-token.js";
 import {
 	type ApplyWorkerLeaseObservationResult,
 	applyWorkerLeaseObservation,
+	recordWorkerLifecycleEvent,
 } from "./worker-lease-observer.js";
+import {
+	checkWorkerApiCompatibility,
+	decideIdleWorkerStop,
+	resolveAcceptedTurnStartReplay,
+} from "./worker-lifecycle-policies.js";
 import { createWorkerShutdownController } from "./worker-shutdown-controller.js";
 import {
 	createWorkerStartPayloadBuilder,
@@ -69,6 +64,10 @@ import {
 	type WorkerUnitCleanupLogger,
 } from "./worker-unit-reclaimer.js";
 import {
+	createWorkerConnectToken,
+	createWorkerMessage,
+	hashWorkerConnectToken,
+	type ServerToWorkerMessageBody,
 	WorkerOutboundBufferOverflowError,
 	type WorkerWebSocketIpcManager,
 } from "./worker-websocket-ipc.js";
@@ -155,10 +154,6 @@ interface RunnerWorkerStartOptions {
 	onRuntimeExit(): void;
 }
 
-type ServerToWorkerMessageBody<T = ServerToWorkerMessage> = T extends ServerToWorkerMessage
-	? Pick<T, "type" | "payload">
-	: never;
-
 /** @public */
 export interface WorkerSupervisor {
 	/** Returns undefined when accepted into the capacity queue. @internal */
@@ -170,37 +165,12 @@ export interface WorkerSupervisor {
 	/** @internal */
 	deliverInputs(instanceId: string, inputs: InputDelivery[]): void;
 	/** @internal */
-	acceptTurnStart(
-		instanceId: string,
-		workerId: string,
-		startRecordId: string,
-		turnRecordId: string,
-	): void;
-	/** @internal */
 	reconcileAcceptedTurnStart(instanceId: string, workerId: string): boolean;
-	/** @internal */
-	acknowledgeTurnTerminal(
-		instanceId: string,
-		workerId: string,
-		payload: WorkerTurnTerminalRecordedPayload,
-	): void;
 	/** @internal */
 	questionResponse(
 		instanceId: string,
 		workerId: string,
 		payload: WorkerQuestionResponsePayload,
-	): void;
-	/** @internal */
-	credentialUpdateResult(
-		instanceId: string,
-		workerId: string,
-		payload: WorkerCredentialUpdateResultPayload,
-	): void;
-	/** @internal */
-	integrationToolResult(
-		instanceId: string,
-		workerId: string,
-		payload: WorkerIntegrationToolResultPayload,
 	): void;
 	/** @public */
 	getWorker(instanceId: string): WorkerHandle | undefined;
@@ -247,14 +217,7 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 	): void {
 		const worker = workers.get(instanceId);
 		if (!worker || worker.workerId !== workerId) return;
-		worker.send(
-			createIpcMessage<ServerToWorkerMessage>({
-				...message,
-				messageId: randomUUID(),
-				instanceId,
-				workerId,
-			}),
-		);
+		worker.send(createWorkerMessage(instanceId, workerId, message));
 	}
 	const startPayloadBuilder = createWorkerStartPayloadBuilder(deps);
 	const serverEpoch = deps.serverEpoch ?? `epoch_${Date.now().toString(36)}`;
@@ -446,14 +409,12 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 		if (inputs.length === 0) {
 			return false;
 		}
-		const msg = createIpcMessage<ServerToWorkerMessage>({
-			type: "input.batch",
-			instanceId,
-			workerId: handle.workerId,
-			messageId: randomUUID(),
-			payload: { inputs },
-		});
-		handle.send(msg);
+		handle.send(
+			createWorkerMessage(instanceId, handle.workerId, {
+				type: "input.batch",
+				payload: { inputs },
+			}),
+		);
 		return true;
 	}
 
@@ -1063,40 +1024,9 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 				clearIdleStopTimer(instanceId);
 			}
 		},
-		acceptTurnStart(instanceId, workerId, startRecordId, turnRecordId) {
-			sendToCurrentWorker(instanceId, workerId, {
-				type: "worker.turn_start_accepted",
-				payload: { startRecordId, turnRecordId },
-			});
-		},
 		reconcileAcceptedTurnStart,
-		acknowledgeTurnTerminal(instanceId, workerId, payload) {
-			runnerRuntime.webSocketIpc.send(
-				instanceId,
-				workerId,
-				createIpcMessage<ServerToWorkerMessage>({
-					type: "worker.turn_terminal_recorded",
-					payload,
-					messageId: randomUUID(),
-					instanceId,
-					workerId,
-				}),
-			);
-		},
 		questionResponse(instanceId, workerId, payload) {
 			sendToCurrentWorker(instanceId, workerId, { type: "worker.question_response", payload });
-		},
-		integrationToolResult(instanceId, workerId, payload) {
-			sendToCurrentWorker(instanceId, workerId, {
-				type: "worker.integration_tool_result",
-				payload,
-			});
-		},
-		credentialUpdateResult(instanceId, workerId, payload) {
-			sendToCurrentWorker(instanceId, workerId, {
-				type: "worker.credential_update_accepted",
-				payload,
-			});
 		},
 
 		getWorker(instanceId: string): WorkerHandle | undefined {

@@ -3,8 +3,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerWebsocket } from "../server-bootstrap/register-websocket.js";
 import { createBroadcaster } from "../ws/broadcast.js";
-import { hashWorkerConnectToken } from "./worker-connect-token.js";
-import { createWorkerWebSocketIpcManager } from "./worker-websocket-ipc.js";
+import { createWorkerWebSocketIpcManager, hashWorkerConnectToken } from "./worker-websocket-ipc.js";
 
 function socketUrl(address: string): string {
 	return `${address.replace("http://", "ws://")}/internal/workers/connect?instanceId=proc_1&workerId=wkr_1`;

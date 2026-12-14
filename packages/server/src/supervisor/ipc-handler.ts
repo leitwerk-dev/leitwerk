@@ -1,27 +1,41 @@
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync } from "node:fs";
+import path from "node:path";
 import { isWorkerErrorClass } from "@leitwerk-dev/domain";
+import { createDurableWsFrame } from "@leitwerk-dev/protocol";
 import {
+	createIpcMessage,
 	decodeWorkerToServerMessage,
 	type IpcEnvelope,
-	type WorkerCredentialUpdateResultPayload,
+	type WorkerInputConsumedPayload,
 	type WorkerIntegrationToolCancelPayload,
 	type WorkerIntegrationToolRequestPayload,
 	type WorkerIntegrationToolResultPayload,
-	type WorkerTurnStartAcceptedPayload,
+	type WorkerToServerMessage,
 } from "@leitwerk-dev/worker-protocol";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { WorkerLeaseObservation } from "../domain-logic/worker-lease-lifecycle.js";
 import type { LaunchCoordinator } from "../launch-coordinator.js";
 import type { ProcessEngine } from "../process-engine/types.js";
 import type { ProcessQuestionService } from "../process-question-service.js";
+import { deriveInputConsumedProductRefPatch } from "../product-ref-state.js";
+import { deriveInputConsumedSemanticEntryRefPatch } from "../semantic-entry-ref-state.js";
 import type { Broadcaster } from "../ws/broadcast.js";
-import { recordWorkerLifecycleEvent } from "./record-worker-lifecycle-event.js";
 import { createWorkerEventIngestor, type WorkerEventLogEntry } from "./worker-event-ingestor.js";
-import { createWorkerInputAckHandler } from "./worker-input-ack-handler.js";
-import { applyWorkerLeaseObservation, resolveActiveWorkerLease } from "./worker-lease-observer.js";
+import {
+	applyWorkerLeaseObservation,
+	recordWorkerLifecycleEvent,
+	resolveActiveWorkerLease,
+} from "./worker-lease-observer.js";
 import {
 	createWorkerTurnIpcRecorder,
 	type WorkerTurnIpcRecorderCallbacks,
 } from "./worker-turn-ipc-recorder.js";
+import {
+	createWorkerMessage,
+	type ServerToWorkerMessageBody,
+	type WorkerWebSocketIpcManager,
+} from "./worker-websocket-ipc.js";
 
 export type { WorkerEventLogEntry } from "./worker-event-ingestor.js";
 export type { IpcEnvelope };
@@ -87,52 +101,115 @@ export interface IpcHandlerDeps
 		instanceId: string,
 		payload: WorkerIntegrationToolCancelPayload,
 	) => void;
+	/** @internal */
+	webSocketIpc: Pick<WorkerWebSocketIpcManager, "send">;
 }
 
 /** @internal */
-export interface IpcHandlerCallbacks extends WorkerTurnIpcRecorderCallbacks {
-	/** @internal */
-	onWorkerReady?: (instanceId: string, workerId: string) => void;
+export interface IpcHandlerCallbacks
+	extends Pick<
+		WorkerTurnIpcRecorderCallbacks,
+		"onTurnFailedRecorded" | "onTurnTerminalRecordingFailed"
+	> {
 	/** @internal */
 	onWorkerFailed?: (instanceId: string, workerId: string, error: string) => void;
-	/** @internal */
-	onWorkerExited?: (instanceId: string, workerId: string) => void;
-	/** @internal */
-	onCleanupCompleted?: (instanceId: string, workerId: string) => void;
-	/** @internal */
-	onWorkerTurnStartAccepted?: (
-		instanceId: string,
-		workerId: string,
-		payload: WorkerTurnStartAcceptedPayload,
-	) => void;
-	/** @internal */
-	onCredentialUpdateResult?: (
-		instanceId: string,
-		workerId: string,
-		payload: WorkerCredentialUpdateResultPayload,
-	) => void;
-	/** @internal */
-	onIntegrationToolResult?: (
-		instanceId: string,
-		workerId: string,
-		payload: WorkerIntegrationToolResultPayload,
-	) => void;
+}
+
+/** @internal */
+export function createDiagnosticTraceWriter(directory: string) {
+	mkdirSync(directory, { recursive: true, mode: 0o700 });
+	return (instanceId: string, text: string) =>
+		appendFileSync(path.join(directory, `${instanceId}.log`), text, {
+			encoding: "utf8",
+			mode: 0o600,
+		});
+}
+
+// Normalizes server-side worker failure observations (startup timeout, stale heartbeat,
+// invalid WebSocket IPC, unexpected exit) into the same `worker.failed` IPC shape the
+// handler already understands.
+/** @internal */
+export function createServerObservedWorkerFailedMessage(input: {
+	instanceId: string;
+	workerId: string;
+	state?: string;
+	errorCode: string;
+	message: string;
+	errorClass?: string;
+	selectedTurnId?: string | null;
+}): Extract<WorkerToServerMessage, { type: "worker.failed" }> {
+	return createIpcMessage({
+		type: "worker.failed",
+		instanceId: input.instanceId,
+		workerId: input.workerId,
+		messageId: randomUUID(),
+		payload: {
+			state: input.state ?? "absent",
+			errorCode: input.errorCode,
+			message: input.message,
+			errorClass: input.errorClass ?? "infrastructure",
+			selectedTurnId: input.selectedTurnId ?? null,
+		},
+	});
+}
+
+function handleWorkerInputConsumed(
+	deps: IpcHandlerDeps,
+	instanceId: string,
+	payload: WorkerInputConsumedPayload,
+): void {
+	if (payload.inputId) {
+		deps.inputs.markConsumed(payload.inputId);
+		const input = deps.inputs
+			.listByInstance(instanceId)
+			.find((candidate) => candidate.id === payload.inputId);
+		if (input) {
+			deps.broadcaster.broadcast(
+				createDurableWsFrame({
+					type: "process.input.acknowledged",
+					payload: {
+						instanceId,
+						inputId: input.id,
+						sequence: input.sequence,
+					},
+					instanceId,
+				}),
+			);
+		}
+	}
+	const semanticEntryRefPatch = deriveInputConsumedSemanticEntryRefPatch(payload);
+	if (Object.keys(semanticEntryRefPatch).length > 0) {
+		void deps.commands.updateSemanticEntryRefs(instanceId, semanticEntryRefPatch).catch(() => {});
+	}
+	const productRefPatch = deriveInputConsumedProductRefPatch(payload);
+	if (Object.keys(productRefPatch).length > 0) {
+		void deps.commands.updateProductRefs(instanceId, productRefPatch).catch(() => {});
+	}
 }
 
 /** @internal */
 export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCallbacks) {
+	const sendToWorker = (
+		instanceId: string,
+		workerId: string,
+		message: ServerToWorkerMessageBody,
+	): void => {
+		deps.webSocketIpc.send(
+			instanceId,
+			workerId,
+			createWorkerMessage(instanceId, workerId, message),
+		);
+	};
 	const eventIngestor = createWorkerEventIngestor(deps);
-	const inputAckHandler = createWorkerInputAckHandler(deps);
 	const turnRecorder = createWorkerTurnIpcRecorder(
+		{ ...deps, eventIngestor },
 		{
-			processes: deps.processes,
-			turnRecords: deps.turnRecords,
-			commands: deps.commands,
-			eventIngestor,
-		},
-		{
-			onTurnOutcomeRecorded: callbacks.onTurnOutcomeRecorded,
-			onTurnTerminalRecorded: callbacks.onTurnTerminalRecorded,
+			onTurnTerminalRecorded: (instanceId, workerId, turnRecordId) => {
+				sendToWorker(instanceId, workerId, {
+					type: "worker.turn_terminal_recorded",
+					payload: { turnRecordId },
+				});
+			},
 			onTurnFailedRecorded: callbacks.onTurnFailedRecorded,
 			onTurnTerminalRecordingFailed: callbacks.onTurnTerminalRecordingFailed,
 		},
@@ -168,13 +245,21 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 					if (!deps.handleIntegrationToolRequest) break;
 					void deps
 						.handleIntegrationToolRequest(instanceId, msg.payload)
-						.then((payload) => callbacks.onIntegrationToolResult?.(instanceId, workerId, payload))
+						.then((payload) =>
+							sendToWorker(instanceId, workerId, {
+								type: "worker.integration_tool_result",
+								payload,
+							}),
+						)
 						.catch(() =>
-							callbacks.onIntegrationToolResult?.(instanceId, workerId, {
-								turnRecordId: msg.payload.turnRecordId,
-								toolCallId: msg.payload.toolCallId,
-								ok: false,
-								error: "Integration tool execution failed",
+							sendToWorker(instanceId, workerId, {
+								type: "worker.integration_tool_result",
+								payload: {
+									turnRecordId: msg.payload.turnRecordId,
+									toolCallId: msg.payload.toolCallId,
+									ok: false,
+									error: "Integration tool execution failed",
+								},
 							}),
 						);
 					break;
@@ -185,11 +270,14 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 						currentRevision: null,
 						safeReason: "Credential updates are unavailable",
 					};
-					callbacks.onCredentialUpdateResult?.(instanceId, workerId, {
-						providerId: msg.payload.providerId,
-						accepted: result.accepted,
-						currentRevision: result.currentRevision,
-						...(result.safeReason ? { safeReason: result.safeReason } : {}),
+					sendToWorker(instanceId, workerId, {
+						type: "worker.credential_update_accepted",
+						payload: {
+							providerId: msg.payload.providerId,
+							accepted: result.accepted,
+							currentRevision: result.currentRevision,
+							...(result.safeReason ? { safeReason: result.safeReason } : {}),
+						},
 					});
 					break;
 				}
@@ -251,7 +339,6 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 										: undefined,
 							})
 							.catch(() => {});
-						callbacks.onWorkerReady?.(instanceId, workerId);
 					}
 					break;
 				}
@@ -267,7 +354,7 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 					break;
 				}
 				case "worker.input_consumed": {
-					inputAckHandler.handle(instanceId, msg.payload);
+					handleWorkerInputConsumed(deps, instanceId, msg.payload);
 					break;
 				}
 				case "worker.event": {
@@ -291,9 +378,12 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 					const onRecorded = (turnRecordId: string) => {
 						accepted = true;
 						eventIngestor.noteTurnStarted(instanceId, turnRecordId);
-						callbacks.onWorkerTurnStartAccepted?.(instanceId, workerId, {
-							startRecordId: msg.payload.startRecordId,
-							turnRecordId,
+						sendToWorker(instanceId, workerId, {
+							type: "worker.turn_start_accepted",
+							payload: {
+								startRecordId: msg.payload.startRecordId,
+								turnRecordId,
+							},
 						});
 					};
 					void deps.commands
@@ -374,7 +464,6 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 							message: "Worker cleanup completed",
 						});
 					}
-					callbacks.onCleanupCompleted?.(instanceId, workerId);
 					break;
 				}
 				case "worker.failed": {

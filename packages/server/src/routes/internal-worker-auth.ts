@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { isSafeSessionInstanceId } from "../process-session-store.js";
-import { verifyWorkerConnectToken } from "../supervisor/worker-connect-token.js";
+import { verifyWorkerConnectToken } from "../supervisor/worker-websocket-ipc.js";
 import { parseBearerToken } from "./bearer-token.js";
 
 export function headerValue(value: string | string[] | undefined): string | null {

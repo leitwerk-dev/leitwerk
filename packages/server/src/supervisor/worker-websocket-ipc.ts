@@ -1,10 +1,39 @@
+import { randomUUID } from "node:crypto";
 import {
+	createIpcMessage,
 	deserializeMessage,
 	type IpcEnvelope,
 	type ServerToWorkerMessage,
 	serializeMessage,
 } from "@leitwerk-dev/worker-protocol";
-import { verifyWorkerConnectToken } from "./worker-connect-token.js";
+import { createOpaqueToken, hashOpaqueToken, verifyOpaqueToken } from "../auth/auth-tokens.js";
+
+/** @internal */
+export const createWorkerConnectToken = createOpaqueToken;
+/** @internal */
+export const hashWorkerConnectToken = (token: string): string => hashOpaqueToken(token, "hex");
+/** @internal */
+export const verifyWorkerConnectToken = (token: string, expectedHash: string): boolean =>
+	verifyOpaqueToken(token, expectedHash, "hex");
+
+/** @internal */
+export type ServerToWorkerMessageBody<T = ServerToWorkerMessage> = T extends ServerToWorkerMessage
+	? Pick<T, "type" | "payload">
+	: never;
+
+/** @internal */
+export function createWorkerMessage(
+	instanceId: string,
+	workerId: string,
+	body: ServerToWorkerMessageBody,
+): ServerToWorkerMessage {
+	return createIpcMessage<ServerToWorkerMessage>({
+		...body,
+		instanceId,
+		workerId,
+		messageId: randomUUID(),
+	});
+}
 
 /** @internal */
 export interface WorkerWebSocketLike {

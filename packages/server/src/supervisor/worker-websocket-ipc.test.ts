@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
 import { createIpcMessage, serializeMessage } from "@leitwerk-dev/worker-protocol";
 import { describe, expect, it } from "vitest";
-import { hashWorkerConnectToken } from "./worker-connect-token.js";
 import {
 	createWorkerWebSocketIpcManager,
+	hashWorkerConnectToken,
 	WorkerOutboundBufferOverflowError,
 	type WorkerWebSocketLike,
 } from "./worker-websocket-ipc.js";

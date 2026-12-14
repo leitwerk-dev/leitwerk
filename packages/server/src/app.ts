@@ -119,8 +119,11 @@ import { createSessionTransferService } from "./session-transfer-service.js";
 import { importBundledSkills } from "./skills/bundled-skills.js";
 import { createSkillCatalogService } from "./skills/catalog-service.js";
 import { importExtensionSkills } from "./skills/extension-importer.js";
-import { createDiagnosticTraceWriter } from "./supervisor/diagnostic-trace-writer.js";
-import { createIpcHandler, type IpcHandler } from "./supervisor/ipc-handler.js";
+import {
+	createDiagnosticTraceWriter,
+	createIpcHandler,
+	type IpcHandler,
+} from "./supervisor/ipc-handler.js";
 import { startStaleHeartbeatWatchdog } from "./supervisor/stale-heartbeat-watchdog.js";
 import { createWorkerSupervisor, type WorkerSupervisor } from "./supervisor/worker-supervisor.js";
 import {
@@ -922,7 +925,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 				},
 				appendDiagnosticTrace(instanceId, text) {
 					try {
-						diagnosticTraceWriter.append(instanceId, text);
+						diagnosticTraceWriter(instanceId, text);
 					} catch (error) {
 						app.log.warn({ error, instanceId }, "Could not append worker diagnostic trace");
 					}
@@ -934,11 +937,9 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 							app.log.info({ source: "worker_event", ...entry }, "worker.event");
 						}
 					: undefined,
+				webSocketIpc: workerWebSocketIpc,
 			},
 			{
-				onTurnTerminalRecorded(instanceId, workerId, turnRecordId) {
-					supervisor?.acknowledgeTurnTerminal(instanceId, workerId, { turnRecordId });
-				},
 				onTurnFailedRecorded(input) {
 					app.log.warn(input, "Worker turn failed");
 				},
@@ -955,20 +956,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 							message: input.message,
 						},
 					});
-				},
-				onWorkerTurnStartAccepted(instanceId, workerId, payload) {
-					supervisor?.acceptTurnStart(
-						instanceId,
-						workerId,
-						payload.startRecordId,
-						payload.turnRecordId,
-					);
-				},
-				onCredentialUpdateResult(instanceId, workerId, payload) {
-					supervisor?.credentialUpdateResult(instanceId, workerId, payload);
-				},
-				onIntegrationToolResult(instanceId, workerId, payload) {
-					supervisor?.integrationToolResult(instanceId, workerId, payload);
 				},
 			},
 		);

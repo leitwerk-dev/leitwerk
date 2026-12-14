@@ -12,7 +12,7 @@ import { ResultImageStore } from "../result-image-store.js";
 import {
 	createWorkerConnectToken,
 	hashWorkerConnectToken,
-} from "../supervisor/worker-connect-token.js";
+} from "../supervisor/worker-websocket-ipc.js";
 import type { RouteDeps } from "./process-route-helpers.js";
 import { registerResultImageRoutes } from "./result-images.js";
 

@@ -20,13 +20,6 @@ export interface WorkerTurnIpcRecorderDeps
 /** @internal */
 export interface WorkerTurnIpcRecorderCallbacks {
 	/** @internal */
-	onTurnOutcomeRecorded?: (
-		instanceId: string,
-		turnId: string,
-		outcome: string,
-		params: Record<string, unknown>,
-	) => void;
-	/** @internal */
 	onTurnTerminalRecorded?: (instanceId: string, workerId: string, turnRecordId: string) => void;
 	/** @internal */
 	onTurnFailedRecorded?: (input: {
@@ -187,7 +180,7 @@ export function createWorkerTurnIpcRecorder(
 		terminalType: TerminalType;
 		record: () => Promise<T>;
 		isSuccess: (result: T) => boolean;
-		onSuccess: (result: T) => void | Promise<void>;
+		onSuccess?: (result: T) => void | Promise<void>;
 		resultPiEntryId?: string | null;
 		recoveryContext?: import("@leitwerk-dev/domain").FailedTurnRecoveryContext | null;
 	}): Promise<void> => {
@@ -197,7 +190,7 @@ export function createWorkerTurnIpcRecorder(
 				await recoverRecordingFailure({ ...input, failure: result });
 				return;
 			}
-			await input.onSuccess(result);
+			await input.onSuccess?.(result);
 		} catch (error: unknown) {
 			await recoverRecordingFailure({ ...input, failure: error });
 		}
@@ -235,8 +228,6 @@ export function createWorkerTurnIpcRecorder(
 						{ onRecorded: () => acknowledge(instanceId, workerId, rest.turnRecordId) },
 					),
 				isSuccess: (result) => result.ok,
-				onSuccess: () =>
-					callbacks.onTurnOutcomeRecorded?.(instanceId, turnId, rest.outcome, rest.params),
 				resultPiEntryId: rest.resultPiEntryId,
 				recoveryContext: createGenericFailedTurnRecoveryContext(),
 			});

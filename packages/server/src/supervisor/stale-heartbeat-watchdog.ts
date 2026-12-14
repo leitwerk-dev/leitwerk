@@ -1,8 +1,7 @@
 import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { resolveCurrentExecutionTurnRecordId } from "../process-execution.js";
-import type { IpcHandler } from "./ipc-handler.js";
-import { createServerObservedWorkerFailedMessage } from "./synthetic-worker-failure.js";
+import { createServerObservedWorkerFailedMessage, type IpcHandler } from "./ipc-handler.js";
 import type { WorkerSupervisor } from "./worker-supervisor.js";
 
 export interface StaleHeartbeatWatchdogDeps

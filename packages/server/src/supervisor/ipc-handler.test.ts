@@ -1,10 +1,14 @@
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { WS_PRIMARY_PATH_TYPES, type WsFrame } from "@leitwerk-dev/protocol";
 import { createTestQuestion } from "@leitwerk-dev/test-support/fixtures";
 import { IPC_PROTOCOL_VERSION, type IpcEnvelope } from "@leitwerk-dev/worker-protocol";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestIpcHandler } from "../test-helpers/ipc-handler-harness.js";
 import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
 import type { TestDeps } from "../test-helpers/unit-deps.js";
+import { createDiagnosticTraceWriter } from "./ipc-handler.js";
 
 let t: TestDeps;
 
@@ -1315,8 +1319,8 @@ describe("createIpcHandler", () => {
 			turnId: "generate_plan",
 		});
 
-		const onTurnTerminalRecorded = vi.fn();
-		const handler = createTestIpcHandler(t, { onTurnTerminalRecorded });
+		const send = vi.fn();
+		const handler = createTestIpcHandler(t, {}, { webSocketIpc: { send } });
 		await acknowledgeAcceptedTurn(handler, {
 			instanceId: process.id,
 			workerId,
@@ -1352,7 +1356,14 @@ describe("createIpcHandler", () => {
 		expect(t.turnRecords.getById("trn_plan_1")?.status).toBe("succeeded");
 		expect(t.turnRecords.getById("trn_plan_1")?.turnResultMarkdown).toBe("## Plan");
 		expect(t.processes.getById(process.id)?.currentExecution).toBeNull();
-		expect(onTurnTerminalRecorded).toHaveBeenCalledWith(process.id, workerId, "trn_plan_1");
+		expect(send).toHaveBeenCalledWith(
+			process.id,
+			workerId,
+			expect.objectContaining({
+				type: "worker.turn_terminal_recorded",
+				payload: { turnRecordId: "trn_plan_1" },
+			}),
+		);
 		expect(JSON.parse(t.processes.getById(process.id)?.stateJson ?? "null")).toMatchObject({
 			semanticEntryRefs: {
 				plan: { entryId: "turn-1", turnRecordId: "trn_plan_1" },
@@ -1394,7 +1405,9 @@ describe("createIpcHandler", () => {
 			}),
 		);
 		await flushAsyncWork();
-		expect(onTurnTerminalRecorded).toHaveBeenCalledTimes(2);
+		expect(
+			send.mock.calls.filter(([, , msg]) => msg.type === "worker.turn_terminal_recorded"),
+		).toHaveLength(2);
 		expect(t.turnRecords.getById("trn_plan_1")?.status).toBe("succeeded");
 	});
 
@@ -1445,12 +1458,13 @@ describe("createIpcHandler", () => {
 			turnId: "generate_plan",
 		});
 
-		const onTurnTerminalRecorded = vi.fn();
+		const send = vi.fn();
 		const onTurnTerminalRecordingFailed = vi.fn();
-		const handler = createTestIpcHandler(t, {
-			onTurnTerminalRecorded,
-			onTurnTerminalRecordingFailed,
-		});
+		const handler = createTestIpcHandler(
+			t,
+			{ onTurnTerminalRecordingFailed },
+			{ webSocketIpc: { send } },
+		);
 		handler.handleMessage(
 			baseEnvelope("worker.turn_outcome", process.id, workerId, {
 				turnRecordId: "trn_stale",
@@ -1483,7 +1497,14 @@ describe("createIpcHandler", () => {
 				code: "stale_turn_record",
 			}),
 		);
-		expect(onTurnTerminalRecorded).toHaveBeenCalledWith(process.id, workerId, "trn_stale");
+		expect(send).toHaveBeenCalledWith(
+			process.id,
+			workerId,
+			expect.objectContaining({
+				type: "worker.turn_terminal_recorded",
+				payload: { turnRecordId: "trn_stale" },
+			}),
+		);
 	});
 
 	it("records failed turn records and parks lifecycle in error before lifecycle parking", async () => {
@@ -1728,5 +1749,19 @@ describe("createIpcHandler", () => {
 			issueCount: 2,
 			nextTurnId: null,
 		});
+	});
+});
+
+describe("diagnostic trace writer", () => {
+	it("appends worker trace text verbatim to a private process log", async () => {
+		const root = await mkdtemp(path.join(tmpdir(), "leitwerk-diagnostic-trace-"));
+		onTestFinished(() => rm(root, { recursive: true, force: true }));
+		const writer = createDiagnosticTraceWriter(root);
+		writer("agt_1", "token=unredacted\n");
+		writer("agt_1", "next chunk\n");
+
+		const file = path.join(root, "agt_1.log");
+		expect(await readFile(file, "utf8")).toBe("token=unredacted\nnext chunk\n");
+		expect((await stat(file)).mode & 0o777).toBe(0o600);
 	});
 });

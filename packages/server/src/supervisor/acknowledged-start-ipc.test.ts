@@ -1,5 +1,5 @@
 import type { WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
-import { createIpcMessage } from "@leitwerk-dev/worker-protocol";
+import { createIpcMessage, type ServerToWorkerMessage } from "@leitwerk-dev/worker-protocol";
 import { describe, expect, it, vi } from "vitest";
 import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
 import { createSelectedTurnStart } from "../test-helpers/unit-deps.js";
@@ -36,10 +36,10 @@ function setup() {
 		options?.onRecorded?.("turn-1");
 		return { ok: true, data: { turnRecordId: "turn-1" } };
 	});
+	const send =
+		vi.fn<(instanceId: string, workerId: string, message: ServerToWorkerMessage) => void>();
 	const callbacks = {
-		onWorkerTurnStartAccepted: vi.fn(),
 		onWorkerFailed: vi.fn(),
-		onCredentialUpdateResult: vi.fn(),
 	};
 	const handler = createIpcHandler(
 		{
@@ -50,6 +50,7 @@ function setup() {
 			leases: deps.leases,
 			turnRecords: deps.turnRecords,
 			broadcaster: deps.broadcaster,
+			webSocketIpc: { send },
 			commands: {
 				acceptWorkerTurnStart,
 				updateSemanticEntryRefs: vi.fn().mockResolvedValue({ ok: true }),
@@ -62,7 +63,7 @@ function setup() {
 		},
 		callbacks,
 	);
-	return { deps, process, workerId, lease, acceptWorkerTurnStart, callbacks, handler };
+	return { deps, process, workerId, lease, acceptWorkerTurnStart, callbacks, send, handler };
 }
 
 describe("acknowledged worker IPC", () => {
@@ -117,7 +118,9 @@ describe("acknowledged worker IPC", () => {
 		t.handler.handleMessage(start());
 		t.handler.handleMessage(start());
 		await new Promise((resolve) => setImmediate(resolve));
-		expect(t.callbacks.onWorkerTurnStartAccepted).toHaveBeenCalledTimes(2);
+		expect(
+			t.send.mock.calls.filter(([, , msg]) => msg.type === "worker.turn_start_accepted"),
+		).toHaveLength(2);
 		t.acceptWorkerTurnStart.mockResolvedValueOnce({ ok: false, data: { turnRecordId: "turn-1" } });
 		t.handler.handleMessage(start());
 		await new Promise((resolve) => setImmediate(resolve));
@@ -136,19 +139,23 @@ describe("acknowledged worker IPC", () => {
 			});
 		t.handler.handleMessage(update(2));
 		t.handler.handleMessage(update(1));
-		expect(t.callbacks.onCredentialUpdateResult).toHaveBeenNthCalledWith(
+		expect(t.send).toHaveBeenNthCalledWith(
 			1,
 			t.process.id,
 			t.workerId,
-			{ providerId: "p", accepted: true, currentRevision: 3 },
+			expect.objectContaining({
+				type: "worker.credential_update_accepted",
+				payload: { providerId: "p", accepted: true, currentRevision: 3 },
+			}),
 		);
-		expect(JSON.stringify(t.callbacks.onCredentialUpdateResult.mock.calls)).not.toContain(
-			"never-log",
-		);
-		expect(t.callbacks.onCredentialUpdateResult).toHaveBeenLastCalledWith(
+		expect(JSON.stringify(t.send.mock.calls)).not.toContain("never-log");
+		expect(t.send).toHaveBeenLastCalledWith(
 			t.process.id,
 			t.workerId,
-			expect.objectContaining({ accepted: false, currentRevision: 3 }),
+			expect.objectContaining({
+				type: "worker.credential_update_accepted",
+				payload: expect.objectContaining({ accepted: false, currentRevision: 3 }),
+			}),
 		);
 	});
 });
