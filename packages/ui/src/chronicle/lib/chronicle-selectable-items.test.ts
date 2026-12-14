@@ -38,7 +38,7 @@ function createProjection(): Pick<
 				title: "Turn One",
 				status: "completed",
 				createdAt: "2026-04-18T10:00:00.000Z",
-				shape: "circle",
+				isFailed: false,
 				presentation: "llm_turn",
 				hierarchy: "primary",
 				kindLabel: "LLM turn",
@@ -50,7 +50,7 @@ function createProjection(): Pick<
 				title: "Turn Two",
 				status: "completed",
 				createdAt: "2026-04-18T10:01:00.000Z",
-				shape: "pill",
+				isFailed: false,
 				presentation: "operator_decision",
 				hierarchy: "secondary",
 				kindLabel: "Operator decision",
@@ -307,7 +307,7 @@ describe("chronicle selectable items", () => {
 						title: "Commit And Merge",
 						status: "completed",
 						createdAt: "2026-04-18T10:01:00.000Z",
-						shape: "circle",
+						isFailed: false,
 						presentation: "automatic_turn",
 						hierarchy: "primary",
 						kindLabel: "Automation",
@@ -366,7 +366,7 @@ describe("chronicle selectable items", () => {
 	it("merges recovery into its failed turn and resolves both anchors to one waypoint", () => {
 		const projection = createProjection();
 		projection.terminalRailItem = null;
-		projection.turnRailItems[1].shape = "square";
+		projection.turnRailItems[1].isFailed = true;
 		const items = buildChronicleSelectableItems({
 			projection,
 			pendingRailItem: {
@@ -398,7 +398,7 @@ describe("chronicle selectable items", () => {
 		"trn_not_loaded",
 	])("keeps standalone recovery when its exact turn record is unavailable: %s", (relatedTurnRecordId) => {
 		const projection = createProjection();
-		projection.turnRailItems[1].shape = "square";
+		projection.turnRailItems[1].isFailed = true;
 		const items = buildChronicleSelectableItems({
 			projection,
 			pendingRailItem: {
@@ -419,7 +419,7 @@ describe("chronicle selectable items", () => {
 		const projection = createProjection();
 		for (const item of projection.turnRailItems) {
 			item.turnId = "turn_one";
-			item.shape = "square";
+			item.isFailed = true;
 		}
 		const items = buildChronicleSelectableItems({
 			projection,
@@ -482,7 +482,7 @@ describe("chronicle selectable items", () => {
 		const turns = [
 			{ id: "trn_plan_1", turnId: "generate_plan", root: "trn_plan_1" },
 			{ id: "trn_plan_2", turnId: "generate_plan" },
-			{ id: "trn_decision_1", turnId: "plan_decision", root: "trn_decision_1", shape: "pill" },
+			{ id: "trn_decision_1", turnId: "plan_decision", root: "trn_decision_1", isDecision: true },
 			{ id: "trn_plan_3", turnId: "generate_plan", root: "trn_plan_2" },
 			{ id: "trn_implement_1", turnId: "implement" },
 			{ id: "trn_implement_2", turnId: "implement", root: "trn_implement_1" },
@@ -490,21 +490,24 @@ describe("chronicle selectable items", () => {
 				id: "trn_decision_2",
 				turnId: "implementation_decision",
 				root: "trn_decision_2",
-				shape: "pill",
+				isDecision: true,
 			},
-			{ id: "trn_implement_3", turnId: "implement", root: "trn_implement_3", shape: "square" },
+			{ id: "trn_implement_3", turnId: "implement", root: "trn_implement_3", isFailed: true },
 		] satisfies {
 			id: string;
 			turnId: string;
 			root?: string;
-			shape?: ChronicleProjectedTurnRailItem["shape"];
+			isDecision?: boolean;
+			isFailed?: boolean;
 		}[];
 		const { promptItem, timelineItems } = createProjection();
 		const turnRailItems: ChronicleProjectedTurnRailItem[] = [];
 		const clusters = turns.map(
-			({ id, turnId, root, shape = "circle" }, index): ChronicleTurnClusterItem => {
+			(
+				{ id, turnId, root, isDecision = false, isFailed = false },
+				index,
+			): ChronicleTurnClusterItem => {
 				const createdAt = `2026-04-18T10:0${index}:00.000Z`;
-				const isDecision = shape === "pill";
 				const presentation = isDecision ? "operator_decision" : "llm_turn";
 				const common = {
 					anchorId: `chronicle-turn-${id}`,
@@ -518,7 +521,7 @@ describe("chronicle selectable items", () => {
 						...common,
 						retryLineageRootTurnRecordId: root,
 						status: "completed",
-						shape,
+						isFailed,
 						presentation,
 						hierarchy: isDecision ? "secondary" : "primary",
 						kindLabel: isDecision ? "Operator decision" : "LLM turn",

@@ -3,7 +3,6 @@ import {
 	createDurableWsFrame,
 	createEphemeralWsFrame,
 	createLiveTurnProjection,
-	isStreamableEvent,
 	type LiveTurnProjection,
 	mapWorkerEventToWsType,
 	readWsEventNonEmptyString,
@@ -247,18 +246,16 @@ export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
 			} catch {
 				// Debug mirroring must never interfere with the durable worker-event path.
 			}
-			if (isStreamableEvent(payload.eventType)) {
-				const wsType = mapWorkerEventToWsType(payload.eventType);
-				if (wsType) {
-					deps.broadcaster.broadcast(
-						createEphemeralWsFrame({
-							type: wsType,
-							eventSequence: persistedEvent.eventSequence,
-							payload: enrichedData,
-							instanceId,
-						}),
-					);
-				}
+			const wsType = mapWorkerEventToWsType(payload.eventType);
+			if (wsType) {
+				deps.broadcaster.broadcast(
+					createEphemeralWsFrame({
+						type: wsType,
+						eventSequence: persistedEvent.eventSequence,
+						payload: enrichedData,
+						instanceId,
+					}),
+				);
 			}
 			if (payload.eventType === "pi.stream.delta") {
 				const text = readWsEventStreamText(enrichedData);

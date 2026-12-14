@@ -171,17 +171,8 @@ function turnRecordIdFromAnnotation(annotation: ProcessTurnAnnotation): string |
 	);
 }
 
-function outputFromTurnParams(
-	params: Record<string, unknown>,
-	options: { includeMarkdownFields: boolean },
-): string {
-	return (
-		(options.includeMarkdownFields
-			? stringValue(params.planMarkdown) ||
-				stringValue(params.reviewMarkdown) ||
-				stringValue(params.feedback)
-			: stringValue(params.feedback)) || stringValue(params.summary)
-	);
+function outputFromTurnParams(params: Record<string, unknown>): string {
+	return stringValue(params.feedback) || stringValue(params.summary);
 }
 
 function summarizeTurnOutcome(
@@ -442,7 +433,7 @@ export function presentProcessTimelineTurns(input: {
 				turnId,
 				outcome,
 				summary: summarizeTurnOutcome(turnId, outcome, params),
-				output: outputFromTurnParams(params, { includeMarkdownFields: !turnResultMarkdown }),
+				output: outputFromTurnParams(params),
 				createdAt: turnRecord.endedAt ?? recordedOutcome.createdAt ?? turnRecord.startedAt,
 			};
 		} else if (actionAnnotation) {

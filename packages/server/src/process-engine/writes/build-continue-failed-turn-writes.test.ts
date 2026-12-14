@@ -2,7 +2,7 @@ import { buildFailedTurnRecoveryMetadata as genericFailedTurnRecovery } from "@l
 import { describe, expect, it } from "vitest";
 import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
 import { createDefaultTestProcessGraphRegistry } from "../../test-helpers/process-fixtures.js";
-import { buildContinueFailedTurnWrites } from "./build-continue-failed-turn-writes.js";
+import { buildContinueFailedTurnWrites } from "../ops/continue-failed-turn.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
 

@@ -28,17 +28,24 @@ it.each([
 			identity: "repo",
 			label: "Repository",
 		});
-		for (const subjectId of ["instance", repository.id])
-			fixture.repos.scopedSettings.write({
+		const insertLegacyOverride = db.$client.prepare(
+			"INSERT INTO settings_overrides (subject_id, key, value_json, mode, reset, schema_version, revision, created_at, updated_at, actor_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		);
+		const timestamp = new Date().toISOString();
+		for (const subjectId of ["instance", repository.id]) {
+			insertLegacyOverride.run(
 				subjectId,
-				key: "coding.repository_instructions",
-				value: "Retired instruction",
-				mode: "append",
-				reset: false,
-				expectedRevision: 0,
-				schemaVersion: 1,
-				actor: ADMIN_ACTOR,
-			});
+				"coding.repository_instructions",
+				JSON.stringify("Retired instruction"),
+				"append",
+				0,
+				1,
+				1,
+				timestamp,
+				timestamp,
+				JSON.stringify(ADMIN_ACTOR),
+			);
+		}
 		fixture.settings.write({
 			subjectId: "instance",
 			key: reportLabel.key,

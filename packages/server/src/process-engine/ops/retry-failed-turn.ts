@@ -1,9 +1,70 @@
 import type { Actor } from "@leitwerk-dev/domain";
 import type { AutomaticFailedTurnRetry } from "@leitwerk-dev/process-sdk";
-import { buildRetryWrites } from "../../process-engine/writes/build-retry-writes.js";
-import { applyMetadataPatch, stampActorOnEvents } from "../../process-engine/writes/writes.js";
+import {
+	appendProcessEvent,
+	applyMetadataPatch,
+	stampActorOnEvents,
+	updateProcessMetadata,
+	type Writes,
+} from "../../process-engine/writes/writes.js";
+import { getProcessTurnGraph, type ProcessGraphRegistry } from "../../process-graph.js";
 import { accept, modelOverrideMetadata, reject } from "../decision.js";
 import { defineOperation } from "../operation.js";
+import {
+	buildRecoveryStartWrites,
+	type RecoveryStartWritesInput,
+} from "../writes/build-recovery-start-writes.js";
+
+/** @internal */
+export interface RetryWritesInput extends RecoveryStartWritesInput {
+	/** @internal */
+	processGraphs: ProcessGraphRegistry;
+}
+
+/** @internal */
+export function buildRetryWrites(input: RetryWritesInput): Writes {
+	const { process, failedRun } = input;
+	const retryTurn = getProcessTurnGraph(input.processGraphs, process.processId, failedRun.turnId);
+	if (!retryTurn) {
+		throw new Error(
+			`Could not derive a retryable selected turn for '${failedRun.turnId}' on process '${process.processId}'`,
+		);
+	}
+	if (retryTurn.turnType !== "llm" && retryTurn.turnType !== "automatic") {
+		throw new Error(
+			`Worker retry cannot target '${retryTurn.turnType}' turn '${failedRun.turnId}'`,
+		);
+	}
+	const plan = buildRecoveryStartWrites(input, {
+		startKind: "retry",
+		turnType: retryTurn.turnType,
+		continuation: null,
+	});
+	updateProcessMetadata(plan, process, ["retry", "continuation"], (metadata) => {
+		if (failedRun.forkPiEntryId) {
+			metadata.retryForkPiEntryId = failedRun.forkPiEntryId;
+			metadata.retryFromTurnRecordId = failedRun.id;
+		}
+	});
+
+	const message = `Retry scheduled for turn ${failedRun.turnId}`;
+	const data = {
+		fromTurnId: process.selectedTurnId,
+		toTurnId: failedRun.turnId,
+		selectedTurnId: failedRun.turnId,
+		failedTurnRecord: failedRun.id,
+		retryForkPiEntryId: failedRun.forkPiEntryId ?? null,
+		attemptNumber: failedRun.attemptNumber,
+	};
+	appendProcessEvent(plan, process, {
+		eventType: "retry_scheduled",
+		level: "info",
+		message,
+		data,
+	});
+
+	return plan;
+}
 
 export interface RetryFailedTurnInput {
 	instanceId: string;

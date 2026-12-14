@@ -12,7 +12,6 @@ import type {
 	ProcessActionExecutionSource,
 	ProcessActionPreviewDefinition,
 	ProcessActionSchedulingDefinition,
-	ServerProcessContext,
 	TurnAcceptanceState,
 	TurnDefinition,
 } from "@leitwerk-dev/process-sdk";
@@ -122,7 +121,7 @@ export interface ProcessActionRegistry {
 	/** @internal */
 	isTurnScopedAction(processId: string, actionId: string): boolean;
 	/** @internal */
-	listVisibleActions(processId: string, ctx: ServerProcessContext): VisibleProcessActionSummary[];
+	listVisibleActions(processId: string, process: ProcessInstance): VisibleProcessActionSummary[];
 	/** @internal */
 	getSelectedTurnSummary(
 		processId: string,
@@ -433,10 +432,10 @@ export function buildProcessActionRegistry(
 			return isTurnScopedActionForProcess(processDefs.get(processId), actionId);
 		},
 
-		listVisibleActions(processId: string, ctx: ServerProcessContext) {
+		listVisibleActions(processId: string, process: ProcessInstance) {
 			const def = serverDefs.get(processId);
 			const processDef = processDefs.get(processId);
-			const currentTurn = resolveCurrentTurnForProcess(processDef, ctx.process);
+			const currentTurn = resolveCurrentTurnForProcess(processDef, process);
 			if (!def || !currentTurn || !isHumanTurnDefinition(currentTurn.turnDef)) {
 				return [];
 			}
@@ -451,13 +450,19 @@ export function buildProcessActionRegistry(
 				if (!action) {
 					continue;
 				}
+				const previewDef =
+					turnAction.preview ??
+					turnAction.scheduling?.preview ??
+					action.preview ??
+					action.scheduling?.preview ??
+					null;
 				visible.push({
 					id: action.id,
 					label: turnAction.label ?? action.label,
 					description: turnAction.description ?? null,
 					form: action.form,
 					destructive: turnAction.destructive,
-					preview: resolveActionPreviewForProcess(processDef, ctx.process, action, action.id),
+					preview: resolveActionTarget(previewDef, processDef, process),
 				});
 			}
 			return visible;

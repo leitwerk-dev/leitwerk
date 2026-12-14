@@ -35,7 +35,7 @@ function setup(
 		tone: title === "Review" ? "operator_decision" : "llm_turn",
 		markerText: "",
 		status: index === 4 ? "in_progress" : "completed",
-		shape: "circle",
+		isFailed: false,
 	}));
 	if (currentItem) railItems[4] = currentItem;
 	const target = document.createElement("div");
@@ -259,7 +259,7 @@ describe("turn rail current state", () => {
 			tone: "llm_turn",
 			markerText: String(index + 1),
 			status: index === 2 ? "in_progress" : "completed",
-			shape: "circle",
+			isFailed: false,
 			iteration: iteration(index),
 		}));
 		const detail = {

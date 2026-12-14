@@ -1,7 +1,3 @@
-import {
-	maybeBroadcastActionRequiredToast as maybeBroadcastActionRequiredToastCore,
-	maybeBroadcastErrorAttentionToast as maybeBroadcastErrorAttentionToastCore,
-} from "../process-attention-notifier.js";
 import { broadcastProcessAttentionToast } from "../process-operator-attention.js";
 import { automaticStartupRecovery, startupRetryState } from "../startup-retry-policy.js";
 import { AutomaticRetryStartup } from "./ops/automatic-retry-startup.js";
@@ -55,6 +51,19 @@ function buildActionSuccess(
 	return { ok: true, process, ...(data ? { data } : {}) };
 }
 
+function attentionDeps(deps: ProcessEngineDeps) {
+	return {
+		projects: deps.projects,
+		futureExecutions: deps.futureExecutions,
+		turnRecords: deps.turnRecords,
+		turnStarts: deps.turnStarts,
+		processGraphs: deps.processGraphs,
+		processActionRegistry: deps.getProcessActionRegistry?.(),
+		broadcaster: deps.broadcaster,
+		toastTtlMs: deps.toastTtlMs,
+	};
+}
+
 function maybeBroadcastCommittedActionRequiredToast(
 	deps: ProcessEngineDeps,
 	process: NonNullable<EngineResult<unknown>["process"]> | null | undefined,
@@ -63,19 +72,7 @@ function maybeBroadcastCommittedActionRequiredToast(
 	if (!process || !turnSelectionChange || process.lifecycleStatus !== "waiting") {
 		return;
 	}
-	broadcastProcessAttentionToast(
-		{
-			projects: deps.projects,
-			futureExecutions: deps.futureExecutions,
-			turnRecords: deps.turnRecords,
-			turnStarts: deps.turnStarts,
-			processGraphs: deps.processGraphs,
-			processActionRegistry: deps.getProcessActionRegistry?.(),
-			broadcaster: deps.broadcaster,
-			toastTtlMs: deps.toastTtlMs,
-		},
-		{ process, kind: "action_required" },
-	);
+	broadcastProcessAttentionToast(attentionDeps(deps), { process, kind: "action_required" });
 }
 
 /** @internal */
@@ -88,12 +85,30 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 			}
 		},
 	});
-	const maybeBroadcastActionRequiredToast = <T>(result: EngineResult<T>): EngineResult<T> =>
-		maybeBroadcastActionRequiredToastCore(deps, result);
+	const maybeBroadcastActionRequiredToast = <T>(result: EngineResult<T>): EngineResult<T> => {
+		if (!result.turnSelectionChange || result.process?.lifecycleStatus !== "waiting") {
+			return result;
+		}
+		broadcastProcessAttentionToast(attentionDeps(deps), {
+			process: result.process,
+			kind: "action_required",
+		});
+		return result;
+	};
 	const maybeBroadcastErrorAttentionToast = <T>(
 		result: EngineResult<T>,
 		input: { errorCode?: string | null } = {},
-	): EngineResult<T> => maybeBroadcastErrorAttentionToastCore(deps, result, input);
+	): EngineResult<T> => {
+		if (result.process?.lifecycleStatus !== "error") {
+			return result;
+		}
+		broadcastProcessAttentionToast(attentionDeps(deps), {
+			process: result.process,
+			kind: "error",
+			errorCode: input.errorCode,
+		});
+		return result;
+	};
 
 	engine = {
 		run,

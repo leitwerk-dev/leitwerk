@@ -13,9 +13,8 @@ export type {
 } from "./operation.js";
 export { defineOperation } from "./operation.js";
 export * from "./ops/index.js";
-export { dispatchReactions } from "./reactions.js";
 export { record } from "./recorder.js";
-export { createEngineRunner } from "./runner.js";
+export { createEngineRunner, dispatchReactions } from "./runner.js";
 export type {
 	ActionExecutionFailureStage,
 	ActionExecutionResult,

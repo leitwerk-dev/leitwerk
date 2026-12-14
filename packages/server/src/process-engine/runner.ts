@@ -1,4 +1,5 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
+import { runPostCommitEffectList } from "../effects/post-commit-runner.js";
 import { type DecideResult, type Decision, type RejectedDecision, reject } from "./decision.js";
 import {
 	logProcessEngineError,
@@ -12,9 +13,54 @@ import type {
 	OperationMessages,
 	OperationSpec,
 } from "./operation.js";
-import { dispatchReactions } from "./reactions.js";
 import { record } from "./recorder.js";
 import type { EngineFailure, EngineResult, ProcessEngineDeps, RecordedDecision } from "./types.js";
+
+/** @internal */
+export type ReactionFailureCode =
+	| "input_dispatch_failed"
+	| "worker_reconcile_failed"
+	| "post_commit_failed";
+
+/** @internal */
+export type ReactionResult =
+	| { ok: true }
+	| { ok: false; code: ReactionFailureCode; message: string };
+
+/** @internal */
+export async function dispatchReactions<
+	TOp extends OperationSpec<string, OperationInputBase, unknown>,
+>(
+	deps: ProcessEngineDeps,
+	recorded: RecordedDecision<TOp>,
+	messages: OperationMessages = {},
+	options: { reportBestEffortFailures?: boolean } = {},
+): Promise<ReactionResult> {
+	/**
+	 * Reaction invariant: outside-world work runs only after durable recording and
+	 * after the per-process lock has been released. Extension events are reactions;
+	 * they are never emitted while the engine holds the process lock.
+	 *
+	 * Worker/input invariant: worker reconciliation and input dispatch happen here,
+	 * after inputs have already been persisted by record(...).
+	 */
+	const result = await runPostCommitEffectList(
+		deps,
+		recorded.reactions,
+		messages,
+		{
+			logger: deps.logger,
+			operationKind: recorded.operationKind,
+			stage: "post_commit",
+		},
+		options,
+	);
+	if (result.ok) return result;
+	if (result.code === "input_dispatch_failed" || result.code === "worker_reconcile_failed") {
+		return { ok: false, code: result.code, message: result.message };
+	}
+	return { ok: false, code: "post_commit_failed", message: result.message };
+}
 
 function resolveMessages<TOp extends OperationSpec<string, OperationInputBase, unknown>>(
 	operation: TOp,

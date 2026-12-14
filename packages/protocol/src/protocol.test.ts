@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mapWorkerEventToWsType } from "./protocol.js";
-import { isStreamableEvent } from "./streamable-events.js";
 
-describe("browser-projected worker events", () => {
+describe("mapWorkerEventToWsType", () => {
 	it.each([
 		["pi.stream.delta", "pi.stream.delta"],
 		["pi.turn.start", "pi.stream.started"],
@@ -16,8 +15,7 @@ describe("browser-projected worker events", () => {
 		["pi.usage", "pi.usage"],
 		["pi.compaction.start", "pi.compaction.start"],
 		["pi.compaction.end", "pi.compaction.end"],
-	])("streams %s as %s", (workerType, browserType) => {
-		expect(isStreamableEvent(workerType)).toBe(true);
+	])("maps streamable worker event %s to %s", (workerType, browserType) => {
 		expect(mapWorkerEventToWsType(workerType)).toBe(browserType);
 	});
 
@@ -25,7 +23,9 @@ describe("browser-projected worker events", () => {
 		"worker.trace",
 		"pi.tool.update",
 		"pi.unknown_future_event",
-	])("does not stream %s", (eventType) => {
-		expect(isStreamableEvent(eventType)).toBe(false);
+		"toString",
+		"constructor",
+	])("returns null for non-streamable or prototype key %s", (eventType) => {
+		expect(mapWorkerEventToWsType(eventType)).toBeNull();
 	});
 });

@@ -1,6 +1,5 @@
 import { getProcessTerminalIcon } from "../../lib/process-terminal-display.js";
 import type { ChronicleProjection, ChronicleTerminalRailItem } from "./chronicle-projection.js";
-import type { ChronicleTurnShape } from "./chronicle-view-model.js";
 
 export const CHRONICLE_ACTION_SECTION_ANCHOR_ID = "chronicle-action-section";
 export const CHRONICLE_PROCESS_ERROR_SECTION_ANCHOR_ID = "chronicle-process-error-section";
@@ -36,7 +35,7 @@ export interface ChronicleSelectableTurnItem extends ChronicleSelectableBaseItem
 	turnId: string;
 	turnRecordId: string;
 	status: "completed" | "in_progress" | "waiting";
-	shape: ChronicleTurnShape;
+	isFailed: boolean;
 	iteration?: ChronicleProjection["turnRailItems"][number]["iteration"];
 }
 
@@ -184,7 +183,7 @@ export function buildChronicleSelectableItems(
 								? "Ext"
 								: "You",
 				status: railItem.status,
-				shape: railItem.shape,
+				isFailed: railItem.isFailed,
 				...(railItem.iteration ? { iteration: railItem.iteration } : {}),
 			});
 		}
@@ -214,7 +213,7 @@ export function buildChronicleSelectableItems(
 					(item): item is ChronicleSelectableTurnItem =>
 						item.kind === "turn" &&
 						item.turnRecordId === input.pendingRailItem?.relatedTurnRecordId &&
-						item.shape === "square",
+						item.isFailed,
 				)
 			: undefined;
 	if (recoveryTurn) {

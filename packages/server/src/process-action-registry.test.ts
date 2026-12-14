@@ -1,8 +1,7 @@
-import type { ProcessInstance, ProcessProject } from "@leitwerk-dev/domain";
+import type { ProcessInstance } from "@leitwerk-dev/domain";
 import {
 	createTestProcessInstance,
 	createTestProcessProject,
-	createTestServerProcessContext,
 } from "@leitwerk-dev/extension-runtime/testing";
 import {
 	type DefinedProcessInput,
@@ -84,14 +83,6 @@ function getActionOrThrow(
 	return action;
 }
 
-function createVisibilityCtx(
-	process: ProcessInstance,
-	state: Record<string, unknown> = {},
-	projects: ProcessProject[] = [],
-) {
-	return createTestServerProcessContext({ process, projects, params: {}, state });
-}
-
 function createPlanReviewTurn(
 	overrides: Partial<HumanTurnDefinition<Record<string, never>, Record<string, never>>> = {},
 ) {
@@ -156,9 +147,7 @@ describe("ProcessActionRegistry", () => {
 			}),
 		]);
 
-		expect(
-			registry.listVisibleActions("test_process", createVisibilityCtx(makeFakeAgent())),
-		).toEqual([]);
+		expect(registry.listVisibleActions("test_process", makeFakeAgent())).toEqual([]);
 	});
 
 	it("derives human-turn action visibility from the current turn without action-level mapping", () => {
@@ -179,9 +168,7 @@ describe("ProcessActionRegistry", () => {
 		expect(registry.isTurnScopedAction("ticket_issue_process", "approve_plan")).toBe(true);
 		expect(registry.isTurnScopedAction("ticket_issue_process", "request_revision")).toBe(true);
 		expect(registry.isTurnScopedAction("ticket_issue_process", "handoff_review")).toBe(false);
-		expect(
-			registry.listVisibleActions("ticket_issue_process", createVisibilityCtx(makeFakeAgent(), {})),
-		).toEqual([
+		expect(registry.listVisibleActions("ticket_issue_process", makeFakeAgent())).toEqual([
 			expect.objectContaining({
 				id: "approve_plan",
 				label: "Approve plan",
@@ -285,9 +272,7 @@ describe("ProcessActionRegistry", () => {
 			candidateSelectedTurnId: "implement",
 			lifecycleStatus: null,
 		});
-		expect(
-			registry.listVisibleActions("ticket_issue_process", createVisibilityCtx(process, {})),
-		).toEqual([
+		expect(registry.listVisibleActions("ticket_issue_process", process)).toEqual([
 			expect.objectContaining({
 				id: "approve_plan",
 				label: "Approve plan",
@@ -557,12 +542,9 @@ describe("ProcessActionRegistry", () => {
 			lifecycleStatus: "waiting",
 		});
 
-		expect(
-			registry.listVisibleActions(
-				"single_prompt_external_complete_process",
-				createVisibilityCtx(process),
-			),
-		).toEqual([]);
+		expect(registry.listVisibleActions("single_prompt_external_complete_process", process)).toEqual(
+			[],
+		);
 		expect(
 			registry.getSelectedTurnSummary("single_prompt_external_complete_process", process),
 		).toEqual({

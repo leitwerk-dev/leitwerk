@@ -11,7 +11,6 @@ import {
 	formatChronicleTurnTitle,
 	formatOperatorDecisionLabel,
 	getChronicleTurnPreview,
-	getChronicleTurnShape,
 } from "./chronicle-view-model.js";
 
 function makeTurnRecord(overrides: Partial<TurnRecordView> = {}): TurnRecordView {
@@ -44,21 +43,21 @@ describe("chronicle view model", () => {
 		expect(title).toBe("Run Single Prompt");
 	});
 
-	it("maps turn records to distinct Turn Rail shapes", () => {
-		expect(getChronicleTurnShape(makeTurnRecord({ turnId: "run_single_prompt" }))).toBe("circle");
-		expect(getChronicleTurnShape(makeTurnRecord({ turnId: "run_llm_review" }))).toBe("diamond");
-		expect(getChronicleTurnShape(makeTurnRecord({ turnId: "plan_review" }))).toBe("pill");
-		expect(getChronicleTurnShape(makeTurnRecord({ outcome: "failed" }))).toBe("square");
+	it("marks failed turns as isFailed regardless of turn type", () => {
 		expect(
-			getChronicleTurnShape(
+			buildChronicleTurnRailItem(makeTurnRecord({ turnId: "run_single_prompt" })).isFailed,
+		).toBe(false);
+		expect(buildChronicleTurnRailItem(makeTurnRecord({ outcome: "failed" })).isFailed).toBe(true);
+		expect(
+			buildChronicleTurnRailItem(
 				makeTurnRecord({ turnType: "human", turnId: "implementation_review", outcome: "failed" }),
-			),
-		).toBe("square");
+			).isFailed,
+		).toBe(true);
 		expect(
-			getChronicleTurnShape(
+			buildChronicleTurnRailItem(
 				makeTurnRecord({ turnType: "external", turnId: "poem_review", outcome: "failed" }),
-			),
-		).toBe("square");
+			).isFailed,
+		).toBe(true);
 	});
 
 	it("classifies automatic turns as orchestration automation", () => {
@@ -70,7 +69,7 @@ describe("chronicle view model", () => {
 				presentation: "automatic_turn",
 				kindLabel: "Automation",
 				hierarchy: "primary",
-				shape: "circle",
+				isFailed: false,
 			}),
 		);
 	});

@@ -45,7 +45,7 @@ export function registerSettingsRoutes(
 	},
 ) {
 	function normalizedChange(request: FastifyRequest) {
-		const change = parseChange(request.body);
+		const { mode: _mode, ...change } = parseChange(request.body);
 		return {
 			...change,
 			value: change.value,

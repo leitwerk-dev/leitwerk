@@ -97,8 +97,6 @@ export function createProcessEventRepo(db: LeitwerkDb) {
 						'outcome', json_extract(${data}, '$.outcome'),
 						'params', json_object(
 							'summary', json_extract(${data}, '$.params.summary'),
-							'planMarkdown', json_extract(${data}, '$.params.planMarkdown'),
-							'reviewMarkdown', json_extract(${data}, '$.params.reviewMarkdown'),
 							'feedback', json_extract(${data}, '$.params.feedback')),
 						'report', json_extract(${data}, '$.report'),
 						'revision', json_extract(${data}, '$.revision'),

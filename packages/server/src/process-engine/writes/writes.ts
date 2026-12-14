@@ -6,6 +6,7 @@ import {
 	SYSTEM_ACTOR,
 	type TurnStartRecord,
 } from "@leitwerk-dev/domain";
+import type { ProcessLifecycleEffects } from "@leitwerk-dev/process-sdk";
 import type { DurableWsFrameInput } from "@leitwerk-dev/protocol";
 import type {
 	CompleteMappedItemInput,
@@ -391,4 +392,25 @@ export function stampActorOnQueuedInputs(writes: Writes, actor: Actor | undefine
 	writes.queuedInputs = writes.queuedInputs.map((queuedInput) =>
 		queuedInput.actor ? queuedInput : { ...queuedInput, actor },
 	);
+}
+
+/** @internal */
+export function appendProcessEffects(
+	writes: Writes,
+	process: ProcessInstance,
+	effects: ProcessLifecycleEffects,
+): void {
+	for (const [field, value] of Object.entries(effects.processPatch ?? {})) {
+		if (value === undefined) continue;
+		const key = field as keyof UpdateProcessInstanceInput & keyof typeof process;
+		applyProcessPatchField(writes, process, key, value as UpdateProcessInstanceInput[typeof key]);
+	}
+
+	for (const broadcast of effects.broadcasts ?? []) {
+		writes.broadcasts.push({
+			type: broadcast.type,
+			payload: broadcast.payload,
+			instanceId: process.id,
+		} as never);
+	}
 }

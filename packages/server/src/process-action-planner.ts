@@ -71,21 +71,7 @@ export async function planProcessAction(input: {
 		input.process,
 	);
 	const visibleAction = input.processActionRegistry
-		.listVisibleActions(input.process.processId, {
-			process: input.process,
-			projects: [...input.projects],
-			params: contextData.params,
-			state: contextData.state,
-			async transition() {},
-			emitEvent() {},
-			readSemanticTurnResultMarkdown() {
-				return null;
-			},
-			readProductTurnResultMarkdown() {
-				return null;
-			},
-			queueInput() {},
-		})
+		.listVisibleActions(input.process.processId, input.process)
 		.find((candidate) => candidate.id === input.actionId);
 	const actionSource = input.actionSource ?? "ui";
 	const resolvedTurnAction = input.processActionRegistry.resolveTurnScopedAction(

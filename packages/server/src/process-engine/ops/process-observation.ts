@@ -4,7 +4,6 @@ import { resolveCurrentExecutionTurnRecordId } from "../../process-execution.js"
 import { accept, reject } from "../decision.js";
 import { defineOperation } from "../operation.js";
 import { writeTurnWait } from "../turn-wait-state.js";
-import { supersedeExecution } from "../writes/build-process-abort-writes.js";
 import { reserveSelectedTurnStart } from "../writes/reserve-selected-turn-start.js";
 import {
 	appendProcessEvent,
@@ -12,6 +11,7 @@ import {
 	applyProcessPatchField,
 	createWrites,
 } from "../writes/writes.js";
+import { supersedeExecution } from "./abort-process.js";
 
 /** Background reads happen outside the process lock; their writes never bypass coordination. @internal */
 export const ApplyProcessObservation = defineOperation<

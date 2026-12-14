@@ -44,27 +44,7 @@ export function listCurrentVisibleActions(
 	if (!deps.processActionRegistry) {
 		return [];
 	}
-	const projects = deps.projects.listByInstance(process.id);
-	const { params, state } = deps.processActionRegistry.resolveContextData(
-		process.processId,
-		process,
-	);
-	const ctx = {
-		process,
-		projects,
-		params,
-		state,
-		async transition() {},
-		emitEvent() {},
-		readSemanticTurnResultMarkdown() {
-			return null;
-		},
-		readProductTurnResultMarkdown() {
-			return null;
-		},
-		queueInput() {},
-	};
-	return deps.processActionRegistry.listVisibleActions(process.processId, ctx);
+	return deps.processActionRegistry.listVisibleActions(process.processId, process);
 }
 
 export function listVisibleActionsForProcess(

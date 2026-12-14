@@ -58,8 +58,7 @@ export function normalizeSettingsLocator(locator: string): string {
 /** @internal */
 type SettingsDraft = Omit<SettingsOverride, "actor" | "createdAt" | "updatedAt">;
 /** @internal */
-type SettingsChange = Omit<SettingsWrite, "schemaVersion" | "mode"> &
-	Partial<Pick<SettingsWrite, "mode">>;
+type SettingsChange = Omit<SettingsWrite, "schemaVersion" | "mode">;
 /** @internal */
 type SubjectProcess = Pick<ProcessInstance, "id" | "processId" | "metadata">;
 /** @internal */
@@ -299,10 +298,6 @@ export function createScopedSettingsService(input: {
 				throw new SettingsError(
 					`${definition.form.label} on ${subject.label} uses an incompatible schema. Correct '${definition.key}' in Settings.`,
 				);
-			if (row.mode !== "replace")
-				throw new SettingsError(
-					`Append overrides are no longer supported. Reset '${definition.key}' in Settings.`,
-				);
 			value = parse(definition, row.value);
 			const source = {
 				subjectId,
@@ -310,7 +305,7 @@ export function createScopedSettingsService(input: {
 				label: subject.label,
 				revision: row.revision,
 				schemaVersion: row.schemaVersion,
-				mode: row.mode,
+				mode: "replace" as const,
 			};
 			sources = [source];
 		}
@@ -352,12 +347,11 @@ export function createScopedSettingsService(input: {
 						const saved = overrides.get(row.key);
 						if (
 							saved &&
-							(saved.mode !== row.mode ||
-								saved.schemaVersion !== row.schemaVersion ||
+							(saved.schemaVersion !== row.schemaVersion ||
 								!isDeepStrictEqual(saved.value, row.value))
 						)
 							throw new SettingsError(
-								`Repository aliases have conflicting overrides for '${row.key}'. Compare /settings?scope=${saved.subjectId} and /settings?scope=${row.subjectId}; make the values and modes agree or use inherited value on one scope, then refresh repositories.`,
+								`Repository aliases have conflicting overrides for '${row.key}'. Compare /settings?scope=${saved.subjectId} and /settings?scope=${row.subjectId}; make the values agree or use inherited value on one scope, then refresh repositories.`,
 								409,
 							);
 						overrides.set(row.key, row);
@@ -559,20 +553,16 @@ export function createScopedSettingsService(input: {
 		subjectId,
 		key,
 		value,
-		mode,
 		reset,
 	}: Omit<SettingsChange, "expectedRevision">) {
 		const subject = requireSubject(subjectId);
 		const definition = requireDefinition(key);
 		if (!definition.scopes.includes(subject.scopeType))
 			throw new SettingsError(`'${key}' does not apply to ${subject.scopeType}`);
-		mode ??= "replace";
-		if (mode !== "replace")
-			throw new SettingsError("Settings overrides must replace inherited values");
 		return {
 			subjectId: subject.id,
 			value: reset ? null : parse(definition, value),
-			mode,
+			mode: "replace" as const,
 			schemaVersion: definition.schemaVersion,
 		};
 	}
@@ -681,7 +671,7 @@ export function createScopedSettingsService(input: {
 					override.value,
 					subject.id,
 					`${subject.label}: ${definition.form.label}`,
-					override.schemaVersion !== definition.schemaVersion || override.mode !== "replace",
+					override.schemaVersion !== definition.schemaVersion,
 				);
 			}
 			return references;
@@ -735,7 +725,6 @@ export function createScopedSettingsService(input: {
 				subjectId: subject.id,
 				key: definition.key,
 				value,
-				mode: "replace",
 				reset: false,
 				expectedRevision: 0,
 				actor: SYSTEM_ACTOR,
