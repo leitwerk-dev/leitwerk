@@ -17,6 +17,7 @@ import { createServerProcessModelPolicy } from "../process-model-policy/index.js
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { createProcessQuestionService } from "../process-question-service.js";
 import { createIpcHandler } from "../supervisor/ipc-handler.js";
+import type { WorkerWebSocketIpcManager } from "../supervisor/worker-websocket-ipc.js";
 import type { createBroadcaster } from "../ws/broadcast.js";
 import { defineGraphFixtureProcess } from "./process-binding-fixtures.js";
 import { createDefaultTestProcessGraphRegistry } from "./process-fixtures.js";
@@ -353,6 +354,7 @@ export function createTestIpcHandler(
 		handleIntegrationToolCancel?: Parameters<
 			typeof createIpcHandler
 		>[0]["handleIntegrationToolCancel"];
+		webSocketIpc?: Pick<WorkerWebSocketIpcManager, "send">;
 	} = {},
 ) {
 	const processOperations = createProcessOperationCoordinator();
@@ -423,6 +425,7 @@ export function createTestIpcHandler(
 			commands,
 			workerEventLogger: opts.workerEventLogger,
 			appendDiagnosticTrace: opts.appendDiagnosticTrace,
+			webSocketIpc: opts.webSocketIpc ?? { send() {} },
 		},
 		callbacks,
 	);

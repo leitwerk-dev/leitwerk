@@ -1,4 +1,4 @@
-import { createIpcMessage } from "@leitwerk-dev/worker-protocol";
+import { createIpcMessage, type ServerToWorkerMessage } from "@leitwerk-dev/worker-protocol";
 import { describe, expect, it, vi } from "vitest";
 import { createProcessEngine } from "../process-engine/engine.js";
 import type { ProcessEngineDeps } from "../process-engine/types.js";
@@ -64,17 +64,26 @@ function setup(
 		receiptEpoch: "epoch",
 		readyAt: new Date().toISOString(),
 	});
+	const send = vi.fn((_instanceId: string, _workerId: string, msg: ServerToWorkerMessage) => {
+		if (msg.type === "worker.turn_start_accepted") {
+			return {
+				startState: deps.turnStarts.getById(start.id)?.state.kind,
+				turnStatus: deps.turnRecords.getById("turn")?.status,
+			};
+		}
+		return undefined;
+	});
 	const callbacks = {
-		onWorkerTurnStartAccepted: vi.fn(() => ({
-			startState: deps.turnStarts.getById(start.id)?.state.kind,
-			turnStatus: deps.turnRecords.getById("turn")?.status,
-		})),
-		onTurnTerminalRecorded: vi.fn(),
 		onTurnTerminalRecordingFailed: vi.fn(),
 		onWorkerFailed: vi.fn(),
 	};
 	const handler = createIpcHandler(
-		{ ...deps, commands, getLaunchCoordinator: options.getLaunchCoordinator },
+		{
+			...deps,
+			commands,
+			getLaunchCoordinator: options.getLaunchCoordinator,
+			webSocketIpc: { send },
+		},
 		callbacks,
 	);
 	const sendStart = (startRecordId = start.id) =>
@@ -119,6 +128,7 @@ function setup(
 		commands,
 		engineDeps,
 		processOperations,
+		send,
 		callbacks,
 		sendStart,
 		sendTerminal,
@@ -140,12 +150,15 @@ describe("worker turn acknowledgements through durable recording", () => {
 		s.sendStart();
 		await entered.promise;
 		try {
-			expect(s.callbacks.onWorkerTurnStartAccepted).toHaveBeenCalledWith(
+			expect(s.send).toHaveBeenCalledWith(
 				s.process.id,
 				s.lease.workerId,
-				{ startRecordId: s.start.id, turnRecordId: "turn" },
+				expect.objectContaining({
+					type: "worker.turn_start_accepted",
+					payload: { startRecordId: s.start.id, turnRecordId: "turn" },
+				}),
 			);
-			expect(s.callbacks.onWorkerTurnStartAccepted.mock.results[0]?.value).toEqual({
+			expect(s.send.mock.results[0]?.value).toEqual({
 				startState: "accepted",
 				turnStatus: "running",
 			});
@@ -174,10 +187,8 @@ describe("worker turn acknowledgements through durable recording", () => {
 		await flush();
 		s.sendStart();
 		await flush();
-		expect(s.callbacks.onWorkerTurnStartAccepted).toHaveBeenCalledTimes(2);
-		expect(
-			s.callbacks.onWorkerTurnStartAccepted.mock.results.map((result) => result.value),
-		).toEqual([
+		expect(s.send).toHaveBeenCalledTimes(2);
+		expect(s.send.mock.results.map((result) => result.value)).toEqual([
 			{ startState: "accepted", turnStatus: "running" },
 			{ startState: "accepted", turnStatus: "running" },
 		]);
@@ -195,7 +206,7 @@ describe("worker turn acknowledgements through durable recording", () => {
 		};
 		s.sendStart();
 		await flush();
-		expect(s.callbacks.onWorkerTurnStartAccepted).not.toHaveBeenCalled();
+		expect(s.send).not.toHaveBeenCalled();
 		expect(s.callbacks.onWorkerFailed).toHaveBeenCalledTimes(2);
 		expect(s.deps.turnRecords.listByInstance(s.process.id)).toEqual([]);
 		expect(s.deps.turnStarts.getById(s.start.id)?.state.kind).toBe("starting");
@@ -246,7 +257,9 @@ describe("worker turn acknowledgements through durable recording", () => {
 		};
 		s.sendTerminal(kind);
 		await flush();
-		expect(s.callbacks.onTurnTerminalRecorded).not.toHaveBeenCalled();
+		expect(
+			s.send.mock.calls.filter(([, , msg]) => msg.type === "worker.turn_terminal_recorded"),
+		).toEqual([]);
 		expect(s.deps.turnRecords.getById("turn")?.status).toBe("running");
 		expect(s.callbacks.onTurnTerminalRecordingFailed).toHaveBeenCalled();
 	});

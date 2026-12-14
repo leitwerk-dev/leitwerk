@@ -53,14 +53,10 @@ export function createFakeWorkerSupervisor(
 		},
 		abortTurn() {},
 		deliverInputs() {},
-		acceptTurnStart() {},
 		reconcileAcceptedTurnStart() {
 			return false;
 		},
-		acknowledgeTurnTerminal() {},
 		questionResponse() {},
-		integrationToolResult() {},
-		credentialUpdateResult() {},
 		getWorker(instanceId) {
 			return workers.get(instanceId);
 		},

@@ -1,5 +1,6 @@
 import type { WorkerLease } from "@leitwerk-dev/domain";
 import { createDurableWsFrame } from "@leitwerk-dev/protocol";
+import type { CreateProcessEventInput } from "../db/process-event-repo.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import {
 	type AppliedWorkerLeaseObservationResult,
@@ -37,6 +38,21 @@ export type ApplyWorkerLeaseObservationResult =
 			lease: WorkerLease | null;
 	  }
 	| IgnoredWorkerLeaseObservationResult;
+
+/** @internal */
+export function recordWorkerLifecycleEvent(
+	deps: Pick<RepositoryBundle, "events"> & { broadcaster: Broadcaster },
+	{ level, message, ...event }: CreateProcessEventInput & { level: string; message: string },
+): void {
+	deps.events.create(event);
+	deps.broadcaster.broadcast(
+		createDurableWsFrame({
+			type: "process.event",
+			instanceId: event.instanceId,
+			payload: { eventType: event.eventType, level, message },
+		}),
+	);
+}
 
 export function resolveActiveWorkerLease(
 	leases: Pick<RepositoryBundle, "leases">["leases"],
@@ -111,7 +127,7 @@ export function applyWorkerLeaseObservation(
 	}
 
 	const reason = input.reason ?? input.observation;
-	if (input.observation === "spawn_requested") {
+	if (!currentLease) {
 		const lease = deps.leases.create({
 			instanceId: input.instanceId,
 			workerId: input.workerId,
@@ -120,14 +136,6 @@ export function applyWorkerLeaseObservation(
 		});
 		broadcastWorkerState(deps.broadcaster, input.instanceId, lease, transition.from, reason);
 		return { kind: "applied", transition, lease };
-	}
-
-	if (!currentLease) {
-		return {
-			kind: "ignored",
-			reason: "no_active_lease",
-			currentLease: null,
-		};
 	}
 
 	const lease = deps.leases.update(currentLease.id, {

@@ -16,7 +16,7 @@ import { createFileBackedProcessSessionSnapshotStore } from "../process-session-
 import {
 	createWorkerConnectToken,
 	hashWorkerConnectToken,
-} from "../supervisor/worker-connect-token.js";
+} from "../supervisor/worker-websocket-ipc.js";
 import { registerInternalWorkerSessionSnapshotRoutes } from "./internal-worker-session-snapshot.js";
 
 const tempRoots: string[] = [];

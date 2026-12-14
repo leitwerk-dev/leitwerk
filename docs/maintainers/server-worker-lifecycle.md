@@ -102,6 +102,8 @@ Terminal worker observations trigger idempotent physical unit removal before per
 
 Worker messages use WebSocket (`/internal/workers/connect`) and `@leitwerk-dev/worker-protocol`. Server and worker artifacts must match the protocol API version (`2026-09-16`).
 
+The IPC handler sends acknowledgements and integration tool results to the connection identified by the incoming process and worker IDs. A replacement worker never receives replies intended for its predecessor. The supervisor handles worker startup and replays accepted starts on reconnect.
+
 ### Server to worker
 
 - **`worker.start`**: process state, prepared turn start, non-secret runtime settings, authorized integration-tool schemas, and LLM resource snapshot or model-provider credentials (numbered durable revisions or null-revision generated bootstrap material).

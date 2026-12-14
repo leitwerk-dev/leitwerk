@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecutionInspectionCapture } from "@leitwerk-dev/domain";
 import { describe, expect, it, vi } from "vitest";
-import { ingestExecutionInspection } from "../supervisor/execution-inspection-ingestor.js";
+import { ingestExecutionInspection } from "../supervisor/worker-event-ingestor.js";
 import { createOwnedDatabaseScope } from "../test-helpers/owned-test-deps.js";
 import { closeDatabase, initializeSchema } from "./database.js";
 import { createAllRepos } from "./repositories.js";

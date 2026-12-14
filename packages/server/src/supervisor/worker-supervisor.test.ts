@@ -74,20 +74,8 @@ function storageFixture(extensionSize = "50Gi", afterRecord?: () => Promise<void
 		getSupervisor: () => supervisor,
 		afterRecord,
 	});
-	const ipcHandler = createIpcHandler(
-		{ ...deps, commands },
-		{
-			onWorkerTurnStartAccepted(instanceId, workerId, payload) {
-				supervisor.acceptTurnStart(
-					instanceId,
-					workerId,
-					payload.startRecordId,
-					payload.turnRecordId,
-				);
-			},
-		},
-	);
 	const webSocketIpc = createWorkerWebSocketIpcManager();
+	const ipcHandler = createIpcHandler({ ...deps, commands, webSocketIpc }, {});
 	const supervisor = createWorkerSupervisor({
 		...deps,
 		config,
