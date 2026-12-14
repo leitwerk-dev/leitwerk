@@ -138,7 +138,6 @@ export const AcceptWorkerTurnStart = defineOperation<
 				...(start.startKind === "continue"
 					? {
 							processPatch: { metadata: metadataAfterAcceptedContinue(ctx.process.metadata) },
-							changedFields: ["metadata"],
 						}
 					: {}),
 				turnRecordWrites: [

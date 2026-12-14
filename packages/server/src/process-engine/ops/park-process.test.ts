@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createTestProcessInstance } from "../../test-helpers/process-model-fixtures.js";
-import { buildParkProcessWrites } from "../ops/park-process.js";
+import { buildParkProcessWrites } from "./lifecycle-ops.js";
 
 function createProcess(overrides: Parameters<typeof createTestProcessInstance>[0]) {
 	return createTestProcessInstance({

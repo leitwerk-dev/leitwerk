@@ -10,39 +10,25 @@ import {
 } from "@leitwerk-dev/domain";
 import { parseStructuralProcessState } from "@leitwerk-dev/process-sdk";
 import { type DurableWsFrameInput, WS_PRIMARY_PATH_TYPES } from "@leitwerk-dev/protocol";
-import type { RepositoryBundle } from "../../db/repositories.js";
+import type { UpdateProcessInstanceInput } from "../db/process-instance-repo.js";
+import type { RepositoryBundle } from "../db/repositories.js";
 import {
 	buildExtensionEventEffect,
+	type DeferredProcessExtensionEvent,
 	type PostCommitEffect,
-} from "../../effects/post-commit-effect.js";
-import { applyRequiredFutureExecutionTransitionPlan } from "../../future-execution/transition-planner.js";
-import type { ProcessGraphRegistry } from "../../process-graph.js";
+} from "../effects/post-commit-effect.js";
+import { applyRequiredFutureExecutionTransitionPlan } from "../future-execution/transition-planner.js";
+import type { ProcessGraphRegistry } from "../process-graph.js";
 import {
 	buildInputQueuedFrames,
 	persistQueuedProcessInputs,
 	type QueuedProcessInput,
-} from "../../process-input-dispatch.js";
-import { buildProjectUpdatedEffect } from "../../project-mutation-service.js";
-import { selectedTurnRequiresWorker } from "../turn-worker-requirement.js";
-import type { DeferredProcessExtensionEvent } from "./deferred-extension-events.js";
+} from "../process-input-dispatch.js";
+import { buildProjectUpdatedEffect } from "../project-mutation-service.js";
+import { selectedTurnRequiresWorker } from "./transitions.js";
 import type { WorkerIntent, Writes } from "./writes.js";
 
-export interface RecordWritesDeps
-	extends Pick<
-		RepositoryBundle,
-		| "processes"
-		| "events"
-		| "inputs"
-		| "leafOutcomeSnapshots"
-		| "turnRecords"
-		| "turnStarts"
-		| "turnAnnotations"
-		| "futureExecutions"
-		| "pendingExternalSourceFires"
-		| "projects"
-		| "questionRequests"
-		| "transaction"
-	> {}
+export type RecordWritesDeps = Pick<RepositoryBundle, "transaction">;
 
 /** @internal */
 export interface RecordCommit {
@@ -54,6 +40,10 @@ export interface RecordCommit {
 	processBefore: ProcessInstance | null;
 	/** @internal */
 	processAfter: ProcessInstance | null;
+	/** @internal */
+	committedProcessPatch: UpdateProcessInstanceInput;
+	/** @internal */
+	committedChangedFields: string[];
 	/** @internal */
 	committedProject: ProcessProject | null;
 	/** @internal */
@@ -75,6 +65,34 @@ export interface RecordCommit {
 	extensionEvents: DeferredProcessExtensionEvent[];
 	/** @internal */
 	workerIntent?: WorkerIntent;
+}
+
+function isProcessFieldEqual(field: string, before: unknown, after: unknown): boolean {
+	if (field === "metadata" || field === "currentExecution") {
+		return JSON.stringify(before ?? null) === JSON.stringify(after ?? null);
+	}
+	return before === after;
+}
+
+function diffProcessPatch(
+	before: ProcessInstance | null,
+	writes: Pick<Writes, "processPatch" | "refreshFields">,
+): { effectivePatch: UpdateProcessInstanceInput; changedFields: string[] } {
+	const effectivePatch: UpdateProcessInstanceInput = {};
+	const changedFields: string[] = [];
+	const forced = new Set<string>(writes.refreshFields ?? []);
+	for (const [key, value] of Object.entries(writes.processPatch)) {
+		if (value === undefined) continue;
+		if (
+			forced.has(key) ||
+			!before ||
+			!isProcessFieldEqual(key, before[key as keyof ProcessInstance], value)
+		) {
+			(effectivePatch as Record<string, unknown>)[key] = value;
+			changedFields.push(key);
+		}
+	}
+	return { effectivePatch, changedFields };
 }
 
 function hasPrimaryPathRefChange(
@@ -249,9 +267,10 @@ export function commitWrites(
 			committedLeafOutcomeSnapshots.push(repos.leafOutcomeSnapshots.create(write.input));
 		}
 
+		const { effectivePatch, changedFields } = diffProcessPatch(processBefore, writes);
 		const processAfter =
-			writes.changedFields.length > 0
-				? repos.processes.update(instanceId, writes.processPatch, {
+			changedFields.length > 0
+				? repos.processes.update(instanceId, effectivePatch, {
 						preserveUpdatedAt: writes.preserveUpdatedAt,
 					})
 				: repos.processes.getById(instanceId);
@@ -310,6 +329,8 @@ export function commitWrites(
 			instanceId,
 			processBefore,
 			processAfter,
+			committedProcessPatch: effectivePatch,
+			committedChangedFields: changedFields,
 			committedProject,
 			initialProjects,
 			committedTurnRecords,
@@ -336,20 +357,20 @@ export function deriveReactions(
 	if (commit.committedProject) effects.push(buildProjectUpdatedEffect(commit.committedProject));
 	for (const project of commit.initialProjects ?? [])
 		effects.push(buildProjectUpdatedEffect(project));
-	if (writes.changedFields.length > 0) {
+	if (commit.committedChangedFields.length > 0) {
 		const includeClosedAt =
 			commit.processAfter !== null &&
 			(commit.processBefore?.closedAt ?? null) !== (commit.processAfter.closedAt ?? null);
 		const processPatch = {
-			...writes.processPatch,
+			...commit.committedProcessPatch,
 			...(commit.processAfter?.updatedAt ? { updatedAt: commit.processAfter.updatedAt } : {}),
 			...(includeClosedAt ? { closedAt: commit.processAfter?.closedAt ?? null } : {}),
 		};
 		let changedFields =
 			commit.processAfter?.updatedAt !== commit.processBefore?.updatedAt &&
-			!writes.changedFields.includes("updatedAt")
-				? [...writes.changedFields, "updatedAt"]
-				: writes.changedFields;
+			!commit.committedChangedFields.includes("updatedAt")
+				? [...commit.committedChangedFields, "updatedAt"]
+				: commit.committedChangedFields;
 		if (includeClosedAt && !changedFields.includes("closedAt")) {
 			changedFields = [...changedFields, "closedAt"];
 		}

@@ -16,19 +16,19 @@ import { generateId } from "../db/repo-helpers.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
+import { buildServerTransitionWrites, reserveSelectedTurnStart } from "./transitions.js";
 import { deferTurnWaitStarts } from "./turn-wait-state.js";
-import { buildServerTransitionWrites } from "./writes/build-server-transition-writes.js";
-import { reserveSelectedTurnStart } from "./writes/reserve-selected-turn-start.js";
 import {
 	appendProcessEvent,
 	applyProcessPatchField,
 	createWrites,
+	type DecisionMetadata,
 	isWriteBuildFailure,
 	mergeWrites,
 	type WriteBuildFailure,
 	type WriteBuildResult,
 	type Writes,
-} from "./writes/writes.js";
+} from "./writes.js";
 
 type MappedRunRepo = RepositoryBundle["mappedRuns"];
 type Registry = Pick<ProcessActionRegistry, "getTurnDefinition" | "resolveContextData">;
@@ -125,13 +125,14 @@ export async function planMappedTurnEntries(input: {
 	projects: Pick<RepositoryBundle["projects"], "listByInstance">;
 	process: ProcessInstance;
 	writes: Writes;
+	metadata?: DecisionMetadata;
 }): Promise<{ ok: true } | WriteBuildFailure> {
 	const { writes } = input;
 	const active = input.mappedRuns?.getActiveByInstance(input.process.id) ?? null;
 	let activeAborted = false;
 	for (let entry = 0; entry <= MAX_EMPTY_MAPPED_ENTRIES; entry += 1) {
 		// An empty mapped run may route straight into another gated turn.
-		deferTurnWaitStarts(input.processGraphs, input.process, writes);
+		deferTurnWaitStarts(input.processGraphs, input.process, writes, input.metadata);
 		const candidate: ProcessInstance = { ...input.process, ...writes.processPatch };
 		const startIndex = writes.turnStartWrites.findIndex(
 			(write) =>

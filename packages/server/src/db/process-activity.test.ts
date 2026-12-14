@@ -2,8 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { commitWrites, deriveReactions } from "../process-engine/writes/commit-writes.js";
-import { createWrites } from "../process-engine/writes/writes.js";
+import { commitWrites, deriveReactions } from "../process-engine/commit.js";
+import { createWrites } from "../process-engine/writes.js";
 import { closeDatabase, createDatabase } from "./database.js";
 import { createAllRepos } from "./repositories.js";
 
@@ -25,7 +25,6 @@ it("persists scheduling without activity or list movement across file-backed res
 		for (let revision = 1; revision <= 5; revision++) {
 			const writes = createWrites({
 				processPatch: { metadata: { revision, nextCheckAt: revision * 30_000 } },
-				changedFields: ["metadata"],
 				preserveUpdatedAt: true,
 			});
 			const commit = commitWrites(repos, waiting.id, writes);
@@ -56,7 +55,6 @@ it("persists scheduling without activity or list movement across file-backed res
 		});
 		const writes = createWrites({
 			processPatch: { stateJson: '{"status":"new evidence"}' },
-			changedFields: ["stateJson"],
 		});
 		const commit = commitWrites(repos, waiting.id, writes);
 		expect(commit.processAfter?.updatedAt).not.toBe(timestamp);

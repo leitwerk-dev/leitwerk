@@ -1,23 +1,69 @@
 import { createDurableWsFrame } from "@leitwerk-dev/protocol";
 import { broadcastFutureExecutionUpdated } from "../future-execution-broadcast.js";
 import { logProcessEngineError } from "../process-engine/internal-failures.js";
+import { selectedTurnRequiresWorker } from "../process-engine/transitions.js";
 import type {
 	EngineFailureStage,
 	ProcessEngineDeps,
 	ProcessEngineLogger,
+	ProcessTurnSelectionChange,
 } from "../process-engine/types.js";
-import { reconcileWorkerForProcessTurnSelection } from "../process-engine/worker-reconciliation.js";
-import {
-	type DeferredProcessExtensionEvent,
-	emitDeferredExtensionEvent,
-} from "../process-engine/writes/deferred-extension-events.js";
-import type { WorkerIntent } from "../process-engine/writes/writes.js";
+import type { WorkerIntent } from "../process-engine/writes.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
 import { dispatchProcessInputs } from "../process-input-dispatch.js";
 import type { ProcessTitleGenerator } from "../process-title-generator.js";
 import type { WorkerSupervisor } from "../supervisor/worker-supervisor.js";
 import type { Broadcaster } from "../ws/broadcast.js";
-import type { PostCommitEffect } from "./post-commit-effect.js";
+import {
+	type DeferredProcessExtensionEvent,
+	emitDeferredExtensionEvent,
+	type PostCommitEffect,
+} from "./post-commit-effect.js";
+
+/** @internal */
+export interface WorkerReconciliationResult {
+	/** @internal */
+	startedWorker: boolean;
+}
+
+/** @internal */
+export async function reconcileWorkerForProcessTurnSelection(
+	supervisor: WorkerSupervisor | undefined,
+	instanceId: string,
+	processId: string,
+	processGraphs: ProcessGraphRegistry | undefined,
+	change: ProcessTurnSelectionChange,
+): Promise<WorkerReconciliationResult> {
+	if (!supervisor) {
+		return { startedWorker: false };
+	}
+	if (
+		change.fromTurnId === change.toTurnId &&
+		change.fromLifecycleStatus === change.toLifecycleStatus
+	) {
+		return { startedWorker: false };
+	}
+
+	const worker = supervisor.getWorker(instanceId);
+	const reason = `turn_changed:${change.toTurnId ?? change.toLifecycleStatus}`;
+	const targetNeedsWorker = selectedTurnRequiresWorker(processGraphs, {
+		processId,
+		selectedTurnId: change.toTurnId,
+		lifecycleStatus: change.toLifecycleStatus,
+	});
+	if (!targetNeedsWorker) {
+		if (worker) {
+			await supervisor.stopWorker(instanceId, reason);
+		}
+		return { startedWorker: false };
+	}
+
+	if (worker) {
+		await supervisor.stopWorker(instanceId, reason);
+	}
+	await supervisor.spawnWorker(instanceId);
+	return { startedWorker: true };
+}
 
 /** @internal */
 export type PostCommitEffectFailureCode =

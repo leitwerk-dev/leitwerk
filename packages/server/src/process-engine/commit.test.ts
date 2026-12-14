@@ -1,8 +1,8 @@
 import { createEmptyStructuralProcessState } from "@leitwerk-dev/process-sdk";
 import { WS_PRIMARY_PATH_TYPES } from "@leitwerk-dev/protocol";
 import { describe, expect, it } from "vitest";
-import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
-import { commitWrites, deriveReactions } from "./commit-writes.js";
+import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
+import { commitWrites, deriveReactions } from "./commit.js";
 import { createWrites, type Writes } from "./writes.js";
 
 function recordWrites(
@@ -11,22 +11,7 @@ function recordWrites(
 	writes: Writes,
 	options: Parameters<typeof deriveReactions>[2] = {},
 ) {
-	const commit = commitWrites(
-		{
-			processes: deps.processes,
-			events: deps.events,
-			inputs: deps.inputs,
-			leafOutcomeSnapshots: deps.leafOutcomeSnapshots,
-			turnRecords: deps.turnRecords,
-			turnStarts: deps.turnStarts,
-			turnAnnotations: deps.turnAnnotations,
-			futureExecutions: deps.futureExecutions,
-			questionRequests: deps.questionRequests,
-			transaction: deps.transaction,
-		},
-		instanceId,
-		writes,
-	);
+	const commit = commitWrites(deps, instanceId, writes);
 	return {
 		extensionEvents: commit.extensionEvents,
 		workerIntent: commit.workerIntent,
@@ -96,7 +81,6 @@ describe("record writes", () => {
 				selectedTurnId: "plan_review",
 				lifecycleStatus: "waiting",
 			},
-			changedFields: ["selectedTurnId", "lifecycleStatus"],
 			turnRecordWrites: [
 				{
 					kind: "update",
@@ -243,7 +227,6 @@ describe("record writes", () => {
 					selectedTurnId: "plan_review",
 					lifecycleStatus: "waiting",
 				},
-				changedFields: ["selectedTurnId", "lifecycleStatus"],
 			}),
 		);
 		const updated = deps.processes.getById(process.id);
@@ -281,7 +264,6 @@ describe("record writes", () => {
 			process.id,
 			createWrites({
 				processPatch: { selectedTurnId: null, lifecycleStatus: "completed" },
-				changedFields: ["selectedTurnId", "lifecycleStatus"],
 			}),
 		);
 		const updated = deps.processes.getById(process.id);
@@ -318,7 +300,6 @@ describe("record writes", () => {
 			process.id,
 			createWrites({
 				processPatch: { stateJson: "{}" },
-				changedFields: ["stateJson"],
 				turnRecordWrites: [
 					{
 						kind: "create",
@@ -407,7 +388,6 @@ describe("record writes", () => {
 				processPatch: {
 					lifecycleStatus: "active",
 				},
-				changedFields: ["lifecycleStatus"],
 				turnRecordWrites: [
 					{
 						kind: "create",
@@ -490,7 +470,6 @@ describe("record writes", () => {
 						},
 					}),
 				},
-				changedFields: ["stateJson"],
 				turnRecordWrites: [
 					{
 						kind: "update",
@@ -584,7 +563,6 @@ describe("record writes", () => {
 						},
 					}),
 				},
-				changedFields: ["stateJson"],
 			}),
 		);
 

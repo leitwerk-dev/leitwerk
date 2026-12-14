@@ -3,14 +3,14 @@ import { planCancelScheduledAction } from "../../future-execution/transition-pla
 import { resolveCurrentExecutionTurnRecordId } from "../../process-execution.js";
 import { accept, reject } from "../decision.js";
 import { defineOperation } from "../operation.js";
+import { reserveSelectedTurnStart } from "../transitions.js";
 import { writeTurnWait } from "../turn-wait-state.js";
-import { reserveSelectedTurnStart } from "../writes/reserve-selected-turn-start.js";
 import {
 	appendProcessEvent,
 	applyMetadataPatch,
 	applyProcessPatchField,
 	createWrites,
-} from "../writes/writes.js";
+} from "../writes.js";
 import { supersedeExecution } from "./abort-process.js";
 
 /** Background reads happen outside the process lock; their writes never bypass coordination. @internal */

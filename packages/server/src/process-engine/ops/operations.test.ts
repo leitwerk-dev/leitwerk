@@ -190,7 +190,7 @@ describe("ProcessEngine operation decisions", () => {
 
 		expect(decision.ok).toBe(true);
 		if (!decision.ok) return;
-		expect(decision.writes.changedFields).toEqual([]);
+		expect(decision.writes.processPatch).toEqual({});
 		expect(decision.writes.turnRecordWrites).toEqual([]);
 	});
 

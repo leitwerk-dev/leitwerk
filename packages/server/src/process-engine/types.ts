@@ -45,7 +45,7 @@ import type {
 	DeferredProcessActivationSnapshotResult,
 	PreparedDeferredProcessActivation,
 } from "./ops/deferred-process-activation.js";
-import type { Writes } from "./writes/writes.js";
+import type { Writes } from "./writes.js";
 
 /** @internal */
 export interface ParkProcessLifecyclePayload {

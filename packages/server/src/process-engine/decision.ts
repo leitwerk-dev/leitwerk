@@ -1,11 +1,7 @@
 import type { PostCommitEffect } from "../effects/post-commit-effect.js";
-import type { RecordCommit } from "../process-engine/writes/commit-writes.js";
-import {
-	createWrites,
-	type DecisionMetadata,
-	type Writes,
-} from "../process-engine/writes/writes.js";
+import type { RecordCommit } from "./commit.js";
 import type { EngineErrorCode } from "./types.js";
+import { createWrites, type DecisionMetadata, type Writes } from "./writes.js";
 
 export type Reaction = PostCommitEffect;
 

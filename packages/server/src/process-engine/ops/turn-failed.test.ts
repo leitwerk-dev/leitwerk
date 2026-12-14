@@ -1,7 +1,7 @@
 import { createGenericFailedTurnRecoveryContext } from "@leitwerk-dev/domain";
 import { describe, expect, it } from "vitest";
 import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
-import { buildTurnFailedWrites } from "../ops/turn-failed.js";
+import { buildTurnFailedWrites } from "./turn-failed.js";
 
 const genericRecoveryContext = createGenericFailedTurnRecoveryContext();
 const promptBranchDriftDetails = {

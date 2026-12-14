@@ -5,7 +5,7 @@ import { getDefaultConfig } from "./config/config-loader.js";
 import { createLaunchCoordinator } from "./launch-coordinator.js";
 import { createLaunchPipeline, initialLaunchSteps } from "./launch-pipeline.js";
 import { createProcessEngine } from "./process-engine/engine.js";
-import { StartProcess } from "./process-engine/ops/start-process.js";
+import { StartProcess } from "./process-engine/ops/lifecycle-ops.js";
 import { commitProcessLaunch } from "./process-launch-executor.js";
 import { createServerProcessModelPolicy } from "./process-model-policy/index.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";

@@ -2,8 +2,8 @@ import type { Actor } from "@leitwerk-dev/domain";
 import type { InitialProcessBinding } from "@leitwerk-dev/process-sdk";
 import { accept, modelOverrideMetadata, noWrites, reject } from "../decision.js";
 import { defineOperation } from "../operation.js";
+import { buildTurnSelectionWrites } from "../transitions.js";
 import { pendingTurnWait, turnWaitPredicate, writeTurnWait } from "../turn-wait-state.js";
-import { buildTurnSelectionWrites } from "../writes/build-turn-selection-writes.js";
 import {
 	appendProcessEvent,
 	applyProcessPatchField,
@@ -11,7 +11,7 @@ import {
 	type DecisionMetadata,
 	isWriteBuildFailure,
 	stampActorOnEvents,
-} from "../writes/writes.js";
+} from "../writes.js";
 
 /** Initialize waiting after a compatible process-definition migration. */
 export const ArmTurnWait = defineOperation<"arm_turn_wait", { instanceId: string }, void>({
@@ -185,7 +185,7 @@ export const ResolveTurnWait = defineOperation<"resolve_turn_wait", ResolveTurnW
 		writes.preserveUpdatedAt =
 			input.result !== "error" &&
 			message === wait.message &&
-			writes.changedFields.every((field) => field === "metadata");
+			Object.keys(writes.processPatch).every((field) => field === "metadata");
 		return accept({ writes });
 	},
 });

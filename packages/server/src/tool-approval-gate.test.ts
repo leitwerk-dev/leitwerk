@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { closeDatabase } from "./db/database.js";
-import { commitWrites } from "./process-engine/writes/commit-writes.js";
-import { createWrites } from "./process-engine/writes/writes.js";
+import { commitWrites } from "./process-engine/commit.js";
+import { createWrites } from "./process-engine/writes.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { createTestDeps } from "./test-helpers/unit-deps.js";
 import { createToolApprovalGate } from "./tool-approval-gate.js";

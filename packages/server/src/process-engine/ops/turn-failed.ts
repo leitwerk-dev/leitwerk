@@ -13,7 +13,7 @@ import {
 	createWrites,
 	updateProcessMetadata,
 	type Writes,
-} from "../writes/writes.js";
+} from "../writes.js";
 
 /** @internal */
 export interface TurnFailedWritesInput {

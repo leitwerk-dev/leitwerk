@@ -69,7 +69,7 @@ export const AutomaticRetryStartup = defineOperation<
 					],
 					// Refresh the recovery projection only when retained metadata changes.
 					processPatch: { currentExecution: ctx.process.currentExecution },
-					changedFields: ["currentExecution"],
+					refreshFields: ["currentExecution"],
 				},
 			});
 		}

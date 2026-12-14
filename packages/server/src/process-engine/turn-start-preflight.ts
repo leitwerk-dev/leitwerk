@@ -25,7 +25,7 @@ import {
 	defaultWorkerRuntimeProfile,
 	selectWorkerRuntimeProfile,
 } from "../worker-runtime-profile-selection.js";
-import type { Writes } from "./writes/writes.js";
+import type { Writes } from "./writes.js";
 
 export interface TurnStartPreflightDeps {
 	processActionRegistry?: Pick<

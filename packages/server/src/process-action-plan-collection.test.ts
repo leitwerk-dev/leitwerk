@@ -1,11 +1,11 @@
 import type { ProcessActionDefinition } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
-import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
-import { createDefaultTestProcessGraphRegistry } from "../../test-helpers/process-fixtures.js";
 import {
 	collectProcessActionPlan,
 	collectPureProcessActionPlan,
-} from "./build-process-action-writes.js";
+} from "./process-action-planner.js";
+import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
+import { createDefaultTestProcessGraphRegistry } from "./test-helpers/process-fixtures.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
 
@@ -76,7 +76,6 @@ describe("collectProcessActionPlan", () => {
 			stateJson: JSON.stringify({}),
 			planRevision: 2,
 		});
-		expect(planned.changedFields.filter((field) => field === "planRevision")).toHaveLength(1);
 		expect(planned.events.some((event) => event.eventType === "plan_revision_requested")).toBe(
 			false,
 		);

@@ -22,7 +22,7 @@ import {
 	toLaunchPipelineCommit,
 } from "./launch-pipeline.js";
 import type { LauncherRecentValuesService } from "./launcher-recent-values-service.js";
-import { StartProcess } from "./process-engine/ops/start-process.js";
+import { StartProcess } from "./process-engine/ops/lifecycle-ops.js";
 import type { ProcessEngine } from "./process-engine/types.js";
 import {
 	type CommittedLaunchReplay,

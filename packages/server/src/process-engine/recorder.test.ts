@@ -1,7 +1,5 @@
 import type { ProcessInput, ProcessInstance } from "@leitwerk-dev/domain";
 import { describe, expect, it, vi } from "vitest";
-import type { RecordCommit } from "../process-engine/writes/commit-writes.js";
-import { createWrites, type Writes } from "../process-engine/writes/writes.js";
 import type {
 	ProcessModelPolicyEvaluationSubject,
 	ServerProcessModelPolicy,
@@ -13,10 +11,12 @@ import {
 	createTestModelPolicy,
 	createTestTurnStart,
 } from "../test-helpers/process-model-fixtures.js";
+import type { RecordCommit } from "./commit.js";
 import { accept } from "./decision.js";
 import { defineOperation } from "./operation.js";
 import { record } from "./recorder.js";
 import type { ProcessEngineDeps, RecordResult } from "./types.js";
+import { createWrites, type Writes } from "./writes.js";
 
 type ProcessTurnEvaluationSubject = Extract<
 	ProcessModelPolicyEvaluationSubject,
@@ -130,7 +130,6 @@ describe("ProcessEngine recorder", () => {
 				lifecycleStatus: "active",
 				selectedTurnId: "generate_plan",
 			},
-			changedFields: ["lifecycleStatus", "selectedTurnId"],
 			turnRecordWrites: [
 				{
 					kind: "create",
@@ -207,7 +206,6 @@ describe("ProcessEngine recorder", () => {
 
 		const result = await recordAccepted(deps, process, {
 			processPatch: { lifecycleStatus: "active" },
-			changedFields: ["lifecycleStatus"],
 			futureExecutionPlans: [
 				{
 					kind: "consume",
@@ -232,7 +230,6 @@ describe("ProcessEngine recorder", () => {
 		});
 		const writes = createWrites({
 			processPatch: { selectedTurnId: "generate_plan", lifecycleStatus: "active" },
-			changedFields: ["selectedTurnId", "lifecycleStatus"],
 			queuedInputs: [{ source: "system", kind: "instruction", bodyMarkdown: "startup input" }],
 			workerIntent: { kind: "reconcile" },
 		});
@@ -332,7 +329,6 @@ describe("ProcessEngine recorder", () => {
 		const process = deps.processes.create({ processId: "ticket_issue_process" });
 		const writes = createWrites({
 			processPatch: { lifecycleStatus: "active" },
-			changedFields: ["lifecycleStatus"],
 		});
 
 		const result = await recordAccepted(deps, process, writes);
@@ -363,7 +359,6 @@ describe("ProcessEngine recorder", () => {
 		});
 		const writes = createWrites({
 			processPatch: { selectedTurnId: "generate_plan", lifecycleStatus: "active" },
-			changedFields: ["selectedTurnId", "lifecycleStatus"],
 			turnStartWrites: [
 				{
 					kind: "create",
@@ -464,7 +459,6 @@ describe("ProcessEngine recorder", () => {
 		);
 		const writes = createWrites({
 			processPatch: { lifecycleStatus: "active" },
-			changedFields: ["lifecycleStatus"],
 		});
 
 		const result = await recordAccepted(deps, process, writes, {

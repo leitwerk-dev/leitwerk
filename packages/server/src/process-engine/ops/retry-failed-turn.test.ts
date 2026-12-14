@@ -2,7 +2,7 @@ import type { ProcessTurnRecord, TurnStartRecord } from "@leitwerk-dev/domain";
 import { describe, expect, it } from "vitest";
 import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
 import { createDefaultTestProcessGraphRegistry } from "../../test-helpers/process-fixtures.js";
-import { buildRetryWrites } from "../ops/retry-failed-turn.js";
+import { buildRetryWrites } from "./retry-failed-turn.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
 
@@ -51,9 +51,6 @@ describe("buildRetryWrites", () => {
 				retryFromTurnRecordId: "trn_impl_2",
 			},
 		});
-		expect(planned.changedFields).toEqual(
-			expect.arrayContaining(["selectedTurnId", "lifecycleStatus", "metadata"]),
-		);
 		expect(planned.workerIntent).toEqual({ kind: "restart_worker" });
 		expect(planned.turnStartWrites).toEqual([
 			{

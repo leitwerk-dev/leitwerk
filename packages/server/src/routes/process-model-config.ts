@@ -1,7 +1,7 @@
 import type { ProcessModelConfigResponseBody } from "@leitwerk-dev/protocol/http-contracts";
 import type { FastifyInstance } from "fastify";
 import { reconcileFutureExecutionModelBlocks } from "../future-execution/reconciliation.js";
-import { UpdateModelConfig } from "../process-engine/ops/update-model-config.js";
+import { UpdateModelConfig } from "../process-engine/ops/lifecycle-ops.js";
 import {
 	parseProcessModelConfigPatch,
 	prepareProcessModelConfig,
