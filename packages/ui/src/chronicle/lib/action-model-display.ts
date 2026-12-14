@@ -1,10 +1,10 @@
 import { trimToNull } from "@leitwerk-dev/domain";
+import { resolvePromptCacheSwitch } from "@leitwerk-dev/protocol";
 import type {
 	ModelProfileOptionSummary,
 	ProcessActionModelPreview,
 	ProcessActionModelResolutionPreview,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { resolvePromptCacheSwitch } from "@leitwerk-dev/protocol/http-contracts";
 
 export interface ActionModelDisplay {
 	blankOptionLabel: string;

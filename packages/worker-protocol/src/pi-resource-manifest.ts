@@ -1,3 +1,4 @@
+import { copiedUnknownRecordSchema } from "@leitwerk-dev/domain";
 import * as v from "valibot";
 import { validateResourceRelativePath } from "./pi-resource-bundle.js";
 
@@ -8,7 +9,7 @@ const nonBlankStringSchema = v.pipe(
 	v.string(),
 	v.check((value) => value.trim() !== "", "Expected a non-empty string"),
 );
-const jsonObjectSchema = v.record(v.string(), v.unknown());
+const jsonObjectSchema = copiedUnknownRecordSchema;
 const positiveSafeIntegerSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 const nonNegativeSafeIntegerSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 

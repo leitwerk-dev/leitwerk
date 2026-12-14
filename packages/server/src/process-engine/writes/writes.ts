@@ -1,9 +1,8 @@
 import {
 	type Actor,
-	CONTINUE_PROMPT_METADATA_KEY,
-	FAILED_TURN_RECOVERY_METADATA_KEY,
 	type ProcessInstance,
 	SYSTEM_ACTOR,
+	TURN_CONTINUATION_METADATA_KEYS,
 	type TurnStartRecord,
 } from "@leitwerk-dev/domain";
 import type { ProcessLifecycleEffects } from "@leitwerk-dev/process-sdk";
@@ -154,13 +153,7 @@ export interface DecisionMetadata {
 
 const METADATA_KEY_GROUPS = {
 	retry: ["retryForkPiEntryId", "retryFromTurnRecordId"],
-	continuation: [
-		"continueFromPiEntryId",
-		"continueFromTurnRecordId",
-		"continueSavedPrimaryLeafEntryId",
-		CONTINUE_PROMPT_METADATA_KEY,
-		FAILED_TURN_RECOVERY_METADATA_KEY,
-	],
+	continuation: TURN_CONTINUATION_METADATA_KEYS,
 } as const;
 
 /** @internal */

@@ -1,4 +1,4 @@
-import { normalizeStringArray, trimToNull } from "./string-normalize.js";
+import { normalizeStringArray, readNonBlankString, trimToNull } from "./string-normalize.js";
 import { isUnknownRecord as isRecord } from "./unknown-record.js";
 
 /** @internal */
@@ -35,6 +35,58 @@ export type FailedTurnRecoveryOverrides = Partial<Omit<FailedTurnRecoveryContext
 export const FAILED_TURN_RECOVERY_METADATA_KEY = "failedTurnRecovery";
 /** @internal */
 export const CONTINUE_PROMPT_METADATA_KEY = "continuePrompt";
+/** @internal */
+export const CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY = "continueFromPiEntryId";
+/** @internal */
+export const CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY = "continueFromTurnRecordId";
+/** @internal */
+export const CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY = "continueSavedPrimaryLeafEntryId";
+/** @internal */
+export const TURN_CONTINUATION_METADATA_KEYS = [
+	CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY,
+	CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY,
+	CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY,
+	CONTINUE_PROMPT_METADATA_KEY,
+	FAILED_TURN_RECOVERY_METADATA_KEY,
+] as const;
+
+/** @internal */
+export interface TurnContinuationMetadata {
+	/** @internal */
+	continueFromPiEntryId: string;
+	/** @internal */
+	continueFromTurnRecordId: string;
+	/** @internal */
+	continuePrompt: string;
+	/** @internal */
+	savedPrimaryLeafEntryId: string | null;
+}
+
+/** @internal */
+export function readTurnContinuationMetadata(
+	metadata: Record<string, unknown> | null | undefined,
+): TurnContinuationMetadata | null {
+	if (!metadata) {
+		return null;
+	}
+	const continueFromPiEntryId = readNonBlankString(
+		metadata[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY],
+	);
+	const continueFromTurnRecordId = readNonBlankString(
+		metadata[CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY],
+	);
+	if (!continueFromPiEntryId || !continueFromTurnRecordId) {
+		return null;
+	}
+	return {
+		continueFromPiEntryId,
+		continueFromTurnRecordId,
+		continuePrompt: trimToNull(metadata[CONTINUE_PROMPT_METADATA_KEY]) ?? DEFAULT_CONTINUE_PROMPT,
+		savedPrimaryLeafEntryId: readNonBlankString(
+			metadata[CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY],
+		),
+	};
+}
 const TERMINAL_OUTCOME_RECORDING_FAILURE_PREFIX =
 	"Server could not durably record worker turn outcome:";
 

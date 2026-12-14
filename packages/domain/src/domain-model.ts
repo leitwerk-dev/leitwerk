@@ -424,6 +424,16 @@ export type ProcessLifecycleStatus =
 	| "aborted";
 
 /** @internal */
+export const PROCESS_LIFECYCLE_STATUSES = [
+	"discovered",
+	"active",
+	"waiting",
+	"error",
+	"completed",
+	"aborted",
+] as const satisfies readonly ProcessLifecycleStatus[];
+
+/** @internal */
 export function isProcessTurnType(value: unknown): value is ProcessTurnType {
 	return typeof value === "string" && (PROCESS_TURN_TYPES as readonly string[]).includes(value);
 }

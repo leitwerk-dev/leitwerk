@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
+	CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY,
 	type PreparedTurnStart,
 	type ProcessInstance,
 	type ProcessProject,
@@ -211,7 +212,8 @@ export function shouldPreservePersistedLeafForActiveTurnResume(input: {
 		processSnapshot.currentExecution.id === payload.turnStart.id &&
 		payload.turnStart.state.kind === "accepted" &&
 		readNonEmptyString(payload.turnStart.state.turnRecordId) !== null &&
-		readNonEmptyString(processSnapshot.metadata?.continueFromPiEntryId) === null &&
+		readNonEmptyString(processSnapshot.metadata?.[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY]) ===
+			null &&
 		readNonEmptyString(processSnapshot.metadata?.retryForkPiEntryId) === null
 	);
 }
@@ -230,9 +232,7 @@ function resolveResumeLeafEntryCandidates(
 	for (const [source, entryId] of [
 		[
 			"continue",
-			typeof processSnapshot.metadata?.continueFromPiEntryId === "string"
-				? processSnapshot.metadata.continueFromPiEntryId
-				: null,
+			readNonEmptyString(processSnapshot.metadata?.[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY]),
 		],
 		[
 			"retry",

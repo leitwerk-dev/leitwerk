@@ -8,7 +8,7 @@ import type {
 	SettingsOverride,
 	SettingsSubject,
 } from "@leitwerk-dev/domain";
-import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
+import { SYSTEM_ACTOR, settingSelectionValues } from "@leitwerk-dev/domain";
 import type { ExtensionCatalog } from "@leitwerk-dev/extension-runtime";
 import type {
 	ExecutionPurposeDefinition,
@@ -24,7 +24,6 @@ import type {
 	SettingsPreview,
 	SettingsScopesResponse,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { settingSelectionValues } from "@leitwerk-dev/protocol/http-contracts";
 import type { LeitwerkConfig } from "./config/config-types.js";
 import type { RepositoryBundle } from "./db/repositories.js";
 import type { SettingsWrite } from "./db/scoped-settings-repo.js";
