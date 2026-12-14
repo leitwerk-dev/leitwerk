@@ -11,11 +11,11 @@ import {
 	getDefaultConfig,
 	type LeitwerkConfig,
 } from "@leitwerk-dev/server";
+import { withDefaultModelFixture } from "./model-provider-fixtures.js";
 import {
 	createInProcessWorkerSpawn,
 	type InProcessWorkerSpawnOptions,
-} from "./in-process-worker.js";
-import { withDefaultModelFixture } from "./model-provider-fixtures.js";
+} from "./worker-testing/in-process-worker-spawn.js";
 
 /** Server fixture with an explicit synthetic model when the test supplies no model catalog. @internal */
 export async function createTestAppContext(options: AppOptions = {}): Promise<AppContext> {

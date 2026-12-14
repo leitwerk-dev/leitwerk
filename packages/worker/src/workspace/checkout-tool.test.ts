@@ -1,5 +1,5 @@
-import { FakeGitOps } from "@leitwerk-dev/test-support/fakes";
 import { expect, it } from "vitest";
+import { FakeGitOps } from "./fake-git-ops.test-helper.js";
 import { planRunRoot, prepareOnDemandRunRoot } from "./run-root.js";
 
 it("defers clones until requested and preserves earlier checkouts on worker replacement", async () => {

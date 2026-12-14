@@ -8,6 +8,7 @@ import {
 	type ServerProcessModelPolicy,
 } from "../process-model-policy/index.js";
 import { type Broadcaster, createBroadcaster } from "../ws/broadcast.js";
+import { createAcceptedWorkerTurn } from "./accepted-turn-start.js";
 import { createDefaultTestProcessGraphRegistry } from "./process-fixtures.js";
 
 /** @internal */
@@ -80,6 +81,10 @@ export function createTestDeps(
 		})),
 	});
 	const createTurnRecord = repos.turnRecords.create.bind(repos.turnRecords);
+	const rawTurnRepos = {
+		...repos,
+		turnRecords: { ...repos.turnRecords, create: createTurnRecord },
+	};
 	repos.turnRecords.create = (input) => {
 		const turnType = input.turnType ?? "llm";
 		if (
@@ -89,57 +94,22 @@ export function createTestDeps(
 			const turnRecordId = input.id ?? `trn_fixture_${crypto.randomUUID()}`;
 			const isCurrent =
 				input.status === "running" || input.status === "failed" || input.status === undefined;
-			const lease = repos.leases.create({
-				instanceId: input.instanceId,
-				workerId: `wkr_fixture_${turnRecordId}`,
-				state: input.status === "failed" ? "failed" : isCurrent ? "busy" : "exited",
-			});
-			const start = repos.turnStarts.create({
-				id: `tsr_fixture_${turnRecordId}`,
-				instanceId: input.instanceId,
-				turnId: input.turnId,
-				turnType,
-				proposedTurnRecordId: turnRecordId,
-				startKind: "selected_turn",
-				recoveryTurnRecordId: null,
-				continuation: null,
-				state: {
-					kind: "accepted",
-					start:
-						turnType === "automatic"
-							? { kind: "automatic" }
-							: {
-									kind: "llm",
-									model: {
-										profileId: input.modelProfileId ?? "fixture-model",
-										providerId: "fixture-provider",
-										modelId: "fixture-model",
-										thinkingLevel: "low",
-									},
-									providerOptions: {},
-									providerWorkerConfig: null,
-									piResourceSnapshotDigest: "fixture-resource-snapshot",
-									workerRuntimeProfileId: "local",
-									piSettings: {},
-								},
-					turnRecordId,
-					acceptedWorkerLeaseId: lease.id,
+			return createAcceptedWorkerTurn(
+				{ deps: rawTurnRepos },
+				{ ...input, id: turnRecordId, turnType },
+				{
+					id: `tsr_fixture_${turnRecordId}`,
+					workerId: `wkr_fixture_${turnRecordId}`,
+					current: isCurrent,
+					model: {
+						profileId: input.modelProfileId ?? "fixture-model",
+						providerId: "fixture-provider",
+						modelId: "fixture-model",
+						thinkingLevel: "low",
+					},
+					piResourceSnapshotDigest: "fixture-resource-snapshot",
 				},
-			});
-			const record = createTurnRecord({
-				...input,
-				id: turnRecordId,
-				turnStartRecordId: start.id,
-				acceptedWorkerLeaseId: lease.id,
-			});
-			if (isCurrent) {
-				repos.processes.update(record.instanceId, {
-					currentExecution: { kind: "worker_start", id: start.id },
-				});
-			} else {
-				repos.leases.update(lease.id, { exitedAt: record.endedAt ?? record.startedAt });
-			}
-			return record;
+			);
 		}
 		return createTurnRecord(input);
 	};

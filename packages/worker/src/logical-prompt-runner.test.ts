@@ -1,10 +1,10 @@
 import type { PiPromptOptions } from "@leitwerk-dev/process-sdk";
-import { createManualWorkerRuntimeScheduler } from "@leitwerk-dev/test-support/worker-testing";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkerOperationEmission } from "./diagnostics.js";
 import { executeLogicalPromptPlan } from "./logical-prompt-runner.js";
 import type { PiTreeHandle } from "./pi-adapter.js";
 import { createTestLlmTurn } from "./test-helpers/llm-turn.js";
+import { createManualWorkerRuntimeScheduler } from "./test-helpers/manual-scheduler.test-helper.js";
 import { createTurnOutcomeToolSession } from "./turn-outcome-tool-session.js";
 
 const turnDef = createTestLlmTurn({
