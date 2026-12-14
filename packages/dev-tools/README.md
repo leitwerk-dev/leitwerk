@@ -100,11 +100,9 @@ readable. Interrupted switches block ordinary commands until a switch succeeds.
 Normal commands never clone, fetch, switch branches, or select local mode merely
 because a checkout exists.
 
-The package root exports `runDevelopment(command, options)` for repository
-wrappers. `/composition` and `/workspace` share manifest parsing and package
-discovery with the public source-development commands. Both return package metadata
-at the top level alongside the canonical `dir`; composed packages have no nested
-`packageJson` wrapper.
+The `/composition` export shares manifest parsing and package discovery with the
+public source-development commands, returning package metadata at the top level
+alongside the canonical `dir` with no nested `packageJson` wrapper.
 
 ## Worker startup benchmark
 
@@ -167,8 +165,6 @@ configured API:
 The CLI records Deployment images, Leitwerk provenance annotations and selected
 Pod image IDs. `--expected-server-image` optionally requires an exact image
 reference in the Deployment. No local public/private Git layout is assumed.
-The `/benchmark` export provides `runWorkerStartupBenchmark`, report functions
-and their types for repository wrappers.
 
 ## Portable API reports
 

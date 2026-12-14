@@ -25,12 +25,7 @@ import {
 	setupServerExtensions,
 	setupWorkerExtensions,
 } from "./index.js";
-import {
-	buildExtensionCatalogFromModules,
-	buildProcessLaunchersForTest,
-	createTestProcessInstance,
-	runWorkerTurnForTest,
-} from "./testing.js";
+import { buildExtensionCatalogFromModules, buildProcessLaunchersForTest } from "./testing.js";
 
 describe("createEventBus", () => {
 	it("delivers emitted data to subscribed handlers", () => {
@@ -599,62 +594,6 @@ describe("process builders", () => {
 				resolveLaunchConfig: () => ({ processId: "test_process", params: {} }),
 			}),
 		).toThrow(/already registered/);
-	});
-});
-
-describe("runWorkerTurnForTest", () => {
-	it("runs worker turns without the worker host", async () => {
-		const handler = vi.fn(async (run) => {
-			const turn = await run.turn(
-				llmTurn({
-					availableTools: [],
-					description: "Verify",
-					completionMode: "turn_end",
-					branchType: "primary",
-					context: "full",
-					prompt: async () => "verify",
-					outcomes: {
-						build_passing: {
-							description: "passing",
-							parameters: {},
-						},
-					},
-				}),
-			);
-			expect(turn).toEqual({ outcome: "build_passing", params: { summary: "passed" } });
-			run.park("manual_follow_up");
-		});
-
-		const result = await runWorkerTurnForTest(handler, {
-			process: createTestProcessInstance({ selectedTurnId: "verify_build" }),
-			turnResults: [{ outcome: "build_passing", params: { summary: "passed" } }],
-		});
-
-		expect(result.turnCalls).toEqual([{ turnId: "verify_build", options: undefined }]);
-		expect(result.completed).toEqual([]);
-		expect(result.parkReasons).toEqual(["manual_follow_up"]);
-	});
-
-	it("records deterministic completions from worker handlers", async () => {
-		const handler = vi.fn(async (run) => {
-			await run.complete({
-				outcome: "finalized",
-				params: { headSha: "abc123" },
-				markdown: "## Finalized\n\nDone.",
-			});
-		});
-
-		const result = await runWorkerTurnForTest(handler);
-
-		expect(result.turnCalls).toEqual([]);
-		expect(result.completed).toEqual([
-			{
-				outcome: "finalized",
-				params: { headSha: "abc123" },
-				markdown: "## Finalized\n\nDone.",
-			},
-		]);
-		expect(result.parkReasons).toEqual([]);
 	});
 });
 

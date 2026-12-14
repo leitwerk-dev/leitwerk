@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { FakeKubernetesApiClient } from "./kubernetes-api-client.js";
+import { FakeKubernetesApiClient } from "./kubernetes-api-client.test-helper.js";
 import { sampleKubernetesStartup } from "./kubernetes-startup-sampler.js";
 import { buildWorkerUnitLabels } from "./worker-labels.js";
 
