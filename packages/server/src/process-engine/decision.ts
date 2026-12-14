@@ -85,3 +85,17 @@ export function reject<TData = unknown>(
 export function noWrites<TData = void>(input: { data?: TData } = {}): Decision<TData> {
 	return accept({ data: input.data });
 }
+
+/** @internal */
+export function validateTurnCorrelation(
+	kind: "outcome" | "failure",
+	turnRecordId: string,
+	expected: string | null,
+): RejectedDecision<never> | null {
+	if (kind === "outcome" && (typeof turnRecordId !== "string" || !turnRecordId.trim())) {
+		return reject("missing_turn_record_id", "turnRecordId is required for turn outcomes");
+	}
+	return expected === turnRecordId
+		? null
+		: reject("stale_turn_record", `Ignoring turn ${kind} for stale turnRecordId '${turnRecordId}'`);
+}

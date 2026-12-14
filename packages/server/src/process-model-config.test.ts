@@ -316,12 +316,7 @@ it("refreshes blocked inherited schedules and preserves one-time selections, pay
 		lifecycleStatus: "waiting",
 		defaultModelProfileId: "first",
 	});
-	const action = processActionRegistry.listVisibleActions("policy", {
-		process,
-		projects: [],
-		params: {},
-		state: {},
-	} as never)[0];
+	const action = processActionRegistry.listVisibleActions("policy", process)[0];
 	if (!action) throw new Error("Missing action");
 	const scheduled = deps.futureExecutions.create({
 		kind: "action",

@@ -4,7 +4,6 @@ import {
 	countTurnModelOverrides,
 	describeDefaultModelDisplayLine,
 	describeTurnModelDisplayLine,
-	formatLauncherModelSummaryStatus,
 	getDefaultModelBlankOptionLabel,
 	getLauncherModelCustomizationState,
 } from "./launcher-model-config.js";
@@ -215,13 +214,6 @@ describe("launcher model config helpers", () => {
 				mode: "recommended",
 				turns: [],
 			});
-		});
-	});
-
-	describe("summary status copy", () => {
-		it("maps summary modes to stable sentences", () => {
-			expect(formatLauncherModelSummaryStatus("recommended")).toBe("Use automatic selection");
-			expect(formatLauncherModelSummaryStatus("adjusted")).toBe("Uses adjusted models");
 		});
 	});
 });

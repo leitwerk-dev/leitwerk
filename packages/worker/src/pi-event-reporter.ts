@@ -1,5 +1,4 @@
 import { readFiniteNumber, readNonBlankString } from "@leitwerk-dev/domain";
-import { translatePiEvent } from "./event-translator.js";
 import type { PiEvent, PiSessionDiagnostic, PiTreeHandle } from "./pi-adapter.js";
 import type { WorkerIpcReporter } from "./worker-ipc-reporter.js";
 
@@ -135,11 +134,14 @@ export function createPiEventReporter(options: PiEventReporterOptions): PiEventR
 					reportPiRetryLifecycle(event);
 				}
 				if (options.getSessionTainted?.()) return;
-				const translated = translatePiEvent(event, options.getCurrentSelectedTurnId?.() ?? null);
 				const payload = options.reporter.workerEvent(
-					translated.eventType,
-					translated.data,
-					translated.selectedTurnId,
+					`pi.${event.type}`,
+					{
+						turnId: event.turnId,
+						timestamp: event.timestamp,
+						...event.data,
+					},
+					options.getCurrentSelectedTurnId?.() ?? null,
 				);
 				options.emitExtensionEvent?.("worker.pi_event", payload);
 			});

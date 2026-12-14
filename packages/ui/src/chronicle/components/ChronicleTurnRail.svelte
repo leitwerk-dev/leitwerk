@@ -142,11 +142,7 @@ function handleGroupKeydown(event: KeyboardEvent, group: ChronicleRepeatedTurns)
 function itemState(item: ChronicleSelectableItem): string {
 	if (item.kind === "turn") {
 		if (item.status === "waiting") return "waiting";
-		return item.status === "in_progress"
-			? "live"
-			: item.shape === "square"
-				? "failed"
-				: "completed";
+		return item.status === "in_progress" ? "live" : item.isFailed ? "failed" : "completed";
 	}
 	if (item.kind === "terminal") return item.terminalStatus;
 	if (item.kind === "action") return item.tone === "error_recovery" ? "failed" : "waiting";

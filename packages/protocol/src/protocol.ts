@@ -9,7 +9,6 @@ import {
 	type WorkerLease,
 } from "@leitwerk-dev/domain";
 import * as v from "valibot";
-import type { StreamableWorkerEventType } from "./streamable-events.js";
 
 /** @internal */
 export type ParseResult<T> =
@@ -922,7 +921,7 @@ export function createEphemeralWsFrame(input: {
 	} as WsFrame;
 }
 
-const WORKER_TO_WS_TYPE: Record<StreamableWorkerEventType, string> = {
+const WORKER_TO_WS_TYPE: Record<string, RawPiDiagnosticWsFrameType> = {
 	"pi.stream.delta": WS_PI_STREAM_TYPES.DELTA,
 	"pi.turn.start": WS_PI_STREAM_TYPES.STARTED,
 	"pi.turn.end": WS_PI_STREAM_TYPES.COMPLETED,
@@ -943,9 +942,7 @@ export type RawPiDiagnosticWsFrameType =
 
 /** @internal */
 export function mapWorkerEventToWsType(workerEventType: string): RawPiDiagnosticWsFrameType | null {
-	return (
-		((WORKER_TO_WS_TYPE as Partial<Record<string, string>>)[workerEventType] as
-			| RawPiDiagnosticWsFrameType
-			| undefined) ?? null
-	);
+	return Object.hasOwn(WORKER_TO_WS_TYPE, workerEventType)
+		? WORKER_TO_WS_TYPE[workerEventType]
+		: null;
 }

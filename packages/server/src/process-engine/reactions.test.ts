@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
 import { createDefaultTestProcessGraphRegistry } from "../test-helpers/process-fixtures.js";
-import { dispatchReactions } from "./reactions.js";
+import { dispatchReactions } from "./runner.js";
 import type { ProcessEngineDeps, RecordedDecision } from "./types.js";
 
 function createDeps(overrides: Partial<ProcessEngineDeps> = {}): ProcessEngineDeps {

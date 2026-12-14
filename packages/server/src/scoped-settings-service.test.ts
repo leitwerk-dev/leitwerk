@@ -24,7 +24,6 @@ function write(
 		Partial<Parameters<ScopedSettingsService["write"]>[0]>,
 ) {
 	return settings.write({
-		mode: "replace",
 		reset: false,
 		expectedRevision: 0,
 		actor: ADMIN_ACTOR,
@@ -108,14 +107,12 @@ describe("scoped settings", () => {
 		const change = {
 			key: repositoryLabel.key,
 			value: "Repository guidance",
-			mode: "replace" as const,
 		};
 		for (const subject of subjects) write(settings, { ...change, subjectId: subject.id });
 		write(settings, {
 			...change,
 			subjectId: subjects[1].id,
 			key: model.key,
-			mode: "replace",
 			value: "second",
 		});
 		const merged = settings.discover({
@@ -175,7 +172,6 @@ describe("scoped settings", () => {
 	});
 	it.each([
 		"value",
-		"mode",
 		"schema",
 	])("keeps conflicting %s overrides intact until the operator resolves them", async (conflict) => {
 		const { settings, repos, config, catalog } = await createSettingsFixture();
@@ -185,7 +181,7 @@ describe("scoped settings", () => {
 				subjectId: subject.id,
 				key: repositoryLabel.key,
 				value: conflict === "value" ? String(index) : "same",
-				mode: conflict === "mode" && index === 1 ? "append" : "replace",
+				mode: "replace",
 				reset: false,
 				schemaVersion: conflict === "schema" ? index + 1 : 1,
 				expectedRevision: 0,
@@ -262,7 +258,6 @@ describe("scoped settings", () => {
 				subjectId,
 				key: reportLabel.key,
 				value,
-				mode: "replace",
 			});
 		const context = { ...compound.context, [compound.scopeType]: compound.id };
 		expect(settings.resolve(reportLabel, context).value).toBe("Extra");
@@ -289,7 +284,6 @@ describe("scoped settings", () => {
 				subjectId: compound.id,
 				key: reportLabel.key,
 				value: "Lost edit",
-				mode: "replace",
 				expectedRevision: 0,
 			}),
 		).toThrow("changed since");
@@ -507,7 +501,6 @@ describe("scoped settings", () => {
 			subjectId: "instance",
 			key: definition.key,
 			value: "Retained selection",
-			mode: "replace" as const,
 			reset: false,
 			expectedRevision: 0,
 			actor: ADMIN_ACTOR,
@@ -547,7 +540,6 @@ describe("scoped settings", () => {
 			subjectId: "instance",
 			key: definition.key,
 			value: "Retained",
-			mode: "replace" as const,
 			reset: false,
 			expectedRevision: 0,
 			actor: ADMIN_ACTOR,
@@ -759,7 +751,6 @@ it("retains named selections through seeding, conflicts, provider failure and se
 			subjectId: project.id,
 			key: definition.key,
 			value: [],
-			mode: "replace",
 			reset: false,
 			expectedRevision: 0,
 			actor: ADMIN_ACTOR,
@@ -769,7 +760,6 @@ it("retains named selections through seeding, conflicts, provider failure and se
 		subjectId: project.id,
 		key: definition.key,
 		value: null,
-		mode: "replace",
 		reset: true,
 		expectedRevision: 1,
 		actor: ADMIN_ACTOR,

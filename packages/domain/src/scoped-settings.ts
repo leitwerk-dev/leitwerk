@@ -36,7 +36,7 @@ export interface SettingsOverride {
 	/** @internal */
 	value: unknown;
 	/** @internal */
-	mode: "append" | "replace";
+	mode: "replace";
 	/** @internal */
 	reset: boolean;
 	/** @internal */
@@ -64,7 +64,7 @@ export interface SettingsSource {
 	/** @public */
 	schemaVersion: number;
 	/** @public */
-	mode: "append" | "replace";
+	mode: "replace";
 }
 
 /** @public */

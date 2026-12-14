@@ -23,7 +23,7 @@ function history(ids: string[]): ChronicleSelectableTurnItem[] {
 		tone: "llm_turn",
 		markerText: "",
 		status: "completed",
-		shape: "circle",
+		isFailed: false,
 	}));
 }
 const pending: ChronicleSelectableItem = {
@@ -107,7 +107,7 @@ describe("turn rail history", () => {
 		const items = history(["Implement", "Review", "Implement", "Review", "Implement"]);
 		items[4].status = "in_progress";
 		expect(buildChronicleRailRows(items).map((row) => row.kind)).toEqual(["repeated", "item"]);
-		items[2].shape = "square";
+		items[2].isFailed = true;
 		expect(buildChronicleRailRows(items)).toMatchObject(
 			items.map((item) => ({ kind: "item", item })),
 		);

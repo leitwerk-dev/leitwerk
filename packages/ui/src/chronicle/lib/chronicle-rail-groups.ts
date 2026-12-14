@@ -20,12 +20,7 @@ export type ChronicleRailRow =
 
 /** Distinct mapped items are separate business work and never fold into history. */
 function isHistoricalTurn(item: ChronicleSelectableItem): item is ChronicleSelectableTurnItem {
-	return (
-		item.kind === "turn" &&
-		item.status === "completed" &&
-		item.shape !== "square" &&
-		!item.iteration
-	);
+	return item.kind === "turn" && item.status === "completed" && !item.isFailed && !item.iteration;
 }
 
 /** Fold consecutive complete cycles; keep the latest result beside its pending decision. */

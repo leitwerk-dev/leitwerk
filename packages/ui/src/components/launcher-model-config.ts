@@ -39,7 +39,6 @@ export interface LauncherModelDisplayLine {
 	source: LauncherModelLineSource;
 	profile: ModelProfileOptionSummary | null;
 	modelName: string | null;
-	statusLabel: string;
 }
 
 export interface LauncherModelSummaryTurn {
@@ -53,7 +52,6 @@ export interface LauncherModelSummaryTurn {
 
 export interface LauncherModelSummaryView {
 	mode: LauncherModelSummaryMode;
-	statusLabel: string;
 	turns: LauncherModelSummaryTurn[];
 }
 
@@ -127,42 +125,6 @@ function isRecommendedTurnSource(source: LauncherModelLineSource): boolean {
 	);
 }
 
-export function formatLauncherModelSummaryStatus(mode: LauncherModelSummaryMode): string {
-	return mode === "adjusted" ? "Uses adjusted models" : "Use automatic selection";
-}
-
-export function formatLauncherModelDisplayValue(line: LauncherModelDisplayLine): string {
-	if (line.kind === "default") {
-		switch (line.source) {
-			case "instance_default":
-				return `Custom for this launch (${line.modelName ?? "unknown model"})`;
-			case "process_config_default":
-				return `Process default (${line.modelName ?? "unknown model"})`;
-			case "catalog_default":
-				return `Recommended (${line.modelName ?? "unknown model"})`;
-			default:
-				return "No model available";
-		}
-	}
-
-	switch (line.source) {
-		case "instance_turn_config":
-			return `Custom (${line.modelName ?? "unknown model"})`;
-		case "instance_default":
-		case "process_config_default":
-			return "Use process default";
-		case "scoped_purpose_default":
-		case "process_config_turn":
-		case "catalog_default":
-		case "marked_default":
-		case "automatic":
-		case "fixed_purpose":
-			return `Automatic (${line.modelName ?? "unknown model"})`;
-		default:
-			return "No model available";
-	}
-}
-
 export function describeDefaultModelDisplayLine(
 	preview: LauncherDefaultModelPreview | null,
 ): LauncherModelDisplayLine {
@@ -177,11 +139,10 @@ export function describeDefaultModelDisplayLine(
 			source,
 			profile: null,
 			modelName: null,
-			statusLabel: "No model available",
 		};
 	}
 	const state = source === "instance_default" ? "custom" : "recommended";
-	const line: LauncherModelDisplayLine = {
+	return {
 		kind: "default",
 		label: "Default model",
 		turnId: null,
@@ -189,9 +150,7 @@ export function describeDefaultModelDisplayLine(
 		source,
 		profile,
 		modelName: getModelDisplayName(profile),
-		statusLabel: "",
 	};
-	return { ...line, statusLabel: formatLauncherModelDisplayValue(line) };
 }
 
 export function describeTurnModelDisplayLine(input: {
@@ -211,7 +170,6 @@ export function describeTurnModelDisplayLine(input: {
 			source,
 			profile: null,
 			modelName: null,
-			statusLabel: "No model available",
 		};
 	}
 
@@ -226,7 +184,7 @@ export function describeTurnModelDisplayLine(input: {
 		state = "missing";
 	}
 
-	const line: LauncherModelDisplayLine = {
+	return {
 		kind: "turn",
 		label: input.description,
 		turnId: input.turnId,
@@ -234,9 +192,7 @@ export function describeTurnModelDisplayLine(input: {
 		source,
 		profile,
 		modelName: getModelDisplayName(profile),
-		statusLabel: "",
 	};
-	return { ...line, statusLabel: formatLauncherModelDisplayValue(line) };
 }
 
 export function buildLauncherModelSummaryView(input: {
@@ -246,7 +202,6 @@ export function buildLauncherModelSummaryView(input: {
 	const mode: LauncherModelSummaryMode = input.hasCustomizations ? "adjusted" : "recommended";
 	return {
 		mode,
-		statusLabel: formatLauncherModelSummaryStatus(mode),
 		turns: (input.preview?.turns ?? []).map((turn) => ({
 			turnId: turn.turnId,
 			label: turn.description,

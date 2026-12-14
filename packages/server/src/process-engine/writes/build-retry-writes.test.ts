@@ -2,7 +2,7 @@ import type { ProcessTurnRecord, TurnStartRecord } from "@leitwerk-dev/domain";
 import { describe, expect, it } from "vitest";
 import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
 import { createDefaultTestProcessGraphRegistry } from "../../test-helpers/process-fixtures.js";
-import { buildRetryWrites } from "./build-retry-writes.js";
+import { buildRetryWrites } from "../ops/retry-failed-turn.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
 

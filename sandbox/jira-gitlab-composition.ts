@@ -172,7 +172,6 @@ const composition: SandboxCompositionFactory = (input) => {
 								sshProfile: "sandbox",
 							}),
 						),
-						mode: "replace",
 						reset: false,
 						expectedRevision: 0,
 						actor: SYSTEM_ACTOR,

@@ -38,8 +38,8 @@ import {
 	transitionStartReferences,
 } from "./process-engine/writes/build-server-transition-writes.js";
 import { createDeferredExtensionEvent } from "./process-engine/writes/deferred-extension-events.js";
-import { appendProcessEffects } from "./process-engine/writes/process-effects.js";
 import {
+	appendProcessEffects,
 	applyProcessPatchField,
 	createWrites,
 	isWriteBuildFailure,

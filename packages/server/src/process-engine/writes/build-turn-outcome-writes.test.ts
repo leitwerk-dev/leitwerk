@@ -20,7 +20,7 @@ import {
 	createPlanSavedOutcomeTools,
 	createTestLlmTurn,
 } from "../../test-helpers/turn-fixtures.js";
-import { buildTurnOutcomeWrites } from "./build-turn-outcome-writes.js";
+import { buildTurnOutcomeWrites } from "../ops/turn-outcome.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
 const ticketProcessGraph = getProcessGraph(processGraphs, "ticket_issue_process");
