@@ -680,7 +680,11 @@ export function redactKubernetesDiagnostic(
 	return redacted;
 }
 
-function boundedDiagnostic(value: string, sensitiveValues: readonly string[] = []): string {
+/** @internal */
+export function boundedKubernetesDiagnostic(
+	value: string,
+	sensitiveValues: readonly string[] = [],
+): string {
 	const redacted = redactKubernetesDiagnostic(value, sensitiveValues);
 	return redacted.length <= KUBERNETES_DIAGNOSTIC_MAX_LENGTH
 		? redacted
@@ -699,7 +703,7 @@ function formatPodEvent(
 	const prefix = pieces.join(" ");
 	const message = event.message?.trim();
 	if (!prefix && !message) return null;
-	return boundedDiagnostic(
+	return boundedKubernetesDiagnostic(
 		message ? `${prefix ? `${prefix}: ` : ""}${message}` : prefix,
 		sensitiveValues,
 	);
@@ -752,7 +756,7 @@ export function formatKubernetesPodDiagnostics(
 		.map((candidate) => candidate.formatted)
 		.slice(0, limit);
 	return formatted.length > 0
-		? boundedDiagnostic(`Kubernetes events: ${formatted.join(" | ")}`, sensitiveValues)
+		? boundedKubernetesDiagnostic(`Kubernetes events: ${formatted.join(" | ")}`, sensitiveValues)
 		: undefined;
 }
 
@@ -778,10 +782,10 @@ export function mapKubernetesPodExit(args: {
 	const sensitiveValues = args.sensitiveValues ?? [];
 	const baseReason = args.reason ?? args.phase;
 	const startupDiagnostic = args.terminationMessage?.trim()
-		? `Runtime startup: ${boundedDiagnostic(args.terminationMessage.trim(), sensitiveValues)}`
+		? `Runtime startup: ${boundedKubernetesDiagnostic(args.terminationMessage.trim(), sensitiveValues)}`
 		: undefined;
 	const diagnostics = formatKubernetesPodDiagnostics(args.events, 3, sensitiveValues);
-	const reason = boundedDiagnostic(
+	const reason = boundedKubernetesDiagnostic(
 		[baseReason, startupDiagnostic, diagnostics].filter(Boolean).join("; "),
 		sensitiveValues,
 	);
@@ -790,19 +794,5 @@ export function mapKubernetesPodExit(args: {
 		signal: args.signal ?? null,
 		...(args.oomKilled !== undefined ? { oomKilled: args.oomKilled } : {}),
 		...(reason ? { reason } : {}),
-	};
-}
-
-export function volumeRefFromPvc(args: {
-	instanceId: string;
-	pvcName: string;
-	mountPath: string;
-	namespace?: string;
-}): VolumeRef {
-	return {
-		instanceId: args.instanceId,
-		id: args.pvcName,
-		mountPath: args.mountPath,
-		...(args.namespace ? { namespace: args.namespace } : {}),
 	};
 }

@@ -312,3 +312,100 @@ describe("Kubernetes HTTP API client", () => {
 		expect(requests).toBe(1);
 	});
 });
+
+describe("Kubernetes resource operations", () => {
+	const signal = new AbortController().signal;
+
+	it("treats a 404 Status body as absence across preparation resources", async () => {
+		const apiServerUrl = await listen((_request, response) => {
+			response.writeHead(404, { "Content-Type": "application/json" });
+			response.end('{"kind":"Status"}');
+		});
+		const client = createKubernetesHttpApiClient({ apiServerUrl });
+
+		expect(await client.getResource("pods", "server", "preparation", signal)).toBeNull();
+		expect(await client.getResource("storageclasses", "", "missing", signal)).toBeNull();
+	});
+
+	it("rejects incomplete inventories before reporting resources as absent", async () => {
+		const apiServerUrl = await listen((_request, response) => response.end('{"items":null}'));
+		const client = createKubernetesHttpApiClient({ apiServerUrl });
+		await expect(client.listResources("pods", "server", "", signal)).rejects.toThrow("list");
+	});
+
+	it("paginates labelled resources and nodes while retaining selectors and continue cursors", async () => {
+		const paths: string[] = [];
+		const responses: Array<Record<string, unknown>> = [
+			{ items: [{ metadata: { name: "a" } }], metadata: { continue: "next/token" } },
+			{ items: [{ metadata: { name: "b" } }] },
+			{ items: [{ metadata: { name: "node-1" } }], metadata: { continue: "nodes/2" } },
+			{ items: [{ metadata: { name: "node-2" } }] },
+			{ items: [{ metadata: { name: "pod-1" } }] },
+		];
+		const apiServerUrl = await listen((request, response) => {
+			paths.push(request.url ?? "");
+			response.writeHead(200, { "Content-Type": "application/json" });
+			response.end(JSON.stringify(responses.shift()));
+		});
+		const client = createKubernetesHttpApiClient({ apiServerUrl });
+
+		const pvs = await client.listResources("persistentvolumes", "", "pool=one", signal);
+		expect(pvs.map((value) => value.metadata.name)).toEqual(["a", "b"]);
+		expect(paths[1]).toContain("labelSelector=pool%3Done");
+		expect(paths[1]).toContain("continue=next%2Ftoken");
+
+		const nodes = await client.listResources("nodes", "", "", signal);
+		expect(nodes.map((value) => value.metadata.name)).toEqual(["node-1", "node-2"]);
+		expect(paths[3]).toContain("continue=nodes%2F2");
+
+		await client.listResources("pods", "server", "pool=one", signal);
+		expect(paths[4]).toContain("/api/v1/namespaces/server/pods");
+		expect(paths[4]).toContain("labelSelector=pool%3Done");
+	});
+
+	it("uses compare-and-swap patches, UID-preconditioned deletions, and propagates abort", async () => {
+		const calls: Array<{ method?: string; contentType?: string; body: unknown }> = [];
+		const apiServerUrl = await listen(async (request, response) => {
+			const chunks: Buffer[] = [];
+			for await (const chunk of request) chunks.push(chunk as Buffer);
+			calls.push({
+				method: request.method,
+				contentType: request.headers["content-type"],
+				body: chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null,
+			});
+			response.writeHead(200, { "Content-Type": "application/json" });
+			response.end("null");
+		});
+		const client = createKubernetesHttpApiClient({ apiServerUrl });
+		const volume = { metadata: { name: "volume", uid: "uid", resourceVersion: "42" }, spec: {} };
+
+		await expect(
+			client.patchPersistentVolume({ metadata: { name: "pv" }, spec: {} }, [], signal),
+		).rejects.toThrow("identity");
+		await expect(
+			client.deleteResource("pods", "server", { metadata: { name: "receipt" } }, signal, 1),
+		).rejects.toThrow("identity");
+		expect(calls).toEqual([]);
+
+		await client.patchPersistentVolume(volume, [{ op: "remove", path: "/spec/claimRef" }], signal);
+		expect(calls[0]).toMatchObject({
+			method: "PATCH",
+			contentType: "application/json-patch+json",
+			body: [
+				{ op: "test", path: "/metadata/uid", value: "uid" },
+				{ op: "test", path: "/metadata/resourceVersion", value: "42" },
+				{ op: "remove", path: "/spec/claimRef" },
+			],
+		});
+
+		await client.deleteResource("pods", "server", volume, signal, 1);
+		expect(calls[1]).toMatchObject({
+			method: "DELETE",
+			body: { preconditions: { uid: "uid" }, gracePeriodSeconds: 1 },
+		});
+
+		await expect(
+			client.listResources("storageclasses", "", "pool=one", AbortSignal.abort()),
+		).rejects.toThrow();
+	});
+});

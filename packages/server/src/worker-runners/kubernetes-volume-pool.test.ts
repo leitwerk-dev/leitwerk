@@ -1,15 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import type {
+	KubernetesObjectMetadata,
+	KubernetesResource,
+	KubernetesResourceApi,
+	KubernetesResourceKind,
+	KubernetesStorageClass,
+} from "./kubernetes-api-client.js";
 import { createKubernetesVolumePool, POOL_LABEL } from "./kubernetes-volume-pool.js";
-import type { PoolObject, PoolStorageClass, VolumePoolApi } from "./kubernetes-volume-pool-api.js";
 import { retireKubernetesProcessVolume } from "./kubernetes-volume-retirement.js";
+
+type TestPoolObject = KubernetesResource & {
+	spec: NonNullable<KubernetesResource["spec"]>;
+};
 
 const signal = new AbortController().signal;
 
 /** Kubernetes boundary fake; controllers and binding transitions remain explicit in each test. */
-class PoolApi implements VolumePoolApi {
-	classes = new Map<string, PoolStorageClass>();
-	objects = new Map<string, PoolObject>();
+class PoolApi implements KubernetesResourceApi {
+	classes = new Map<string, KubernetesStorageClass>();
+	objects = new Map<string, TestPoolObject>();
 	operations: string[] = [];
 	constructor() {
 		this.classes.set("storage", {
@@ -27,50 +37,77 @@ class PoolApi implements VolumePoolApi {
 			allowedTopologies: [{ matchLabelExpressions: [{ key: "zone", values: ["a"] }] }],
 		});
 	}
-	async getStorageClass(name: string) {
-		return structuredClone(this.classes.get(name) ?? null);
-	}
-	async listStorageClasses(selector: string) {
-		return structuredClone([...this.classes.values()].filter((value) => matches(value, selector)));
-	}
-	async createStorageClass(value: PoolStorageClass) {
-		this.classes.set(
-			value.metadata.name,
-			structuredClone({ ...value, metadata: { ...value.metadata, uid: randomUUID() } }),
-		);
-	}
-	async deleteStorageClass(value: PoolStorageClass) {
-		this.classes.delete(value.metadata.name);
-	}
-	async list(kind: string, namespace: string, selector: string) {
+	async listResources<T extends KubernetesResource | KubernetesStorageClass = KubernetesResource>(
+		kind: KubernetesResourceKind,
+		namespace: string,
+		selector: string,
+	): Promise<T[]> {
+		if (kind === "storageclasses") {
+			return structuredClone(
+				[...this.classes.values()].filter((value) => matches(value, selector)),
+			) as T[];
+		}
 		return structuredClone(
 			[...this.objects.entries()]
 				.filter(
 					([key, value]) => key.startsWith(`${kind}/${namespace}/`) && matches(value, selector),
 				)
 				.map(([, value]) => value),
-		);
+		) as T[];
 	}
-	async get(kind: string, namespace: string, name: string) {
-		return structuredClone(this.objects.get(`${kind}/${namespace}/${name}`) ?? null);
+	async getResource<T extends KubernetesResource | KubernetesStorageClass = KubernetesResource>(
+		kind: KubernetesResourceKind,
+		namespace: string,
+		name: string,
+	): Promise<T | null> {
+		if (kind === "storageclasses") {
+			return structuredClone(this.classes.get(name) ?? null) as T | null;
+		}
+		return structuredClone(this.objects.get(`${kind}/${namespace}/${name}`) ?? null) as T | null;
 	}
-	async create(kind: string, namespace: string, value: PoolObject) {
+	async createResource(
+		kind: KubernetesResourceKind,
+		namespace: string,
+		value: KubernetesResource | KubernetesStorageClass,
+	) {
+		if (kind === "storageclasses") {
+			this.classes.set(
+				value.metadata.name,
+				structuredClone({
+					...(value as KubernetesStorageClass),
+					metadata: { ...value.metadata, uid: randomUUID() },
+				}),
+			);
+			return;
+		}
 		this.objects.set(
 			`${kind}/${namespace}/${value.metadata.name}`,
 			structuredClone({
-				...value,
+				...(value as TestPoolObject),
+				spec: (value as KubernetesResource).spec ?? {},
 				metadata: { ...value.metadata, uid: randomUUID(), resourceVersion: "1" },
 			}),
 		);
 	}
-	async delete(kind: string, namespace: string, value: PoolObject) {
+	async deleteResource(
+		kind: KubernetesResourceKind,
+		namespace: string,
+		value: { metadata: Pick<KubernetesObjectMetadata, "name" | "uid"> },
+	) {
+		if (kind === "storageclasses") {
+			this.classes.delete(value.metadata.name);
+			return;
+		}
 		expect(this.objects.get(`${kind}/${namespace}/${value.metadata.name}`)?.metadata.uid).toBe(
 			value.metadata.uid,
 		);
 		this.operations.push(`delete ${kind}`);
 		this.objects.delete(`${kind}/${namespace}/${value.metadata.name}`);
 	}
-	async patchVolume(value: PoolObject, operations: Array<Record<string, unknown>>) {
+	async patchPersistentVolume(
+		value: KubernetesResource,
+		operations: Array<Record<string, unknown>>,
+	) {
 		const current = this.objects.get(`persistentvolumes//${value.metadata.name}`);
 		if (
 			!current ||
@@ -91,7 +128,7 @@ class PoolApi implements VolumePoolApi {
 		current.metadata.resourceVersion = String(Number(current.metadata.resourceVersion) + 1);
 	}
 }
-function matches(value: { metadata: PoolObject["metadata"] }, selector: string) {
+function matches(value: { metadata: KubernetesObjectMetadata }, selector: string) {
 	const [key, id] = selector.split("=");
 	return value.metadata.labels?.[key] === id;
 }
@@ -116,7 +153,7 @@ async function provision(api: PoolApi, source: Record<string, unknown>) {
 	if (!claim || !pod) throw new Error("Missing preparation resources");
 	claim.spec.volumeName = "volume";
 	pod.status = { phase: "Succeeded" };
-	const pv: PoolObject = {
+	const pv: TestPoolObject = {
 		metadata: {
 			name: "volume",
 			uid: "volume-uid",
@@ -217,8 +254,8 @@ describe("process volume retirement", () => {
 		storageClass.reclaimPolicy = "Retain";
 		pv.metadata.labels = { [POOL_LABEL]: pool(api).poolId };
 		const authorization = { lifecycleStatus, closedAt: "2026-01-01T00:00:00Z" };
-		const originalDelete = api.delete.bind(api);
-		api.delete = async (kind, namespace, value) => {
+		const originalDelete = api.deleteResource.bind(api);
+		api.deleteResource = async (kind, namespace, value) => {
 			if (kind === "persistentvolumeclaims") {
 				expect(pv.spec.persistentVolumeReclaimPolicy).toBe("Delete");
 				expect(pv.metadata.labels?.[POOL_LABEL]).toBeUndefined();
@@ -229,7 +266,9 @@ describe("process volume retirement", () => {
 			await originalDelete(kind, namespace, value);
 		};
 		await retire("retention-expired", authorization);
-		expect(await api.get("persistentvolumeclaims", "server", claim.metadata.name)).toBeNull();
+		expect(
+			await api.getResource("persistentvolumeclaims", "server", claim.metadata.name),
+		).toBeNull();
 		await pool(api).reconcile(signal);
 		expect(pv.spec.persistentVolumeReclaimPolicy).toBe("Delete");
 		expect(api.classes.get("storage")?.reclaimPolicy).toBe("Retain");
@@ -250,14 +289,16 @@ describe("process volume retirement", () => {
 
 	it("restarts safely after policy patch succeeds but PVC deletion fails", async () => {
 		const { api, claim, pv, retire } = await setup();
-		const originalDelete = api.delete.bind(api);
-		api.delete = async () => {
+		const originalDelete = api.deleteResource.bind(api);
+		api.deleteResource = async () => {
 			throw new Error("transport failed");
 		};
 		await expect(retire("retention-expired", authorization)).rejects.toThrow("transport failed");
 		expect(pv.spec.persistentVolumeReclaimPolicy).toBe("Delete");
-		expect(await api.get("persistentvolumeclaims", "server", claim.metadata.name)).not.toBeNull();
-		api.delete = originalDelete;
+		expect(
+			await api.getResource("persistentvolumeclaims", "server", claim.metadata.name),
+		).not.toBeNull();
+		api.deleteResource = originalDelete;
 		await retire("retention-expired", authorization);
 		await retire("retention-expired", authorization);
 		expect(
@@ -266,6 +307,14 @@ describe("process volume retirement", () => {
 	});
 
 	it.each<[string, (fixture: Awaited<ReturnType<typeof setup>>) => void, string]>([
+		[
+			"incomplete live Pod",
+			({ pod }) => {
+				pod.status = { phase: "Running" };
+				Reflect.deleteProperty(pod, "spec");
+			},
+			"live Pod",
+		],
 		["unbound claim", ({ claim }) => delete claim.spec.volumeName, "still provisioning"],
 		["non-CSI", ({ pv }) => delete pv.spec.csi, "dynamically provisioned CSI"],
 		[
@@ -298,7 +347,8 @@ describe("process volume retirement", () => {
 		mutate(f);
 		await expect(f.retire("retention-expired", authorization)).rejects.toThrow(error);
 		expect(
-			(await f.api.get("persistentvolumeclaims", "server", f.claim.metadata.name))?.metadata.uid,
+			(await f.api.getResource("persistentvolumeclaims", "server", f.claim.metadata.name))?.metadata
+				.uid,
 		).toBe(f.claim.metadata.uid);
 		expect(f.api.operations).toEqual([]);
 	});
@@ -325,11 +375,13 @@ describe("process volume retirement", () => {
 	});
 	it("leaves the claim intact after partial annotation failure", async () => {
 		const { retire, api, claim } = await setup();
-		api.patchVolume = async () => {
+		api.patchPersistentVolume = async () => {
 			throw new Error("conflict");
 		};
 		await expect(retire()).rejects.toThrow("conflict");
-		expect(await api.get("persistentvolumeclaims", "server", claim.metadata.name)).not.toBeNull();
+		expect(
+			await api.getResource("persistentvolumeclaims", "server", claim.metadata.name),
+		).not.toBeNull();
 	});
 });
 
@@ -346,7 +398,9 @@ describe("Kubernetes volume pre-provisioning", () => {
 		expect(pv.spec.persistentVolumeReclaimPolicy).toBe("Retain");
 		expect(api.operations.some((op) => op.startsWith("delete"))).toBe(false);
 		await pool(api).reconcile(signal); // Pod disappears first
-		expect(await api.get("persistentvolumeclaims", "server", claim.metadata.name)).not.toBeNull();
+		expect(
+			await api.getResource("persistentvolumeclaims", "server", claim.metadata.name),
+		).not.toBeNull();
 		await pool(api).reconcile(signal); // then PVC
 		expect(pv.spec.claimRef?.uid).toBe(claim.metadata.uid);
 		pv.status = { phase: "Released" };
@@ -428,17 +482,18 @@ describe("Kubernetes volume pre-provisioning", () => {
 		for (let attempt = 0; attempt < 20; attempt++) {
 			await expect(pool(api).reconcile(signal)).rejects.toThrow("Volume pool preparation blocked");
 		}
-		const replacement = await api.get("pods", "server", claim.metadata.name);
+		const replacement = await api.getResource("pods", "server", claim.metadata.name);
 		expect(replacement?.metadata.uid).toBe(pod.metadata.uid);
 		expect(api.operations).not.toContain("delete pods");
 		expect(
-			(await api.get("persistentvolumeclaims", "server", claim.metadata.name))?.metadata.uid,
+			(await api.getResource("persistentvolumeclaims", "server", claim.metadata.name))?.metadata
+				.uid,
 		).toBe(claim.metadata.uid);
 		expect(api.classes.size).toBe(2);
 		// Explicit operator retry after fixing storage reuses the claim.
-		await api.delete("pods", "server", pod);
+		await api.deleteResource("pods", "server", pod);
 		await pool(api).reconcile(signal);
-		expect((await api.get("pods", "server", claim.metadata.name))?.metadata.uid).not.toBe(
+		expect((await api.getResource("pods", "server", claim.metadata.name))?.metadata.uid).not.toBe(
 			pod.metadata.uid,
 		);
 	});

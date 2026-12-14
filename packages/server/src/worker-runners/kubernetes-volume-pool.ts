@@ -1,6 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
+import type {
+	KubernetesResource,
+	KubernetesResourceApi,
+	KubernetesStorageClass,
+} from "./kubernetes-api-client.js";
 import { buildPreparationPodSpec, createPreparationController } from "./kubernetes-preparation.js";
-import type { PoolObject, VolumePoolApi } from "./kubernetes-volume-pool-api.js";
+import {
+	WORKER_LABEL_COMPONENT,
+	WORKER_LABEL_MANAGED_BY,
+	WORKER_LABEL_MANAGED_BY_VALUE,
+} from "./worker-labels.js";
 
 export const POOL_LABEL = "leitwerk.dev/volume-pool";
 const CLAIM_UID = "leitwerk.dev/preparation-claim-uid";
@@ -14,7 +23,7 @@ const MODES = "leitwerk.dev/preparation-access-modes";
 /** @internal */
 export interface VolumePoolOptions {
 	/** @internal */
-	api: VolumePoolApi;
+	api: KubernetesResourceApi;
 	/** @internal */
 	namespace: string;
 	/** @internal */
@@ -52,12 +61,12 @@ export function createKubernetesVolumePool(options: VolumePoolOptions) {
 		.slice(0, 16);
 	const selector = `${POOL_LABEL}=${poolId}`;
 	const labels = {
-		"leitwerk.dev/managed-by": "leitwerk",
+		[WORKER_LABEL_MANAGED_BY]: WORKER_LABEL_MANAGED_BY_VALUE,
 		[POOL_LABEL]: poolId,
-		"leitwerk.dev/component": "volume-preparation",
+		[WORKER_LABEL_COMPONENT]: "volume-preparation",
 	};
 
-	function preparationPod(claim: PoolObject): PoolObject {
+	function preparationPod(claim: KubernetesResource): KubernetesResource {
 		return {
 			apiVersion: "v1",
 			kind: "Pod",
@@ -82,7 +91,7 @@ export function createKubernetesVolumePool(options: VolumePoolOptions) {
 		};
 	}
 
-	async function advanceVolume(pv: PoolObject, signal: AbortSignal): Promise<boolean> {
+	async function advanceVolume(pv: KubernetesResource, signal: AbortSignal): Promise<boolean> {
 		const annotations = pv.metadata.annotations ?? {};
 		const uid = annotations[CLAIM_UID];
 		const name = annotations[CLAIM_NAME];
@@ -90,12 +99,12 @@ export function createKubernetesVolumePool(options: VolumePoolOptions) {
 		if (!uid || !name || !["Delete", "Retain"].includes(policy))
 			throw new Error("Invalid prepared-volume ownership");
 		if (pv.metadata.deletionTimestamp) return false;
-		const claim = pv.spec.claimRef;
+		const claim = pv.spec?.claimRef;
 		if (claim && claim.uid !== uid) {
 			// A process has consumed this PV, including if it was already released again.
 			const remainingLabels = { ...pv.metadata.labels };
 			delete remainingLabels[POOL_LABEL];
-			await api.patchVolume(
+			await api.patchPersistentVolume(
 				pv,
 				[
 					{ op: "add", path: "/spec/persistentVolumeReclaimPolicy", value: policy },
@@ -106,26 +115,26 @@ export function createKubernetesVolumePool(options: VolumePoolOptions) {
 			return false;
 		}
 		if (claim) {
-			if (pv.spec.persistentVolumeReclaimPolicy !== "Retain")
+			if (pv.spec?.persistentVolumeReclaimPolicy !== "Retain")
 				throw new Error("Staging PV must be retained before release");
-			const pod = await api.get("pods", namespace, name, signal);
+			const pod = await api.getResource("pods", namespace, name, signal);
 			if (pod) {
 				if (
 					pod.metadata.labels?.[POOL_LABEL] !== poolId ||
 					!pod.metadata.ownerReferences?.some((owner) => owner.uid === uid)
 				)
 					throw new Error("Preparation Pod ownership mismatch");
-				await api.delete("pods", namespace, pod, signal);
+				await api.deleteResource("pods", namespace, pod, signal, 1);
 				return true;
 			}
-			const pvc = await api.get("persistentvolumeclaims", namespace, name, signal);
+			const pvc = await api.getResource("persistentvolumeclaims", namespace, name, signal);
 			if (pvc) {
 				if (pvc.metadata.uid !== uid) throw new Error("Preparation PVC ownership mismatch");
-				await api.delete("persistentvolumeclaims", namespace, pvc, signal);
+				await api.deleteResource("persistentvolumeclaims", namespace, pvc, signal, 1);
 				return true;
 			}
 			if (pv.status?.phase === "Released") {
-				await api.patchVolume(
+				await api.patchPersistentVolume(
 					pv,
 					[
 						{ op: "test", path: "/spec/claimRef/uid", value: uid },
@@ -138,16 +147,21 @@ export function createKubernetesVolumePool(options: VolumePoolOptions) {
 		}
 		// Never restore Delete while the old Released status remains: a provisioner could reclaim it.
 		if (pv.status?.phase === "Available" && annotations[STATE] !== "ready") {
-			const stagingClass = await api.getStorageClass(name, signal);
+			const stagingClass = await api.getResource<KubernetesStorageClass>(
+				"storageclasses",
+				"",
+				name,
+				signal,
+			);
 			if (stagingClass) {
 				if (stagingClass.metadata.labels?.[POOL_LABEL] !== poolId)
 					throw new Error("Staging StorageClass ownership mismatch");
-				await api.deleteStorageClass(stagingClass, signal);
+				await api.deleteResource("storageclasses", "", stagingClass, signal);
 				return true;
 			}
 			const targetClass = annotations[TARGET_CLASS];
 			if (!targetClass) throw new Error("Target StorageClass is missing");
-			await api.patchVolume(
+			await api.patchPersistentVolume(
 				pv,
 				[
 					{ op: "add", path: "/spec/persistentVolumeReclaimPolicy", value: policy },
@@ -166,26 +180,31 @@ export function createKubernetesVolumePool(options: VolumePoolOptions) {
 
 	/** @internal */
 	async function reconcile(signal: AbortSignal) {
-		const volumes = await api.list("persistentvolumes", "", selector, signal);
-		const classes = await api.listStorageClasses(selector, signal);
+		const volumes = await api.listResources("persistentvolumes", "", selector, signal);
+		const classes = await api.listResources<KubernetesStorageClass>(
+			"storageclasses",
+			"",
+			selector,
+			signal,
+		);
 		const active = new Set<string>(classes.map((value) => value.metadata.name));
 		for (const pv of volumes) {
 			if (await advanceVolume(pv, signal)) active.add(pv.metadata.annotations?.[CLAIM_NAME] ?? "");
 		}
 		const failures: string[] = [];
-		const claims = await api.list("persistentvolumeclaims", namespace, selector, signal);
+		const claims = await api.listResources("persistentvolumeclaims", namespace, selector, signal);
 		for (const claim of claims) {
 			active.add(claim.metadata.name);
-			if (!claim.metadata.uid || claim.spec.storageClassName !== claim.metadata.name)
+			if (!claim.metadata.uid || claim.spec?.storageClassName !== claim.metadata.name)
 				throw new Error("Invalid staging PVC identity");
 			if (
 				claim.metadata.deletionTimestamp ||
 				volumes.some((pv) => pv.metadata.annotations?.[CLAIM_UID] === claim.metadata.uid)
 			)
 				continue;
-			const pod = await api.get("pods", namespace, claim.metadata.name, signal);
+			const pod = await api.getResource("pods", namespace, claim.metadata.name, signal);
 			if (!pod) {
-				await api.create("pods", namespace, preparationPod(claim), signal);
+				await api.createResource("pods", namespace, preparationPod(claim), signal);
 				continue;
 			}
 			if (
@@ -209,20 +228,20 @@ export function createKubernetesVolumePool(options: VolumePoolOptions) {
 				);
 				continue;
 			}
-			if (pod.status?.phase !== "Succeeded" || !claim.spec.volumeName) continue;
-			const pv = await api.get("persistentvolumes", "", claim.spec.volumeName, signal);
+			if (pod.status?.phase !== "Succeeded" || !claim.spec?.volumeName) continue;
+			const pv = await api.getResource("persistentvolumes", "", claim.spec.volumeName, signal);
 			if (
 				!pv ||
-				pv.spec.claimRef?.uid !== claim.metadata.uid ||
+				pv.spec?.claimRef?.uid !== claim.metadata.uid ||
 				pv.metadata.ownerReferences?.length ||
 				pv.metadata.deletionTimestamp
 			)
 				throw new Error("Cannot safely retain staging volume");
 			if (pv.metadata.labels?.[POOL_LABEL]) throw new Error("PV already belongs to a pool");
-			const policy = pv.spec.persistentVolumeReclaimPolicy;
+			const policy = pv.spec?.persistentVolumeReclaimPolicy;
 			if (!policy || !["Delete", "Retain"].includes(policy))
 				throw new Error("Unsupported reclaim policy");
-			await api.patchVolume(
+			await api.patchPersistentVolume(
 				pv,
 				[
 					{
@@ -262,7 +281,7 @@ export function createKubernetesVolumePool(options: VolumePoolOptions) {
 				volumes.some((pv) => pv.metadata.annotations?.[CLAIM_NAME] === name)
 			)
 				continue;
-			await api.create(
+			await api.createResource(
 				"persistentvolumeclaims",
 				namespace,
 				{
@@ -292,13 +311,20 @@ export function createKubernetesVolumePool(options: VolumePoolOptions) {
 			);
 		}
 		if (active.size < options.count) {
-			const source = await api.getStorageClass(options.storageClassName, signal);
+			const source = await api.getResource<KubernetesStorageClass>(
+				"storageclasses",
+				"",
+				options.storageClassName,
+				signal,
+			);
 			if (!source || ["kubernetes.io/no-provisioner", "manual"].includes(source.provisioner))
 				throw new Error("Volume pre-provisioning requires a dynamic StorageClass");
 			for (let i = active.size; i < options.count; i++) {
 				signal.throwIfAborted();
 				// A unique staging class prevents preparation PVCs from consuming the ready pool.
-				await api.createStorageClass(
+				await api.createResource(
+					"storageclasses",
+					"",
 					{
 						apiVersion: "storage.k8s.io/v1",
 						kind: "StorageClass",

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
+import type { KubernetesResourceSpec } from "./kubernetes-api-client.js";
 import type { VolumePoolOptions } from "./kubernetes-volume-pool.js";
-import type { PoolObject } from "./kubernetes-volume-pool-api.js";
 
 /** Shared inert preparation workload; callers supply ownership and placement constraints. @internal */
 export function buildPreparationPodSpec(
@@ -9,7 +9,7 @@ export function buildPreparationPodSpec(
 		"image" | "imagePullPolicy" | "imagePullSecrets" | "nodeSelector" | "tolerations"
 	>,
 	volumeMounts?: unknown[],
-): PoolObject["spec"] {
+): KubernetesResourceSpec {
 	return {
 		restartPolicy: "Never",
 		serviceAccountName: "default",

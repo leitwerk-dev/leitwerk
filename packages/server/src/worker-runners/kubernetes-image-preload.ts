@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import type {
-	ImagePreloadApi,
-	ImagePreparationPod,
-	PreparationNode,
-} from "./kubernetes-image-preload-api.js";
+import type { KubernetesResource, KubernetesResourceApi } from "./kubernetes-api-client.js";
 import { buildPreparationPodSpec, createPreparationController } from "./kubernetes-preparation.js";
+import {
+	WORKER_LABEL_COMPONENT,
+	WORKER_LABEL_MANAGED_BY,
+	WORKER_LABEL_MANAGED_BY_VALUE,
+} from "./worker-labels.js";
 
 export const IMAGE_PRELOAD_LABEL = "leitwerk.dev/image-preload";
 const NODE_UID = "leitwerk.dev/preparation-node-uid";
@@ -40,7 +41,7 @@ export function immutableWorkerImage(image: string): string {
 
 /** @internal */
 export function eligiblePreparationNode(
-	node: PreparationNode,
+	node: KubernetesResource,
 	selector: Record<string, string>,
 	tolerations: unknown[],
 ): boolean {
@@ -73,7 +74,7 @@ export function eligiblePreparationNode(
 /** @internal */
 export function createKubernetesImagePreload(options: {
 	/** @internal */
-	api: ImagePreloadApi;
+	api: KubernetesResourceApi;
 	/** @internal */
 	namespace: string;
 	/** @internal */
@@ -91,7 +92,7 @@ export function createKubernetesImagePreload(options: {
 }) {
 	const { api, namespace } = options;
 	const nodeSelectors = [options.nodeSelector ?? {}, ...(options.additionalNodeSelectors ?? [])];
-	const selectorForNode = (node: PreparationNode) =>
+	const selectorForNode = (node: KubernetesResource) =>
 		nodeSelectors.find((selector) =>
 			eligiblePreparationNode(node, selector, options.tolerations ?? []),
 		);
@@ -99,8 +100,8 @@ export function createKubernetesImagePreload(options: {
 	const preloadId = hash(namespace).slice(0, 16);
 	const selector = `${IMAGE_PRELOAD_LABEL}=${preloadId}`;
 	const labels = {
-		"leitwerk.dev/managed-by": "leitwerk",
-		"leitwerk.dev/component": "image-preparation",
+		[WORKER_LABEL_MANAGED_BY]: WORKER_LABEL_MANAGED_BY_VALUE,
+		[WORKER_LABEL_COMPONENT]: "image-preparation",
 		[IMAGE_PRELOAD_LABEL]: preloadId,
 	};
 	const podName = (uid: string, image: string) =>
@@ -108,17 +109,12 @@ export function createKubernetesImagePreload(options: {
 	const reported = new Map<string, string>();
 	const failedSince = new Map<string, number>();
 
-	function owned(pod: ImagePreparationPod) {
+	function owned(pod: KubernetesResource) {
 		const annotations = pod.metadata.annotations ?? {};
 		const uid = annotations[NODE_UID];
 		const name = annotations[NODE_NAME];
 		const image = annotations[IMAGE];
-		const containers = pod.spec.containers as
-			| Array<{
-					/** @internal */ image?: string /** @internal */;
-					command?: string[];
-			  }>
-			| undefined;
+		const containers = pod.spec?.containers;
 		return (
 			pod.metadata.namespace === namespace &&
 			!!pod.metadata.uid &&
@@ -134,15 +130,15 @@ export function createKubernetesImagePreload(options: {
 					owner.name === name &&
 					owner.uid === uid,
 			) &&
-			pod.spec.nodeName === name &&
-			pod.spec.automountServiceAccountToken === false &&
+			pod.spec?.nodeName === name &&
+			pod.spec?.automountServiceAccountToken === false &&
 			containers?.length === 1 &&
 			containers[0].image === image &&
 			JSON.stringify(containers[0].command) === JSON.stringify(["node", "-e", "process.exit(0)"])
 		);
 	}
 	function report(
-		pod: ImagePreparationPod,
+		pod: KubernetesResource,
 		outcome: ImagePreparationEvent["outcome"],
 		reason?: string,
 	) {
@@ -161,10 +157,10 @@ export function createKubernetesImagePreload(options: {
 		});
 	}
 	function manifest(
-		node: PreparationNode,
+		node: KubernetesResource,
 		image: string,
 		nodeSelector: Record<string, string>,
-	): ImagePreparationPod {
+	): KubernetesResource {
 		const uid = node.metadata.uid ?? "";
 		return {
 			apiVersion: "v1",
@@ -195,8 +191,8 @@ export function createKubernetesImagePreload(options: {
 	}
 	/** @internal */
 	async function reconcile(signal: AbortSignal) {
-		const nodes = await api.listNodes(signal);
-		const desired = new Map<string, ImagePreparationPod>();
+		const nodes = await api.listResources("nodes", "", "", signal);
+		const desired = new Map<string, KubernetesResource>();
 		for (const node of nodes) {
 			const nodeSelector = selectorForNode(node);
 			if (!nodeSelector) continue;
@@ -205,11 +201,11 @@ export function createKubernetesImagePreload(options: {
 				desired.set(pod.metadata.name, pod);
 			}
 		}
-		const pods = await api.listPods(namespace, selector, signal);
+		const pods = await api.listResources("pods", namespace, selector, signal);
 		for (const pod of pods) {
 			if (desired.has(pod.metadata.name) || !owned(pod) || pod.metadata.deletionTimestamp) continue;
 			try {
-				await api.deletePod(namespace, pod, signal);
+				await api.deleteResource("pods", namespace, pod, signal, 1);
 			} catch {
 				if (!signal.aborted) report(pod, "failed", "cleanup_failed");
 			}
@@ -224,9 +220,9 @@ export function createKubernetesImagePreload(options: {
 			try {
 				const pod =
 					pods.find((value) => value.metadata.name === expected.metadata.name) ??
-					(await api.getPod(namespace, expected.metadata.name, signal));
+					(await api.getResource("pods", namespace, expected.metadata.name, signal));
 				if (!pod) {
-					await api.createPod(namespace, expected, signal);
+					await api.createResource("pods", namespace, expected, signal);
 					continue;
 				}
 				if (!owned(pod)) {
@@ -247,8 +243,8 @@ export function createKubernetesImagePreload(options: {
 					const since = failedSince.get(uid) ?? (Number.isFinite(finished) ? finished : Date.now());
 					failedSince.set(uid, since);
 					if (Date.now() - since >= INTERVAL) {
-						await api.deletePod(namespace, pod, signal);
-						await api.createPod(namespace, expected, signal);
+						await api.deleteResource("pods", namespace, pod, signal, 1);
+						await api.createResource("pods", namespace, expected, signal);
 					}
 					continue;
 				}

@@ -1,60 +1,76 @@
 import { describe, expect, it, vi } from "vitest";
+import type {
+	KubernetesObjectMetadata,
+	KubernetesResource,
+	KubernetesResourceApi,
+	KubernetesResourceKind,
+	KubernetesStorageClass,
+} from "./kubernetes-api-client.js";
 import {
 	createKubernetesImagePreload,
 	eligiblePreparationNode,
 	type ImagePreparationEvent,
 } from "./kubernetes-image-preload.js";
-import type {
-	ImagePreloadApi,
-	ImagePreparationPod,
-	PreparationNode,
-} from "./kubernetes-image-preload-api.js";
 import { createKubernetesPreparation } from "./kubernetes-preparation.js";
 import { createKubernetesVolumePool } from "./kubernetes-volume-pool.js";
-import type { PoolObject, VolumePoolApi } from "./kubernetes-volume-pool-api.js";
 
 const signal = new AbortController().signal;
 const image = `registry.example/worker@sha256:${"a".repeat(64)}`;
 const nextImage = `registry.example/worker@sha256:${"b".repeat(64)}`;
-const node = (name = "worker", uid = `${name}-uid`): PreparationNode => ({
+const node = (name = "worker", uid = `${name}-uid`): KubernetesResource => ({
 	metadata: { name, uid, labels: { role: "worker" } },
 	spec: {},
 	status: { conditions: [{ type: "Ready", status: "True" }] },
 });
 
-class ImagesApi implements ImagePreloadApi {
+class ImagesApi implements KubernetesResourceApi {
 	nodes = [node()];
-	pods = new Map<string, ImagePreparationPod>();
+	pods = new Map<string, KubernetesResource>();
 	deletions: string[] = [];
 	creations = 0;
 	failDiscovery = false;
 	failCreate = false;
-	async listNodes() {
-		if (this.failDiscovery) throw new Error("credential must stay private");
-		return structuredClone(this.nodes);
+	async listResources<T extends KubernetesResource | KubernetesStorageClass = KubernetesResource>(
+		kind: KubernetesResourceKind,
+	): Promise<T[]> {
+		if (kind === "nodes") {
+			if (this.failDiscovery) throw new Error("credential must stay private");
+			return structuredClone(this.nodes) as T[];
+		}
+		return structuredClone([...this.pods.values()]) as T[];
 	}
-	async listPods() {
-		return structuredClone([...this.pods.values()]);
+	async getResource<T extends KubernetesResource | KubernetesStorageClass = KubernetesResource>(
+		_kind: KubernetesResourceKind,
+		_namespace: string,
+		name: string,
+	): Promise<T | null> {
+		return structuredClone(this.pods.get(name) ?? null) as T | null;
 	}
-	async getPod(_namespace: string, name: string) {
-		return structuredClone(this.pods.get(name) ?? null);
-	}
-	async createPod(namespace: string, pod: ImagePreparationPod) {
+	async createResource(
+		_kind: KubernetesResourceKind,
+		namespace: string,
+		pod: KubernetesResource | KubernetesStorageClass,
+	) {
 		if (this.failCreate) throw new Error("credential must stay private");
 		this.creations++;
 		this.pods.set(
 			pod.metadata.name,
 			structuredClone({
-				...pod,
+				...(pod as KubernetesResource),
 				metadata: { ...pod.metadata, namespace, uid: `pod-${this.creations}` },
 			}),
 		);
 	}
-	async deletePod(_namespace: string, pod: ImagePreparationPod) {
+	async deleteResource(
+		_kind: KubernetesResourceKind,
+		_namespace: string,
+		pod: { metadata: Pick<KubernetesObjectMetadata, "name" | "uid"> },
+	) {
 		expect(this.pods.get(pod.metadata.name)?.metadata.uid).toBe(pod.metadata.uid);
 		this.deletions.push(pod.metadata.uid ?? "");
 		this.pods.delete(pod.metadata.name);
 	}
+	async patchPersistentVolume() {}
 }
 function preload(api: ImagesApi, images = [image], events: ImagePreparationEvent[] = []) {
 	return createKubernetesImagePreload({
@@ -237,46 +253,47 @@ describe("worker image preparation", () => {
 
 function poolApi(ready: number, failing: boolean) {
 	let classesCreated = 0;
-	const api: VolumePoolApi = {
-		async list(kind) {
+	const api: KubernetesResourceApi = {
+		async listResources<T extends KubernetesResource | KubernetesStorageClass = KubernetesResource>(
+			kind: KubernetesResourceKind,
+		): Promise<T[]> {
 			if (failing) throw new Error("pool unavailable");
-			return kind === "persistentvolumes"
-				? Array.from(
-						{ length: ready },
-						(_, index): PoolObject => ({
-							metadata: {
-								name: `spare-${index}`,
-								annotations: {
-									"leitwerk.dev/preparation-claim-uid": `claim-${index}`,
-									"leitwerk.dev/preparation-claim-name": `stage-${index}`,
-									"leitwerk.dev/original-reclaim-policy": "Delete",
-									"leitwerk.dev/volume-pool-state": "ready",
-									"leitwerk.dev/preparation-size": "20Gi",
-									"leitwerk.dev/preparation-access-modes": '["ReadWriteOnce"]',
+			return (
+				kind === "persistentvolumes"
+					? Array.from(
+							{ length: ready },
+							(_, index): KubernetesResource => ({
+								metadata: {
+									name: `spare-${index}`,
+									annotations: {
+										"leitwerk.dev/preparation-claim-uid": `claim-${index}`,
+										"leitwerk.dev/preparation-claim-name": `stage-${index}`,
+										"leitwerk.dev/original-reclaim-policy": "Delete",
+										"leitwerk.dev/volume-pool-state": "ready",
+										"leitwerk.dev/preparation-size": "20Gi",
+										"leitwerk.dev/preparation-access-modes": '["ReadWriteOnce"]',
+									},
 								},
-							},
-							spec: {},
-							status: { phase: "Available" },
-						}),
-					)
-				: [];
+								spec: {},
+								status: { phase: "Available" },
+							}),
+						)
+					: []
+			) as T[];
 		},
-		async listStorageClasses() {
-			return [];
-		},
-		async getStorageClass() {
-			return { metadata: { name: "storage" }, provisioner: "csi.example" };
-		},
-		async createStorageClass() {
-			classesCreated++;
-		},
-		async deleteStorageClass() {},
-		async get() {
+		async getResource<T extends KubernetesResource | KubernetesStorageClass = KubernetesResource>(
+			kind: KubernetesResourceKind,
+		): Promise<T | null> {
+			if (kind === "storageclasses") {
+				return { metadata: { name: "storage" }, provisioner: "csi.example" } as T;
+			}
 			return null;
 		},
-		async create() {},
-		async patchVolume() {},
-		async delete() {},
+		async createResource(kind) {
+			if (kind === "storageclasses") classesCreated++;
+		},
+		async patchPersistentVolume() {},
+		async deleteResource() {},
 	};
 	return { api, created: () => classesCreated };
 }

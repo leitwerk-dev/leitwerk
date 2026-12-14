@@ -13,6 +13,7 @@ import {
 	type ImagePreparationEvent,
 } from "./kubernetes-image-preload.js";
 import {
+	boundedKubernetesDiagnostic,
 	buildKubernetesDockerConfigJsonSecretManifest,
 	buildKubernetesExportHelperPodManifest,
 	buildKubernetesProcessNamespaceManifest,
@@ -28,8 +29,6 @@ import {
 	kubernetesExportHelperPodName,
 	kubernetesProcessNamespaceName,
 	kubernetesProcessPvcName,
-	redactKubernetesDiagnostic,
-	volumeRefFromPvc,
 } from "./kubernetes-manifests.js";
 import { createKubernetesPreparation } from "./kubernetes-preparation.js";
 import { sampleKubernetesStartup, startupReceipt } from "./kubernetes-startup-sampler.js";
@@ -59,17 +58,12 @@ import {
 	WORKER_LABEL_MANAGED_BY_VALUE,
 } from "./worker-labels.js";
 
-const KUBERNETES_START_DIAGNOSTIC_MAX_LENGTH = 2_048;
-
 function boundedKubernetesStartDiagnostic(
 	error: unknown,
 	sensitiveValues: readonly string[],
 ): string {
 	const detail = error instanceof Error ? error.message : "Kubernetes Pod admission failed";
-	return redactKubernetesDiagnostic(detail, sensitiveValues).slice(
-		0,
-		KUBERNETES_START_DIAGNOSTIC_MAX_LENGTH,
-	);
+	return boundedKubernetesDiagnostic(detail, sensitiveValues);
 }
 
 /** @internal */
@@ -174,18 +168,14 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 	) {
 		const name = kubernetesProcessPvcName(instanceId, options.volume.namePrefix);
 		const namespace = namespaceForProcess(instanceId);
-		if (client.volumePool)
-			return retireKubernetesProcessVolume({
-				api: client.volumePool,
-				namespace,
-				name,
-				instanceId,
-				signal: AbortSignal.timeout(30_000),
-				...retirement,
-			});
-		if (retirement.reclaimBackingStorage)
-			throw new Error("Backing-storage reclamation requires Kubernetes volume inspection");
-		await client.deletePersistentVolumeClaim(name, namespace);
+		return retireKubernetesProcessVolume({
+			api: client,
+			namespace,
+			name,
+			instanceId,
+			signal: AbortSignal.timeout(30_000),
+			...retirement,
+		});
 	}
 
 	const samplers = new Map<string, ReturnType<typeof sampleKubernetesStartup>>();
@@ -199,8 +189,6 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 					: {}),
 			});
 			if (requirements?.docker && options.docker) {
-				if (!client.getPersistentVolumeClaim)
-					throw new Error("Docker requires process storage inspection");
 				const existing = await client.getPersistentVolumeClaim(
 					kubernetesProcessPvcName(instanceId, options.volume.namePrefix),
 					namespaceManifest.metadata.name,
@@ -282,22 +270,21 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 					}
 				})(),
 			]);
-			return volumeRefFromPvc({
+			return {
 				instanceId,
-				pvcName: manifest.metadata.name,
+				id: manifest.metadata.name,
 				mountPath: options.volume.mountPath,
 				namespace: manifest.metadata.namespace,
-			});
+			};
 		},
 		release: releaseVolume,
 		async deleteProcessResources(instanceId) {
 			samplers.get(instanceId)?.stop();
 			samplers.delete(instanceId);
-			if (client.volumePool)
-				await releaseVolume(instanceId, {
-					reason: "process-deleted",
-					reclaimBackingStorage: options.reclaimOnClose ? "process-deleted" : undefined,
-				});
+			await releaseVolume(instanceId, {
+				reason: "process-deleted",
+				reclaimBackingStorage: options.reclaimOnClose ? "process-deleted" : undefined,
+			});
 			await client.deleteNamespace(namespaceForProcess(instanceId));
 		},
 	};
@@ -318,46 +305,28 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 		const key = unitKey(namespace, name);
 		const existing = disappearancePromises.get(key);
 		if (existing) return existing;
-		const operation = Promise.resolve()
-			.then(async () => {
-				const deadline = Date.now() + podDisappearanceTimeoutMs;
-				const timeoutError = new Error(
-					`Kubernetes worker Pod ${namespace}/${name} did not disappear within ${podDisappearanceTimeoutMs}ms; replacement was not started`,
-				);
-				const controller = new AbortController();
-				const { signal } = controller;
-				let rejectTimeout!: (error: Error) => void;
-				const timedOut = new Promise<never>((_resolve, reject) => {
-					rejectTimeout = reject;
-				});
-				const timer = setTimeout(() => {
-					controller.abort(timeoutError);
-					rejectTimeout(timeoutError);
-				}, podDisappearanceTimeoutMs);
-				const waitForDisappearance = async () => {
-					await client.deletePod(name, namespace, { gracePeriodSeconds, signal });
-					while (true) {
-						signal.throwIfAborted();
-						if (Date.now() >= deadline) throw timeoutError;
-						const pod = await client.getPod(name, namespace, { signal });
-						signal.throwIfAborted();
-						if (Date.now() >= deadline) throw timeoutError;
-						if (!pod) return;
-						await delay(
-							Math.min(podDisappearancePollIntervalMs, Math.max(0, deadline - Date.now())),
-						);
-					}
-				};
-				try {
-					await Promise.race([waitForDisappearance(), timedOut]);
-				} catch (error) {
-					if (signal.aborted) throw timeoutError;
-					throw error;
-				} finally {
-					clearTimeout(timer);
+		const operation = (async () => {
+			const deadline = Date.now() + podDisappearanceTimeoutMs;
+			const timeoutError = new Error(
+				`Kubernetes worker Pod ${namespace}/${name} did not disappear within ${podDisappearanceTimeoutMs}ms; replacement was not started`,
+			);
+			const signal = AbortSignal.timeout(podDisappearanceTimeoutMs);
+			try {
+				await client.deletePod(name, namespace, { gracePeriodSeconds, signal });
+				while (true) {
+					signal.throwIfAborted();
+					if (Date.now() >= deadline) throw timeoutError;
+					const pod = await client.getPod(name, namespace, { signal });
+					signal.throwIfAborted();
+					if (Date.now() >= deadline) throw timeoutError;
+					if (!pod) return;
+					await delay(Math.min(podDisappearancePollIntervalMs, Math.max(0, deadline - Date.now())));
 				}
-			})
-			.finally(() => disappearancePromises.delete(key));
+			} catch (error) {
+				if (signal.aborted) throw timeoutError;
+				throw error;
+			}
+		})().finally(() => disappearancePromises.delete(key));
 		disappearancePromises.set(key, operation);
 		return operation;
 	}
@@ -555,11 +524,11 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 	);
 	let volumePool: ReturnType<typeof createKubernetesVolumePool> | undefined;
 	if (options.preProvision) {
-		if (!client.volumePool || !options.volume.storageClassName || !options.serverNamespace) {
+		if (!options.volume.storageClassName || !options.serverNamespace) {
 			throw new Error("Volume pre-provisioning requires an API, namespace and StorageClass");
 		}
 		volumePool = createKubernetesVolumePool({
-			api: client.volumePool,
+			api: client,
 			namespace: options.serverNamespace,
 			storageClassName: options.volume.storageClassName,
 			size: options.volume.size,
@@ -574,10 +543,10 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 	}
 	let imagePreload: ReturnType<typeof createKubernetesImagePreload> | undefined;
 	if (options.imagePreload) {
-		if (!client.imagePreload || !options.serverNamespace)
+		if (!options.serverNamespace)
 			throw new Error("Image preloading requires an API and server namespace");
 		imagePreload = createKubernetesImagePreload({
-			api: client.imagePreload,
+			api: client,
 			namespace: options.serverNamespace,
 			...options.imagePreload,
 			imagePullSecrets: preparationPullSecrets,
