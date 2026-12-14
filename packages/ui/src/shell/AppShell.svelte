@@ -3,7 +3,7 @@ import type { Actor } from "@leitwerk-dev/domain";
 import { tick } from "svelte";
 import BrowserUiExtensionIndicatorHost from "../components/BrowserUiExtensionIndicatorHost.svelte";
 import KeyboardShortcutsModal from "../components/KeyboardShortcutsModal.svelte";
-import { isPlainShortcut, isTextEntryTarget } from "../lib/keyboard.js";
+import { isPlainShortcut, isTextEntryTarget, trapTabFocus } from "../lib/keyboard.js";
 import {
 	closeKeyboardShortcutHelp,
 	type KeyboardShortcutItem,
@@ -116,23 +116,7 @@ $effect(() => {
 			closeMobileSidebar();
 			return;
 		}
-		if (event.key !== "Tab" || !mobileDrawer) return;
-
-		const focusable = Array.from(
-			mobileDrawer.querySelectorAll<HTMLElement>(
-				'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-			),
-		).filter((element) => element.offsetParent !== null);
-		const first = focusable[0];
-		const last = focusable.at(-1);
-		if (!first || !last) return;
-		if (event.shiftKey && document.activeElement === first) {
-			event.preventDefault();
-			last.focus();
-		} else if (!event.shiftKey && document.activeElement === last) {
-			event.preventDefault();
-			first.focus();
-		}
+		if (mobileDrawer) trapTabFocus(mobileDrawer, event);
 	};
 	document.addEventListener("keydown", handleKeydown);
 	return () => {
@@ -284,6 +268,7 @@ $effect(() => {
 			{authEnabled}
 			{actor}
 			{userInformationAvailable}
+			collapseSupported={!mobileLayout}
 			navigationVisible={!mobileLayout || mobileSidebarOpen}
 			onInstanceNavigation={() => closeMobileSidebar()}
 		/>

@@ -30,10 +30,7 @@ export async function tryReadJson(response: Response): Promise<unknown> {
 	}
 }
 
-export async function readJsonObject<T extends object>(
-	response: Response,
-	context: string,
-): Promise<T> {
+async function readJsonObject<T extends object>(response: Response, context: string): Promise<T> {
 	const body = await tryReadJson(response);
 	if (!v.safeParse(unknownRecordSchema, body).success) {
 		throw new Error(`${context}: response body must be a JSON object`);
@@ -51,10 +48,7 @@ export function jsonRequestInit(method: string, body: unknown): RequestInit {
 
 type ResponseError = string | ((response: Response, body: unknown) => Error);
 
-export async function requireSuccessfulResponse(
-	response: Response,
-	error?: ResponseError,
-): Promise<void> {
+async function requireSuccessfulResponse(response: Response, error?: ResponseError): Promise<void> {
 	if (response.ok) return;
 	const body = await tryReadJson(response);
 	throw typeof error === "string"
@@ -70,19 +64,29 @@ export async function requestMutation(
 	await requireSuccessfulResponse(await getFetchImpl()(resolveApiUrl(path), init), error);
 }
 
-export async function requestJson<T extends object>(input: {
+interface JsonRequest<T> {
 	path: string;
 	init?: RequestInit;
 	malformed: string;
 	error?: ResponseError;
 	onError?: (response: Response, body: unknown) => T | Promise<T>;
-}): Promise<T> {
+}
+
+/** @internal */
+export async function requestJson<T extends object>(input: JsonRequest<T>): Promise<T> {
+	return (await requestJsonWithStatus(input)).body;
+}
+
+/** @internal */
+export async function requestJsonWithStatus<T extends object>(input: JsonRequest<T>) {
 	const fetchImpl = getFetchImpl();
 	const url = resolveApiUrl(input.path);
 	const response = input.init ? await fetchImpl(url, input.init) : await fetchImpl(url);
-	if (!response.ok && input.onError) return input.onError(response, await tryReadJson(response));
+	const { status } = response;
+	if (!response.ok && input.onError)
+		return { status, body: await input.onError(response, await tryReadJson(response)) };
 	await requireSuccessfulResponse(response, input.error);
-	return readJsonObject<T>(response, input.malformed);
+	return { status, body: await readJsonObject<T>(response, input.malformed) };
 }
 
 function readOptionalString(value: unknown): string | null {

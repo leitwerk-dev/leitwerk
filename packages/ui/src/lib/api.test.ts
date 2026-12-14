@@ -4,11 +4,13 @@ import {
 	fetchAuthMeWithRetry,
 	fetchFutureExecution,
 	fetchSkills,
+	launchLauncher,
 	logout,
 	postProcessRetry,
 	postProcessTurnContinue,
 	registerSkill,
 	submitQuestionAnswers,
+	updateScheduledLaunch,
 	validateLauncher,
 } from "./api.js";
 
@@ -64,6 +66,24 @@ describe("fetchAuthMeWithRetry", () => {
 			fetchAuthMeWithRetry({ maxAttempts: 3, sleep: async () => {} }),
 		).rejects.toMatchObject({ status: 500 });
 		expect(fetchImpl).toHaveBeenCalledTimes(1);
+	});
+});
+
+it("retains the response status when a scheduled launch is missing from a successful response", async () => {
+	const fetchImpl = vi
+		.fn()
+		.mockResolvedValueOnce(Response.json({ futureExecution: null }, { status: 201 }))
+		.mockResolvedValueOnce(Response.json({}, { status: 202 }));
+	(globalThis as GlobalWithConfig)[CONFIG_KEY] = { fetchImpl };
+	const schedule = { mode: "once", runAt: "2030-01-01T10:00:00Z" } as const;
+	await expect(launchLauncher("plan", null, {}, {}, schedule)).resolves.toMatchObject({
+		kind: "failure",
+		status: 201,
+	});
+	await expect(updateScheduledLaunch("future", null, {}, {}, schedule)).resolves.toEqual({
+		kind: "failure",
+		status: 202,
+		error: "Couldn't update this scheduled launch: 202",
 	});
 });
 

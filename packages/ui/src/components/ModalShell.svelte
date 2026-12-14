@@ -1,6 +1,7 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
 import type { Attachment } from "svelte/attachments";
+import { trapTabFocus } from "../lib/keyboard.js";
 
 interface Props {
 	open: boolean;
@@ -43,24 +44,7 @@ const showModal: Attachment<HTMLDialogElement> = (dialog) => {
 		if (dismissible) onClose();
 	};
 	const handleKeydown = (event: KeyboardEvent) => {
-		if (event.key !== "Tab") return;
-		const focusable = [
-			...dialog.querySelectorAll<HTMLElement>(
-				"button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])",
-			),
-		].filter((element) => element.getClientRects().length > 0);
-		const first = focusable[0];
-		const last = focusable.at(-1);
-		if (!first || !last) {
-			event.preventDefault();
-			dialog.focus();
-		} else if (event.shiftKey && document.activeElement === first) {
-			event.preventDefault();
-			last.focus();
-		} else if (!event.shiftKey && document.activeElement === last) {
-			event.preventDefault();
-			first.focus();
-		}
+		trapTabFocus(dialog, event);
 	};
 	dialog.addEventListener("cancel", handleCancel);
 	dialog.addEventListener("keydown", handleKeydown);
