@@ -1,7 +1,7 @@
 import type { Actor, NormalizedQuestion, ProcessQuestionRequest } from "@leitwerk-dev/domain";
 import { and, asc, eq } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
-import { generateId, now, parsePersistedJson } from "./repo-helpers.js";
+import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
 function map(row: typeof s.processQuestionRequests.$inferSelect): ProcessQuestionRequest {
@@ -10,16 +10,12 @@ function map(row: typeof s.processQuestionRequests.$inferSelect): ProcessQuestio
 		instanceId: row.instanceId,
 		turnRecordId: row.turnRecordId,
 		toolCallId: row.toolCallId,
-		questions: parsePersistedJson<NormalizedQuestion[]>(row.questionsJson, "question request"),
+		questions: row.questionsJson,
 		status: row.status as ProcessQuestionRequest["status"],
-		answers: row.answersJson
-			? parsePersistedJson<string[]>(row.answersJson, "question answers")
-			: null,
+		answers: row.answersJson ?? null,
 		askedAt: row.askedAt,
 		answeredAt: row.answeredAt ?? null,
-		answeredBy: row.answeredByJson
-			? parsePersistedJson<Actor>(row.answeredByJson, "answer actor")
-			: null,
+		answeredBy: row.answeredByJson ?? null,
 		cancelledAt: row.cancelledAt ?? null,
 	};
 }
@@ -100,7 +96,7 @@ export function createProcessQuestionRequestRepo(db: LeitwerkDb) {
 					instanceId: input.instanceId,
 					turnRecordId: input.turnRecordId,
 					toolCallId: input.toolCallId,
-					questionsJson: JSON.stringify(input.questions),
+					questionsJson: [...input.questions],
 					askedAt: input.askedAt ?? now(),
 				})
 				.returning()
@@ -122,9 +118,9 @@ export function createProcessQuestionRequestRepo(db: LeitwerkDb) {
 				.update(s.processQuestionRequests)
 				.set({
 					status: "answered",
-					answersJson: JSON.stringify(input.answers),
+					answersJson: [...input.answers],
 					answeredAt: input.answeredAt ?? now(),
-					answeredByJson: JSON.stringify(input.actor),
+					answeredByJson: input.actor,
 				})
 				.where(
 					and(

@@ -38,7 +38,7 @@ export interface AuthLoginFlowRecord {
 function sessionRowToRecord(row: typeof s.authSessions.$inferSelect): AuthSessionRecord {
 	return {
 		idHash: row.idHash,
-		oidcEvidence: row.oidcEvidenceJson ? JSON.parse(row.oidcEvidenceJson) : null,
+		oidcEvidence: row.oidcEvidenceJson ?? null,
 		actor: {
 			id: row.actorId,
 			kind: "user",
@@ -68,7 +68,7 @@ export function createAuthSessionRepo(db: LeitwerkDb) {
 			const values = {
 				idHash: input.idHash,
 				actorId: input.actor.id,
-				oidcEvidenceJson: input.oidcEvidence ? JSON.stringify(input.oidcEvidence) : null,
+				oidcEvidenceJson: input.oidcEvidence ?? null,
 				actorProvider: input.actor.provider,
 				displayName: input.actor.displayName ?? null,
 				createdAt: ts,

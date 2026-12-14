@@ -1,3 +1,4 @@
+import { asUnknownRecord } from "@leitwerk-dev/domain";
 import { and, asc, eq } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
@@ -64,13 +65,6 @@ export interface UpdatePendingExternalSourceFireInput {
 	queuedCount?: number;
 }
 
-function parseRecord(json: string): Record<string, unknown> {
-	const value = JSON.parse(json) as unknown;
-	return typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: {};
-}
-
 function rowToPendingExternalSourceFire(
 	row: typeof s.pendingExternalSourceFires.$inferSelect,
 ): PendingExternalSourceFire {
@@ -81,8 +75,8 @@ function rowToPendingExternalSourceFire(
 		turnId: row.turnId,
 		externalActionId: row.externalActionId,
 		sourceKind: row.sourceKind,
-		input: parseRecord(row.inputJson),
-		event: parseRecord(row.eventJson),
+		input: asUnknownRecord(row.inputJson) ?? {},
+		event: asUnknownRecord(row.eventJson) ?? {},
 		mergeKey: row.mergeKey,
 		queuedCount: row.queuedCount,
 		createdAt: row.createdAt,
@@ -103,8 +97,8 @@ export function createPendingExternalSourceFireRepo(db: LeitwerkDb) {
 				turnId: input.turnId,
 				externalActionId: input.externalActionId,
 				sourceKind: input.sourceKind ?? "",
-				inputJson: JSON.stringify(input.input ?? {}),
-				eventJson: JSON.stringify(input.event ?? {}),
+				inputJson: input.input ?? {},
+				eventJson: input.event ?? {},
 				mergeKey: input.mergeKey ?? null,
 				queuedCount: input.queuedCount ?? 1,
 				createdAt: ts,
@@ -154,17 +148,14 @@ export function createPendingExternalSourceFireRepo(db: LeitwerkDb) {
 				updatedAt: now(),
 				queuedCount: input.queuedCount,
 			};
-			if (input.input !== undefined) setValues.inputJson = JSON.stringify(input.input);
-			if (input.event !== undefined) setValues.eventJson = JSON.stringify(input.event);
+			if (input.input !== undefined) setValues.inputJson = input.input;
+			if (input.event !== undefined) setValues.eventJson = input.event;
 
-			db.update(s.pendingExternalSourceFires)
+			const row = db
+				.update(s.pendingExternalSourceFires)
 				.set(setValues)
 				.where(eq(s.pendingExternalSourceFires.id, id))
-				.run();
-			const row = db
-				.select()
-				.from(s.pendingExternalSourceFires)
-				.where(eq(s.pendingExternalSourceFires.id, id))
+				.returning()
 				.get();
 			return row ? rowToPendingExternalSourceFire(row) : null;
 		},

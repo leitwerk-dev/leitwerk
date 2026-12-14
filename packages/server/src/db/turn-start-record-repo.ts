@@ -7,7 +7,7 @@ import type {
 import { and, eq } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
-import { generateId, mappedItemRef, now, parsePersistedJson } from "./repo-helpers.js";
+import { generateId, mappedItemRef, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
 function map(row: typeof s.turnStartRecords.$inferSelect): TurnStartRecord {
@@ -19,10 +19,8 @@ function map(row: typeof s.turnStartRecords.$inferSelect): TurnStartRecord {
 		proposedTurnRecordId: row.proposedTurnRecordId,
 		startKind: row.startKind as TurnStartKind,
 		recoveryTurnRecordId: row.recoveryTurnRecordId ?? null,
-		continuation: row.continuationJson
-			? parsePersistedJson(row.continuationJson, "turn start continuation")
-			: null,
-		state: parsePersistedJson<TurnStartRecordState>(row.stateJson, "turn start state"),
+		continuation: row.continuationJson ?? null,
+		state: row.stateJson,
 		iteration: mappedItemRef(row),
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
@@ -49,8 +47,8 @@ export function createTurnStartRecordRepo(db: LeitwerkDb) {
 				proposedTurnRecordId: input.proposedTurnRecordId,
 				startKind: input.startKind,
 				recoveryTurnRecordId: input.recoveryTurnRecordId,
-				continuationJson: input.continuation ? JSON.stringify(input.continuation) : null,
-				stateJson: JSON.stringify(input.state),
+				continuationJson: input.continuation ?? null,
+				stateJson: input.state,
 				createdAt: ts,
 				updatedAt: ts,
 				mappedRunId: input.iteration?.runId ?? null,
@@ -90,21 +88,19 @@ export function createTurnStartRecordRepo(db: LeitwerkDb) {
 		}): TurnStartRecord | null {
 			const current = this.getById(input.id);
 			if (!current || current.state.kind !== input.expectedKind) return null;
-			const state = {
+			const state: TurnStartRecordState = {
 				...input.state,
 				automaticRetry: input.state.automaticRetry ?? current.state.automaticRetry,
 			};
-			const result = db
+			const updated = db
 				.update(s.turnStartRecords)
-				.set({ stateJson: JSON.stringify(state), updatedAt: now() })
+				.set({ stateJson: state, updatedAt: now() })
 				.where(
-					and(
-						eq(s.turnStartRecords.id, input.id),
-						eq(s.turnStartRecords.stateJson, JSON.stringify(current.state)),
-					),
+					and(eq(s.turnStartRecords.id, input.id), eq(s.turnStartRecords.stateJson, current.state)),
 				)
-				.run();
-			return result.changes === 1 ? this.getById(input.id) : null;
+				.returning()
+				.get();
+			return updated ? map(updated) : null;
 		},
 	};
 }

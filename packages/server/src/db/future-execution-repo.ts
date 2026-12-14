@@ -133,12 +133,12 @@ function overviewWhere(input: FutureExecutionOverviewQuery): SQL | undefined {
 	return predicates.length ? and(...predicates) : undefined;
 }
 
-function parseBlockReason(value: string | null): FutureExecutionBlockReason | null {
-	if (!value) return null;
-	const parsed = JSON.parse(value) as FutureExecutionBlockReason;
+function validateBlockReason(
+	parsed: FutureExecutionBlockReason | null,
+): FutureExecutionBlockReason | null {
+	if (!parsed) return null;
 	if (
 		typeof parsed !== "object" ||
-		parsed === null ||
 		typeof parsed.code !== "string" ||
 		typeof parsed.summary !== "string" ||
 		typeof parsed.detectedAt !== "string" ||
@@ -191,7 +191,7 @@ function rowToFutureExecution(row: typeof s.futureExecutions.$inferSelect): Futu
 		cronExpression: row.cronExpression ?? null,
 		nextRunAt: row.nextRunAt,
 		modelSelection: selectionFromRow(row),
-		blockedReason: parseBlockReason(row.blockedReasonJson),
+		blockedReason: validateBlockReason(row.blockedReasonJson),
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 	};
@@ -325,7 +325,7 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 				createdAt: ts,
 				updatedAt: ts,
 				...modelSelectionColumns(input.modelSelection),
-				blockedReasonJson: input.blockedReason ? JSON.stringify(input.blockedReason) : null,
+				blockedReasonJson: input.blockedReason ?? null,
 			};
 			db.insert(s.futureExecutions).values(values).run();
 			return rowToFutureExecution(values);
@@ -483,7 +483,7 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 			expectedPayloadJson: string,
 			payloadJson: string,
 		): FutureExecution | null {
-			const result = db
+			const updated = db
 				.update(s.futureExecutions)
 				.set({ payloadJson, updatedAt: now() })
 				.where(
@@ -492,8 +492,9 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 						eq(s.futureExecutions.payloadJson, expectedPayloadJson),
 					),
 				)
-				.run();
-			return result.changes > 0 ? this.getById(id) : null;
+				.returning()
+				.get();
+			return updated ? rowToFutureExecution(updated) : null;
 		},
 
 		/** @internal */
@@ -512,12 +513,15 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 			if (input.modelSelection !== undefined)
 				Object.assign(setValues, modelSelectionColumns(input.modelSelection));
 			if (input.blockedReason !== undefined)
-				setValues.blockedReasonJson = input.blockedReason
-					? JSON.stringify(input.blockedReason)
-					: null;
+				setValues.blockedReasonJson = input.blockedReason ?? null;
 
-			db.update(s.futureExecutions).set(setValues).where(eq(s.futureExecutions.id, id)).run();
-			return this.getById(id);
+			const updated = db
+				.update(s.futureExecutions)
+				.set(setValues)
+				.where(eq(s.futureExecutions.id, id))
+				.returning()
+				.get();
+			return updated ? rowToFutureExecution(updated) : null;
 		},
 
 		/** @internal */

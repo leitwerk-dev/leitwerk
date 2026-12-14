@@ -26,6 +26,13 @@ afterEach(() => {
 });
 
 describe("ProcessInstanceRepo", () => {
+	it("keeps processes readable when legacy metadata is malformed", () => {
+		const repo = createProcessInstanceRepo(db);
+		const { id } = repo.create({ processId: "demo", lifecycleStatus: "completed" });
+		db.$client.prepare("UPDATE process_instances SET metadata = ? WHERE id = ?").run("{", id);
+		expect(repo.listAll()).toMatchObject([{ id, metadata: null }]);
+	});
+
 	it("creates and retrieves an process instance", () => {
 		const repo = createProcessInstanceRepo(db);
 		const process = repo.create({

@@ -1,6 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
-import { generateId, now } from "./repo-helpers.js";
+import { generateId, now, pruneExcessRows } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
 /** @internal */
@@ -70,21 +70,17 @@ export function createLauncherRecentValueRepo(db: LeitwerkDb) {
 
 		/** @internal */
 		pruneField(launcherId: string, fieldId: string, limit = 5): void {
-			const stale = db
-				.select({ id: s.launcherRecentValues.id })
-				.from(s.launcherRecentValues)
-				.where(
-					and(
-						eq(s.launcherRecentValues.launcherId, launcherId),
-						eq(s.launcherRecentValues.fieldId, fieldId),
-					),
-				)
-				.orderBy(desc(s.launcherRecentValues.updatedAt), desc(s.launcherRecentValues.createdAt))
-				.all()
-				.slice(limit);
-			for (const entry of stale) {
-				db.delete(s.launcherRecentValues).where(eq(s.launcherRecentValues.id, entry.id)).run();
-			}
+			pruneExcessRows(db, {
+				table: s.launcherRecentValues,
+				idCol: s.launcherRecentValues.id,
+				updatedAtCol: s.launcherRecentValues.updatedAt,
+				createdAtCol: s.launcherRecentValues.createdAt,
+				where: and(
+					eq(s.launcherRecentValues.launcherId, launcherId),
+					eq(s.launcherRecentValues.fieldId, fieldId),
+				),
+				limit,
+			});
 		},
 	};
 }

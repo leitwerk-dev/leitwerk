@@ -1,10 +1,14 @@
-import type { ProcessTurnAnnotation, TurnAnnotationReference } from "@leitwerk-dev/domain";
-import { parseTurnAnnotationReferences } from "@leitwerk-dev/domain";
+import {
+	asUnknownRecord,
+	type ProcessTurnAnnotation,
+	parseTurnAnnotationReferences,
+	type TurnAnnotationReference,
+} from "@leitwerk-dev/domain";
 import { and, asc, eq, getTableColumns, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
-import { generateId, now, parseJsonRecord } from "./repo-helpers.js";
+import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
 /** @internal */
@@ -41,14 +45,6 @@ export interface UpdateProcessTurnAnnotationInput {
 	updatedAt?: string;
 }
 
-function parseReferences(value: string): TurnAnnotationReference[] {
-	try {
-		return parseTurnAnnotationReferences(JSON.parse(value));
-	} catch {
-		return [];
-	}
-}
-
 function rowToProcessTurnAnnotation(
 	row: typeof s.turnAnnotations.$inferSelect,
 ): ProcessTurnAnnotation {
@@ -57,8 +53,8 @@ function rowToProcessTurnAnnotation(
 		instanceId: row.instanceId,
 		annotationType: row.annotationType,
 		annotationKey: row.annotationKey ?? null,
-		references: parseReferences(row.referencesJson),
-		payload: parseJsonRecord(row.payloadJson) ?? {},
+		references: parseTurnAnnotationReferences(row.referencesJson),
+		payload: asUnknownRecord(row.payloadJson) ?? {},
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 	};
@@ -71,7 +67,11 @@ export function createProcessTurnAnnotationRepo(db: LeitwerkDb) {
 			.select({
 				...getTableColumns(s.turnAnnotations),
 				payloadJson: compact
-					? sql<string>`json_remove(${s.turnAnnotations.payloadJson}, '$.event')`
+					? sql<
+							Record<string, unknown>
+						>`CASE WHEN json_valid(${s.turnAnnotations.payloadJson}) THEN json_remove(${s.turnAnnotations.payloadJson}, '$.event') ELSE '{}' END`.mapWith(
+							s.turnAnnotations.payloadJson,
+						)
 					: s.turnAnnotations.payloadJson,
 			})
 			.from(s.turnAnnotations)
@@ -95,8 +95,8 @@ export function createProcessTurnAnnotationRepo(db: LeitwerkDb) {
 				instanceId: input.instanceId,
 				annotationType: input.annotationType,
 				annotationKey: input.annotationKey ?? null,
-				referencesJson: JSON.stringify(input.references ?? []),
-				payloadJson: JSON.stringify(input.payload ?? {}),
+				referencesJson: [...(input.references ?? [])],
+				payloadJson: input.payload ?? {},
 				createdAt,
 				updatedAt,
 			};
@@ -146,12 +146,16 @@ export function createProcessTurnAnnotationRepo(db: LeitwerkDb) {
 				annotationType: input.annotationType,
 				annotationKey: input.annotationKey,
 			};
-			if (input.references !== undefined)
-				setValues.referencesJson = JSON.stringify(input.references);
-			if (input.payload !== undefined) setValues.payloadJson = JSON.stringify(input.payload);
+			if (input.references !== undefined) setValues.referencesJson = [...input.references];
+			if (input.payload !== undefined) setValues.payloadJson = input.payload;
 
-			db.update(s.turnAnnotations).set(setValues).where(eq(s.turnAnnotations.id, id)).run();
-			return this.getById(id);
+			const updated = db
+				.update(s.turnAnnotations)
+				.set(setValues)
+				.where(eq(s.turnAnnotations.id, id))
+				.returning()
+				.get();
+			return updated ? rowToProcessTurnAnnotation(updated) : null;
 		},
 
 		/** @internal */

@@ -50,11 +50,11 @@ function record(row: typeof apiTokens.$inferSelect): ApiTokenRecord {
 	return {
 		...fields,
 		owner: {
-			oidcEvidence: oidcEvidenceJson ? JSON.parse(oidcEvidenceJson) : null,
+			oidcEvidence: oidcEvidenceJson ?? null,
 			kind: ownerKind,
 			id: ownerId,
-			actor: JSON.parse(actorJson),
-			providerBinding: providerBindingJson ? JSON.parse(providerBindingJson) : null,
+			actor: actorJson,
+			providerBinding: providerBindingJson ?? null,
 		},
 	};
 }
@@ -71,9 +71,9 @@ export function createApiTokenRepo(db: LeitwerkDb) {
 					...fields,
 					ownerKind: owner.kind,
 					ownerId: owner.id,
-					actorJson: JSON.stringify(owner.actor),
-					oidcEvidenceJson: owner.oidcEvidence ? JSON.stringify(owner.oidcEvidence) : null,
-					providerBindingJson: owner.providerBinding ? JSON.stringify(owner.providerBinding) : null,
+					actorJson: owner.actor,
+					oidcEvidenceJson: owner.oidcEvidence ?? null,
+					providerBindingJson: owner.providerBinding ?? null,
 				})
 				.run();
 		},

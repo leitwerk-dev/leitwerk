@@ -72,14 +72,13 @@ export function createTurnSummaryRepo(db: LeitwerkDb) {
 				.from(turnSummaries)
 				.where(eq(turnSummaries.turnRecordId, turnRecordId))
 				.get();
-			return row ? (JSON.parse(row.summaryJson) as CompactTurnSummary) : null;
+			return row?.summaryJson ?? null;
 		},
 		/** @internal */
 		put(instanceId: string, turnRecordId: string, summary: CompactTurnSummary) {
-			const summaryJson = JSON.stringify(summary);
 			db.insert(turnSummaries)
-				.values({ instanceId, turnRecordId, summaryJson })
-				.onConflictDoUpdate({ target: turnSummaries.turnRecordId, set: { summaryJson } })
+				.values({ instanceId, turnRecordId, summaryJson: summary })
+				.onConflictDoUpdate({ target: turnSummaries.turnRecordId, set: { summaryJson: summary } })
 				.run();
 		},
 		/** @internal */
@@ -99,7 +98,7 @@ export function createTurnSummaryRepo(db: LeitwerkDb) {
 						),
 					)
 					.all()
-					.map((row) => [row.turnRecordId, JSON.parse(row.summaryJson) as CompactTurnSummary]),
+					.map((row) => [row.turnRecordId, row.summaryJson]),
 			);
 		},
 		/** @internal */
@@ -109,14 +108,13 @@ export function createTurnSummaryRepo(db: LeitwerkDb) {
 				.from(sessionSummaries)
 				.where(eq(sessionSummaries.instanceId, instanceId))
 				.get();
-			return row ? (JSON.parse(row.summaryJson) as SessionSummary) : null;
+			return row?.summaryJson ?? null;
 		},
 		/** @internal */
 		putSession(instanceId: string, summary: SessionSummary) {
-			const summaryJson = JSON.stringify(summary);
 			db.insert(sessionSummaries)
-				.values({ instanceId, summaryJson })
-				.onConflictDoUpdate({ target: sessionSummaries.instanceId, set: { summaryJson } })
+				.values({ instanceId, summaryJson: summary })
+				.onConflictDoUpdate({ target: sessionSummaries.instanceId, set: { summaryJson: summary } })
 				.run();
 		},
 		/** @internal */

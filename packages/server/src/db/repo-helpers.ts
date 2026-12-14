@@ -1,4 +1,7 @@
-import { asUnknownRecord, type MappedTurnItemRef } from "@leitwerk-dev/domain";
+import type { MappedTurnItemRef } from "@leitwerk-dev/domain";
+import { desc, inArray, type SQL } from "drizzle-orm";
+import type { SQLiteColumn, SQLiteTable } from "drizzle-orm/sqlite-core";
+import type { LeitwerkDb } from "./database.js";
 
 export function mappedItemRef(row: {
 	mappedRunId: string | null;
@@ -8,27 +11,6 @@ export function mappedItemRef(row: {
 	return row.mappedRunId !== null && row.mappedItemKey !== null && row.mappedItemIndex !== null
 		? { runId: row.mappedRunId, itemKey: row.mappedItemKey, itemIndex: row.mappedItemIndex }
 		: null;
-}
-
-export function parsePersistedJson<T>(value: string, label: string): T {
-	try {
-		return JSON.parse(value) as T;
-	} catch (error) {
-		throw new Error(`Malformed persisted ${label}`, { cause: error });
-	}
-}
-
-export function parseMetadata(raw: string | null | undefined): Record<string, unknown> | null {
-	if (!raw) return null;
-	try {
-		return JSON.parse(raw) as Record<string, unknown>;
-	} catch {
-		return null;
-	}
-}
-
-export function parseJsonRecord(raw: string | null | undefined): Record<string, unknown> | null {
-	return asUnknownRecord(parseMetadata(raw));
 }
 
 export function generateId(prefix: string): string {
@@ -45,4 +27,29 @@ export function sqliteLikePatterns(value: string | undefined): string[] {
 	return (value?.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean) ?? []).map(
 		(term) => `%${term.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`,
 	);
+}
+
+/** @internal */
+export function pruneExcessRows(
+	db: LeitwerkDb,
+	input: {
+		table: SQLiteTable;
+		idCol: SQLiteColumn;
+		updatedAtCol: SQLiteColumn;
+		createdAtCol: SQLiteColumn;
+		where: SQL | undefined;
+		limit: number;
+	},
+): void {
+	const staleIds = db
+		.select({ id: input.idCol })
+		.from(input.table)
+		.where(input.where)
+		.orderBy(desc(input.updatedAtCol), desc(input.createdAtCol))
+		.all()
+		.slice(input.limit)
+		.map((row) => row.id as string);
+	if (staleIds.length > 0) {
+		db.delete(input.table).where(inArray(input.idCol, staleIds)).run();
+	}
 }

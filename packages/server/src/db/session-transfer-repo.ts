@@ -237,11 +237,13 @@ export function createSessionTransferRepo(db: LeitwerkDb) {
 				Omit<SessionTransferAttempt, "id" | "grantId" | "instanceId" | "createdAt" | "state">
 			>,
 		): SessionTransferAttempt | null {
-			db.update(s.sessionTransferAttempts)
+			const updated = db
+				.update(s.sessionTransferAttempts)
 				.set(patch)
 				.where(eq(s.sessionTransferAttempts.id, id))
-				.run();
-			return this.getAttempt(id);
+				.returning()
+				.get();
+			return toAttempt(updated);
 		},
 
 		/** @internal */

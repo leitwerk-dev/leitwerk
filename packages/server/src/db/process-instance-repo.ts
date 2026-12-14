@@ -1,18 +1,21 @@
 import {
+	asUnknownRecord,
 	type CurrentExecutionRef,
 	isProcessSelectedTurnModelSource,
 	type ModelSelectionKind,
 	type ProcessCustomizableFields,
 	type ProcessInstance,
 	type ProcessLifecycleStatus,
+	type ProcessRelation,
 	type ProcessSelectedTurnModelSource,
 	type TurnId,
 } from "@leitwerk-dev/domain";
+import type { HandoffDedupKeyRecordLike } from "@leitwerk-dev/process-sdk";
 import { and, asc, count, desc, eq, inArray, notInArray, or, type SQL, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import { normalizeProcessTitleInput } from "../launch-title.js";
 import type { LeitwerkDb } from "./database.js";
-import { generateId, now, parseMetadata, sqliteLikePatterns } from "./repo-helpers.js";
+import { generateId, now, sqliteLikePatterns } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
 /** @internal */
@@ -170,7 +173,7 @@ function rowToProcessInstance(row: typeof s.processInstances.$inferSelect): Proc
 		title: row.title ?? null,
 		externalId: row.externalId ?? null,
 		externalUrl: row.externalUrl ?? null,
-		metadata: parseMetadata(row.metadata),
+		metadata: asUnknownRecord(row.metadata),
 		defaultModelProfileId: row.defaultModelProfileId ?? null,
 		initialDefaultModelProfileId: row.initialDefaultModelProfileId ?? null,
 		turnConfigsJson: row.turnConfigsJson ?? null,
@@ -218,7 +221,7 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 				title: normalizeProcessTitleInput(input.title),
 				externalId: input.externalId ?? null,
 				externalUrl: input.externalUrl ?? null,
-				metadata: input.metadata ? JSON.stringify(input.metadata) : null,
+				metadata: input.metadata ?? null,
 				defaultModelProfileId: input.defaultModelProfileId ?? null,
 				initialDefaultModelProfileId: input.initialDefaultModelProfileId ?? null,
 				turnConfigsJson: input.turnConfigsJson ?? null,
@@ -372,7 +375,7 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 			if (!normalizedTitle) {
 				return null;
 			}
-			const result = db
+			const updated = db
 				.update(s.processInstances)
 				.set({ title: normalizedTitle, updatedAt: now() })
 				.where(
@@ -381,8 +384,9 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 						sql`trim(coalesce(${s.processInstances.title}, '')) = ''`,
 					),
 				)
-				.run();
-			return result.changes > 0 ? this.getById(id) : null;
+				.returning()
+				.get();
+			return updated ? rowToProcessInstance(updated) : null;
 		},
 
 		/** @public */
@@ -416,20 +420,121 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 					input.currentExecution?.kind === "worker_start" ? input.currentExecution.id : null;
 			}
 			if (input.title !== undefined) setValues.title = normalizeProcessTitleInput(input.title);
-			if (input.metadata !== undefined)
-				setValues.metadata = input.metadata ? JSON.stringify(input.metadata) : null;
+			if (input.metadata !== undefined) setValues.metadata = input.metadata ?? null;
 			if (isTerminalLifecycleStatus(input.lifecycleStatus)) {
 				setValues.closedAt = sql`coalesce(${s.processInstances.closedAt}, ${ts})`;
 			}
 
-			db.update(s.processInstances).set(setValues).where(eq(s.processInstances.id, id)).run();
-			return this.getById(id);
+			const updated = db
+				.update(s.processInstances)
+				.set(setValues)
+				.where(eq(s.processInstances.id, id))
+				.returning()
+				.get();
+			return updated ? rowToProcessInstance(updated) : null;
 		},
 
 		/** @internal */
 		delete(id: string): boolean {
 			const result = db.delete(s.processInstances).where(eq(s.processInstances.id, id)).run();
 			return result.changes > 0;
+		},
+	};
+}
+
+function mapProcessRelation(row: typeof s.processRelations.$inferSelect): ProcessRelation {
+	return {
+		parentInstanceId: row.parentInstanceId,
+		childInstanceId: row.childInstanceId,
+		kind: "derived",
+		purpose: row.purpose,
+		createdAt: row.createdAt,
+		createdBy: row.createdByJson,
+	};
+}
+
+/** @internal */
+export function createProcessRelationRepo(db: LeitwerkDb) {
+	return {
+		/** @internal */
+		create(
+			input: Omit<ProcessRelation, "kind" | "createdAt"> & {
+				/** @internal */
+				createdAt?: string;
+			},
+		): ProcessRelation {
+			const row = db
+				.insert(s.processRelations)
+				.values({
+					parentInstanceId: input.parentInstanceId,
+					childInstanceId: input.childInstanceId,
+					kind: "derived",
+					purpose: input.purpose,
+					createdAt: input.createdAt ?? now(),
+					createdByJson: input.createdBy,
+				})
+				.returning()
+				.get();
+			return mapProcessRelation(row);
+		},
+		/** @internal */
+		getByChild(childInstanceId: string): ProcessRelation | null {
+			const row = db
+				.select()
+				.from(s.processRelations)
+				.where(eq(s.processRelations.childInstanceId, childInstanceId))
+				.get();
+			return row ? mapProcessRelation(row) : null;
+		},
+		/** @internal */
+		listByParent(parentInstanceId: string): ProcessRelation[] {
+			return db
+				.select()
+				.from(s.processRelations)
+				.where(eq(s.processRelations.parentInstanceId, parentInstanceId))
+				.orderBy(asc(s.processRelations.createdAt))
+				.all()
+				.map(mapProcessRelation);
+		},
+	};
+}
+
+/** @internal */
+export interface ProcessHandoffDedupKeyRecord extends HandoffDedupKeyRecordLike {}
+
+/** @internal */
+export interface CreateProcessHandoffDedupKeyInput {
+	/** @internal */
+	key: string;
+	/** @internal */
+	instanceId: string;
+	/** @internal */
+	metadata?: Record<string, unknown> | null;
+}
+
+/** @internal */
+export function createProcessHandoffDedupKeyRepo(db: LeitwerkDb) {
+	return {
+		/** @internal */
+		create(input: CreateProcessHandoffDedupKeyInput): ProcessHandoffDedupKeyRecord {
+			const values = {
+				key: input.key,
+				instanceId: input.instanceId,
+				createdAt: now(),
+				metadata: input.metadata ?? {},
+			};
+			db.insert(s.processHandoffDedupKeys).values(values).run();
+			return values;
+		},
+
+		/** @internal */
+		getByKey(key: string): ProcessHandoffDedupKeyRecord | null {
+			const row = db
+				.select()
+				.from(s.processHandoffDedupKeys)
+				.where(eq(s.processHandoffDedupKeys.key, key))
+				.get();
+			return row ?? null;
 		},
 	};
 }

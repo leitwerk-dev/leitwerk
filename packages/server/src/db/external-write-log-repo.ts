@@ -15,7 +15,7 @@ function rowToExternalWriteLog(row: typeof s.externalWriteLog.$inferSelect): Ext
 		writeType: row.writeType as ExternalWriteType,
 		dedupKey: row.dedupKey,
 		completedAt: row.completedAt,
-		metadata: JSON.parse(row.metadata) as Record<string, unknown>,
+		metadata: row.metadata,
 	};
 }
 
@@ -24,18 +24,19 @@ export function createExternalWriteLogRepo(db: LeitwerkDb) {
 	return {
 		/** @internal */
 		record(input: CreateExternalWriteLogInput): ExternalWriteLog {
-			const id = generateId("ewl");
-			const ts = now();
-			const values = {
-				id,
-				instanceId: input.instanceId,
-				writeType: input.writeType,
-				dedupKey: input.dedupKey,
-				completedAt: ts,
-				metadata: JSON.stringify(input.metadata ?? {}),
-			};
-			db.insert(s.externalWriteLog).values(values).run();
-			return rowToExternalWriteLog(values);
+			const row = db
+				.insert(s.externalWriteLog)
+				.values({
+					id: generateId("ewl"),
+					instanceId: input.instanceId,
+					writeType: input.writeType,
+					dedupKey: input.dedupKey,
+					completedAt: now(),
+					metadata: input.metadata ?? {},
+				})
+				.returning()
+				.get();
+			return rowToExternalWriteLog(row);
 		},
 
 		/** @internal */
