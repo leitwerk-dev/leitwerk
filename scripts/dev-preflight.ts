@@ -2,9 +2,11 @@ import {
 	buildExtensionCatalog,
 	importExtensionModules,
 } from "../packages/extension-runtime/src/extension-loader.ts";
-import { loadConfig } from "../packages/server/src/config/config-loader.ts";
+import {
+	loadConfig,
+	resolveRuntimeServerConfig,
+} from "../packages/server/src/config/config-loader.ts";
 import { runExtensionBootCheck } from "../packages/server/src/extension-boot-check.ts";
-import { resolveRuntimeServerConfig } from "../packages/server/src/runtime-server-config.ts";
 import { loadDevContext } from "./dev-context.ts";
 
 async function main(): Promise<void> {

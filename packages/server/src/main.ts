@@ -1,9 +1,12 @@
 import path from "node:path";
 import { type AppContext, createAppContext } from "./app.js";
-import { loadConfig, sanitizeConfigForLogging } from "./config/config-loader.js";
+import {
+	loadConfig,
+	resolveRuntimeServerConfig,
+	sanitizeConfigForLogging,
+} from "./config/config-loader.js";
 import { DatabaseSchemaMismatchError } from "./db/database.js";
 import { runDeploymentPreflight } from "./deployment-preflight.js";
-import { resolveRuntimeServerConfig } from "./runtime-server-config.js";
 
 const loadedConfig = loadConfig(process.env.LEITWERK_CONFIG_PATH);
 if (!loadedConfig.ok) {

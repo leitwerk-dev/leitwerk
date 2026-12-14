@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { getDefaultConfig } from "./config/config-loader.js";
-import { resolveRuntimeServerConfig } from "./runtime-server-config.js";
+import {
+	applyConfigDefaults,
+	getDefaultConfig,
+	resolveRuntimeServerConfig,
+} from "./config/config-loader.js";
 
 describe("resolveRuntimeServerConfig", () => {
+	it("keeps local worker settings absent for a container runner", () => {
+		const config = applyConfigDefaults({ workers: { runner: "docker" } });
+		expect(resolveRuntimeServerConfig(config, {}).config.local_worker).toBeUndefined();
+	});
+
 	it("returns the configured server values when no env overrides are present", () => {
 		const config = getDefaultConfig();
 		config.server.host = "0.0.0.0";

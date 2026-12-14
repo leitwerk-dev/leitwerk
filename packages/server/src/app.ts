@@ -23,7 +23,7 @@ import type { ModelProfileSnapshot } from "@leitwerk-dev/protocol";
 import { DEFAULT_SESSION_TRANSFER_LIMITS } from "@leitwerk-dev/session-transfer";
 import Fastify, { type FastifyInstance } from "fastify";
 import { createAuthService } from "./auth/auth-service.js";
-import { getDefaultConfig, type LeitwerkConfig, validateConfig } from "./config/index.js";
+import { getDefaultConfig, type LeitwerkConfig, validateResolvedConfig } from "./config/index.js";
 import {
 	closeDatabase,
 	createDatabase,
@@ -394,7 +394,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 	const startupStartedAt = performance.now();
 	let previousStartupMark = startupStartedAt;
 	const config = opts.config ?? getDefaultConfig();
-	const configErrors = validateConfig(config as unknown as Record<string, unknown>);
+	const configErrors = validateResolvedConfig(config as unknown as Record<string, unknown>);
 	if (configErrors.length > 0) {
 		throw new Error(`Invalid config:\n${configErrors.join("\n")}`);
 	}
