@@ -74,14 +74,12 @@ export function createProviderCredentialRepo(db: LeitwerkDb, cipher: CredentialC
 			/** @internal */
 			payload: string;
 		}): ProviderCredentialRecord | null {
-			const ts = now();
-			const revision = input.expectedRevision + 1;
-			const result = db
+			const updated = db
 				.update(s.providerCredentials)
 				.set({
-					revision,
+					revision: input.expectedRevision + 1,
 					encryptedPayload: cipher.encrypt(input.payload),
-					updatedAt: ts,
+					updatedAt: now(),
 				})
 				.where(
 					and(
@@ -89,9 +87,9 @@ export function createProviderCredentialRepo(db: LeitwerkDb, cipher: CredentialC
 						eq(s.providerCredentials.revision, input.expectedRevision),
 					),
 				)
-				.run();
-			if (result.changes !== 1) return null;
-			return this.get(input.providerId);
+				.returning()
+				.get();
+			return updated ? row(updated) : null;
 		},
 	};
 }

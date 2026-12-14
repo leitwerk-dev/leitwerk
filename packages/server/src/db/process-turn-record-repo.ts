@@ -219,8 +219,13 @@ export function createProcessTurnRecordRepo(db: LeitwerkDb) {
 				setValues.modelSelectionSource = input.modelSelectionProvenance?.source ?? null;
 			}
 
-			db.update(s.turnRecords).set(setValues).where(eq(s.turnRecords.id, id)).run();
-			return this.getById(id);
+			const row = db
+				.update(s.turnRecords)
+				.set(setValues)
+				.where(eq(s.turnRecords.id, id))
+				.returning()
+				.get();
+			return row ? rowToProcessTurnRecord(row) : null;
 		},
 	};
 }

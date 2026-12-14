@@ -1,27 +1,57 @@
 import {
+	type Actor,
+	type FutureExecutionBlockReason,
+	type LaunchChecklistStep,
 	type MappedItem,
 	type MappedRunStatus,
+	type NormalizedQuestion,
+	type ProcessToolApprovalDestination,
 	SERIALIZED_SYSTEM_ACTOR,
+	type StartupObservation,
+	type TurnAnnotationReference,
+	type TurnStartContinuation,
+	type TurnStartRecordState,
+	type WikiPage,
+	type WikiTopic,
+	type WorkerBootstrapReceipt,
 } from "@leitwerk-dev/domain";
-import type { SkillRevisionProvenance } from "@leitwerk-dev/protocol";
+import type { PublicationReceipt } from "@leitwerk-dev/process-sdk";
+import type { CompactTurnSummary, SkillRevisionProvenance } from "@leitwerk-dev/protocol";
 import type { WatcherCheckSummary } from "@leitwerk-dev/protocol/http-contracts";
 import type { SessionTransferPhase } from "@leitwerk-dev/session-transfer";
 import { sql } from "drizzle-orm";
 import {
 	blob,
 	check,
+	customType,
 	index,
 	integer,
 	sqliteTable,
 	text,
 	uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import type { OidcEvidence } from "../auth/oidc-evidence.js";
+import type { TokenProviderBinding } from "./api-token-repo.js";
+import type { SessionSummary } from "./turn-summary-repo.js";
+
+// Legacy optional metadata may contain malformed JSON. Keep those rows readable.
+const lenientJson = customType<{ data: unknown; driverData: string }>({
+	dataType: () => "text",
+	toDriver: (value) => JSON.stringify(value),
+	fromDriver(value) {
+		try {
+			return JSON.parse(value);
+		} catch {
+			return null;
+		}
+	},
+});
 
 /** @internal */
 export const wikiTopics = sqliteTable("wiki_topics", {
 	id: text("id").primaryKey(),
 	key: text("key").notNull(),
-	data: text("data").notNull(),
+	data: text("data", { mode: "json" }).$type<WikiTopic>().notNull(),
 });
 
 /** @internal */
@@ -30,7 +60,7 @@ export const wikiPages = sqliteTable("wiki_pages", {
 	topicId: text("topic_id")
 		.notNull()
 		.references(() => wikiTopics.id),
-	data: text("data").notNull(),
+	data: text("data", { mode: "json" }).$type<WikiPage>().notNull(),
 });
 
 /** @internal */
@@ -39,7 +69,7 @@ export const wikiRevisions = sqliteTable("wiki_revisions", {
 	pageId: text("page_id")
 		.notNull()
 		.references(() => wikiPages.id),
-	data: text("data").notNull(),
+	data: text("data", { mode: "json" }).$type<WikiPage>().notNull(),
 });
 
 export const watcherChecks = sqliteTable("watcher_checks", {
@@ -58,7 +88,7 @@ export const topicPublications = sqliteTable(
 			.notNull()
 			.references(() => wikiTopics.id),
 		externalId: text("external_id"),
-		data: text("data").notNull(),
+		data: text("data", { mode: "json" }).$type<PublicationReceipt>().notNull(),
 	},
 	(table) => [uniqueIndex("idx_topic_publications_external").on(table.externalId)],
 );
@@ -70,7 +100,9 @@ export const startupObservations = sqliteTable(
 			.notNull()
 			.references(() => workerLeases.id, { onDelete: "cascade" }),
 		milestone: text("milestone").notNull(),
-		observationJson: text("observation_json").notNull(),
+		observationJson: text("observation_json", { mode: "json" })
+			.$type<StartupObservation>()
+			.notNull(),
 	},
 	(t) => [uniqueIndex("idx_startup_observations_lease_milestone").on(t.workerLeaseId, t.milestone)],
 );
@@ -114,7 +146,7 @@ export const processInstances = sqliteTable(
 		title: text("title"),
 		externalId: text("external_id"),
 		externalUrl: text("external_url"),
-		metadata: text("metadata"),
+		metadata: lenientJson("metadata").$type<Record<string, unknown>>(),
 		defaultModelProfileId: text("default_model_profile_id"),
 		turnConfigsJson: text("turn_configs_json"),
 		selectedTurnModelProfileId: text("selected_turn_model_profile_id"),
@@ -148,7 +180,7 @@ export const launchRuns = sqliteTable(
 			onDelete: "cascade",
 		}),
 		status: text("status").notNull(),
-		stepsJson: text("steps_json").notNull(),
+		stepsJson: text("steps_json", { mode: "json" }).$type<LaunchChecklistStep[]>().notNull(),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 		completedAt: text("completed_at"),
@@ -286,7 +318,7 @@ export const processProjects = sqliteTable(
 		workBranch: text("work_branch"),
 		externalId: text("external_id"),
 		externalUrl: text("external_url"),
-		metadata: text("metadata"),
+		metadata: lenientJson("metadata").$type<Record<string, unknown>>(),
 		pipelineStatus: text("pipeline_status"),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
@@ -336,7 +368,7 @@ export const processEvents = sqliteTable(
 			.notNull()
 			.references(() => processInstances.id, { onDelete: "cascade" }),
 		eventType: text("event_type").notNull(),
-		data: text("data").notNull().default("{}"),
+		data: text("data", { mode: "json" }).$type<Record<string, unknown>>().notNull().default({}),
 		createdAt: text("created_at").notNull(),
 	},
 	(t) => [
@@ -381,7 +413,9 @@ export const futureExecutions = sqliteTable(
 		modelProfileId: text("model_profile_id"),
 		modelSelectionKind: text("model_selection_kind"),
 		modelSelectionSource: text("model_selection_source"),
-		blockedReasonJson: text("blocked_reason_json"),
+		blockedReasonJson: text("blocked_reason_json", {
+			mode: "json",
+		}).$type<FutureExecutionBlockReason>(),
 	},
 	(t) => [
 		index("idx_future_executions_next_run").on(t.nextRunAt),
@@ -470,7 +504,10 @@ export const processHandoffDedupKeys = sqliteTable(
 			.notNull()
 			.references(() => processInstances.id, { onDelete: "cascade" }),
 		createdAt: text("created_at").notNull(),
-		metadata: text("metadata").notNull().default("{}"),
+		metadata: text("metadata", { mode: "json" })
+			.$type<Record<string, unknown>>()
+			.notNull()
+			.default({}),
 	},
 	(t) => [
 		index("idx_handoff_dedup_keys_instance").on(t.instanceId),
@@ -489,7 +526,7 @@ export const processLeafOutcomeSnapshots = sqliteTable(
 		turnRecordId: text("turn_record_id"),
 		rendererId: text("renderer_id"),
 		schemaVersion: integer("schema_version"),
-		propsJson: text("props_json"),
+		propsJson: lenientJson("props_json").$type<Record<string, unknown>>(),
 		fallbackMarkdown: text("fallback_markdown"),
 		status: text("status").notNull(),
 		warningCode: text("warning_code"),
@@ -560,8 +597,8 @@ export const turnStartRecords = sqliteTable(
 		proposedTurnRecordId: text("proposed_turn_record_id").notNull(),
 		startKind: text("start_kind").notNull(),
 		recoveryTurnRecordId: text("recovery_turn_record_id"),
-		continuationJson: text("continuation_json"),
-		stateJson: text("state_json").notNull(),
+		continuationJson: text("continuation_json", { mode: "json" }).$type<TurnStartContinuation>(),
+		stateJson: text("state_json", { mode: "json" }).$type<TurnStartRecordState>().notNull(),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 		mappedRunId: text("mapped_run_id"),
@@ -604,7 +641,7 @@ export const authSessions = sqliteTable(
 		displayName: text("display_name"),
 		createdAt: text("created_at").notNull(),
 		expiresAt: text("expires_at").notNull(),
-		oidcEvidenceJson: text("oidc_evidence_json"),
+		oidcEvidenceJson: text("oidc_evidence_json", { mode: "json" }).$type<OidcEvidence>(),
 	},
 	(t) => [
 		index("idx_auth_sessions_expires").on(t.expiresAt),
@@ -638,8 +675,11 @@ export const turnAnnotations = sqliteTable(
 		 * through key-based upsert/update mechanics.
 		 */
 		annotationKey: text("annotation_key"),
-		referencesJson: text("references_json").notNull().default("[]"),
-		payloadJson: text("payload_json").notNull().default("{}"),
+		referencesJson: lenientJson("references_json")
+			.$type<TurnAnnotationReference[]>()
+			.notNull()
+			.default([]),
+		payloadJson: lenientJson("payload_json").$type<Record<string, unknown>>().notNull().default({}),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},
@@ -668,7 +708,9 @@ export const workerLeases = sqliteTable(
 		snapshotTokenHash: text("snapshot_token_hash"),
 		connectTokenHash: text("connect_token_hash"),
 		modelPolicyFingerprint: text("model_policy_fingerprint"),
-		bootstrapReceiptJson: text("bootstrap_receipt_json"),
+		bootstrapReceiptJson: text("bootstrap_receipt_json", {
+			mode: "json",
+		}).$type<WorkerBootstrapReceipt>(),
 		turnStartRecordId: text("turn_start_record_id").references(() => turnStartRecords.id),
 		connectedAt: text("connected_at"),
 		workspacePreparationStartedAt: text("workspace_preparation_started_at"),
@@ -697,7 +739,7 @@ export const processRelations = sqliteTable(
 		kind: text("kind").notNull().default("derived"),
 		purpose: text("purpose").notNull(),
 		createdAt: text("created_at").notNull(),
-		createdByJson: text("created_by_json").notNull(),
+		createdByJson: text("created_by_json", { mode: "json" }).$type<Actor>().notNull(),
 	},
 	(t) => [
 		uniqueIndex("uq_process_relations_child").on(t.childInstanceId),
@@ -718,12 +760,16 @@ export const processToolApprovalRequests = sqliteTable(
 		turnRecordId: text("turn_record_id").notNull(),
 		toolCallId: text("tool_call_id").notNull(),
 		toolName: text("tool_name").notNull(),
-		argumentsJson: text("arguments_json").notNull(),
-		destinationJson: text("destination_json"),
+		argumentsJson: text("arguments_json", { mode: "json" })
+			.$type<Record<string, unknown>>()
+			.notNull(),
+		destinationJson: text("destination_json", {
+			mode: "json",
+		}).$type<ProcessToolApprovalDestination>(),
 		status: text("status").notNull().default("open"),
 		requestedAt: text("requested_at").notNull(),
 		resolvedAt: text("resolved_at"),
-		resolvedByJson: text("resolved_by_json"),
+		resolvedByJson: text("resolved_by_json", { mode: "json" }).$type<Actor>(),
 		feedback: text("feedback"),
 	},
 	(t) => [
@@ -750,12 +796,12 @@ export const processQuestionRequests = sqliteTable(
 			.references(() => processInstances.id, { onDelete: "cascade" }),
 		turnRecordId: text("turn_record_id").notNull(),
 		toolCallId: text("tool_call_id").notNull(),
-		questionsJson: text("questions_json").notNull(),
+		questionsJson: text("questions_json", { mode: "json" }).$type<NormalizedQuestion[]>().notNull(),
 		status: text("status").notNull().default("open"),
-		answersJson: text("answers_json"),
+		answersJson: text("answers_json", { mode: "json" }).$type<string[]>(),
 		askedAt: text("asked_at").notNull(),
 		answeredAt: text("answered_at"),
-		answeredByJson: text("answered_by_json"),
+		answeredByJson: text("answered_by_json", { mode: "json" }).$type<Actor>(),
 		cancelledAt: text("cancelled_at"),
 	},
 	(t) => [
@@ -793,8 +839,14 @@ export const pendingExternalSourceFires = sqliteTable(
 		turnId: text("turn_id").notNull(),
 		externalActionId: text("external_action_id").notNull(),
 		sourceKind: text("source_kind").notNull().default(""),
-		inputJson: text("input_json").notNull().default("{}"),
-		eventJson: text("event_json").notNull().default("{}"),
+		inputJson: text("input_json", { mode: "json" })
+			.$type<Record<string, unknown>>()
+			.notNull()
+			.default({}),
+		eventJson: text("event_json", { mode: "json" })
+			.$type<Record<string, unknown>>()
+			.notNull()
+			.default({}),
 		mergeKey: text("merge_key"),
 		queuedCount: integer("queued_count").notNull().default(1),
 		createdAt: text("created_at").notNull(),
@@ -877,7 +929,10 @@ export const externalWriteLog = sqliteTable(
 		writeType: text("write_type").notNull(),
 		dedupKey: text("dedup_key").notNull(),
 		completedAt: text("completed_at").notNull(),
-		metadata: text("metadata").notNull().default("{}"),
+		metadata: text("metadata", { mode: "json" })
+			.$type<Record<string, unknown>>()
+			.notNull()
+			.default({}),
 	},
 	(t) => [
 		index("idx_ewl_instance").on(t.instanceId),
@@ -981,14 +1036,16 @@ export const apiTokens = sqliteTable(
 		secretHash: text("secret_hash").notNull(),
 		ownerKind: text("owner_kind", { enum: ["user", "anonymous"] }).notNull(),
 		ownerId: text("owner_id").notNull(),
-		actorJson: text("actor_json").notNull(),
-		providerBindingJson: text("provider_binding_json"),
+		actorJson: text("actor_json", { mode: "json" }).$type<Actor>().notNull(),
+		providerBindingJson: text("provider_binding_json", {
+			mode: "json",
+		}).$type<TokenProviderBinding>(),
 		name: text("name").notNull(),
 		createdAt: text("created_at").notNull(),
 		expiresAt: text("expires_at"),
 		revokedAt: text("revoked_at"),
 		lastUsedAt: text("last_used_at"),
-		oidcEvidenceJson: text("oidc_evidence_json"),
+		oidcEvidenceJson: text("oidc_evidence_json", { mode: "json" }).$type<OidcEvidence>(),
 	},
 	(t) => [
 		uniqueIndex("idx_api_tokens_secret_hash").on(t.secretHash),
@@ -1003,7 +1060,7 @@ export const turnSummaries = sqliteTable(
 		instanceId: text("instance_id")
 			.notNull()
 			.references(() => processInstances.id, { onDelete: "cascade" }),
-		summaryJson: text("summary_json").notNull(),
+		summaryJson: text("summary_json", { mode: "json" }).$type<CompactTurnSummary>().notNull(),
 	},
 	(t) => [index("idx_turn_summaries_instance").on(t.instanceId)],
 );
@@ -1012,7 +1069,7 @@ export const sessionSummaries = sqliteTable("session_summaries", {
 	instanceId: text("instance_id")
 		.primaryKey()
 		.references(() => processInstances.id, { onDelete: "cascade" }),
-	summaryJson: text("summary_json").notNull(),
+	summaryJson: text("summary_json", { mode: "json" }).$type<SessionSummary>().notNull(),
 });
 export const settingsSubjects = sqliteTable(
 	"settings_subjects",
@@ -1021,12 +1078,14 @@ export const settingsSubjects = sqliteTable(
 		scopeType: text("scope_type").notNull(),
 		identity: text("identity").notNull(),
 		label: text("label").notNull(),
-		contextJson: text("context_json").notNull(),
+		contextJson: text("context_json", { mode: "json" })
+			.$type<Readonly<Record<string, string>>>()
+			.notNull(),
 		schemaVersion: integer("schema_version").notNull(),
 		revision: integer("revision").notNull(),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
-		actorJson: text("actor_json").notNull(),
+		actorJson: text("actor_json", { mode: "json" }).$type<Actor>().notNull(),
 	},
 	(t) => [uniqueIndex("uq_settings_subject_identity").on(t.scopeType, t.identity)],
 );
@@ -1061,7 +1120,7 @@ export const settingsOverrides = sqliteTable(
 		revision: integer("revision").notNull(),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
-		actorJson: text("actor_json").notNull(),
+		actorJson: text("actor_json", { mode: "json" }).$type<Actor>().notNull(),
 	},
 	(t) => [uniqueIndex("uq_settings_override").on(t.subjectId, t.key)],
 );

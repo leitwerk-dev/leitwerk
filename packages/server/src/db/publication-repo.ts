@@ -8,7 +8,7 @@ export function createPublicationRepo(db: LeitwerkDb): PublicationStore {
 	const store: PublicationStore = {
 		publication(key) {
 			const row = db.select().from(topicPublications).where(eq(topicPublications.key, key)).get();
-			return row ? JSON.parse(row.data) : null;
+			return row?.data ?? null;
 		},
 		publicationByExternalId(externalId) {
 			const row = db
@@ -16,7 +16,7 @@ export function createPublicationRepo(db: LeitwerkDb): PublicationStore {
 				.from(topicPublications)
 				.where(eq(topicPublications.externalId, externalId))
 				.get();
-			return row ? JSON.parse(row.data) : null;
+			return row?.data ?? null;
 		},
 		reservePublication(input) {
 			return (
@@ -27,7 +27,7 @@ export function createPublicationRepo(db: LeitwerkDb): PublicationStore {
 							key: input.key,
 							topicId: input.topicId,
 							externalId: null,
-							data: JSON.stringify(input),
+							data: input,
 						})
 						.onConflictDoNothing()
 						.run().changes,
@@ -40,7 +40,7 @@ export function createPublicationRepo(db: LeitwerkDb): PublicationStore {
 				throw new Error("Publication receipt conflict");
 			const receipt: PublicationReceipt = { ...current, externalId, url };
 			db.update(topicPublications)
-				.set({ externalId, data: JSON.stringify(receipt) })
+				.set({ externalId, data: receipt })
 				.where(eq(topicPublications.key, key))
 				.run();
 		},
@@ -54,7 +54,7 @@ export function createPublicationRepo(db: LeitwerkDb): PublicationStore {
 			if (!current?.externalId)
 				throw new Error("Ticket receipt is required before triggering changes");
 			db.update(topicPublications)
-				.set({ data: JSON.stringify({ ...current, triggered: true }) })
+				.set({ data: { ...current, triggered: true } })
 				.where(eq(topicPublications.key, key))
 				.run();
 		},

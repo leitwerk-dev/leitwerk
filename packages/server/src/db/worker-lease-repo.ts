@@ -1,4 +1,9 @@
-import type { WorkerBootstrapReceipt, WorkerLease, WorkerState } from "@leitwerk-dev/domain";
+import type {
+	StartupObservation,
+	WorkerBootstrapReceipt,
+	WorkerLease,
+	WorkerState,
+} from "@leitwerk-dev/domain";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
@@ -63,9 +68,7 @@ function rowToWorkerLease(row: typeof s.workerLeases.$inferSelect): WorkerLease 
 		connectTokenHash: row.connectTokenHash ?? null,
 		snapshotTokenHash: row.snapshotTokenHash ?? null,
 		modelPolicyFingerprint: row.modelPolicyFingerprint ?? null,
-		bootstrapReceipt: row.bootstrapReceiptJson
-			? (JSON.parse(row.bootstrapReceiptJson) as WorkerBootstrapReceipt)
-			: null,
+		bootstrapReceipt: row.bootstrapReceiptJson ?? null,
 		lastHeartbeatAt: row.lastHeartbeatAt,
 		startedAt: row.startedAt,
 		connectedAt: row.connectedAt ?? null,
@@ -80,10 +83,8 @@ export function createWorkerLeaseRepo(db: LeitwerkDb) {
 	return {
 		/** @internal */
 		create(input: CreateWorkerLeaseInput): WorkerLease {
-			const id = generateId("wls");
-			const ts = now();
 			const values = {
-				id,
+				id: generateId("wls"),
 				instanceId: input.instanceId,
 				workerId: input.workerId,
 				state: input.state,
@@ -94,7 +95,7 @@ export function createWorkerLeaseRepo(db: LeitwerkDb) {
 				bootstrapReceiptJson: null,
 				turnStartRecordId: input.turnStartRecordId ?? null,
 				lastHeartbeatAt: null as string | null,
-				startedAt: ts,
+				startedAt: now(),
 				connectedAt: null as string | null,
 				workspacePreparationStartedAt: null as string | null,
 				readyAt: null as string | null,
@@ -161,8 +162,12 @@ export function createWorkerLeaseRepo(db: LeitwerkDb) {
 				exitedAt: input.exitedAt,
 			};
 
-			db.update(s.workerLeases).set(setValues).where(eq(s.workerLeases.id, id)).run();
-			const row = db.select().from(s.workerLeases).where(eq(s.workerLeases.id, id)).get();
+			const row = db
+				.update(s.workerLeases)
+				.set(setValues)
+				.where(eq(s.workerLeases.id, id))
+				.returning()
+				.get();
 			return row ? rowToWorkerLease(row) : null;
 		},
 
@@ -172,11 +177,13 @@ export function createWorkerLeaseRepo(db: LeitwerkDb) {
 			field: "connectedAt" | "workspacePreparationStartedAt" | "readyAt",
 		): WorkerLease | null {
 			const column = s.workerLeases[field];
-			db.update(s.workerLeases)
+			const row = db
+				.update(s.workerLeases)
 				.set({ [field]: now() })
 				.where(and(eq(s.workerLeases.id, id), isNull(column)))
-				.run();
-			return this.getById(id);
+				.returning()
+				.get();
+			return row ? rowToWorkerLease(row) : this.getById(id);
 		},
 
 		/** @internal */
@@ -196,15 +203,56 @@ export function createWorkerLeaseRepo(db: LeitwerkDb) {
 		): "stored" | "replay" | "changed" | "missing" {
 			const existing = db.select().from(s.workerLeases).where(eq(s.workerLeases.id, id)).get();
 			if (!existing) return "missing";
-			const encoded = JSON.stringify(receipt);
 			if (existing.bootstrapReceiptJson !== null)
-				return existing.bootstrapReceiptJson === encoded ? "replay" : "changed";
+				return JSON.stringify(existing.bootstrapReceiptJson) === JSON.stringify(receipt)
+					? "replay"
+					: "changed";
 			const result = db
 				.update(s.workerLeases)
-				.set({ bootstrapReceiptJson: encoded })
+				.set({ bootstrapReceiptJson: receipt })
 				.where(and(eq(s.workerLeases.id, id), isNull(s.workerLeases.bootstrapReceiptJson)))
 				.run();
 			return result.changes === 1 ? "stored" : "changed";
+		},
+	};
+}
+
+/** @internal */
+export function createStartupObservationRepo(db: LeitwerkDb) {
+	return {
+		/** @internal */
+		record(observation: StartupObservation): boolean {
+			if (
+				!Number.isFinite(Date.parse(observation.observedAt)) ||
+				(observation.sourceAt !== null && !Number.isFinite(Date.parse(observation.sourceAt)))
+			)
+				return false;
+			const lease = db
+				.select()
+				.from(s.workerLeases)
+				.where(eq(s.workerLeases.id, observation.workerLeaseId))
+				.get();
+			if (!lease) return false;
+			return (
+				db
+					.insert(s.startupObservations)
+					.values({
+						workerLeaseId: observation.workerLeaseId,
+						milestone: observation.milestone,
+						observationJson: observation,
+					})
+					.onConflictDoNothing()
+					.run().changes > 0
+			);
+		},
+		/** @internal */
+		listByLease(workerLeaseId: string): StartupObservation[] {
+			return db
+				.select()
+				.from(s.startupObservations)
+				.where(eq(s.startupObservations.workerLeaseId, workerLeaseId))
+				.all()
+				.map((row) => row.observationJson);
 		},
 	};
 }

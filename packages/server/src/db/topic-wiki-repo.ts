@@ -19,23 +19,22 @@ export function createTopicWikiRepo(
 			.from(wikiPages)
 			.where(eq(wikiPages.id, digest(JSON.stringify([topicId, pageId]))))
 			.get();
-		return row ? JSON.parse(row.data) : null;
+		return row?.data ?? null;
 	}
 	function storePage(page: WikiPage): void {
 		const id = digest(JSON.stringify([page.topicId, page.id]));
-		const data = JSON.stringify(page);
 		db.insert(wikiPages)
-			.values({ id, topicId: page.topicId, data })
-			.onConflictDoUpdate({ target: wikiPages.id, set: { data } })
+			.values({ id, topicId: page.topicId, data: page })
+			.onConflictDoUpdate({ target: wikiPages.id, set: { data: page } })
 			.run();
 		db.insert(wikiRevisions)
-			.values({ id: `${id}:${page.revision}`, pageId: id, data })
+			.values({ id: `${id}:${page.revision}`, pageId: id, data: page })
 			.run();
 	}
 	function storeTopic(topic: WikiTopic): void {
 		db.insert(wikiTopics)
-			.values({ id: topic.id, key: topic.key, data: JSON.stringify(topic) })
-			.onConflictDoUpdate({ target: wikiTopics.id, set: { data: JSON.stringify(topic) } })
+			.values({ id: topic.id, key: topic.key, data: topic })
+			.onConflictDoUpdate({ target: wikiTopics.id, set: { data: topic } })
 			.run();
 	}
 	function bumpTopic(topicId: string): void {
@@ -82,18 +81,18 @@ export function createTopicWikiRepo(
 		getTopic(id) {
 			const row = db.select().from(wikiTopics).where(eq(wikiTopics.id, id)).get();
 			if (!row) return null;
-			const topic = JSON.parse(row.data) as WikiTopic;
-			return { ...topic, revision: topic.revision ?? 1, deleted: topic.deleted ?? false };
+			return { ...row.data, revision: row.data.revision ?? 1, deleted: row.data.deleted ?? false };
 		},
 		listTopics() {
 			return db
 				.select()
 				.from(wikiTopics)
 				.all()
-				.map((row) => {
-					const topic = JSON.parse(row.data) as WikiTopic;
-					return { ...topic, revision: topic.revision ?? 1, deleted: topic.deleted ?? false };
-				})
+				.map((row) => ({
+					...row.data,
+					revision: row.data.revision ?? 1,
+					deleted: row.data.deleted ?? false,
+				}))
 				.filter((topic) => !topic.deleted);
 		},
 		listPages(topicId) {
@@ -104,7 +103,7 @@ export function createTopicWikiRepo(
 				.from(wikiPages)
 				.where(eq(wikiPages.topicId, topicId))
 				.all()
-				.map((row) => JSON.parse(row.data) as WikiPage)
+				.map((row) => row.data)
 				.filter((page) => !page.deleted);
 			const ids = new Set(pages.map((page) => page.id));
 			const stale = new Set(
@@ -138,7 +137,7 @@ export function createTopicWikiRepo(
 				.from(wikiRevisions)
 				.where(eq(wikiRevisions.pageId, digest(JSON.stringify([topicId, pageId]))))
 				.all()
-				.map((row) => JSON.parse(row.data) as WikiPage)
+				.map((row) => row.data)
 				.sort((left, right) => right.revision - left.revision);
 		},
 		savePage(input, expectedRevision) {
@@ -183,8 +182,7 @@ export function createTopicWikiRepo(
 					throw new Error("Wiki group revision conflict; refresh before deleting");
 				const pages = db.select().from(wikiPages).where(eq(wikiPages.topicId, topicId)).all();
 				for (const row of pages) {
-					const page = JSON.parse(row.data) as WikiPage;
-					if (!page.deleted) storePage(tombstone(page, actor, turnRecordId));
+					if (!row.data.deleted) storePage(tombstone(row.data, actor, turnRecordId));
 				}
 				storeTopic({
 					...topic,

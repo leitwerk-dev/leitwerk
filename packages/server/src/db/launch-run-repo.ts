@@ -11,12 +11,6 @@ import * as s from "./schema.js";
 
 const ACTIVE_STATUSES: readonly LaunchRunStatus[] = ["preparing", "process_created", "starting"];
 
-function parseSteps(value: string): LaunchChecklistStep[] {
-	const parsed: unknown = JSON.parse(value);
-	if (!Array.isArray(parsed)) throw new Error("Invalid launch checklist state");
-	return parsed as LaunchChecklistStep[];
-}
-
 function toLaunchRun(row: typeof s.launchRuns.$inferSelect): LaunchRun {
 	return {
 		id: row.id,
@@ -24,7 +18,7 @@ function toLaunchRun(row: typeof s.launchRuns.$inferSelect): LaunchRun {
 		origin: row.origin as LaunchOrigin,
 		instanceId: row.instanceId ?? null,
 		status: row.status as LaunchRunStatus,
-		steps: parseSteps(row.stepsJson),
+		steps: Array.isArray(row.stepsJson) ? row.stepsJson : [],
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 		completedAt: row.completedAt ?? null,
@@ -65,7 +59,7 @@ export function createLaunchRunRepo(db: LeitwerkDb) {
 				origin: input.origin,
 				instanceId: null,
 				status: "preparing",
-				stepsJson: JSON.stringify(input.steps),
+				stepsJson: [...input.steps],
 				createdAt: ts,
 				updatedAt: ts,
 				completedAt: null,
@@ -128,22 +122,22 @@ export function createLaunchRunRepo(db: LeitwerkDb) {
 
 		/** @internal */
 		compareAndSet(next: LaunchRun, expectedRevision: number): LaunchRun | null {
-			const updatedAt = now();
-			const result = db
+			const updated = db
 				.update(s.launchRuns)
 				.set({
 					launcherId: next.launcherId,
 					origin: next.origin,
 					instanceId: next.instanceId,
 					status: next.status,
-					stepsJson: JSON.stringify(next.steps),
-					updatedAt,
+					stepsJson: [...next.steps],
+					updatedAt: now(),
 					completedAt: next.completedAt,
 					revision: expectedRevision + 1,
 				})
 				.where(and(eq(s.launchRuns.id, next.id), eq(s.launchRuns.revision, expectedRevision)))
-				.run();
-			return result.changes > 0 ? this.getById(next.id) : null;
+				.returning()
+				.get();
+			return updated ? toLaunchRun(updated) : null;
 		},
 
 		/** @internal */

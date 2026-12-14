@@ -49,7 +49,13 @@ function columnDef(
 	}
 	if (col.hasDefault && col.default !== undefined) {
 		const val = col.default;
-		parts.push(`DEFAULT ${typeof val === "string" ? sqlStringLiteral(val) : String(val)}`);
+		const literal =
+			col.dataType === "object json" || typeof val === "object"
+				? sqlStringLiteral(JSON.stringify(val))
+				: typeof val === "string"
+					? sqlStringLiteral(val)
+					: String(val);
+		parts.push(`DEFAULT ${literal}`);
 	}
 
 	const fk = fkMap.get(col.name);

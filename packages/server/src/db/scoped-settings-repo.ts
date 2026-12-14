@@ -18,7 +18,7 @@ type SubjectWrite = Pick<SettingsSubject, "scopeType" | "identity" | "label" | "
 
 function subject(row: typeof s.settingsSubjects.$inferSelect): SettingsSubject {
 	const { contextJson, actorJson, ...rest } = row;
-	return { ...rest, context: JSON.parse(contextJson), actor: JSON.parse(actorJson) };
+	return { ...rest, context: contextJson, actor: actorJson };
 }
 
 function override(row: typeof s.settingsOverrides.$inferSelect): SettingsOverride {
@@ -27,12 +27,12 @@ function override(row: typeof s.settingsOverrides.$inferSelect): SettingsOverrid
 		...rest,
 		mode: mode as SettingsOverride["mode"],
 		value: JSON.parse(valueJson),
-		actor: JSON.parse(actorJson),
+		actor: actorJson,
 	};
 }
 
 function overrideRow({ value, actor, ...rest }: SettingsOverride) {
-	return { ...rest, valueJson: JSON.stringify(value), actorJson: JSON.stringify(actor) };
+	return { ...rest, valueJson: JSON.stringify(value), actorJson: actor };
 }
 
 /** @internal */
@@ -108,12 +108,12 @@ export function createScopedSettingsRepo(db: LeitwerkDb) {
 				scopeType: input.scopeType,
 				identity: input.identity,
 				label: input.label,
-				contextJson: JSON.stringify(input.context),
+				contextJson: input.context,
 				schemaVersion: 1,
 				revision: (previous?.revision ?? 0) + 1,
 				createdAt: previous?.createdAt ?? ts,
 				updatedAt: ts,
-				actorJson: JSON.stringify(SYSTEM_ACTOR),
+				actorJson: SYSTEM_ACTOR,
 			};
 			db.insert(s.settingsSubjects)
 				.values(values)

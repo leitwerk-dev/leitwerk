@@ -6,7 +6,7 @@ import type {
 } from "@leitwerk-dev/domain";
 import { and, asc, eq } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
-import { generateId, now, parsePersistedJson } from "./repo-helpers.js";
+import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
 function map(row: typeof s.processToolApprovalRequests.$inferSelect): ProcessToolApprovalRequest {
@@ -16,22 +16,12 @@ function map(row: typeof s.processToolApprovalRequests.$inferSelect): ProcessToo
 		turnRecordId: row.turnRecordId,
 		toolCallId: row.toolCallId,
 		toolName: row.toolName,
-		arguments: parsePersistedJson<Record<string, unknown>>(
-			row.argumentsJson,
-			"tool approval arguments",
-		),
-		destination: row.destinationJson
-			? parsePersistedJson<ProcessToolApprovalDestination>(
-					row.destinationJson,
-					"tool approval destination",
-				)
-			: null,
+		arguments: row.argumentsJson,
+		destination: row.destinationJson ?? null,
 		status: row.status as ToolApprovalStatus,
 		requestedAt: row.requestedAt,
 		resolvedAt: row.resolvedAt,
-		resolvedBy: row.resolvedByJson
-			? parsePersistedJson<Actor>(row.resolvedByJson, "tool approval actor")
-			: null,
+		resolvedBy: row.resolvedByJson ?? null,
 		feedback: row.feedback,
 	};
 }
@@ -108,8 +98,8 @@ export function createProcessToolApprovalRequestRepo(db: LeitwerkDb) {
 					turnRecordId: input.turnRecordId,
 					toolCallId: input.toolCallId,
 					toolName: input.toolName,
-					argumentsJson: JSON.stringify(input.arguments),
-					destinationJson: input.destination ? JSON.stringify(input.destination) : null,
+					argumentsJson: input.arguments,
+					destinationJson: input.destination ?? null,
 					requestedAt: input.requestedAt ?? now(),
 				})
 				.returning()
@@ -136,7 +126,7 @@ export function createProcessToolApprovalRequestRepo(db: LeitwerkDb) {
 				.set({
 					status: input.status,
 					resolvedAt: input.resolvedAt ?? now(),
-					resolvedByJson: JSON.stringify(input.actor),
+					resolvedByJson: input.actor,
 					feedback: input.feedback?.trim() ?? null,
 				})
 				.where(

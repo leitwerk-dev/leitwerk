@@ -1,11 +1,12 @@
-import type {
-	ProcessLeafOutcomeSnapshot,
-	ProcessLeafOutcomeSnapshotStatus,
+import {
+	asUnknownRecord,
+	type ProcessLeafOutcomeSnapshot,
+	type ProcessLeafOutcomeSnapshotStatus,
 } from "@leitwerk-dev/domain";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
-import { generateId, now, parseJsonRecord } from "./repo-helpers.js";
+import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
 /** @internal */
@@ -48,7 +49,7 @@ function rowToProcessLeafOutcomeSnapshot(
 		turnRecordId: row.turnRecordId ?? null,
 		rendererId: row.rendererId ?? null,
 		schemaVersion: row.schemaVersion ?? null,
-		props: parseJsonRecord(row.propsJson),
+		props: asUnknownRecord(row.propsJson),
 		fallbackMarkdown: row.fallbackMarkdown ?? null,
 		status: row.status as ProcessLeafOutcomeSnapshotStatus,
 		warningCode: row.warningCode ?? null,
@@ -70,7 +71,7 @@ export function createProcessLeafOutcomeSnapshotRepo(db: LeitwerkDb) {
 				turnRecordId: input.turnRecordId ?? null,
 				rendererId: input.rendererId ?? null,
 				schemaVersion: input.schemaVersion ?? null,
-				propsJson: input.props ? JSON.stringify(input.props) : null,
+				propsJson: input.props ?? null,
 				fallbackMarkdown: input.fallbackMarkdown ?? null,
 				status: input.status,
 				warningCode: input.warningCode ?? null,

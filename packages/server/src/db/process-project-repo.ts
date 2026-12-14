@@ -1,12 +1,13 @@
 import {
 	assertRepoLocator,
+	asUnknownRecord,
 	detectRepoLocatorKind,
 	type ProcessProject,
 } from "@leitwerk-dev/domain";
 import { and, eq, inArray } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
-import { generateId, now, parseMetadata } from "./repo-helpers.js";
+import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
 /** @internal */
@@ -50,7 +51,7 @@ function rowToProcessProject(row: typeof s.processProjects.$inferSelect): Proces
 		workBranch: row.workBranch,
 		externalId: row.externalId ?? null,
 		externalUrl: row.externalUrl ?? null,
-		metadata: parseMetadata(row.metadata),
+		metadata: asUnknownRecord(row.metadata),
 		pipelineStatus: row.pipelineStatus,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
@@ -80,7 +81,7 @@ export function createProcessProjectRepo(db: LeitwerkDb) {
 				workBranch: input.workBranch ?? null,
 				externalId: input.externalId ?? null,
 				externalUrl: input.externalUrl ?? null,
-				metadata: input.metadata ? JSON.stringify(input.metadata) : null,
+				metadata: input.metadata ?? null,
 				pipelineStatus: input.pipelineStatus ?? null,
 				createdAt: ts,
 				updatedAt: ts,
@@ -149,11 +150,14 @@ export function createProcessProjectRepo(db: LeitwerkDb) {
 				setValues.repoLocator = repoLocator;
 				setValues.repoLocatorKind = detectRepoLocatorKind(repoLocator) ?? "remote_url";
 			}
-			if (input.metadata !== undefined)
-				setValues.metadata = input.metadata ? JSON.stringify(input.metadata) : null;
+			if (input.metadata !== undefined) setValues.metadata = input.metadata ?? null;
 
-			db.update(s.processProjects).set(setValues).where(eq(s.processProjects.id, id)).run();
-			const row = db.select().from(s.processProjects).where(eq(s.processProjects.id, id)).get();
+			const row = db
+				.update(s.processProjects)
+				.set(setValues)
+				.where(eq(s.processProjects.id, id))
+				.returning()
+				.get();
 			return row ? rowToProcessProject(row) : null;
 		},
 	};

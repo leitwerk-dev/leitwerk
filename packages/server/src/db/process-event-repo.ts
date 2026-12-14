@@ -23,14 +23,16 @@ function rowToProcessEvent(row: typeof s.processEvents.$inferSelect): ProcessEve
 		eventSequence: row.eventSequence,
 		instanceId: row.instanceId,
 		eventType: row.eventType,
-		data: JSON.parse(row.data) as Record<string, unknown>,
+		data: row.data,
 		createdAt: row.createdAt,
 	};
 }
 
 /** @internal */
-export function createProcessEventRepo(db: LeitwerkDb) {
-	const summaries = createTurnSummaryRepo(db);
+export function createProcessEventRepo(
+	db: LeitwerkDb,
+	summaries: ReturnType<typeof createTurnSummaryRepo> = createTurnSummaryRepo(db),
+) {
 	const listNewest = (where: SQL | undefined, limit: number): ProcessEvent[] =>
 		db
 			.select()
@@ -91,7 +93,7 @@ export function createProcessEventRepo(db: LeitwerkDb) {
 			return db
 				.select({
 					...getTableColumns(s.processEvents),
-					data: sql<string>`json_object(
+					data: sql<Record<string, unknown>>`json_object(
 						'turnRecordId', json_extract(${data}, '$.turnRecordId'),
 						'turnId', json_extract(${data}, '$.turnId'),
 						'outcome', json_extract(${data}, '$.outcome'),
@@ -112,7 +114,7 @@ export function createProcessEventRepo(db: LeitwerkDb) {
 						'provider', json_object(
 							'path', json_extract(${data}, '$.provider.path'),
 							'pollInterval', json_extract(${data}, '$.provider.pollInterval'))
-					)`,
+					)`.mapWith(s.processEvents.data),
 				})
 				.from(s.processEvents)
 				.where(inArray(s.processEvents.id, ids))
@@ -134,7 +136,7 @@ export function createProcessEventRepo(db: LeitwerkDb) {
 				id,
 				instanceId: input.instanceId,
 				eventType: input.eventType,
-				data: JSON.stringify(input.data ?? {}),
+				data: input.data ?? {},
 				createdAt: ts,
 			};
 			db.transaction(() => {
