@@ -6,6 +6,7 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { type GitHubFeedbackItem, githubFeedbackVersion } from "./client.js";
 
+/** @internal */
 type BatchConfig = Pick<
 	RepositoryFeedbackSourceConfig,
 	"quietPeriodMs" | "conversationCursor" | "reviewCursor" | "inlineCursor"
