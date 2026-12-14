@@ -1,3 +1,4 @@
+import { existsSync, writeFileSync } from "node:fs";
 import {
 	decodeServerToWorkerMessage,
 	deserializeMessage,
@@ -8,8 +9,42 @@ import {
 	WORKER_IPC_SERVER_URL_ENV,
 	type WorkerToServerMessage,
 } from "@leitwerk-dev/worker-protocol";
-import { createConnectionDiagnosticRecorder } from "./connection-diagnostics.js";
 import { transportErrorCode } from "./transport-error.js";
+
+// Keep the first failure and latest observation within Kubernetes' 4 KiB limit.
+// Inputs are fixed transport summaries, never raw errors, URLs, or credentials.
+/** @internal */
+export function createConnectionDiagnosticRecorder(
+	deps = {
+		log: (message: string) => console.error(message),
+		persist: (message: string) => {
+			if (existsSync("/dev/termination-log")) writeFileSync("/dev/termination-log", message);
+		},
+	},
+): (message: string) => void {
+	let first = "";
+	return (message) => {
+		if (!message) {
+			first = "";
+		} else {
+			first ||= message;
+			deps.log(message);
+		}
+		try {
+			deps.persist(message && first !== message ? `${first}\n${message}` : message);
+		} catch {
+			// Read-only filesystems must not prevent connection recovery; stderr remains available.
+		}
+	};
+}
+
+/** @internal */
+export function resolveWorkerHttpUrl(serverUrl: string, pathname: string): string {
+	const base = new URL(serverUrl);
+	if (base.protocol === "ws:") base.protocol = "http:";
+	if (base.protocol === "wss:") base.protocol = "https:";
+	return new URL(pathname, base).toString();
+}
 
 /** @internal */
 export interface WorkerIpc {

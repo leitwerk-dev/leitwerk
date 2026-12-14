@@ -308,7 +308,7 @@ describe("bootstrapWorkerRuntime", () => {
 		await activatePreparedStart({
 			instanceId: processSnapshot.id,
 			piFactory,
-			activation: bootstrapped.activation,
+			activation: bootstrapped,
 		});
 		expect(piFactory.options[0]).toMatchObject({
 			workspaceRoot,

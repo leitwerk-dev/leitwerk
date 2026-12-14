@@ -1,4 +1,8 @@
-import { DEFAULT_CONTINUE_PROMPT, type WorkerErrorClass } from "@leitwerk-dev/domain";
+import {
+	DEFAULT_CONTINUE_PROMPT,
+	type FailedTurnRecoveryContext,
+	type WorkerErrorClass,
+} from "@leitwerk-dev/domain";
 import type { LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
 import type { WorkerDiagnosticPayload, WorkerOperationEmitter } from "./diagnostics.js";
 import {
@@ -14,14 +18,14 @@ import {
 	PromptTimeoutError,
 	promptWithGuards,
 } from "./prompt-guards.js";
-import { prepareContinuationUserPrompt } from "./turn-continuation.js";
-import { buildTurnFailureReport, type TurnFailureReportOptions } from "./turn-execution-error.js";
+import { failTurnFromError, type TurnFailureReportOptions } from "./turn-execution-error.js";
 import {
 	TERMINAL_ACKNOWLEDGEMENT_TIMEOUT_MS,
 	type ToolCompletionSnapshot,
 	type TurnOutcomeSelection,
 	type TurnOutcomeToolSession,
 } from "./turn-outcome-tool-session.js";
+import { prepareContinuationUserPrompt } from "./turn-tree-planning.js";
 
 const MAX_COMPACTION_CONTINUE_ATTEMPTS = 3;
 
@@ -113,9 +117,14 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 }): Promise<LogicalPromptAttempt<TOutcome>> {
 	input.toolSession.reset(input.baseState);
 	const trace = (payload: WorkerDiagnosticPayload) => input.emit?.({ kind: "trace", payload });
-	const reportError = (payload: WorkerDiagnosticPayload) =>
-		input.emit?.({ kind: "error", payload });
-	const taint = (reason: string) => input.emit?.({ kind: "session_tainted", reason });
+	const { turnId, turnRecordId, emit, reportFailedTurn } = input;
+	const failureContext = () => ({
+		turnId,
+		turnRecordId,
+		emit,
+		reportFailedTurn,
+		currentLeafId: input.piHandle.getLeafId(),
+	});
 	let currentPlan = input.plan;
 	let compactionContinueAttempts = 0;
 	const requestCompactionContinuation = (resultPiEntryId: string | null, afterError = false) => {
@@ -131,42 +140,6 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 			details: { attempt: compactionContinueAttempts, resultPiEntryId },
 		});
 		currentPlan = DEFAULT_CONTINUATION_PLAN;
-	};
-	const reportFailure = (
-		error: unknown,
-		args: {
-			code: string;
-			emitWorkerError?: boolean;
-			fallbackErrorClass?: WorkerErrorClass;
-			messagePrefix?: string;
-		},
-	): Promise<never> => {
-		const failure = buildTurnFailureReport(error, {
-			turnId: input.turnId,
-			currentLeafId: input.piHandle.getLeafId(),
-			fallbackErrorClass: args.fallbackErrorClass,
-			messagePrefix: args.messagePrefix,
-		});
-		if (failure.taintReason) {
-			taint(failure.taintReason);
-		}
-		if (args.emitWorkerError ?? true) {
-			reportError({
-				level: "error",
-				code: args.code,
-				message: failure.message,
-				turnRecordId: input.turnRecordId,
-				turnId: input.turnId,
-				errorClass: failure.errorClass,
-				...(failure.details ? { details: failure.details } : {}),
-			});
-		}
-		return input.reportFailedTurn(
-			failure.errorClass,
-			failure.message,
-			failure.resultPiEntryId,
-			failure.options,
-		);
 	};
 
 	for (;;) {
@@ -226,7 +199,10 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 					}
 				}
 			} catch (error: unknown) {
-				return reportFailure(error, { code: "turn.continue_prepare_failed" });
+				return failTurnFromError(error, {
+					...failureContext(),
+					code: "turn.continue_prepare_failed",
+				});
 			}
 		}
 
@@ -302,7 +278,8 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 				requestCompactionContinuation(input.piHandle.getLeafId(), true);
 				continue;
 			}
-			return reportFailure(error, {
+			return failTurnFromError(error, {
+				...failureContext(),
 				code: plan.kind === "continue" ? "turn.continue_failed" : "turn.prompt_failed",
 				emitWorkerError: !(
 					error instanceof PromptTimeoutError || error instanceof OperatorAbortError
@@ -315,4 +292,104 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 			});
 		}
 	}
+}
+
+/** @internal */
+export const MAX_MISSING_TOOL_CALL_RECOVERY_ATTEMPTS = 3;
+
+/** @internal */
+export async function runMissingToolRecovery<TOutcome extends string>(input: {
+	turnId: string;
+	turnRecordId: string;
+	piHandle: PiTreeHandle;
+	initialAttempt: LogicalPromptAttempt<TOutcome>;
+	toolSession: TurnOutcomeToolSession<TOutcome>;
+	emit?: WorkerOperationEmitter;
+	executeLogicalPromptPlan(
+		plan: LogicalTurnPromptPlan,
+		options?: { baseState?: ToolCompletionSnapshot<TOutcome> },
+	): Promise<LogicalPromptAttempt<TOutcome>>;
+}): Promise<{
+	finalAttempt: LogicalPromptAttempt<TOutcome>;
+	failure?: { recoveryContext: FailedTurnRecoveryContext; description: string };
+}> {
+	const trace = (payload: WorkerDiagnosticPayload) => input.emit?.({ kind: "trace", payload });
+	const reportError = (payload: WorkerDiagnosticPayload) =>
+		input.emit?.({ kind: "error", payload });
+	let recovery = input.toolSession.resolveMissingToolRecovery(input.initialAttempt.completionState);
+	if (!recovery) {
+		return { finalAttempt: input.initialAttempt };
+	}
+
+	let recoveryContext = input.toolSession.buildRecoveryContext(recovery);
+	let description = input.toolSession.describeRecovery(recovery);
+	reportError({
+		level: "warn",
+		code: recovery.rejectedOutcome ? "turn.outcome_rejected" : "turn.required_tool_call_missing",
+		message: `Turn '${input.turnId}' did not complete: ${description}`,
+		turnRecordId: input.turnRecordId,
+		turnId: input.turnId,
+		errorClass: "protocol_error",
+		details: {
+			attemptBudget: MAX_MISSING_TOOL_CALL_RECOVERY_ATTEMPTS,
+			missingToolNames: recovery.missingToolNames,
+		},
+	});
+
+	let finalAttempt = input.initialAttempt;
+	let unchangedRejections = 0;
+	for (
+		let recoveryAttempt = 1;
+		recoveryAttempt <= MAX_MISSING_TOOL_CALL_RECOVERY_ATTEMPTS;
+		recoveryAttempt += 1
+	) {
+		trace({
+			level: "info",
+			code: "turn.required_tool_call_retry_requested",
+			message: `Turn '${input.turnId}' is retrying: ${description}`,
+			turnRecordId: input.turnRecordId,
+			turnId: input.turnId,
+			details: {
+				recoveryAttempt,
+				missingToolNames: recovery.missingToolNames,
+			},
+		});
+		const previousAttempt = finalAttempt;
+		finalAttempt = await input.executeLogicalPromptPlan(
+			{
+				kind: "continue",
+				continueUserPrompt: recoveryContext.suggestedContinuePrompt,
+				prepareForContinuation: async () =>
+					await input.piHandle.branch(previousAttempt.promptResult.resultEntryId),
+			},
+			{ baseState: previousAttempt.completionState },
+		);
+		const nextRecovery = input.toolSession.resolveMissingToolRecovery(finalAttempt.completionState);
+		if (!nextRecovery) return { finalAttempt };
+		unchangedRejections =
+			recovery.rejectedOutcome &&
+			JSON.stringify(recovery.rejectedOutcome) === JSON.stringify(nextRecovery.rejectedOutcome)
+				? unchangedRejections + 1
+				: 0;
+		recovery = nextRecovery;
+		recoveryContext = input.toolSession.buildRecoveryContext(recovery);
+		description = input.toolSession.describeRecovery(recovery);
+		if (unchangedRejections >= 2) break;
+	}
+
+	reportError({
+		level: "error",
+		code: "turn.required_tool_call_retry_exhausted",
+		message: `Turn '${input.turnId}' stopped automatic recovery: ${description}`,
+		turnRecordId: input.turnRecordId,
+		turnId: input.turnId,
+		errorClass: "protocol_error",
+		details: {
+			missingToolNames: recovery.missingToolNames,
+		},
+	});
+	return {
+		finalAttempt,
+		failure: { recoveryContext, description },
+	};
 }

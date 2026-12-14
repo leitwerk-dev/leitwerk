@@ -23,7 +23,6 @@ import {
 	activatePreparedStart,
 	type BootstrapWorkerRuntimeResult,
 	bootstrapWorkerRuntime,
-	type PreparedStartActivation,
 } from "./bootstrap.js";
 import type { WorkerRuntimeSettings } from "./settings.js";
 
@@ -77,12 +76,11 @@ export interface WorkerBootstrapCompletion {
 	diagnostics: string[];
 }
 
-function validatePreparedSession(input: {
-	bootstrapped: Awaited<ReturnType<typeof bootstrapWorkerRuntime>>;
-	payload: WorkerStartPayload;
-	settings: WorkerRuntimeSettings;
-}): PreparedWorkerSession {
-	const { bootstrapped, payload, settings } = input;
+function prepareSession(
+	bootstrapped: BootstrapWorkerRuntimeResult,
+	settings: WorkerRuntimeSettings,
+): PreparedWorkerSession {
+	const payload = bootstrapped.startPayload;
 	const process = bootstrapped.resolvedWorkerProcess;
 	if (!process)
 		throw new Error(`Worker process '${bootstrapped.processSnapshot.processId}' is unavailable`);
@@ -165,7 +163,7 @@ export class WorkerLiveResources {
 	#dockerCredentials = new DockerRegistryCredentials();
 	#activeTurnAbort: AbortController | null = null;
 	#toolPreparationAbort: AbortController | null = null;
-	#provisional = new Map<string, PreparedStartActivation>();
+	#provisional = new Map<string, BootstrapWorkerRuntimeResult>();
 
 	constructor(private readonly deps: WorkerLiveResourcesDeps) {}
 
@@ -200,8 +198,8 @@ export class WorkerLiveResources {
 				onToolDiagnosticTrace: this.deps.diagnosticTrace,
 				resolveWorkerProcess: this.deps.resolveWorkerProcess,
 			});
-			const session = validatePreparedSession({ bootstrapped, payload, settings });
-			this.#provisional.set(payload.turnStart.id, bootstrapped.activation);
+			const session = prepareSession(bootstrapped, settings);
+			this.#provisional.set(session.startRecordId, bootstrapped);
 			return {
 				session,
 				pendingInputs: bootstrapped.pendingInputs,

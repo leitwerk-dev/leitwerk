@@ -1,13 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import {
-	CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY,
-	type PreparedTurnStart,
-	type ProcessInstance,
-	type ProcessProject,
-	readNonBlankString as readNonEmptyString,
-	type WorkerBootstrapReceipt,
-} from "@leitwerk-dev/domain";
+import type { ProcessInstance, ProcessProject, WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import type {
 	RepositoryCredentialRequirement,
@@ -35,21 +28,17 @@ import {
 	buildManagedPiCredentialFiles,
 	readAndValidateManagedPiResourceManifest,
 } from "../managed-pi-bootstrap.js";
-import type { PiTreeHandle, PiTreeHandleFactory, PiTreePlanningSnapshot } from "../pi-adapter.js";
+import type { PiTreeHandle, PiTreeHandleFactory } from "../pi-adapter.js";
 import {
 	materializeCanonicalPiResourceBundle,
 	persistPiResourceBundleForStart,
 	verifyCanonicalPiResourceBundle,
 } from "../pi-resource-bundle.js";
-import { resolvePreTurnTargetStartSelection } from "../pre-turn-targeted-inputs.js";
-import { planTurnTreeExecution } from "../turn-tree-strategy.js";
+import { prepareFreshLlmTurnStart, restorePrimaryPathLeaf } from "../turn-tree-planning.js";
 import {
 	buildProcessSnapshotSeed,
 	inputDeliveryToItem,
-	parseProcessSemanticEntryRefsFromStateJson,
 	projectSnapshotsFromPayload,
-	readProcessProductRefs,
-	readProcessSemanticEntryRefs,
 } from "../worker-payloads.js";
 import { isLlmWorkerStartPayload } from "../worker-start-payload.js";
 import {
@@ -87,7 +76,7 @@ export interface AcceptedStartActivationResult {
 }
 
 /** @internal */
-export interface PreparedStartActivation {
+export interface BootstrapWorkerRuntimeResult {
 	/** @internal */
 	startPayload: WorkerStartPayload;
 	/** @internal */
@@ -102,22 +91,10 @@ export interface PreparedStartActivation {
 	processSnapshot: ProcessInstance;
 	/** @internal */
 	resolvedPiConfig: ResolvedProcessPiConfig;
-}
-
-/** @internal */
-export interface BootstrapWorkerRuntimeResult {
-	/** @internal */
-	startPayload: WorkerStartPayload;
 	/** @internal */
 	resolvedWorkerProcess?: ResolvedWorkerProcess;
 	/** @internal */
 	projectSnapshots: ProcessProject[];
-	/** @internal */
-	processSnapshot: ProcessInstance;
-	/** @internal */
-	activation: PreparedStartActivation;
-	/** @internal */
-	resolvedPiConfig: ResolvedProcessPiConfig;
 	/** @internal */
 	diagnostics: string[];
 	/** @internal */
@@ -200,198 +177,10 @@ export function validateRepositoryCredentials(input: {
 	}
 }
 
-export function shouldPreservePersistedLeafForActiveTurnResume(input: {
-	processSnapshot: Pick<ProcessInstance, "selectedTurnId" | "currentExecution" | "metadata">;
-	payload: Pick<WorkerStartPayload, "resume" | "turnStart">;
-}): boolean {
-	const { payload, processSnapshot } = input;
-	return (
-		payload.resume &&
-		readNonEmptyString(processSnapshot.selectedTurnId) !== null &&
-		processSnapshot.currentExecution?.kind === "worker_start" &&
-		processSnapshot.currentExecution.id === payload.turnStart.id &&
-		payload.turnStart.state.kind === "accepted" &&
-		readNonEmptyString(payload.turnStart.state.turnRecordId) !== null &&
-		readNonEmptyString(processSnapshot.metadata?.[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY]) ===
-			null &&
-		readNonEmptyString(processSnapshot.metadata?.retryForkPiEntryId) === null
-	);
-}
-
-type ResumeLeafEntryCandidate = {
-	entryId: string;
-	source: "continue" | "retry" | "state" | "payload";
-};
-
-function resolveResumeLeafEntryCandidates(
-	processSnapshot: ProcessInstance,
-	payload: WorkerStartPayload,
-): ResumeLeafEntryCandidate[] {
-	const semanticEntryRefs = parseProcessSemanticEntryRefsFromStateJson(processSnapshot.stateJson);
-	const candidates: ResumeLeafEntryCandidate[] = [];
-	for (const [source, entryId] of [
-		[
-			"continue",
-			readNonEmptyString(processSnapshot.metadata?.[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY]),
-		],
-		[
-			"retry",
-			typeof processSnapshot.metadata?.retryForkPiEntryId === "string"
-				? processSnapshot.metadata.retryForkPiEntryId
-				: null,
-		],
-		["state", payload.resume ? semanticEntryRefs.currentPrimaryPathLeaf?.entryId : null],
-		["payload", payload.resume ? payload.resumeLeafEntryId : null],
-	] as const) {
-		if (entryId && !candidates.some((candidate) => candidate.entryId === entryId)) {
-			candidates.push({ entryId, source });
-		}
-	}
-
-	return candidates;
-}
-
-function requireResumeLeafEntry(
-	candidate: ResumeLeafEntryCandidate,
-	entryExists: boolean,
-): boolean {
-	if (entryExists) return true;
-	const subject =
-		candidate.source === "continue"
-			? "Continuation Pi entry"
-			: candidate.source === "retry"
-				? "Retry fork Pi entry"
-				: null;
-	if (subject) {
-		throw new Error(
-			`${subject} '${candidate.entryId}' was requested but does not exist in the persisted instance tree`,
-		);
-	}
-	return false;
-}
-
-function resolvePlanningRootEntryId(
-	snapshot: PiTreePlanningSnapshot,
-	leafId: string | null,
-): string | null {
-	const entriesById = new Map(snapshot.entries.map((entry) => [entry.id, entry]));
-	let current = leafId ? entriesById.get(leafId) : undefined;
-	const visited = new Set<string>();
-	while (current && !visited.has(current.id)) {
-		visited.add(current.id);
-		if (!current.parentId) return current.id;
-		current = entriesById.get(current.parentId);
-	}
-	return snapshot.entries.find((entry) => entry.parentId === null)?.id ?? null;
-}
-
-function resolvePlanningLeaf(input: {
-	snapshot: PiTreePlanningSnapshot;
-	processSnapshot: ProcessInstance;
-	payload: WorkerStartPayload;
-}): string | null {
-	const entryIds = new Set(input.snapshot.entries.map((entry) => entry.id));
-	for (const candidate of resolveResumeLeafEntryCandidates(input.processSnapshot, input.payload)) {
-		if (requireResumeLeafEntry(candidate, entryIds.has(candidate.entryId)))
-			return candidate.entryId;
-	}
-	return input.snapshot.currentLeafId;
-}
-
-function leadingTargetedInputsAfterOrdinaryInputs(inputs: readonly InputItem[]) {
-	const firstTargetedIndex = inputs.findIndex((input) => input.target !== null);
-	if (firstTargetedIndex < 0) return [];
-	const targeted = [];
-	for (const input of inputs.slice(firstTargetedIndex)) {
-		if (!input.target) break;
-		targeted.push({ ...input, target: input.target });
-	}
-	return targeted;
-}
-
-async function prepareFreshLlmTurnStart(input: {
-	payload: WorkerStartPayload;
-	processSnapshot: ProcessInstance;
-	resolvedWorkerProcess: ResolvedWorkerProcess | undefined;
-	piFactory: PiTreeHandleFactory;
-	sessionCwd: string;
-	pendingInputs: readonly InputItem[];
-}): Promise<PreparedTurnStart> {
-	const turnId = input.payload.turnStart.turnId;
-	const definition = input.resolvedWorkerProcess?.turns.get(turnId)?.definition;
-	if (!definition || definition.kind !== "llm") {
-		throw new Error(`Selected LLM turn '${turnId}' is unavailable during worker bootstrap`);
-	}
-	const snapshot = await input.piFactory.inspectPrimaryTree({
-		treeFile: input.payload.treePaths.primaryTreeFile,
-		sessionCwd: input.sessionCwd,
-	});
-	const entryIds = new Set(snapshot.entries.map((entry) => entry.id));
-	const continuation = input.payload.turnStart.continuation;
-	if (continuation) {
-		requireResumeLeafEntry(
-			{ entryId: continuation.continueFromPiEntryId, source: "continue" },
-			entryIds.has(continuation.continueFromPiEntryId),
-		);
-		return {
-			pathType: definition.branchType,
-			contextMode: definition.context,
-			startTarget: { kind: "entry", entryId: continuation.continueFromPiEntryId },
-			forkPiEntryId: continuation.continueFromPiEntryId,
-		};
-	}
-
-	const currentLeafId = resolvePlanningLeaf({
-		snapshot,
-		processSnapshot: input.processSnapshot,
-		payload: input.payload,
-	});
-	const targetedInputs = leadingTargetedInputsAfterOrdinaryInputs(input.pendingInputs);
-	const plan = planTurnTreeExecution({
-		turnDef: definition,
-		currentLeafId,
-		rootEntryId: resolvePlanningRootEntryId(snapshot, currentLeafId),
-		semanticEntryRefs:
-			readProcessSemanticEntryRefs(input.resolvedWorkerProcess?.state) ??
-			parseProcessSemanticEntryRefsFromStateJson(input.processSnapshot.stateJson),
-		productRefs: readProcessProductRefs(input.resolvedWorkerProcess?.state),
-		entryExists: (entryId) => entryIds.has(entryId),
-		preTurnStartSelection: resolvePreTurnTargetStartSelection(targetedInputs),
-		hasPreTurnTargetedInputs: targetedInputs.length > 0,
-	});
-	return {
-		pathType: plan.pathType,
-		contextMode: definition.context,
-		startTarget: plan.startTarget,
-		forkPiEntryId: plan.forkPiEntryId,
-	};
-}
-
-async function restorePrimaryPathLeaf(
-	piHandle: PiTreeHandle,
-	processSnapshot: ProcessInstance,
-	payload: WorkerStartPayload,
-): Promise<string[]> {
-	if (shouldPreservePersistedLeafForActiveTurnResume({ processSnapshot, payload })) {
-		return [];
-	}
-	const candidates = resolveResumeLeafEntryCandidates(processSnapshot, payload);
-	for (const candidate of candidates) {
-		if (!requireResumeLeafEntry(candidate, Boolean(piHandle.getEntry(candidate.entryId)))) continue;
-		await piHandle.branch(candidate.entryId);
-		return [];
-	}
-	return candidates.length > 0
-		? [
-				`Worker bootstrap could not restore any requested primary-path leaf candidates (${candidates.map((candidate) => `${candidate.source}:${candidate.entryId}`).join(", ")}). Continuing with the persisted instance-tree leaf.`,
-			]
-		: [];
-}
-
 export async function activatePreparedStart(input: {
 	instanceId: string;
 	piFactory: PiTreeHandleFactory;
-	activation: PreparedStartActivation;
+	activation: BootstrapWorkerRuntimeResult;
 }): Promise<AcceptedStartActivationResult> {
 	const prepared = input.activation;
 	if (!isLlmWorkerStartPayload(prepared.startPayload)) {
@@ -692,23 +481,15 @@ export async function bootstrapWorkerRuntime(
 	}
 	// Pi credentials are file-backed after bootstrap. The complete result and
 	// deferred activation must not retain or mutate the IPC credential values.
-	const startPayload = withoutCredentialValues(deps.payload);
-	const activation: PreparedStartActivation = {
-		startPayload,
+	return {
+		startPayload: withoutCredentialValues(deps.payload),
 		managedAgentDir,
 		managedModelProfileId,
 		workspaceRoot,
 		sessionCwd,
-		processSnapshot,
-		resolvedPiConfig,
-	};
-
-	return {
-		startPayload,
 		resolvedWorkerProcess,
 		projectSnapshots,
 		processSnapshot,
-		activation,
 		resolvedPiConfig,
 		diagnostics,
 		readyPayload: {

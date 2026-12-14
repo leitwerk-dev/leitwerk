@@ -1,14 +1,14 @@
 import {
 	type ProcessSemanticEntryRefKey,
 	type ProcessTurnRecordPathType,
-	type ProcessTurnStartSelection,
+	type ProcessTurnStartTarget,
 	resolveProcessProductRefEntryId,
 	resolveProcessSemanticRefEntryId,
 } from "@leitwerk-dev/domain";
 import { ensureIdentifiedPrompt } from "./identified-pi-entry.js";
 import type { InputItem } from "./input-consumer.js";
 import type { PiTreeHandle } from "./pi-adapter.js";
-import { resolveRootEntryIdFromHandle, type TurnTreePlan } from "./turn-tree-strategy.js";
+import { resolveRootEntryIdFromHandle } from "./turn-tree-planning.js";
 import type { readProcessProductRefs, readProcessSemanticEntryRefs } from "./worker-payloads.js";
 
 export type PreTurnTargetedInput = Pick<
@@ -44,16 +44,6 @@ function formatTarget(target: PreTurnTargetedInput["target"]): string {
 	return `product '${resolveTargetProductName(target) ?? "<unset>"}'`;
 }
 
-export function resolvePreTurnTargetStartSelection(
-	inputs: readonly PreTurnTargetedInput[],
-): ProcessTurnStartSelection | null {
-	const target = inputs[0]?.target;
-	if (target && resolveTargetSemanticRef(target) === "currentPrimaryPathLeaf") {
-		return { kind: "semantic_ref", ref: "currentPrimaryPathLeaf" };
-	}
-	return null;
-}
-
 export function resolvePreTurnTargetEntryId(input: {
 	target: PreTurnTargetedInput["target"];
 	semanticEntryRefs: ReturnType<typeof readProcessSemanticEntryRefs>;
@@ -85,7 +75,7 @@ export function resolvePreTurnTargetEntryId(input: {
 export function validatePreTurnTargetedInputs(input: {
 	turnId: string;
 	inputs: readonly PreTurnTargetedInput[];
-	treePlan: TurnTreePlan;
+	startTarget: ProcessTurnStartTarget;
 	semanticEntryRefs: ReturnType<typeof readProcessSemanticEntryRefs>;
 	productRefs: ReturnType<typeof readProcessProductRefs>;
 	currentLeafId: string | null;
@@ -93,9 +83,9 @@ export function validatePreTurnTargetedInputs(input: {
 	entryExists: (entryId: string) => boolean;
 }): string | null {
 	const expectedEntryId =
-		input.treePlan.startTarget.kind === "entry"
-			? input.treePlan.startTarget.entryId
-			: input.treePlan.startTarget.kind === "current_leaf"
+		input.startTarget.kind === "entry"
+			? input.startTarget.entryId
+			: input.startTarget.kind === "current_leaf"
 				? input.currentLeafId
 				: input.rootEntryId;
 
@@ -114,7 +104,7 @@ export function validatePreTurnTargetedInputs(input: {
 		if (!targetEntryId) {
 			if (
 				resolveTargetSemanticRef(targetedInput.target) === "rootEntry" &&
-				input.treePlan.startTarget.kind === "root"
+				input.startTarget.kind === "root"
 			) {
 				continue;
 			}

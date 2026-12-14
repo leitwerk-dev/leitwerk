@@ -1,6 +1,6 @@
 import type { ServerToWorkerMessage } from "@leitwerk-dev/worker-protocol";
 import { describe, expect, it, vi } from "vitest";
-import { WorkerIntegrationToolBridge } from "./integration-tool-bridge.js";
+import { WorkerIntegrationToolBridge } from "./replaying-request-bridge.js";
 
 function result(
 	overrides: Partial<

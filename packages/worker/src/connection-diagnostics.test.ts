@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createConnectionDiagnosticRecorder } from "./connection-diagnostics.js";
+import { createConnectionDiagnosticRecorder } from "./ipc.js";
 
 it("retains the first failure and latest observation, then clears them on connection", () => {
 	const saved: string[] = [];
