@@ -21,6 +21,7 @@ function labelsMatch(actual: Record<string, string>, selector: Record<string, st
 	return Object.entries(selector).every(([key, value]) => actual[key] === value);
 }
 
+/** @internal */
 export class FakeKubernetesApiClient implements KubernetesApiClient {
 	readonly namespaces = new Map<string, KubernetesProcessNamespaceManifest>();
 	readonly configMaps = new Map<string, KubernetesConfigMapManifest>();

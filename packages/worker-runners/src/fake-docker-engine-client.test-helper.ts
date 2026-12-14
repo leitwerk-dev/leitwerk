@@ -21,6 +21,7 @@ interface FakeContainerRecord {
  * It records create/start/stop/remove calls, lets a test resolve a container's
  * `waitContainer` promise to simulate a physical exit, and answers
  * list/inspect against its recorded state. No daemon, no sockets.
+ * @internal
  */
 export interface FakeDockerEngineClient extends DockerEngineClient {
 	readonly containers: ReadonlyMap<string, FakeContainerRecord>;
@@ -41,6 +42,7 @@ export interface FakeDockerEngineClient extends DockerEngineClient {
 
 let fakeContainerCounter = 0;
 
+/** @internal */
 export function createFakeDockerEngineClient(): FakeDockerEngineClient {
 	const containers = new Map<string, FakeContainerRecord>();
 	const seededState = new Map<string, { labels: Record<string, string>; state: string }>();
