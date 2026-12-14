@@ -5,10 +5,8 @@ import type {
 	ProcessSidebarInstance,
 	ProcessSidebarType,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { type Snippet, tick, untrack } from "svelte";
+import { tick, untrack } from "svelte";
 import { derived } from "svelte/store";
-import UserInformationDialog from "../components/UserInformationDialog.svelte";
-import { logout } from "../lib/api.js";
 import {
 	formatLocalDateTime,
 	formatLocalDateTime24Hour,
@@ -16,7 +14,7 @@ import {
 	formatStatus,
 	formatTurnId,
 } from "../lib/format.js";
-import { openKeyboardShortcutHelp } from "../lib/keyboard-shortcuts-help.js";
+import { dismissPopoverOnClickOrEscape } from "../lib/keyboard.js";
 import {
 	loadMoreProcessSidebarInstances,
 	loadProcessSidebarSummary,
@@ -37,6 +35,7 @@ import {
 	type Route,
 } from "../lib/router.svelte";
 import { wsStore } from "../lib/ws.svelte";
+import SidebarUserMenu from "./SidebarUserMenu.svelte";
 
 interface Props {
 	currentRoute: Route;
@@ -44,11 +43,10 @@ interface Props {
 	userInformationAvailable?: boolean;
 	actor: Actor;
 	onLoggedOut?: () => void;
+	collapseSupported?: boolean;
 	navigationVisible?: boolean;
 	onInstanceNavigation?: () => void;
 }
-
-const collapseBreakpointPx = 960;
 
 let {
 	currentRoute,
@@ -56,15 +54,12 @@ let {
 	userInformationAvailable = false,
 	actor,
 	onLoggedOut = () => window.location.assign("/"),
+	collapseSupported = true,
 	navigationVisible = true,
 	onInstanceNavigation,
 }: Props = $props();
 
 const homePath = buildHomePath();
-const createProcessPath = buildCreateProcessPath();
-const processesPath = buildProcessesPath();
-const watchersPath = buildWatchersPath();
-const skillsPath = buildSkillsPath();
 const buckets = [
 	{ id: "error", short: "Err", label: "Errors or blocked" },
 	{ id: "waiting", short: "Wait", label: "Waiting" },
@@ -78,7 +73,6 @@ const scheduleLabels = {
 };
 
 let sidebarCollapsed = $state(false);
-let collapseSupported = $state(window.innerWidth > collapseBreakpointPx);
 const effectiveSidebarCollapsed = $derived(collapseSupported && sidebarCollapsed);
 let openPopover = $state<"processes" | "user" | null>(null);
 let selectedType = $state.raw<ProcessSidebarType | null>(null);
@@ -90,12 +84,6 @@ let processTrigger = $state<HTMLButtonElement>();
 let processPanel = $state<HTMLDivElement>();
 let scrollPanel = $state<HTMLDivElement>();
 let searchInput = $state<HTMLInputElement>();
-let userTriggerRef = $state<HTMLButtonElement | null>(null);
-let userPopoverRef = $state<HTMLDivElement | null>(null);
-let userInformationOpen = $state(false);
-let logoutPending = $state(false);
-let logoutError = $state<string | null>(null);
-const userName = $derived(authEnabled ? (actor.displayName ?? actor.id) : "Anonymous");
 const typeNameCounts = $derived.by(() => {
 	const counts = new Map<string, number>();
 	for (const { displayName } of $sidebarSummary.types)
@@ -161,41 +149,16 @@ $effect(() => {
 });
 
 $effect(() => {
-	if (!openPopover) return;
-	const handleDocumentClick = (event: MouseEvent) => {
-		if (!(event.target instanceof Node)) return;
-		const targets =
-			openPopover === "processes"
-				? [processPanel, processTrigger]
-				: [userPopoverRef, userTriggerRef];
-		if (!targets.some((element) => element?.contains(event.target as Node))) closePopover();
-	};
-	const handleEscape = (event: KeyboardEvent) => {
-		if (
-			event.key !== "Escape" ||
-			event.defaultPrevented ||
-			(event.target instanceof Element && event.target.closest("dialog[open]"))
-		)
-			return;
-		event.preventDefault();
-		event.stopPropagation();
-		closePopover(true);
-	};
-	document.addEventListener("click", handleDocumentClick, true);
-	document.addEventListener("keydown", handleEscape, true);
-	return () => {
-		document.removeEventListener("click", handleDocumentClick, true);
-		document.removeEventListener("keydown", handleEscape, true);
-	};
+	if (!collapseSupported) sidebarCollapsed = false;
 });
 
-function updateCollapseSupport() {
-	collapseSupported = window.innerWidth > collapseBreakpointPx;
-	if (!collapseSupported) sidebarCollapsed = false;
-}
+$effect(() => {
+	if (openPopover === "processes" && processPanel)
+		return dismissPopoverOnClickOrEscape(processPanel, processTrigger, closePopover);
+});
 
 function closePopover(restoreFocus = false) {
-	const opener = openPopover === "processes" ? processTrigger : userTriggerRef;
+	const opener = processTrigger;
 	if (openPopover === "processes") setProcessSidebarQuery(null);
 	openPopover = null;
 	selectedType = null;
@@ -312,32 +275,6 @@ async function toggleSidebar() {
 	await tick();
 	sidebar?.querySelector<HTMLElement>('[data-action="toggle-sidebar"]')?.focus();
 }
-
-function toggleUserMenu() {
-	const wasOpen = openPopover === "user";
-	closePopover();
-	if (!wasOpen) openPopover = "user";
-	logoutError = null;
-}
-
-function showHelp() {
-	closePopover();
-	openKeyboardShortcutHelp();
-}
-
-async function logOut() {
-	if (logoutPending) return;
-	logoutPending = true;
-	logoutError = null;
-	try {
-		await logout();
-		onLoggedOut();
-	} catch {
-		logoutError = "Couldn't log out. Try again.";
-	} finally {
-		logoutPending = false;
-	}
-}
 </script>
 
 {#snippet sidebarToggle()}
@@ -365,23 +302,34 @@ async function logOut() {
 	</button>
 {/snippet}
 
-{#snippet primaryLink(page: Route["page"], href: string, label: string, action: string | null, icon: Snippet, railLabel = label, railTitle = label)}
+{#snippet primaryNavigation()}
 	{@const rail = effectiveSidebarCollapsed}
-	{@const active = currentRoute.page === page}
-	<a
-		href={href}
-		class={rail ? "rail-icon-control" : "sidebar-nav-link"}
-		data-action={action ?? undefined}
-		data-pressable={action ? "true" : undefined}
-		class:is-active={active}
-		aria-current={active ? "page" : undefined}
-		aria-label={rail ? railTitle : page === "dashboard" ? label : undefined}
-		title={rail ? railTitle : page === "dashboard" ? label : undefined}
-		onclick={(event) => followLink(event, href)}
-	>
-		<span class={rail ? "rail-control-icon" : "sidebar-nav-icon"} aria-hidden="true">{@render icon()}</span>
-		<span class={rail ? "rail-control-label" : "sidebar-nav-label"}>{rail ? railLabel : label}</span>
-	</a>
+	{@const dashboard = { page: "dashboard", href: homePath, label: "Dashboard", action: "view-dashboard", icon: dashboardIcon }}
+	{@const start = { page: "home", href: buildCreateProcessPath(), label: "Start a process", action: "create-process", icon: createProcessIcon, railLabel: "New", railTitle: "Start process" }}
+	{@const processes = { page: "processes", href: buildProcessesPath(), label: "All processes", action: "view-all-processes", icon: processesIcon, railLabel: "All" }}
+	{@const wiki = { page: "wiki", href: "/wiki", label: "Solution wikis", action: null, icon: wikiIcon, railLabel: "Wikis" }}
+	{@const watchers = { page: "watchers", href: buildWatchersPath(), label: "Watchers", action: "view-watchers", icon: watchersIcon, railLabel: "Watch" }}
+	{@const settings = { page: "settings", href: "/settings", label: "Settings", action: "view-settings", icon: settingsIcon }}
+	{@const skills = { page: "skills", href: buildSkillsPath(), label: "Skills", action: "view-skills", icon: skillsIcon }}
+	{#each rail ? [dashboard, start, watchers, wiki, processes] : [dashboard, start, processes, wiki, settings, skills, watchers] as link (link.page)}
+		{@const { page, label, href, icon, action } = link}
+		{@const title = rail ? ("railTitle" in link ? link.railTitle : label) : page === "dashboard" ? label : undefined}
+		{@const active = currentRoute.page === page}
+		<a
+			{href}
+			class={rail ? "rail-icon-control" : "sidebar-nav-link"}
+			data-action={action ?? undefined}
+			data-pressable={action ? "true" : undefined}
+			class:is-active={active}
+			aria-current={active ? "page" : undefined}
+			aria-label={title}
+			{title}
+			onclick={(event) => followLink(event, href)}
+		>
+			<span class={rail ? "rail-control-icon" : "sidebar-nav-icon"} aria-hidden="true">{@render icon()}</span>
+			<span class={rail ? "rail-control-label" : "sidebar-nav-label"}>{rail && "railLabel" in link ? link.railLabel : label}</span>
+		</a>
+	{/each}
 {/snippet}
 
 {#snippet dashboardIcon()}
@@ -425,6 +373,12 @@ async function logOut() {
 {#snippet skillsIcon()}
 	<svg viewBox="0 0 20 20" fill="none">
 		<path d="M4 5.5h12M4 10h12M4 14.5h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+	</svg>
+{/snippet}
+
+{#snippet settingsIcon()}
+	<svg viewBox="0 0 20 20" fill="none">
+		<path d="M4 5h12M4 10h12M4 15h12M7 3v4M13 8v4M8 13v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
 	</svg>
 {/snippet}
 
@@ -512,8 +466,6 @@ async function logOut() {
 	{/if}
 {/snippet}
 
-<svelte:window onresize={updateCollapseSupport} />
-
 <aside
 	class="sidebar"
 	bind:this={sidebar}
@@ -524,11 +476,7 @@ async function logOut() {
 		<div class="collapsed-rail">
 			{@render sidebarToggle()}
 
-			{@render primaryLink("dashboard", homePath, "Dashboard", "view-dashboard", dashboardIcon)}
-			{@render primaryLink("home", createProcessPath, "Start a process", "create-process", createProcessIcon, "New", "Start process")}
-			{@render primaryLink("watchers", watchersPath, "Watchers", "view-watchers", watchersIcon, "Watch")}
-			{@render primaryLink("wiki", "/wiki", "Solution wikis", null, wikiIcon, "Wikis")}
-			{@render primaryLink("processes", processesPath, "All processes", "view-all-processes", processesIcon, "All")}
+			{@render primaryNavigation()}
 
 			<button
 				type="button"
@@ -566,15 +514,7 @@ async function logOut() {
 				</div>
 
 				<nav class="sidebar-primary-nav" aria-label="Primary sidebar">
-					{@render primaryLink("dashboard", homePath, "Dashboard", "view-dashboard", dashboardIcon)}
-					{@render primaryLink("home", createProcessPath, "Start a process", "create-process", createProcessIcon)}
-					{@render primaryLink("processes", processesPath, "All processes", "view-all-processes", processesIcon)}
-					{@render primaryLink("wiki", "/wiki", "Solution wikis", null, wikiIcon)}
-					<a href="/settings" class="sidebar-nav-link" data-action="view-settings" data-pressable="true" class:is-active={currentRoute.page === "settings"} aria-current={currentRoute.page === "settings" ? "page" : undefined} onclick={(event) => followLink(event, "/settings")}>
-						<span class="sidebar-nav-icon" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><path d="M4 5h12M4 10h12M4 15h12M7 3v4M13 8v4M8 13v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg></span><span class="sidebar-nav-label">Settings</span>
-					</a>
-					{@render primaryLink("skills", skillsPath, "Skills", "view-skills", skillsIcon)}
-					{@render primaryLink("watchers", watchersPath, "Watchers", "view-watchers", watchersIcon)}
+					{@render primaryNavigation()}
 				</nav>
 			</div>
 
@@ -632,65 +572,21 @@ async function logOut() {
 		</div>
 	{/if}
 
-	<div class="sidebar-footer" class:is-collapsed={effectiveSidebarCollapsed}>
-			<button
-				type="button"
-				class="user-trigger"
-				class:is-collapsed={effectiveSidebarCollapsed}
-				data-action="user-menu"
-				data-pressable="true"
-				aria-haspopup="dialog"
-				aria-controls="user-menu-popover"
-				aria-expanded={openPopover === "user"}
-				aria-label={`User menu for ${userName}`}
-				title={userName}
-				bind:this={userTriggerRef}
-				onclick={toggleUserMenu}
-			>
-				<span class="footer-icon" aria-hidden="true">
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-						<circle cx="12" cy="8" r="3.25"></circle>
-						<path d="M5.5 19c.7-3.4 3-5.25 6.5-5.25s5.8 1.85 6.5 5.25"></path>
-					</svg>
-				</span>
-				{#if !effectiveSidebarCollapsed}<span class="user-name">{userName}</span>{/if}
-			</button>
-
-			{#if openPopover === "user"}
-				<div
-					id="user-menu-popover"
-					class="user-popover"
-					class:is-collapsed={effectiveSidebarCollapsed}
-					data-section="user-menu-popover"
-					role="dialog"
-					aria-modal="false"
-					aria-label={`User options for ${userName}`}
-					bind:this={userPopoverRef}
-				>
-					{#if authEnabled && userInformationAvailable}
-						<button type="button" class="user-popover-action" onclick={() => { closePopover(); userInformationOpen = true; }}>User information</button>
-					{/if}
-					<a class="user-popover-action" href="/account/api-tokens" onclick={(event) => { closePopover(); followLink(event, "/account/api-tokens"); }}>API tokens</a>
- <button type="button" class="user-popover-action" onclick={showHelp}>Show help</button>
- {#if authEnabled}
-					<button
-						type="button"
-						class="user-popover-action"
-						disabled={logoutPending}
-						onclick={logOut}
-					>
-						{logoutPending ? "Logging out…" : "Log out"}
-					</button>
-					{#if logoutError}<p class="logout-error" role="alert">{logoutError}</p>{/if}
- {/if}
-				</div>
-			{/if}
-	</div>
+	<SidebarUserMenu
+		open={openPopover === "user"}
+		collapsed={effectiveSidebarCollapsed}
+		{authEnabled}
+		{userInformationAvailable}
+		{actor}
+		{onLoggedOut}
+		onToggle={() => {
+			const wasOpen = openPopover === "user";
+			closePopover();
+			if (!wasOpen) openPopover = "user";
+		}}
+		onClose={() => closePopover()}
+	/>
 </aside>
-
-{#if userInformationOpen}
-	<UserInformationDialog onClose={() => { userInformationOpen = false; }} />
-{/if}
 
 <style>
 	.sidebar {
@@ -770,9 +666,7 @@ async function logOut() {
 	.rail-icon-control.is-active,
 	.rail-icon-control[aria-expanded="true"],
 	.sidebar-nav-link:hover,
-	.sidebar-nav-link.is-active,
-	.user-trigger:hover,
-	.user-trigger[aria-expanded="true"] {
+	.sidebar-nav-link.is-active {
 		border-color: color-mix(in srgb, var(--chronicle-border) 72%, transparent 28%);
 		background: color-mix(in srgb, var(--chronicle-card-surface) 78%, transparent 22%);
 		color: var(--chronicle-text);
@@ -889,119 +783,6 @@ async function logOut() {
 		gap: 6px;
 		overflow-y: auto;
 		scrollbar-width: thin;
-	}
-
-	.sidebar-footer {
-		position: relative;
-		flex: 0 0 auto;
-		margin-top: 12px;
-		padding-top: 12px;
-		border-top: 1px solid color-mix(in srgb, var(--chronicle-border) 72%, transparent 28%);
-		z-index: 3;
-	}
-
-	.sidebar-footer.is-collapsed {
-		width: 48px;
-		padding-top: 8px;
-	}
-
-	.user-trigger {
-		display: grid;
-		grid-template-columns: 30px minmax(0, 1fr);
-		align-items: center;
-		gap: 9px;
-		width: 100%;
-		min-height: 42px;
-		padding: 5px 8px;
-		border: 1px solid transparent;
-		border-radius: var(--radius-sm);
-		background: transparent;
-		color: var(--chronicle-text-muted);
-		font-weight: 620;
-		text-align: left;
-		cursor: pointer;
-	}
-
-	.user-trigger.is-collapsed {
-		display: grid;
-		grid-template-columns: 1fr;
-		place-items: center;
-		width: 48px;
-		height: 48px;
-		padding: 0;
-	}
-
-	.footer-icon,
-	.footer-icon svg {
-		display: block;
-		width: 20px;
-		height: 20px;
-	}
-
-	.footer-icon {
-		justify-self: center;
-	}
-
-	.user-name {
-		min-width: 0;
-		overflow: hidden;
-		font-size: 0.875rem;
-		line-height: 1.35;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.user-popover {
-		position: absolute;
-		left: 0;
-		bottom: calc(100% + 8px);
-		display: grid;
-		gap: 4px;
-		width: 100%;
-		padding: 6px;
-		border: 1px solid var(--chronicle-border);
-		border-radius: 14px;
-		background: var(--chronicle-card-surface);
-		box-shadow: var(--chronicle-shadow-soft);
-		z-index: 5;
-	}
-
-	.user-popover.is-collapsed {
-		left: calc(100% + 12px);
-		bottom: 0;
-		width: 180px;
-	}
-
-	.user-popover-action {
- display: block;
- text-decoration: none;
-		width: 100%;
-		min-height: 38px;
-		padding: 8px 10px;
-		border: 0;
-		border-radius: 10px;
-		background: transparent;
-		color: var(--chronicle-text);
-		font-size: 0.875rem;
-		font-weight: 620;
-		text-align: left;
-		cursor: pointer;
-	}
-
-	.user-popover-action:hover:not(:disabled) {
-		background: var(--chronicle-panel-muted);
-	}
-
-	.user-popover-action:disabled {
-		cursor: wait;
-		opacity: 0.58;
-	}
-
-	.logout-error {
-		margin: 4px 8px 6px;
-		color: var(--chronicle-danger-text);
-		font-size: var(--type-caption);
-		line-height: 1.4;
 	}
 
 	.type-grid {

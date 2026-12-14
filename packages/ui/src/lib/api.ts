@@ -18,7 +18,6 @@ import type {
 	DashboardResponseBody,
 	FutureExecutionDetailResponseBody,
 	FutureExecutionOverviewItem,
-	FutureLaunchMutationResponseBody,
 	FutureLaunchSummary,
 	InstalledSkillCatalogDetail,
 	InstalledSkillCatalogDetailResponseBody,
@@ -57,6 +56,7 @@ import type {
 	SkillsCatalogResponseBody,
 	StartLaunchRunResponseBody,
 	UiLauncherSummary,
+	UserInformationResponseBody,
 	WatcherSummary,
 	WatchersResponseBody,
 } from "@leitwerk-dev/protocol/http-contracts";
@@ -71,14 +71,11 @@ import {
 	apiResponseError,
 	jsonRequestInit,
 	readErrorMessage,
-	readJsonObject,
 	requestJson,
+	requestJsonWithStatus,
 	requestMutation,
-	requireSuccessfulResponse,
-	tryReadJson,
 	unknownRecordSchema,
 } from "./http-client.js";
-import { getFetchImpl, resolveApiUrl } from "./runtime-config";
 
 export { ApiResponseError } from "./http-client.js";
 
@@ -154,32 +151,37 @@ export async function resolveToolApproval(input: {
 	).request;
 }
 
-export async function fetchUserInformation(): Promise<
-	import("@leitwerk-dev/protocol/http-contracts").UserInformationResponseBody
-> {
-	const res = await getFetchImpl()(resolveApiUrl("/api/auth/user-information"), {
-		cache: "no-store",
+export async function fetchUserInformation(): Promise<UserInformationResponseBody> {
+	return requestJson<UserInformationResponseBody>({
+		path: "/api/auth/user-information",
+		init: { cache: "no-store" },
+		malformed: "Malformed user information response",
+		error: () => new Error("Could not load user information. Try again or log in again."),
 	});
-	if (!res.ok) throw new Error("Could not load user information. Try again or log in again.");
-	return readJsonObject(res, "Malformed user information response");
 }
 
 export async function fetchAuthMe(): Promise<AuthMeResponseBody> {
-	const res = await getFetchImpl()(resolveApiUrl("/api/auth/me"));
-	if (res.status === 401) {
-		return { authEnabled: true, actor: null };
-	}
-	if (!res.ok) {
-		throw new ApiResponseError(`Couldn't load authentication status: ${res.status}`, res.status);
-	}
-	return readJsonObject<AuthMeResponseBody>(res, "Malformed auth status response");
+	return requestJson<AuthMeResponseBody>({
+		path: "/api/auth/me",
+		malformed: "Malformed auth status response",
+		onError: (response) => {
+			if (response.status === 401) {
+				return { authEnabled: true, actor: null };
+			}
+			throw new ApiResponseError(
+				`Couldn't load authentication status: ${response.status}`,
+				response.status,
+			);
+		},
+	});
 }
 
 export async function logout(): Promise<void> {
-	const res = await getFetchImpl()(resolveApiUrl("/auth/logout"), { method: "POST" });
-	if (!res.ok) {
-		throw new ApiResponseError(`Couldn't log out: ${res.status}`, res.status);
-	}
+	return requestMutation(
+		"/auth/logout",
+		(response) => new ApiResponseError(`Couldn't log out: ${response.status}`, response.status),
+		{ method: "POST" },
+	);
 }
 
 export interface AuthMeRetryOptions {
@@ -512,11 +514,13 @@ export async function validateLauncher(
 	return body.errors;
 }
 
-async function parseLauncherErrorResponse(
+type LauncherError = Extract<LauncherSubmitResult, { kind: "failure" | "validation_error" }>;
+
+function parseLauncherErrorResponse(
 	res: Response,
 	fallbackMessagePrefix: string,
 	body: unknown,
-): Promise<LauncherSubmitResult> {
+): LauncherError {
 	const errors = readLauncherValidationErrors(body);
 	if (errors.length > 0) {
 		return { kind: "validation_error", status: res.status, errors };
@@ -525,6 +529,40 @@ async function parseLauncherErrorResponse(
 		kind: "failure",
 		status: res.status,
 		error: readErrorMessage(body) ?? `${fallbackMessagePrefix}: ${res.status}`,
+	};
+}
+
+async function submitLauncherMutation(
+	path: string,
+	method: "POST" | "PUT",
+	payload: Record<string, unknown>,
+): Promise<LauncherSubmitResult> {
+	const update = method === "PUT";
+	const fallback = update ? "Couldn't update this scheduled launch" : "Couldn't start this process";
+	const { body, status } = await requestJsonWithStatus<
+		LauncherMutationResponseBody | LauncherError
+	>({
+		path,
+		init: jsonRequestInit(method, payload),
+		malformed: update
+			? "Malformed scheduled launch update response"
+			: "Malformed future launch response",
+		onError: (response, error) => parseLauncherErrorResponse(response, fallback, error),
+	});
+	if (body.kind === "failure" || body.kind === "validation_error") return body;
+	if (body.futureExecution) return { kind: "scheduled", futureExecution: body.futureExecution };
+	if (update && body.process)
+		return { kind: "success", process: body.process, projects: body.projects ?? [] };
+	if (update && body.errors?.length)
+		return { kind: "validation_error", status, errors: body.errors };
+	return {
+		kind: "failure",
+		status,
+		error:
+			body.error ??
+			(update
+				? `${fallback}: ${status}`
+				: "The future launch response did not include the saved launch"),
 	};
 }
 
@@ -569,7 +607,7 @@ export async function startLaunchRun(
 		skillIds,
 	});
 	init.headers = { ...init.headers, "idempotency-key": crypto.randomUUID() };
-	const response = await requestJson<StartLaunchRunResponseBody | LauncherSubmitResult>({
+	const response = await requestJson<StartLaunchRunResponseBody | LauncherError>({
 		path: `/api/launchers/${encodeURIComponent(launcherId)}/launch-runs`,
 		init,
 		malformed: "Malformed launch run response",
@@ -592,24 +630,11 @@ export async function launchLauncher(
 	if (schedule.mode === "now") {
 		return startLaunchRun(launcherId, title, launcherInput, modelConfig, skillIds);
 	}
-	const res = await getFetchImpl()(
-		resolveApiUrl(`/api/launchers/${encodeURIComponent(launcherId)}/future-launches`),
-		jsonRequestInit("POST", { title, launcherInput, modelConfig, schedule, skillIds }),
+	return submitLauncherMutation(
+		`/api/launchers/${encodeURIComponent(launcherId)}/future-launches`,
+		"POST",
+		{ title, launcherInput, modelConfig, schedule, skillIds },
 	);
-	if (!res.ok) {
-		return parseLauncherErrorResponse(res, "Couldn't start this process", await tryReadJson(res));
-	}
-	const body = await readJsonObject<FutureLaunchMutationResponseBody>(
-		res,
-		"Malformed future launch response",
-	);
-	return body.futureExecution
-		? { kind: "scheduled", futureExecution: body.futureExecution }
-		: {
-				kind: "failure",
-				status: res.status,
-				error: body.error ?? "The future launch response did not include the saved launch",
-			};
 }
 
 export async function fetchProcessDiagnostics(instanceId: string): Promise<ProcessDiagnosticsData> {
@@ -665,13 +690,11 @@ export async function fetchModelProviderOptions(
 	instanceId: string,
 	modelProfileId: string,
 ): Promise<ModelProviderOptionsResponseBody> {
-	const res = await getFetchImpl()(
-		resolveApiUrl(
-			`/api/processes/${encodeURIComponent(instanceId)}/model-profiles/${encodeURIComponent(modelProfileId)}/provider-options`,
-		),
-	);
-	await requireSuccessfulResponse(res, "Couldn't load provider options");
-	return (await res.json()) as ModelProviderOptionsResponseBody;
+	return requestJson<ModelProviderOptionsResponseBody>({
+		path: `/api/processes/${encodeURIComponent(instanceId)}/model-profiles/${encodeURIComponent(modelProfileId)}/provider-options`,
+		error: "Couldn't load provider options",
+		malformed: "Malformed provider options response",
+	});
 }
 
 export async function postProcessTurnContinue(
@@ -808,34 +831,11 @@ export async function updateScheduledLaunch(
 	schedule: ScheduleConfigInput,
 	skillIds: readonly string[] = [],
 ): Promise<LauncherSubmitResult> {
-	const res = await getFetchImpl()(
-		resolveApiUrl(`/api/future-executions/${encodeURIComponent(futureExecutionId)}/launch`),
-		jsonRequestInit("PUT", { title, launcherInput, modelConfig, schedule, skillIds }),
+	return submitLauncherMutation(
+		`/api/future-executions/${encodeURIComponent(futureExecutionId)}/launch`,
+		"PUT",
+		{ title, launcherInput, modelConfig, schedule, skillIds },
 	);
-	if (!res.ok) {
-		return parseLauncherErrorResponse(
-			res,
-			"Couldn't update this scheduled launch",
-			await tryReadJson(res),
-		);
-	}
-	const body = await readJsonObject<LauncherMutationResponseBody>(
-		res,
-		"Malformed scheduled launch update response",
-	);
-	const projects = body.projects ?? [];
-	const errorMessage = body.error ?? `Couldn't update this scheduled launch: ${res.status}`;
-	if (body.futureExecution) {
-		return { kind: "scheduled", futureExecution: body.futureExecution };
-	}
-	if (body.process) {
-		return { kind: "success", process: body.process, projects };
-	}
-	const errors = body.errors ?? [];
-	if (errors.length > 0) {
-		return { kind: "validation_error", status: res.status, errors };
-	}
-	return { kind: "failure", status: res.status, error: errorMessage };
 }
 
 export async function updateScheduledAction(
@@ -895,19 +895,17 @@ export async function fetchExecutionInspection<S extends keyof InspectionSection
 	const params = new URLSearchParams({ section });
 	for (const key of ["entryId", "itemId", "boundaryFor"] as const)
 		if (target[key]) params.set(key, target[key]);
-	const response = await getFetchImpl()(
-		resolveApiUrl(
-			`/api/processes/${encodeURIComponent(instanceId)}/turn-records/${encodeURIComponent(turnRecordId)}/inspection?${params}`,
-		),
-		{ signal },
-	);
-	if (!response.ok)
-		throw new Error(
-			response.status === 404
-				? "This execution is unavailable or does not belong to this process."
-				: `Couldn't load ${section}: ${response.status}`,
-		);
-	return readJsonObject<InspectionSections[S]>(response, "Malformed inspection response");
+	return requestJson<InspectionSections[S]>({
+		path: `/api/processes/${encodeURIComponent(instanceId)}/turn-records/${encodeURIComponent(turnRecordId)}/inspection?${params}`,
+		init: { signal },
+		malformed: "Malformed inspection response",
+		error: (response) =>
+			new Error(
+				response.status === 404
+					? "This execution is unavailable or does not belong to this process."
+					: `Couldn't load ${section}: ${response.status}`,
+			),
+	});
 }
 
 export async function updateProcessModelConfig(

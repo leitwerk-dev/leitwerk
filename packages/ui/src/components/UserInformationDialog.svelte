@@ -2,40 +2,40 @@
 import type { UserInformationResponseBody } from "@leitwerk-dev/protocol/http-contracts";
 import { fetchUserInformation } from "../lib/api.js";
 import { formatLocalDateTime } from "../lib/format.js";
+import { LatestRequest } from "../lib/latest-request.svelte.js";
 import ModalShell from "./ModalShell.svelte";
 
 let { onClose }: { onClose: () => void } = $props();
 let information = $state<UserInformationResponseBody | null>(null);
-let error = $state<string | null>(null);
-let loading = $state(true);
+const request = new LatestRequest(
+	"Could not load user information. Try again or log in again.",
+	true,
+	true,
+);
 const claims = $derived({ ...information?.idTokenClaims, ...information?.userInfoClaims });
 function text(value: unknown): string {
 	return typeof value === "string" && value.trim() ? value : "Not provided";
 }
-async function load() {
-	loading = true;
-	error = null;
-	try {
-		information = await fetchUserInformation();
-	} catch {
-		error = "Could not load user information. Try again or log in again.";
-	} finally {
-		loading = false;
-	}
+function load() {
+	return request.run(async (isCurrent) => {
+		const result = await fetchUserInformation();
+		if (isCurrent()) information = result;
+	});
 }
 $effect(() => {
 	void load();
+	return () => request.invalidate();
 });
 </script>
 
 <ModalShell open={true} titleId="user-information-title" closeLabel="Close user information" {onClose} restoreFocusSelector="[data-action='user-menu']" dataSection="user-information">
 	<h2 id="user-information-title">User information</h2>
-	<div class="information-body" aria-busy={loading}>
+	<div class="information-body" aria-busy={request.loading}>
 		<p class="note">This information reflects your last login. Log in again to refresh it.</p>
-		{#if loading}
+		{#if request.loading}
 			<p role="status">Loading user information…</p>
-		{:else if error}
-			<p role="alert">{error}</p>
+		{:else if request.error}
+			<p role="alert">{request.error}</p>
 			<button class="ui-button" type="button" onclick={load}>Try again</button>
 		{:else if information}
 			<dl>
