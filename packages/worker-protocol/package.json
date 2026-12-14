@@ -12,11 +12,6 @@
 			"source": "./src/index.ts",
 			"import": "./dist/index.js",
 			"types": "./dist/index.d.ts"
-		},
-		"./worker-result-image": {
-			"source": "./src/worker-result-image.ts",
-			"import": "./dist/worker-result-image.js",
-			"types": "./dist/worker-result-image.d.ts"
 		}
 	},
 	"scripts": {

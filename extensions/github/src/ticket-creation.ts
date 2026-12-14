@@ -1,17 +1,19 @@
 import {
-	listTicketDestinations,
-	markdownTicketCreationDefinition,
 	numberArg,
 	objectArg,
-	parseTicketDestinationId,
 	type ServerExtensionAPI,
 	stringArg,
-	type TicketCreationConfig,
 	type TicketCreationDestinationProvider,
 	type TicketCreationDestinationSnapshot,
+} from "@leitwerk-dev/process-sdk";
+import {
+	listTicketDestinations,
+	markdownTicketCreationDefinition,
+	parseTicketDestinationId,
+	type TicketCreationConfig,
 	ticketDestinationId,
 	ticketLabelNames,
-} from "@leitwerk-dev/process-sdk";
+} from "@leitwerk-dev/ticket-creation/adapters";
 import type { GitHubIntegration } from "./capability.js";
 import { assertGitHubRepository, type GitHubRepository } from "./client.js";
 

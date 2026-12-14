@@ -1,9 +1,9 @@
 import {
-	defineProcessWatcherSource,
 	parseRepositoryIssueWatcherConfig,
 	presentRepositoryIssueWatcherConfig,
 	type RepositoryIssueWatcherConfig,
-} from "@leitwerk-dev/process-sdk";
+} from "@leitwerk-dev/coding/repository-host";
+import { defineProcessWatcherSource } from "@leitwerk-dev/process-sdk";
 import type { GitHubIssue, GitHubRepository } from "./client.js";
 
 export const githubPollTickMs = 5_000;

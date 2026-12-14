@@ -1,9 +1,6 @@
 import type {
 	defineExternalActionSource,
 	ProcessWatcherDefinition,
-	RepositoryFeedbackSourceConfig,
-	RepositoryIssueCancelledSourceConfig,
-	RepositoryPullRequestSourceConfig,
 } from "@leitwerk-dev/process-sdk";
 import type { GitIdentity } from "./finalization-git.js";
 import type { RepositoryIssueOriginParams } from "./repository-change-launch-internal.js";
@@ -28,6 +25,11 @@ import {
 	readPublicationState,
 } from "./repository-change-publication.js";
 import type { RepositoryChangeState } from "./repository-change-state.js";
+import type {
+	RepositoryFeedbackSourceConfig,
+	RepositoryIssueCancelledSourceConfig,
+	RepositoryPullRequestSourceConfig,
+} from "./repository-host/index.js";
 
 /** Shared process defaults for SSH-backed pull-request publication. @internal */
 export function createPullRequestChangeProcess<

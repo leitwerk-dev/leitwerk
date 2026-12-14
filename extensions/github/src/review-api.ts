@@ -1,4 +1,4 @@
-import type { RepositoryPullRequest } from "@leitwerk-dev/process-sdk";
+import type { RepositoryPullRequest } from "@leitwerk-dev/coding/repository-host";
 
 /** @public */
 export interface GitHubPullRequest extends RepositoryPullRequest {

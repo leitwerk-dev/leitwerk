@@ -1,11 +1,13 @@
 import {
 	coreHostCapabilities,
 	type LeitwerkExtensionModule,
-	parseTicketCreationConfig,
 	repositorySettingsIdentity,
 	scopedSettingsCapability,
-	type TicketCreationConfig,
 } from "@leitwerk-dev/process-sdk";
+import {
+	parseTicketCreationConfig,
+	type TicketCreationConfig,
+} from "@leitwerk-dev/ticket-creation/adapters";
 import {
 	type GitHubIntegration,
 	type GitHubReviewIntegration,

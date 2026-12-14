@@ -4,8 +4,6 @@ import {
 	type LaunchPreparationCheck,
 	type ProcessLaunchConfig,
 	type ProcessLauncherDefinition,
-	type RepositoryIssue,
-	type RepositoryIssueWatcherConfig,
 	SafeLaunchPreparationError,
 } from "@leitwerk-dev/process-sdk";
 import { buildAutoWorkBranchFromSeed } from "./auto-work-branch.js";
@@ -17,6 +15,7 @@ import {
 	repositoryChangeOptions,
 	repositoryChangeWorkflow,
 } from "./repository-change-launch-internal.js";
+import type { RepositoryIssue, RepositoryIssueWatcherConfig } from "./repository-host/index.js";
 
 /** Shared launch mechanics; providers retain credentials, preparation and launch metadata. @internal */
 export function createRepositoryChangeLauncher<

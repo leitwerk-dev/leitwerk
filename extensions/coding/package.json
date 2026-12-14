@@ -55,6 +55,11 @@
 			"import": "./dist/repository-change-publication.js",
 			"types": "./dist/repository-change-publication.d.ts"
 		},
+		"./repository-host": {
+			"source": "./src/repository-host/index.ts",
+			"import": "./dist/repository-host/index.js",
+			"types": "./dist/repository-host/index.d.ts"
+		},
 		"./repository-rebase": {
 			"source": "./src/repository-rebase/index.ts",
 			"import": "./dist/repository-rebase/index.js",

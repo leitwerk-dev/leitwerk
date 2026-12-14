@@ -4,7 +4,7 @@ import {
 	parseTicketCreationConfig,
 	parseTicketDestinationId,
 	ticketDestinationId,
-} from "./ticket-creation.js";
+} from "./adapters.js";
 
 it("retains available destinations and warns for failed profiles", async () => {
 	const result = await listTicketDestinations(

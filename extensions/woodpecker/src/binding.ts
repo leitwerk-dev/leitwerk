@@ -1,4 +1,4 @@
-import { resolveRepositoryProjectBinding } from "@leitwerk-dev/process-sdk";
+import { resolveRepositoryProjectBinding } from "@leitwerk-dev/coding/repository-host";
 
 /** @internal */
 export const resolveWoodpeckerProjectBinding = (

@@ -52,18 +52,12 @@ export {
 	type PiResourceSnapshotWorkerConfig,
 	parsePiResourceManifest,
 } from "./pi-resource-manifest.js";
-export * from "./testing.js";
 export * from "./worker-api-version.js";
 export * from "./worker-ipc-transport.js";
 export {
-	buildManagedResultImagePath,
 	buildWorkerResultImageUploadPath,
-	isResultImageStorageSegment,
-	parseManagedResultImagePath,
-	parseResultImageId,
 	parseWorkerResultImageUploadResponse,
-	RESULT_IMAGE_MAX_SIZE_BYTES,
-	type ResultImageMimeType,
 	WORKER_RESULT_IMAGE_WORKER_ID_HEADER,
+	type WorkerResultImageUploadResponse,
 } from "./worker-result-image.js";
 export * from "./worker-session-snapshot.js";

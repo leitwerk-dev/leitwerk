@@ -1,10 +1,10 @@
+import type {
+	RepositoryFeedbackSourceConfig,
+	RepositoryIssueCancelledSourceConfig,
+	RepositoryPullRequestSourceConfig,
+} from "@leitwerk-dev/coding/repository-host";
 import { describeConflict } from "@leitwerk-dev/coding/repository-rebase";
-import {
-	defineExternalActionSource,
-	type RepositoryFeedbackSourceConfig,
-	type RepositoryIssueCancelledSourceConfig,
-	type RepositoryPullRequestSourceConfig,
-} from "@leitwerk-dev/process-sdk";
+import { defineExternalActionSource } from "@leitwerk-dev/process-sdk";
 
 /** @internal */
 export const FORGEJO_PR_CONFLICT_KIND = "@leitwerk-private/forgejo.pr_conflict";

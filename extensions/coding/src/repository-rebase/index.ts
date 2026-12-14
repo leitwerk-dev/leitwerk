@@ -3,8 +3,8 @@ import type {
 	ExternalObservationInput,
 	ExternalSourceArmingLike,
 	ExternalSourcePollReporter,
-	RepositoryPullRequest,
 } from "@leitwerk-dev/process-sdk";
+import type { RepositoryPullRequest } from "../repository-host/index.js";
 
 /** @public */
 export interface ConflictEvidence {

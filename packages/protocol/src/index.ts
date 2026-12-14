@@ -153,6 +153,18 @@ export {
 	WS_PROCESS_TYPES,
 	WS_PROTOCOL_VERSION,
 } from "./protocol.js";
+export {
+	assertResultImageStorageSegment,
+	buildManagedResultImagePath,
+	isResultImageStorageSegment,
+	parseManagedResultImagePath,
+	parseResultImageId,
+	RESULT_IMAGE_ID_PATTERN,
+	RESULT_IMAGE_MAX_SIZE_BYTES,
+	RESULT_IMAGE_MIME_TYPES,
+	RESULT_IMAGE_STORAGE_SEGMENT_PATTERN,
+	type ResultImageMimeType,
+} from "./result-images.js";
 export type { ReadonlyEntryTree } from "./session-entry-tree.js";
 export { createReadonlyEntryTree } from "./session-entry-tree.js";
 export {

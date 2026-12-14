@@ -1,4 +1,4 @@
-import type { ResultImageMimeType } from "@leitwerk-dev/worker-protocol";
+import type { ResultImageMimeType } from "@leitwerk-dev/protocol";
 import sharp from "sharp";
 
 export const RESULT_IMAGE_MAX_DIMENSION = 10_000;

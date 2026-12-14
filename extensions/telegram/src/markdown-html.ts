@@ -1,4 +1,4 @@
-import { parseManagedResultImagePath } from "@leitwerk-dev/worker-protocol";
+import { parseManagedResultImagePath } from "@leitwerk-dev/protocol";
 import MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
 import { type DefaultTreeAdapterMap, parseFragment } from "parse5";

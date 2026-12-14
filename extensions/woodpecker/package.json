@@ -25,6 +25,7 @@
 		"build": "tsup && tsc -p tsconfig.tsup.json --emitDeclarationOnly"
 	},
 	"dependencies": {
+		"@leitwerk-dev/coding": "0.4.0",
 		"@leitwerk-dev/domain": "0.4.0",
 		"@leitwerk-dev/process-sdk": "0.4.0",
 		"@leitwerk-dev/test-support": "0.4.0"

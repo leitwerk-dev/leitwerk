@@ -1,11 +1,11 @@
-import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	type RepositoryFeedbackItem as GitHubFeedbackItem,
 	type RepositoryIssue as GitHubIssue,
-	IntegrationHttpError,
 	normalizeRepositoryFeedback as normalize,
 	RepositoryHttpClient,
-} from "@leitwerk-dev/process-sdk";
+} from "@leitwerk-dev/coding/repository-host";
+import { asUnknownRecord } from "@leitwerk-dev/domain";
+import { IntegrationHttpError } from "@leitwerk-dev/process-sdk";
 
 import { actionableFeedback, authorizedTrigger } from "./authorization.js";
 

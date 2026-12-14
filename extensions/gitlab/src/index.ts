@@ -1,5 +1,6 @@
 import type { LeitwerkExtensionModule } from "@leitwerk-dev/process-sdk";
-import { coreHostCapabilities, parseTicketCreationConfig } from "@leitwerk-dev/process-sdk";
+import { coreHostCapabilities } from "@leitwerk-dev/process-sdk";
+import { parseTicketCreationConfig } from "@leitwerk-dev/ticket-creation/adapters";
 import { GitLabClient, parseGitLabProfiles } from "./client.js";
 import { setupGitLabIntegration } from "./setup.js";
 

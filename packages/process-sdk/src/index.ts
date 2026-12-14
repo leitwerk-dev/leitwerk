@@ -315,15 +315,6 @@ export {
 	parseProcessWatcherLaunchModelConfig,
 } from "./process-watcher-source.js";
 export {
-	type RepositoryProjectBinding,
-	resolveRepositoryProjectBinding,
-} from "./project-binding.js";
-export {
-	normalizeRepositoryFeedback,
-	type RepositoryFeedbackItem,
-	repositoryFeedbackBatch,
-} from "./repository-feedback.js";
-export {
 	clearRepositoryGitHttpsHelpers,
 	clearRepositoryGitSshWrappers,
 	repositoryGitArgs,
@@ -331,27 +322,8 @@ export {
 	setRepositoryGitHttpsHelper,
 	setRepositoryGitSshWrapper,
 } from "./repository-git-env.js";
-export { RepositoryHttpClient } from "./repository-http.js";
 export { repositoryHttpsUrl } from "./repository-https.js";
-export {
-	matchesRepository,
-	parseRepositoryIssueWatcherConfig,
-	presentRepositoryIssueWatcherConfig,
-	type RepositoryIssueWatcherConfig,
-} from "./repository-issue-watcher.js";
-export { existingObject, matchesPatch } from "./repository-reconciliation.js";
-export type {
-	RepositoryFeedbackSourceConfig,
-	RepositoryIssueCancelledSourceConfig,
-	RepositoryPullRequestSourceConfig,
-} from "./repository-source-config.js";
-export {
-	parseRepositoryFeedbackConfig,
-	parseRepositoryIssueCancelledConfig,
-	parseRepositoryPullRequestConfig,
-} from "./repository-source-config.js";
 export { prepareRepositorySubmodules } from "./repository-submodules.js";
-export type { RepositoryIssue, RepositoryPullRequest } from "./repository-types.js";
 export * from "./scoped-settings.js";
 export type {
 	ServerExtensionEventMap,
@@ -369,15 +341,6 @@ export {
 	structuralStateCodec,
 } from "./state-helpers.js";
 export { sanitizeWorkerSubprocessEnv } from "./subprocess-env.js";
-export {
-	listTicketDestinations,
-	markdownTicketCreationDefinition,
-	parseTicketCreationConfig,
-	parseTicketDestinationId,
-	type TicketCreationConfig,
-	ticketDestinationId,
-	ticketLabelNames,
-} from "./ticket-creation.js";
 export { numberArg, objectArg, projectParameters, stringArg } from "./tool-arguments.js";
 export type { ToolCallRendererDefinition } from "./tool-renderers.js";
 export {

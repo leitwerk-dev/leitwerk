@@ -1,4 +1,4 @@
-import { IntegrationHttpClient } from "./integration-http.js";
+import { IntegrationHttpClient } from "@leitwerk-dev/process-sdk";
 import type { RepositoryIssue, RepositoryPullRequest } from "./repository-types.js";
 
 /** Common forge endpoints; extensions retain authentication and specialized operations. @public */

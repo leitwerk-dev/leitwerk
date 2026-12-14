@@ -1,12 +1,12 @@
-import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	type RepositoryIssue as ForgejoIssue,
 	type RepositoryPullRequest as ForgejoPullRequest,
 	normalizeRepositoryFeedback,
-	ticketLabelNames as parseLabelNames,
 	type RepositoryFeedbackItem,
 	RepositoryHttpClient,
-} from "@leitwerk-dev/process-sdk";
+} from "@leitwerk-dev/coding/repository-host";
+import { asUnknownRecord } from "@leitwerk-dev/domain";
+import { ticketLabelNames as parseLabelNames } from "@leitwerk-dev/ticket-creation/adapters";
 
 export type { ForgejoIssue, ForgejoPullRequest };
 export { parseLabelNames };

@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
 import type { FakeLlmProvider } from "@leitwerk-dev/test-support";
-import { createTestConfigSnapshot } from "@leitwerk-dev/worker-protocol";
 import { onTestFinished } from "vitest";
 import { SdkPiTreeHandleFactory } from "../pi-adapter.js";
+import { createTestConfigSnapshot } from "./config-snapshot.js";
 
 /** @internal */
 export async function createTempRoot(): Promise<string> {

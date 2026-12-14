@@ -1,21 +1,25 @@
 import {
 	existingObject,
-	type IntegrationToolExecutionContext,
-	listTicketDestinations,
-	markdownTicketCreationDefinition,
 	matchesPatch,
+	type RepositoryProjectBinding,
+} from "@leitwerk-dev/coding/repository-host";
+import {
+	type IntegrationToolExecutionContext,
 	numberArg,
 	objectArg as object,
 	type ProcessProjectRepoLike,
-	parseTicketDestinationId,
 	projectParameters,
-	type RepositoryProjectBinding,
 	type ServerExtensionAPI,
 	stringArg,
 	type TicketCreationDestinationProvider,
 	type TicketCreationDestinationSnapshot,
-	ticketDestinationId,
 } from "@leitwerk-dev/process-sdk";
+import {
+	listTicketDestinations,
+	markdownTicketCreationDefinition,
+	parseTicketDestinationId,
+	ticketDestinationId,
+} from "@leitwerk-dev/ticket-creation/adapters";
 import { resolveForgejoProjectBinding } from "./binding.js";
 import type { ForgejoIntegration } from "./capability.js";
 import {

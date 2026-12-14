@@ -1,3 +1,10 @@
+import {
+	matchesRepository as matchesConfiguredRepository,
+	parseRepositoryFeedbackConfig as parseFeedbackConfig,
+	parseRepositoryIssueCancelledConfig as parseIssueCancelledConfig,
+	parseRepositoryPullRequestConfig as parsePrConfig,
+	repositoryFeedbackBatch,
+} from "@leitwerk-dev/coding/repository-host";
 import { conflictEvidence, createConflictReporter } from "@leitwerk-dev/coding/repository-rebase";
 import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
@@ -6,12 +13,7 @@ import {
 	createPollSchedule,
 	type ExternalSourceArmingLike,
 	emptyPollResult,
-	matchesRepository as matchesConfiguredRepository,
-	parseRepositoryFeedbackConfig as parseFeedbackConfig,
-	parseRepositoryIssueCancelledConfig as parseIssueCancelledConfig,
-	parseRepositoryPullRequestConfig as parsePrConfig,
 	type RegisteredProcessWatcherLike,
-	repositoryFeedbackBatch,
 	runDueProcessWatcherChecks,
 	type WatcherCheck,
 } from "@leitwerk-dev/process-sdk";

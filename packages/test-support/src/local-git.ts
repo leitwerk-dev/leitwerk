@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { RepositoryFeedbackItem, RepositoryPullRequest } from "@leitwerk-dev/process-sdk";
 import { traceTestSubprocess } from "./test-diagnostics.js";
 
 // Internal operational tests retain subprocess diagnostics.
@@ -154,10 +153,34 @@ export class LocalProviderStore<
 }
 
 /** @public */
-type LocalPullRequest = Pick<
-	RepositoryPullRequest,
-	"number" | "title" | "body" | "state" | "merged" | "merge_commit_sha" | "head" | "base"
->;
+type LocalPullRequest = {
+	/** @public */
+	number: number;
+	/** @internal */
+	title: string;
+	/** @internal */
+	body: string | null;
+	/** @internal */
+	state: string;
+	/** @public */
+	merged: boolean;
+	/** @public */
+	merge_commit_sha: string | null;
+	/** @public */
+	head: {
+		/** @internal */
+		ref: string;
+		/** @public */
+		sha: string;
+	};
+	/** @internal */
+	base: {
+		/** @internal */
+		ref: string;
+		/** @internal */
+		sha: string;
+	};
+};
 /** @public */
 interface LocalPullRequestRepository<P extends LocalPullRequest> {
 	/** @public */
@@ -273,7 +296,14 @@ export class LocalForgeStore<
 		return structuredClone(pr);
 	}
 	/** @public */
-	addFeedback<F extends RepositoryFeedbackItem>(
+	addFeedback<
+		F extends {
+			/** @public */
+			id: number;
+			/** @public */
+			createdAt: string;
+		},
+	>(
 		repo: {
 			/** @public */
 			pulls: Array<{

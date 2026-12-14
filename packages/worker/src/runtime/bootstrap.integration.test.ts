@@ -14,11 +14,7 @@ import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
 import { llmTurn } from "@leitwerk-dev/process-sdk";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
-import {
-	createTestConfigSnapshot,
-	type PiResourceBundle,
-	WORKER_API_VERSION,
-} from "@leitwerk-dev/worker-protocol";
+import { type PiResourceBundle, WORKER_API_VERSION } from "@leitwerk-dev/worker-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	inspectPiTreeForPlanning,
@@ -26,6 +22,7 @@ import {
 	type PiTreePlanningOptions,
 } from "../pi-adapter.js";
 import { createCanonicalPiResourceBundle, sha256Digest } from "../pi-resource-bundle.js";
+import { createTestConfigSnapshot } from "../test-helpers/config-snapshot.js";
 import type { RunRootGitOps } from "../workspace/run-root.js";
 import { nodeWorkerRuntimeScheduler } from "./adapters.js";
 import { activatePreparedStart, bootstrapWorkerRuntime } from "./bootstrap.js";
