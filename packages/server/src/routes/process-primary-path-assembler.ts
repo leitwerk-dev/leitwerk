@@ -72,6 +72,6 @@ export class ProcessPrimaryPathAssembler {
 			return null;
 		}
 		const session = await this.deps.sessionReader.readSessionTree(instanceId);
-		return buildPrimaryPathSnapshotFromTree({ ...captured, tree: session.parsedTree });
+		return buildPrimaryPathSnapshotFromTree({ ...captured, tree: session.piTree });
 	}
 }

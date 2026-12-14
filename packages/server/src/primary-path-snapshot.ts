@@ -18,46 +18,29 @@ import {
 	type PrimaryPathSnapshot,
 	readWsEventTurnRecordId,
 } from "@leitwerk-dev/protocol";
-import type { ParsedInstanceTree } from "./instance-tree.js";
+import type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
 
-function buildPrimaryPathEntries(input: {
-	entriesById: ReadonlyMap<string, PrimaryPathEntrySnapshot>;
-	rootEntryId: string | null;
-	currentLeafEntryId: string | null;
-}): PrimaryPathEntrySnapshot[] {
-	const startEntryId = input.currentLeafEntryId ?? input.rootEntryId;
-	if (!startEntryId) {
-		return [];
+function getContentEntry(
+	tree: ReadonlyPiSessionTree,
+	entryId: string,
+): PrimaryPathEntrySnapshot | null {
+	const entry = tree.getEntry(entryId);
+	return entry && entry.type !== "label" ? (entry as unknown as PrimaryPathEntrySnapshot) : null;
+}
+
+function primaryPathIds(tree: ReadonlyPiSessionTree, refs: ProcessSemanticEntryRefs) {
+	const root = refs.rootEntry?.entryId;
+	const ids = new Set<string>();
+	let id = refs.currentPrimaryPathLeaf?.entryId ?? root;
+	while (id && !ids.has(id)) {
+		const entry = getContentEntry(tree, id);
+		if (!entry) break;
+		ids.add(id);
+		if (id === root) break;
+		id = entry.parentId ?? undefined;
 	}
-
-	const reversedEntries: PrimaryPathEntrySnapshot[] = [];
-	const visited = new Set<string>();
-	let currentEntryId: string | null = startEntryId;
-	while (currentEntryId) {
-		if (visited.has(currentEntryId)) {
-			break;
-		}
-		visited.add(currentEntryId);
-		const entry = input.entriesById.get(currentEntryId);
-		if (!entry) {
-			break;
-		}
-		reversedEntries.push(entry);
-		currentEntryId = entry.parentId;
-	}
-
-	const primaryPathEntries = reversedEntries.reverse();
-	if (!input.rootEntryId) {
-		return primaryPathEntries;
-	}
-
-	const rootIndex = primaryPathEntries.findIndex((entry) => entry.id === input.rootEntryId);
-	if (rootIndex >= 0) {
-		return primaryPathEntries.slice(rootIndex);
-	}
-
-	const rootEntry = input.entriesById.get(input.rootEntryId);
-	return rootEntry ? [rootEntry] : primaryPathEntries;
+	// A retained root on another branch is the only visible entry.
+	return root && !ids.has(root) ? new Set([root]) : ids;
 }
 
 function getLatestSucceededPrimaryTurnRecord(
@@ -76,20 +59,20 @@ function getLatestSucceededPrimaryTurnRecord(
 
 function resolveEntryRefIfPresent(
 	entryRef: SemanticEntryRef | null,
-	entriesById: ReadonlyMap<string, PrimaryPathEntrySnapshot>,
+	tree: ReadonlyPiSessionTree,
 ): SemanticEntryRef | null {
 	if (!entryRef) {
 		return null;
 	}
-	return entriesById.has(entryRef.entryId) ? entryRef : null;
+	return getContentEntry(tree, entryRef.entryId) ? entryRef : null;
 }
 
 function deriveRootEntryRef(input: {
-	entriesById: ReadonlyMap<string, PrimaryPathEntrySnapshot>;
+	tree: ReadonlyPiSessionTree;
 	currentLeaf: SemanticEntryRef | null;
 }): SemanticEntryRef | null {
 	if (input.currentLeaf) {
-		let currentEntry = input.entriesById.get(input.currentLeaf.entryId);
+		let currentEntry = getContentEntry(input.tree, input.currentLeaf.entryId);
 		const visited = new Set<string>();
 		while (currentEntry) {
 			if (visited.has(currentEntry.id)) {
@@ -99,12 +82,12 @@ function deriveRootEntryRef(input: {
 			if (currentEntry.parentId === null) {
 				return { entryId: currentEntry.id, turnRecordId: null };
 			}
-			currentEntry = input.entriesById.get(currentEntry.parentId);
+			currentEntry = getContentEntry(input.tree, currentEntry.parentId);
 		}
 	}
 
-	for (const entry of input.entriesById.values()) {
-		if (entry.parentId === null) {
+	for (const entry of input.tree.entries) {
+		if (entry.type !== "label" && entry.parentId === null) {
 			return { entryId: entry.id, turnRecordId: null };
 		}
 	}
@@ -114,13 +97,13 @@ function deriveRootEntryRef(input: {
 
 function deriveCurrentLeafRef(input: {
 	turnRecords: readonly ProcessTurnRecord[];
-	entriesById: ReadonlyMap<string, PrimaryPathEntrySnapshot>;
+	tree: ReadonlyPiSessionTree;
 	rootEntry: SemanticEntryRef | null;
 }): SemanticEntryRef | null {
 	const latestSucceededPrimaryTurnRecord = getLatestSucceededPrimaryTurnRecord(input.turnRecords);
 	if (
 		latestSucceededPrimaryTurnRecord?.resultPiEntryId &&
-		input.entriesById.has(latestSucceededPrimaryTurnRecord.resultPiEntryId)
+		getContentEntry(input.tree, latestSucceededPrimaryTurnRecord.resultPiEntryId)
 	) {
 		return {
 			entryId: latestSucceededPrimaryTurnRecord.resultPiEntryId,
@@ -134,24 +117,23 @@ function deriveCurrentLeafRef(input: {
 function resolveSemanticEntryRefs(input: {
 	semanticEntryRefs: ProcessSemanticEntryRefs;
 	turnRecords: readonly ProcessTurnRecord[];
-	entriesById: ReadonlyMap<string, PrimaryPathEntrySnapshot>;
+	tree: ReadonlyPiSessionTree;
 }): ProcessSemanticEntryRefs {
 	const currentPrimaryPathLeaf =
-		resolveEntryRefIfPresent(input.semanticEntryRefs.currentPrimaryPathLeaf, input.entriesById) ??
-		null;
+		resolveEntryRefIfPresent(input.semanticEntryRefs.currentPrimaryPathLeaf, input.tree) ?? null;
 	const provisionalRootEntry =
-		resolveEntryRefIfPresent(input.semanticEntryRefs.rootEntry, input.entriesById) ?? null;
+		resolveEntryRefIfPresent(input.semanticEntryRefs.rootEntry, input.tree) ?? null;
 	const rootEntry =
 		provisionalRootEntry ??
 		deriveRootEntryRef({
-			entriesById: input.entriesById,
+			tree: input.tree,
 			currentLeaf: currentPrimaryPathLeaf,
 		});
 	const resolvedCurrentPrimaryPathLeaf =
 		currentPrimaryPathLeaf ??
 		deriveCurrentLeafRef({
 			turnRecords: input.turnRecords,
-			entriesById: input.entriesById,
+			tree: input.tree,
 			rootEntry,
 		});
 
@@ -255,6 +237,7 @@ function buildActiveTurnSnapshot(input: {
 	};
 }
 
+/** @internal */
 export interface PrimaryPathSnapshotProjectionInput {
 	process: ProcessInstance;
 	currentExecutionTurnRecordId?: string | null;
@@ -265,26 +248,24 @@ export interface PrimaryPathSnapshotProjectionInput {
 	eventWindowTruncated?: boolean;
 }
 
-export function buildPrimaryPathSnapshotFromTree(
-	input: PrimaryPathSnapshotProjectionInput & { tree: ParsedInstanceTree },
-): PrimaryPathSnapshot {
+/** @internal */
+export function projectPrimaryPathSummaryFromTree(input: {
+	process: ProcessInstance;
+	currentExecutionTurnRecordId?: string | null;
+	turnRecords: readonly ProcessTurnRecord[];
+	turnAnnotations: readonly ProcessTurnAnnotation[];
+	tree: ReadonlyPiSessionTree;
+}) {
 	const structuralState = parseStructuralProcessState(
 		parseProcessStateJsonLenient(input.process.stateJson),
 	);
-	const tree = input.tree;
 	const semanticEntryRefs = resolveSemanticEntryRefs({
 		semanticEntryRefs: structuralState.semanticEntryRefs,
 		turnRecords: input.turnRecords,
-		entriesById: tree.entriesById,
+		tree: input.tree,
 	});
 	const currentLeaf = semanticEntryRefs.currentPrimaryPathLeaf;
-	const rootEntry = semanticEntryRefs.rootEntry;
-	const primaryPathEntries = buildPrimaryPathEntries({
-		entriesById: tree.entriesById,
-		rootEntryId: rootEntry?.entryId ?? null,
-		currentLeafEntryId: currentLeaf?.entryId ?? null,
-	});
-	const displayedEntryIds = new Set(primaryPathEntries.map((entry) => entry.id));
+	const displayedEntryIds = primaryPathIds(input.tree, semanticEntryRefs);
 	const displayedSemanticEntryRefs = collectDisplayedSemanticEntryRefKeys(
 		semanticEntryRefs,
 		displayedEntryIds,
@@ -316,11 +297,25 @@ export function buildPrimaryPathSnapshotFromTree(
 						}
 					}),
 				);
+	return {
+		currentLeaf,
+		semanticEntryRefs,
+		displayedEntryIds,
+		turnAnnotations,
+	};
+}
 
+/** @internal */
+export function buildPrimaryPathSnapshotFromTree(
+	input: PrimaryPathSnapshotProjectionInput & { tree: ReadonlyPiSessionTree },
+): PrimaryPathSnapshot {
+	const summary = projectPrimaryPathSummaryFromTree(input);
 	const labels = Object.fromEntries(
-		[...tree.labelsByEntryId.entries()].filter(([entryId]) => displayedEntryIds.has(entryId)),
+		[...input.tree.labelsByEntryId.entries()].filter(([entryId]) =>
+			summary.displayedEntryIds.has(entryId),
+		),
 	);
-
+	const currentTurnRecordId = input.currentExecutionTurnRecordId ?? null;
 	const activeTurn = buildActiveTurnSnapshot({
 		currentTurnRecordId,
 		turnRecords: input.turnRecords,
@@ -331,11 +326,14 @@ export function buildPrimaryPathSnapshotFromTree(
 	return {
 		instanceId: input.process.id,
 		rebuiltAt: new Date().toISOString(),
-		primaryPathEntries,
-		currentLeaf,
-		semanticEntryRefs,
+		primaryPathEntries: [...summary.displayedEntryIds]
+			.reverse()
+			.map((id) => getContentEntry(input.tree, id))
+			.filter((entry) => entry !== null),
+		currentLeaf: summary.currentLeaf,
+		semanticEntryRefs: summary.semanticEntryRefs,
 		labels,
-		turnAnnotations,
+		turnAnnotations: summary.turnAnnotations,
 		detailRail: {
 			keyPoints: [],
 			futureTurns: [],

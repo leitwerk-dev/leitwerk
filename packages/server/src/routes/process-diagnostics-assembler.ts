@@ -9,42 +9,24 @@ import type {
 	ProcessDiagnosticsData,
 	ProcessRetryConfig,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { getScheduledActionDetailForProcess } from "../future-execution-presenter.js";
-import { listVisibleActionsForProcess } from "../process-action-presenter.js";
-import { buildProcessFlowViewForProcess, serializeProcessGraph } from "../process-graph.js";
-import { getProcessDisplayName } from "../process-operator-attention.js";
+import { serializeProcessGraph } from "../process-graph.js";
 import {
-	buildProcessLaunchConfigurationView,
-	buildProcessRunDetailsView,
-	getSelectedTurnSummaryForProcess,
-	mergeProcessEventWindowsAscending,
-	processDefinesLeafOutcome,
-	type RouteDeps,
-} from "./process-route-helpers.js";
+	buildProcessDetailMetadataFields,
+	type ProcessDetailMetadataDeps,
+} from "../process-ui-snapshot-presenter.js";
+import { mergeProcessEventWindowsAscending, type RouteDeps } from "./process-route-helpers.js";
 
-type ProcessDiagnosticsDeps = Pick<
-	RouteDeps,
-	| "processes"
-	| "projects"
-	| "inputs"
-	| "events"
-	| "leafOutcomeSnapshots"
-	| "turnRecords"
-	| "turnStarts"
-	| "turnAnnotations"
-	| "leases"
-	| "processSkills"
-	| "futureExecutions"
-	| "processGraphs"
-	| "processActionRegistry"
-	| "processUiRegistry"
-	| "processModelPolicy"
-	| "modelStatusCache"
-	| "launcherService"
-	| "sessionReader"
-	| "toolRenderers"
-	| "config"
->;
+type ProcessDiagnosticsDeps = ProcessDetailMetadataDeps &
+	Pick<
+		RouteDeps,
+		| "inputs"
+		| "events"
+		| "leafOutcomeSnapshots"
+		| "turnAnnotations"
+		| "leases"
+		| "processSkills"
+		| "sessionReader"
+	>;
 
 export class ProcessDiagnosticsAssembler {
 	constructor(private readonly deps: ProcessDiagnosticsDeps) {}
@@ -62,11 +44,6 @@ export class ProcessDiagnosticsAssembler {
 			1_000,
 		);
 		const events = mergeProcessEventWindowsAscending([recentEvents, retainedOperationalEvents]);
-		const modelConfiguration = this.deps.processModelPolicy.project({
-			kind: "process_configuration",
-			process,
-			availability: this.deps.modelStatusCache.snapshot(),
-		});
 		// Capture durable facts and their derived presentation before session I/O yields
 		// to a concurrent process mutation. The session tree is a separate snapshot.
 		const detail: Omit<ProcessDiagnosticsData, "piSessionEntries"> = {
@@ -78,17 +55,8 @@ export class ProcessDiagnosticsAssembler {
 			turnRecords: this.deps.turnRecords.listByInstance(instanceId),
 			turnAnnotations: this.deps.turnAnnotations.listByInstance(instanceId),
 			workerLease: this.deps.leases.getByInstance(instanceId),
-			processDisplayName: getProcessDisplayName(this.deps, process.processId),
 			processGraph: serializeProcessGraph(this.deps.processGraphs, process.processId),
-			processFlow: buildProcessFlowViewForProcess(this.deps.processGraphs, process.processId),
-			definesLeafOutcome: processDefinesLeafOutcome(this.deps, process),
-			selectedTurn: getSelectedTurnSummaryForProcess(this.deps, process),
-			scheduledAction: getScheduledActionDetailForProcess(this.deps, process),
-			modelConfiguration,
-			runDetails: buildProcessRunDetailsView(this.deps, process, projects),
-			launchConfiguration: buildProcessLaunchConfigurationView(this.deps, process, projects),
-			actions: listVisibleActionsForProcess(this.deps, process),
-			toolRenderers: [...(this.deps.toolRenderers?.values() ?? [])],
+			...buildProcessDetailMetadataFields(this.deps, process, projects),
 		};
 		const piSessionTree = await this.deps.sessionReader.readPiSessionTree(instanceId);
 		return { ...detail, piSessionEntries: piSessionTree.entries };

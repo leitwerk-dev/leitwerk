@@ -13,11 +13,6 @@ import {
 import path from "node:path";
 import { atomicWriteUtf8, isEnoent } from "@leitwerk-dev/process-sdk";
 import {
-	createEmptyParsedInstanceTree,
-	deriveParsedInstanceTree,
-	type ParsedInstanceTree,
-} from "./instance-tree.js";
-import {
 	createEmptyReadonlyPiSessionTree,
 	parsePiSessionTreeContent,
 	type ReadonlyPiSessionTree,
@@ -75,7 +70,6 @@ export interface ProcessSessionSnapshotStore extends ProcessSessionSource {
 interface CachedSessionTree {
 	signature: string;
 	piTree: ReadonlyPiSessionTree;
-	parsedTree: ParsedInstanceTree;
 }
 
 /** @internal */
@@ -84,8 +78,6 @@ export interface ProcessSessionTreeReadResult {
 	signature: string | null;
 	/** @internal */
 	piTree: ReadonlyPiSessionTree;
-	/** @internal */
-	parsedTree: ParsedInstanceTree;
 }
 
 /**
@@ -112,16 +104,10 @@ export class ProcessSessionReader {
 				return {
 					signature: null,
 					piTree: createEmptyReadonlyPiSessionTree(instanceId),
-					parsedTree: createEmptyParsedInstanceTree(),
 				};
 			}
 			try {
-				const cached = await this.readCachedSessionTree(instanceId, handle);
-				return {
-					signature: cached.signature,
-					piTree: cached.piTree,
-					parsedTree: cached.parsedTree,
-				};
+				return await this.readCachedSessionTree(instanceId, handle);
 			} catch (error) {
 				if (!(error instanceof ProcessSessionSnapshotChangedError) || attempt === 2) {
 					throw error;
@@ -129,11 +115,6 @@ export class ProcessSessionReader {
 			}
 		}
 		throw new Error(`Unable to read process session snapshot '${instanceId}'`);
-	}
-
-	/** @internal */
-	async readInstanceTree(instanceId: string): Promise<ParsedInstanceTree> {
-		return (await this.readSessionTree(instanceId)).parsedTree;
 	}
 
 	/** @internal */
@@ -158,8 +139,7 @@ export class ProcessSessionReader {
 			.load()
 			.then((content) => {
 				const piTree = parsePiSessionTreeContent(instanceId, content);
-				const parsedTree = deriveParsedInstanceTree(piTree);
-				const next = { signature: handle.signature, piTree, parsedTree };
+				const next = { signature: handle.signature, piTree };
 				this.sessionTreeCache.set(instanceId, next);
 				return next;
 			})

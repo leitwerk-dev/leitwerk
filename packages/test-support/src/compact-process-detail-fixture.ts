@@ -8,10 +8,15 @@ import type {
 	WorkerLease,
 } from "@leitwerk-dev/domain";
 import {
+	type CompactActiveTurnSnapshot,
 	createReadonlyEntryTree,
+	emptyCompactTurnSummary,
 	type PiSessionEntry,
+	type PrimaryPathActiveTurnSnapshot,
 	type PrimaryPathSnapshot,
+	type PrimaryPathUiSnapshot,
 	type ProcessDetailUiSnapshotResponseBody,
+	reasoningPreviewTail,
 	type TurnReasoningDetailResponseBody,
 	type TurnTraceSnapshot,
 } from "@leitwerk-dev/protocol";
@@ -32,6 +37,37 @@ type LegacyProcessDetailFixture = Omit<ProcessDetailUiSnapshotResponseBody, "pri
 	workerLease: WorkerLease | null;
 	piSessionEntries: PiSessionEntry[];
 };
+
+function compactActiveTurnSnapshot(
+	active: PrimaryPathActiveTurnSnapshot,
+): CompactActiveTurnSnapshot {
+	const lastTool = active.toolCalls.at(-1);
+	return {
+		...emptyCompactTurnSummary(),
+		turnRecordId: active.turnRecordId,
+		turnId: active.turnId,
+		turnType: active.turnType,
+		pathType: active.pathType,
+		startedAt: active.startedAt,
+		assistant: {
+			...active.assistant,
+			text: reasoningPreviewTail(active.assistant.text),
+			thinking: reasoningPreviewTail(active.assistant.thinking),
+		},
+		currentTool: lastTool
+			? {
+					toolCallId: lastTool.toolCallId,
+					toolName: lastTool.toolName,
+					status: lastTool.status,
+					isError: lastTool.isError,
+				}
+			: null,
+		toolCallCount: active.toolCalls.length,
+		traceItemCount: active.traceItems.length,
+		usage: active.usage,
+		summaryPending: false,
+	};
+}
 
 const EMPTY_TRACE: TurnTraceSnapshot = {
 	assistant: { text: "", thinking: "", lastUpdatedAt: null },
@@ -64,7 +100,7 @@ export function createCompactProcessDetailFixtureFactory() {
 			...entryTree,
 			treeFile: "ui-compact-fixture",
 			header: null,
-			getTree: () => [],
+			labelsByEntryId: new Map<string, string>(),
 		} as unknown as ReadonlyPiSessionTree;
 		const traceIndex = buildTurnTraceIndexFromSession({
 			tree: sessionTree,
@@ -88,6 +124,18 @@ export function createCompactProcessDetailFixtureFactory() {
 			};
 		const signature =
 			sessionEntries.length > 0 ? `test-session:${JSON.stringify(sessionEntries).length}` : null;
+		const primaryPathSnapshot: PrimaryPathUiSnapshot = {
+			...legacy.primaryPath,
+			primaryPathEntries: [],
+			labels: {},
+			throughEventSequence: 0,
+			entryCount: legacy.primaryPath.primaryPathEntries.length,
+			entriesOmitted: true,
+			turnState: {
+				...legacy.primaryPath.turnState,
+				activeTurn: active ? compactActiveTurnSnapshot(active) : null,
+			},
+		};
 		const projections = buildProcessUiSnapshotProjections({
 			process: legacy.process,
 			turnRecords: legacy.turnRecords,
@@ -95,7 +143,7 @@ export function createCompactProcessDetailFixtureFactory() {
 			events: legacy.events,
 			inputs: legacy.inputs,
 			selectedTurn: legacy.selectedTurn ?? null,
-			primaryPathSnapshot: legacy.primaryPath,
+			primaryPathSnapshot,
 			sessionTree,
 		});
 		const compactDetail: ProcessDetailUiSnapshotResponseBody = {

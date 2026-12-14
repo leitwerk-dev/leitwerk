@@ -6,7 +6,7 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
-import { createEmptyParsedInstanceTree } from "./instance-tree.js";
+import { createEmptyReadonlyPiSessionTree } from "./pi-session-tree.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createServerProcessModelPolicy } from "./process-model-policy/index.js";
 import { createProcessModelSelection } from "./process-model-selection.js";
@@ -189,13 +189,24 @@ function createHarness(input: {
 	const process = input.process === undefined ? createProcess() : input.process;
 	const projects = { listByInstance: vi.fn(() => []) };
 	const instanceTrees = {
-		readInstanceTree: vi.fn(async () => {
+		readPiSessionTree: vi.fn(async () => {
 			if (input.treeError) throw input.treeError;
-			const tree = createEmptyParsedInstanceTree();
-			for (const entryId of input.treeEntryIds ?? []) {
-				tree.entriesById.set(entryId, { id: entryId, type: "message", role: "user" });
-			}
-			return tree;
+			const empty = createEmptyReadonlyPiSessionTree("test");
+			const entryIds = new Set(input.treeEntryIds ?? []);
+			return {
+				...empty,
+				getEntry(entryId: string) {
+					return entryIds.has(entryId)
+						? ({
+								type: "message",
+								id: entryId,
+								parentId: null,
+								timestamp: "2026-01-01T00:00:00.000Z",
+								message: { role: "user", content: "", timestamp: 0 },
+							} as never)
+						: undefined;
+				},
+			};
 		}),
 	};
 	const service = createProcessModelSelection({
@@ -233,7 +244,7 @@ describe("process model selection", () => {
 			code: "process_not_found",
 		});
 		expect(harness.projects.listByInstance).not.toHaveBeenCalled();
-		expect(harness.instanceTrees.readInstanceTree).not.toHaveBeenCalled();
+		expect(harness.instanceTrees.readPiSessionTree).not.toHaveBeenCalled();
 	});
 
 	it("projects available profiles from current policy and availability", () => {

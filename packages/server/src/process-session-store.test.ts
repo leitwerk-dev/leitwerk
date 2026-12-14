@@ -84,14 +84,14 @@ describe("ProcessSessionReader caching", () => {
 		controllable.set("agt_1", "sig-1", testTree("entry-1"));
 		const reader = new ProcessSessionReader(controllable.source);
 
-		const first = await reader.readInstanceTree("agt_1");
-		expect(await reader.readInstanceTree("agt_1")).toBe(first);
+		const first = await reader.readPiSessionTree("agt_1");
+		expect(await reader.readPiSessionTree("agt_1")).toBe(first);
 		expect(controllable.loadCount("agt_1")).toBe(1);
 		controllable.set("agt_1", "sig-2", testTree("entry-2"));
-		const second = await reader.readInstanceTree("agt_1");
+		const second = await reader.readPiSessionTree("agt_1");
 
-		expect([...first.entriesById.keys()]).toEqual(["entry-1"]);
-		expect([...second.entriesById.keys()]).toEqual(["entry-2"]);
+		expect(first.entries.map((entry) => entry.id)).toEqual(["entry-1"]);
+		expect(second.entries.map((entry) => entry.id)).toEqual(["entry-2"]);
 		expect(controllable.loadCount("agt_1")).toBe(2);
 	});
 
@@ -100,14 +100,14 @@ describe("ProcessSessionReader caching", () => {
 		controllable.set("agt_1", "sig-1", testTree("entry-1"));
 		const reader = new ProcessSessionReader(controllable.source);
 
-		const initial = await reader.readInstanceTree("agt_1");
-		expect([...initial.entriesById.keys()]).toEqual(["entry-1"]);
+		const initial = await reader.readPiSessionTree("agt_1");
+		expect(initial.entries.map((entry) => entry.id)).toEqual(["entry-1"]);
 		controllable.clear("agt_1");
-		const afterRemoval = await reader.readInstanceTree("agt_1");
+		const afterRemoval = await reader.readPiSessionTree("agt_1");
 
-		expect(afterRemoval.entriesById.size).toBe(0);
+		expect(afterRemoval.entries.length).toBe(0);
 		controllable.set("agt_1", "sig-1", testTree("replacement"));
-		expect([...(await reader.readInstanceTree("agt_1")).entriesById.keys()]).toEqual([
+		expect((await reader.readPiSessionTree("agt_1")).entries.map((entry) => entry.id)).toEqual([
 			"replacement",
 		]);
 		expect(controllable.loadCount("agt_1")).toBe(1);
@@ -132,19 +132,19 @@ describe("ProcessSessionReader caching", () => {
 		};
 		const reader = new ProcessSessionReader(source);
 
-		const instanceTreePromise = reader.readInstanceTree("agt_1");
+		const sessionTreePromise = reader.readSessionTree("agt_1");
 		const piTreePromise = reader.readPiSessionTree("agt_1");
 		try {
 			await entered.promise;
 			expect(loads).toBe(1);
 			gate.resolve();
-			const [instanceTree, piTree] = await Promise.all([instanceTreePromise, piTreePromise]);
-			expect([...instanceTree.entriesById.keys()]).toEqual(["entry-1"]);
+			const [sessionTree, piTree] = await Promise.all([sessionTreePromise, piTreePromise]);
+			expect(sessionTree.piTree.entries.map((entry) => entry.id)).toEqual(["entry-1"]);
 			expect(piTree.entries.map((entry) => entry.id)).toEqual(["entry-1"]);
 			expect(loads).toBe(1);
 		} finally {
 			gate.resolve();
-			await Promise.allSettled([instanceTreePromise, piTreePromise]);
+			await Promise.allSettled([sessionTreePromise, piTreePromise]);
 		}
 	});
 
@@ -300,9 +300,9 @@ describe("createFilesystemSessionSource", () => {
 		);
 		const reader = createFilesystemSessionReader(root);
 
-		const tree = await reader.readInstanceTree("agt_1");
+		const tree = await reader.readPiSessionTree("agt_1");
 
-		expect([...tree.entriesById.keys()]).toEqual(["entry-1"]);
+		expect(tree.entries.map((entry) => entry.id)).toEqual(["entry-1"]);
 	});
 
 	it("returns null handle for a missing session file", async () => {
@@ -376,7 +376,7 @@ describe("createFilesystemSessionSource", () => {
 		const originalCtimeNs = (await stat(treeFile, { bigint: true })).ctimeNs;
 		const reader = createFilesystemSessionReader(root);
 
-		const first = await reader.readInstanceTree("agt_1");
+		const first = await reader.readPiSessionTree("agt_1");
 		let replacementCtimeNs = originalCtimeNs;
 		for (let attempt = 0; attempt < 100 && replacementCtimeNs === originalCtimeNs; attempt += 1) {
 			if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 10));
@@ -386,9 +386,9 @@ describe("createFilesystemSessionSource", () => {
 		}
 		expect(replacementCtimeNs).not.toBe(originalCtimeNs);
 		expect((await stat(treeFile)).mtimeMs).toBe(originalTimes.mtimeMs);
-		const second = await reader.readInstanceTree("agt_1");
+		const second = await reader.readPiSessionTree("agt_1");
 
-		expect([...first.entriesById.keys()]).toEqual(["entry-1"]);
-		expect([...second.entriesById.keys()]).toEqual(["entry-2"]);
+		expect(first.entries.map((entry) => entry.id)).toEqual(["entry-1"]);
+		expect(second.entries.map((entry) => entry.id)).toEqual(["entry-2"]);
 	});
 });

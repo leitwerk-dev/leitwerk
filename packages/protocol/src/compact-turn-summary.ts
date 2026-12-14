@@ -1,3 +1,4 @@
+import { PRIMARY_PATH_OPERATIONAL_PI_EVENT_TYPES } from "./live-turn-projection.js";
 import type {
 	PrimaryPathActiveTurnSnapshot,
 	PrimaryPathToolCallSnapshot,
@@ -125,15 +126,7 @@ export function applyEventToCompactTurnSummary(
 		}
 	} else if (eventType === "pi.usage") {
 		next.usage = mergeUsageSnapshots(next.usage, normalizeUsageSnapshot(data));
-	} else if (
-		[
-			"pi.error",
-			"pi.retry.start",
-			"pi.retry.end",
-			"pi.compaction.start",
-			"pi.compaction.end",
-		].includes(eventType)
-	) {
+	} else if ((PRIMARY_PATH_OPERATIONAL_PI_EVENT_TYPES as readonly string[]).includes(eventType)) {
 		next.traceItemCount++;
 		next.lastTraceKind = "operational_event";
 	}

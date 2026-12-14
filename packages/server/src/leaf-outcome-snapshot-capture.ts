@@ -73,9 +73,13 @@ export async function captureLeafOutcomeSnapshot(
 		options.process.processId,
 		options.process,
 	);
-	const tree = await options.sessionReader.readInstanceTree(options.process.id);
-	const readTreeEntry = (entryId: string): PiTreeEntry | null =>
-		cloneTreeEntry((tree.entriesById.get(entryId) as PiTreeEntry | undefined) ?? null);
+	const tree = await options.sessionReader.readPiSessionTree(options.process.id);
+	const readTreeEntry = (entryId: string): PiTreeEntry | null => {
+		const entry = tree.getEntry(entryId);
+		return cloneTreeEntry(
+			entry && entry.type !== "label" ? (entry as unknown as PiTreeEntry) : null,
+		);
+	};
 	const readLeafEntry = (): PiTreeEntry | null => readTreeEntry(options.leaf.entryId);
 
 	try {
