@@ -4,8 +4,11 @@ import {
 	type QuestionAnswerDraft,
 } from "@leitwerk-dev/domain";
 import type { FormDefinition, FormFieldDefinition } from "@leitwerk-dev/process-sdk";
-import type { ModelProfileOptionSummary, ProcessActionModelPreview } from "@leitwerk-dev/protocol";
-import { resolvePromptCacheSwitch } from "@leitwerk-dev/protocol/http-contracts";
+import {
+	type ModelProfileOptionSummary,
+	type ProcessActionModelPreview,
+	resolvePromptCacheSwitch,
+} from "@leitwerk-dev/protocol";
 
 /** @internal */
 export interface ActionPreviewLike {

@@ -1,9 +1,4 @@
-import type { ProcessInstance } from "@leitwerk-dev/domain";
-import {
-	DEFAULT_CONTINUE_PROMPT,
-	normalizeContinuePrompt,
-	readNonBlankString,
-} from "@leitwerk-dev/domain";
+import { type ProcessInstance, readTurnContinuationMetadata } from "@leitwerk-dev/domain";
 import type { PiTreeHandle } from "./pi-adapter.js";
 import type { PreTurnTargetedInput } from "./pre-turn-targeted-inputs.js";
 import { TurnExecutionError } from "./turn-execution-error.js";
@@ -90,19 +85,15 @@ export function resolveTurnContinuationState(input: {
 	if (input.process.selectedTurnId !== input.turnId) {
 		return null;
 	}
-	const continueFromPiEntryId = readNonBlankString(input.process.metadata?.continueFromPiEntryId);
-	const continueFromTurnRecordId = readNonBlankString(
-		input.process.metadata?.continueFromTurnRecordId,
-	);
-	if (!continueFromPiEntryId || !continueFromTurnRecordId) {
+	const continuation = readTurnContinuationMetadata(input.process.metadata);
+	if (!continuation) {
 		return null;
 	}
 	return {
-		continueFromPiEntryId,
-		continuePrompt:
-			normalizeContinuePrompt(input.process.metadata?.continuePrompt) ?? DEFAULT_CONTINUE_PROMPT,
+		continueFromPiEntryId: continuation.continueFromPiEntryId,
+		continuePrompt: continuation.continuePrompt,
 		savedPrimaryLeafId:
-			readNonBlankString(input.process.metadata?.continueSavedPrimaryLeafEntryId) ??
+			continuation.savedPrimaryLeafEntryId ??
 			readProcessSemanticEntryRefs(input.state)?.currentPrimaryPathLeaf?.entryId ??
 			null,
 	};

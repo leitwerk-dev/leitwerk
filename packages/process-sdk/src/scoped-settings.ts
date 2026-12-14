@@ -1,12 +1,14 @@
-import type { ResolvedSetting, SettingsContext, SettingsSubject } from "@leitwerk-dev/domain";
 import type {
+	ResolvedSetting,
 	SettingChoice,
 	SettingMetadata,
+	SettingsContext,
 	SettingsScopeOverview,
-} from "@leitwerk-dev/protocol/http-contracts";
+	SettingsSubject,
+} from "@leitwerk-dev/domain";
 import { createCapabilityToken } from "./capabilities.js";
 
-export type { NamedSelection, SettingChoice } from "@leitwerk-dev/protocol/http-contracts";
+export type { NamedSelection, SettingChoice } from "@leitwerk-dev/domain";
 
 /** Non-secret, JSON-compatible setting owned and validated by an extension. @public */
 export interface SettingDefinition<T = unknown> extends SettingMetadata {

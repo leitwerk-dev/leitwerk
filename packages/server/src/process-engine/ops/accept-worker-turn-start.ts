@@ -1,4 +1,4 @@
-import type { WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
+import { TURN_CONTINUATION_METADATA_KEYS, type WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
 import type { LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
 import { getProcessTurnGraph } from "../../process-graph.js";
 import { accept, noWrites, reject } from "../decision.js";
@@ -21,19 +21,11 @@ function receiptMatchesStart(
 	return receipt.startRecordId === startId && receipt.workerLeaseId === leaseId;
 }
 
-const CONTINUATION_METADATA_KEYS = [
-	"continueFromPiEntryId",
-	"continueFromTurnRecordId",
-	"continueSavedPrimaryLeafEntryId",
-	"continuePrompt",
-	"failedTurnRecovery",
-] as const;
-
 function metadataAfterAcceptedContinue(
 	metadata: Record<string, unknown> | null,
 ): Record<string, unknown> | null {
 	const next = metadata ? { ...metadata } : {};
-	for (const key of CONTINUATION_METADATA_KEYS) delete next[key];
+	for (const key of TURN_CONTINUATION_METADATA_KEYS) delete next[key];
 	return Object.keys(next).length > 0 ? next : null;
 }
 

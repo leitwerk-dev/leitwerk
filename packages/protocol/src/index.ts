@@ -85,7 +85,7 @@ export {
 	serializeFutureActionPayload,
 	serializeFutureLaunchPayload,
 	validateScheduleRequestInput,
-} from "./http-contracts.js";
+} from "./http-request-parsers.js";
 export {
 	extractInitialPromptFromParamsJson,
 	extractInitialPromptFromValue,
@@ -130,6 +130,7 @@ export type {
 	PrimaryPathTraceItemSnapshot,
 	TurnUsageSnapshot,
 } from "./primary-path-snapshot.js";
+export { type PromptCacheSwitchResolution, resolvePromptCacheSwitch } from "./prompt-cache.js";
 export type {
 	DurableWsFrameInput,
 	EphemeralWsFrameInput,

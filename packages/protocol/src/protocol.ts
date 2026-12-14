@@ -1,5 +1,6 @@
 import {
 	type FutureExecutionKind,
+	isUnknownRecord,
 	PROCESS_SEMANTIC_ENTRY_REF_KEYS,
 	PROCESS_TURN_RECORD_PATH_TYPES,
 	PROCESS_TURN_TYPES,
@@ -31,8 +32,7 @@ export const ok = <T>(value: T): ParseResult<T> => ({ ok: true, value });
 export const err = (error: string): ParseResult<never> => ({ ok: false, error });
 /** @internal */
 export const unknownRecordSchema = v.custom<Record<string, unknown>>(
-	(value): value is Record<string, unknown> =>
-		typeof value === "object" && value !== null && !Array.isArray(value),
+	isUnknownRecord,
 	"must be an object",
 );
 /** @internal */

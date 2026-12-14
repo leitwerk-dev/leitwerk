@@ -1,5 +1,8 @@
 import {
+	CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY,
+	CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY,
 	CONTINUE_PROMPT_METADATA_KEY,
+	CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY,
 	inferTerminalRecordingFailedTurnRecoveryContext,
 	normalizeContinuePrompt,
 	type ProcessTurnRecord,
@@ -69,17 +72,17 @@ export function buildContinueFailedTurnWrites(input: ContinueFailedTurnWritesInp
 		},
 	});
 	updateProcessMetadata(plan, process, ["retry"], (metadata) => {
-		metadata.continueFromTurnRecordId = failedRun.id;
-		metadata.continueFromPiEntryId = continueFromPiEntryId;
+		metadata[CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY] = failedRun.id;
+		metadata[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY] = continueFromPiEntryId;
 		metadata[CONTINUE_PROMPT_METADATA_KEY] = continuePrompt;
 		if (
 			failedRun.pathType !== "primary" &&
 			currentPrimaryPathLeafEntryId &&
 			currentPrimaryPathLeafEntryId !== continueFromPiEntryId
 		) {
-			metadata.continueSavedPrimaryLeafEntryId = currentPrimaryPathLeafEntryId;
+			metadata[CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY] = currentPrimaryPathLeafEntryId;
 		} else {
-			delete metadata.continueSavedPrimaryLeafEntryId;
+			delete metadata[CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY];
 		}
 	});
 

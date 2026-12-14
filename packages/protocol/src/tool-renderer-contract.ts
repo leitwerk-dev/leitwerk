@@ -32,9 +32,7 @@ export interface ToolCallRendererDefinition {
 	fields: readonly ToolCallRendererFieldDefinition[];
 }
 
-import * as v from "valibot";
-
-const unknownRecordSchema = v.record(v.string(), v.unknown());
+import { isUnknownRecord } from "@leitwerk-dev/domain";
 
 /** @internal */
 export function readValueAtPath(value: unknown, path: string | undefined): unknown {
@@ -46,11 +44,10 @@ export function readValueAtPath(value: unknown, path: string | undefined): unkno
 		.split(".")
 		.map((part) => part.trim())
 		.filter(Boolean)) {
-		const parsedCurrent = v.safeParse(unknownRecordSchema, current);
-		if (!parsedCurrent.success || !(segment in parsedCurrent.output)) {
+		if (!isUnknownRecord(current) || !Object.hasOwn(current, segment)) {
 			return undefined;
 		}
-		current = parsedCurrent.output[segment];
+		current = current[segment];
 	}
 	return current;
 }

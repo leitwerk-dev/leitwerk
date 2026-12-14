@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseScheduleRequestInput } from "./http-contracts.js";
+import { parseScheduleRequestInput } from "./http-request-parsers.js";
 import {
 	parsePrimaryPathWsFrameInput,
 	parseWsFrame,

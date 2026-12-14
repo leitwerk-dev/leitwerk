@@ -1,11 +1,11 @@
 <script lang="ts">
-import type { ResolvedSetting } from "@leitwerk-dev/domain";
-import type {
-	SettingChoice,
-	SettingFieldView,
-	SettingsPreview,
-} from "@leitwerk-dev/protocol/http-contracts";
-import { type NamedSelection, settingSelectionValues } from "@leitwerk-dev/protocol/http-contracts";
+import {
+	type NamedSelection,
+	type ResolvedSetting,
+	type SettingChoice,
+	settingSelectionValues,
+} from "@leitwerk-dev/domain";
+import type { SettingFieldView, SettingsPreview } from "@leitwerk-dev/protocol/http-contracts";
 import { tick, untrack } from "svelte";
 import ModelProfileOptions from "../chronicle/components/ModelProfileOptions.svelte";
 import {

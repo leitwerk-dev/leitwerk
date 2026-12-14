@@ -5,7 +5,7 @@ import {
 	parseFutureLaunchPayloadJson,
 	serializeFutureActionPayload,
 	serializeFutureLaunchPayload,
-} from "./http-contracts.js";
+} from "./http-request-parsers.js";
 
 describe("future action payload actor attribution", () => {
 	it("round-trips a normalized actor", () => {

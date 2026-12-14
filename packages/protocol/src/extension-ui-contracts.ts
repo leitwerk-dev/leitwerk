@@ -1,13 +1,12 @@
-import { isUnknownRecord } from "@leitwerk-dev/domain";
+import { copiedUnknownRecordSchema } from "@leitwerk-dev/domain";
 import * as v from "valibot";
 
 // Wire shape only; the catalog validates manifests and hosts check supported versions.
-const recordSchema = v.custom<Record<string, unknown>>(isUnknownRecord);
 const versionSchema = v.custom<number>((value) => typeof value === "number");
 
 /** @internal */
 export const leafOutcomeRendererDescriptorSchema = v.pipe(
-	recordSchema,
+	copiedUnknownRecordSchema,
 	v.object({
 		/** @internal */
 		ok: v.literal(true),
@@ -34,7 +33,7 @@ export type LeafOutcomeRendererDescriptor = v.InferOutput<
 
 /** @internal */
 export const leafOutcomeRendererFailureSchema = v.pipe(
-	recordSchema,
+	copiedUnknownRecordSchema,
 	v.object({
 		/** @internal */
 		ok: v.literal(false),
@@ -51,7 +50,7 @@ export type LeafOutcomeRendererFailure = v.InferOutput<typeof leafOutcomeRendere
 
 /** @internal */
 export const browserUiExtensionDescriptorSchema = v.pipe(
-	recordSchema,
+	copiedUnknownRecordSchema,
 	v.object({
 		/** @internal */
 		extensionManifestId: v.string(),
