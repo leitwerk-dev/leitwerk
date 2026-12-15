@@ -178,7 +178,32 @@ async function close() {
 <div class="overview-layout" class:panel-open={panelOpen}>
  <div class="inventory">
   <table><caption class="sr-only">{label} settings overview</caption><thead><tr><th scope="col">{overview?.itemLabel ?? "Name"}</th><th scope="col">Status</th><th scope="col">{mapping ? "Repositories" : "Settings"}</th></tr></thead><tbody>
-  {#each visibleRows as row (row.id)}<tr class:selected={panelOpen && row.id === selected}><th scope="row"><button type="button" id={`settings-row-${row.id}`} aria-expanded={panelOpen && row.id === selected} aria-controls={panelOpen ? "settings-editor" : undefined} onclick={() => onSelect(row.id)}>{row.name}</button>{#if row.project}<small>{row.project}</small>{/if}{#if !row.active}<small>Inactive scope</small>{/if}</th><td><span class="status" class:mapped={status(row) === "mapped"} class:attention={status(row) === "error"}>{status(row) === "loading" ? "Loading…" : status(row) === "error" ? "Needs attention" : status(row) === "mapped" ? "Mapped" : status(row) === "unmapped" ? "Unmapped" : status(row) === "customized" ? "Customized" : status(row) === "unavailable" ? "Unavailable" : "Using defaults"}</span></td><td>{#if row.summary?.mapping?.length}{@const choice = row.summary.mapping[0]}{@const href = repositoryHref(choice)}{#if href}<a class="repository" {href} target="_blank" rel="noopener noreferrer" aria-label={`${repositoryLabel(choice.label)} (opens in a new tab)`} title={row.summary.mapping.map((entry) => entry.label).join("; ")}>{repositoryLabel(choice.label)}</a>{:else}<span class="repository">{repositoryLabel(choice.label)}</span>{/if}{#if row.summary.mapping.length > 1}<span class="more">+{row.summary.mapping.length - 1} more</span>{/if}{:else if row.summary?.errors.length}<span class="muted">Open to review</span>{:else if row.summary?.mapping !== undefined}<span class="muted">No repository selected</span>{:else if row.summary?.customized.length}<span>{row.summary.customized.join(", ")}</span>{:else}<span class="muted">{mapping ? "No repository selected" : "Inherited settings"}</span>{/if}</td></tr>{/each}
+  {#each visibleRows as row (row.id)}
+   <tr class:selected={panelOpen && row.id === selected}>
+    <th scope="row"><button type="button" id={`settings-row-${row.id}`} aria-expanded={panelOpen && row.id === selected} aria-controls={panelOpen ? "settings-editor" : undefined} onclick={() => onSelect(row.id)}>{row.name}</button>{#if row.project}<small>{row.project}</small>{/if}{#if !row.active}<small>Inactive scope</small>{/if}</th>
+    <td><span class="status" class:mapped={status(row) === "mapped"} class:attention={status(row) === "error"}>{status(row) === "loading" ? "Loading…" : status(row) === "error" ? "Needs attention" : status(row) === "mapped" ? "Mapped" : status(row) === "unmapped" ? "Unmapped" : status(row) === "customized" ? "Customized" : status(row) === "unavailable" ? "Unavailable" : "Using defaults"}</span></td>
+    <td>
+     {#if row.summary?.mapping?.length}
+      {#each row.summary.mapping as choice}
+       {@const href = repositoryHref(choice)}
+       {#if href}
+        <a class="repository" {href} target="_blank" rel="noopener noreferrer" aria-label={`${repositoryLabel(choice.label)} (opens in a new tab)`} title={choice.label}>{repositoryLabel(choice.label)}</a>
+       {:else}
+        <span class="repository" title={choice.label}>{repositoryLabel(choice.label)}</span>
+       {/if}
+      {/each}
+     {:else if row.summary?.errors.length}
+      <span class="muted">Open to review</span>
+     {:else if row.summary?.mapping !== undefined}
+      <span class="muted">No repository selected</span>
+     {:else if row.summary?.customized.length}
+      <span>{row.summary.customized.join(", ")}</span>
+     {:else}
+      <span class="muted">{mapping ? "No repository selected" : "Inherited settings"}</span>
+     {/if}
+    </td>
+   </tr>
+  {/each}
   </tbody></table>
   {#if !visibleRows.length && !loading}<div class="empty"><h3>{query || filter !== "all" || project ? "No matching entries" : "No entries yet"}</h3><p>{query || filter !== "all" || project ? "Change your search or filters to see more entries." : "Refresh sources to discover settings scopes."}</p></div>{/if}
  </div>
@@ -207,7 +232,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .filters span { margin-left: .5rem; font-variant-numeric: tabular-nums; }
 .overview-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; border-top: 1px solid var(--chronicle-border); }
 .overview-layout.panel-open { grid-template-columns: minmax(0, 1fr) minmax(320px, .85fr); }
-.inventory { min-width: 0; }
+.inventory { min-width: 0; container-type: inline-size; }
 table { width: 100%; border-collapse: collapse; text-align: left; table-layout: fixed; font-size: var(--type-body-sm); }
 th, td { padding: .85rem .75rem; border-bottom: 1px solid var(--chronicle-border); vertical-align: top; overflow-wrap: anywhere; }
 thead th { font-weight: 600; color: var(--chronicle-text-muted); background: var(--chronicle-panel-muted); }
@@ -224,14 +249,25 @@ small { display: block; margin-top: .25rem; color: var(--chronicle-text-muted); 
 .repository { display: block; }
 a.repository { color: var(--chronicle-link); text-underline-offset: .2em; }
 a.repository:focus-visible { outline: 2px solid var(--chronicle-accent); outline-offset: 3px; }
-.more, .muted { color: var(--chronicle-text-muted); }
-.more { display: inline-block; margin-top: .25rem; }
+.muted { color: var(--chronicle-text-muted); }
+.repository + .repository { margin-top: .35rem; }
 aside { position: sticky; top: 1rem; min-width: 0; max-height: calc(100dvh - 2rem); overflow-y: auto; padding: 1.25rem; border-left: 1px solid var(--chronicle-border); }
 .editor-heading { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }
 .editor-heading p { font-size: var(--type-caption); }
 .next { margin-top: 1rem; width: 100%; }
 .empty { padding: 2rem 1rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-@media (max-width: 1000px) { .panel-open th:first-child { width: 52%; } .panel-open th:nth-child(2) { width: 48%; } .panel-open th:nth-child(3), .panel-open td:nth-child(3) { display: none; } }
-@media (max-width: 700px) { .editing .overview-header, .editing .toolbar, .editing .filters { display: none; } .toolbar { flex-direction: column; align-items: stretch; } .overview-header { align-items: start; } .overview-layout.panel-open { grid-template-columns: minmax(0, 1fr); } .panel-open .inventory { display: none; } aside { position: static; max-height: none; border-left: 0; padding: 1rem 0; } th:first-child { width: 46%; } th:nth-child(2) { width: 26%; } }
+@media (max-width: 700px) { .editing .overview-header, .editing .toolbar, .editing .filters { display: none; } .toolbar { flex-direction: column; align-items: stretch; } .overview-header { align-items: start; } .overview-layout.panel-open { grid-template-columns: minmax(0, 1fr); } .panel-open .inventory { display: none; } aside { position: static; max-height: none; border-left: 0; padding: 1rem 0; } }
+@container (max-width: 600px) {
+	table, tbody { display: block; }
+	thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+	tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(45%); gap: .45rem .75rem; align-items: baseline; padding: 1rem .25rem; border-bottom: 1px solid var(--chronicle-border); }
+	tbody th:first-child, td { width: auto; min-width: 0; padding: 0; border: 0; }
+	tbody td:last-child { grid-column: 1 / -1; }
+	tbody th button { max-width: 100%; }
+	.repository { padding-block: .25rem; }
+}
+@container (max-width: 265px) {
+	tbody tr { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

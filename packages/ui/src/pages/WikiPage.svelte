@@ -5,7 +5,7 @@ import ExternalLink from "../components/ExternalLink.svelte";
 import PageHeader from "../components/PageHeader.svelte";
 import { ApiResponseError } from "../lib/http-client.js";
 import { renderMarkdownToHtml } from "../lib/markdown.js";
-import { followLink, navigate } from "../lib/router.svelte.js";
+import { buildCreateProcessPath, followLink, navigate } from "../lib/router.svelte.js";
 import {
 	deleteWikiGroup,
 	deleteWikiPage,
@@ -31,6 +31,8 @@ let search = $state("");
 let status = $state("all");
 let loading = $state(false);
 let error = $state<string | null>(null);
+const emptyIndex = $derived(!topicId && indexLoaded && !error && !topics.length);
+const launchersPath = buildCreateProcessPath();
 let deleting = $state(false);
 let confirmation = $state<WikiPage | null>(null);
 let editing = $state<WikiPage | null>(null);
@@ -239,12 +241,16 @@ onMount(() =>
 );
 </script>
 
+{#snippet refresh()}
+	<button class="ui-button" disabled={loading} onclick={() => void load()}>{loading ? "Refreshing…" : "Refresh"}</button>
+{/snippet}
+
 <div class="wiki-page" data-page="wiki">
 	<PageHeader title={topic?.title ?? "Solution wikis"} subtitle="Reusable solutions for other processes in this topic, beyond what the tickets already describe. Check the cited evidence before applying guidance.">
-		{#snippet actions()}<button class="ui-button" disabled={loading} onclick={() => void load()}>{loading ? "Refreshing…" : "Refresh"}</button>{#if topic}<button class="ui-button" disabled={loading || deletingGroup || !!editing} onclick={(event) => topic && void confirmGroupDeletion(topic, event.currentTarget)}>Delete wiki group…</button>{/if}{/snippet}
+		{#snippet actions()}{#if !emptyIndex}{@render refresh()}{/if}{#if topic}<button class="ui-button" disabled={loading || deletingGroup || !!editing} onclick={(event) => topic && void confirmGroupDeletion(topic, event.currentTarget)}>Delete wiki group…</button>{/if}{/snippet}
 	</PageHeader>
 	{#if error}<p role="alert">{error} <button class="ui-button" onclick={() => void load()}>Try again</button></p>{/if}
-	{#if loading && !topic && !topics.length}<p role="status">Loading solution wiki…</p>{/if}
+	{#if loading && !emptyIndex && !topic && !topics.length}<p role="status">Loading solution wiki…</p>{/if}
 	{#if groupConfirmation}
 		<section class="confirmation group-confirmation" aria-label="Confirm wiki group deletion">
 			<h2 bind:this={groupConfirmationHeading} tabindex="-1">Delete “{groupConfirmation.title}” and all its entries?</h2>
@@ -258,7 +264,16 @@ onMount(() =>
 		</section>
 	{/if}
 	{#if !topicId}
-		{#if indexLoaded && !loading && !error && !topics.length}<p>No solution wikis yet. Start a process that shares solutions with a topic.</p>{/if}
+		{#if emptyIndex}
+			<section class="empty-index" aria-labelledby="empty-wikis">
+				<h2 id="empty-wikis">No solution wikis yet</h2>
+				<p>Wikis appear when a process has a shared topic. For example, changes for tickets in the same epic can share a wiki when the process supports epic links.</p>
+				<div class="entry-actions">
+					<a class="ui-button" data-variant="primary" href={launchersPath} onclick={(event) => followLink(event, launchersPath)}>Browse process types</a>
+					{@render refresh()}
+				</div>
+			</section>
+		{/if}
 		<ul class="topic-list">{#each topics as item (item.id)}
 			<li><a href={`/wiki/${item.id}`} onclick={(event) => followLink(event, `/wiki/${item.id}`)}>{item.title}</a><button class="ui-button" aria-label={`Delete wiki group ${item.title}`} disabled={loading || deletingGroup} onclick={(event) => void confirmGroupDeletion(item, event.currentTarget)}>Delete group…</button></li>
 		{/each}</ul>
@@ -298,6 +313,10 @@ onMount(() =>
 
 <style>
 	.wiki-page { width: 100%; max-width: 1200px; margin: 0 auto; padding: var(--space-xl); color: var(--chronicle-text); box-sizing: border-box; }
+	.empty-index { max-width: 62ch; padding-top: var(--space-lg); }
+	.empty-index h2 { font-size: var(--type-title-md); margin: 0; }
+	.empty-index p { margin: var(--space-xs) 0; line-height: 1.55; color: var(--chronicle-text-muted); }
+	.empty-index a { text-decoration: none; }
 	.breadcrumbs, .entry-actions { display: flex; flex-wrap: wrap; gap: var(--space-md); margin: var(--space-lg) 0; }
 	.wiki-layout { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: var(--space-2xl); }
 	aside { min-width: 0; }

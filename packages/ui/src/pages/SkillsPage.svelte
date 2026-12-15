@@ -19,6 +19,8 @@ import {
 	removeSkill,
 } from "../lib/api.js";
 import { formatLocalDateTime } from "../lib/format.js";
+import { isPlainShortcut, isTextEntryTarget } from "../lib/keyboard.js";
+import { keyboardShortcutHelpOpen } from "../lib/keyboard-shortcuts-help.js";
 import {
 	buildAvailableSkillPath,
 	buildInstalledSkillPath,
@@ -70,14 +72,8 @@ let removeButtonEl = $state<HTMLButtonElement | null>(null);
 let confirmRemoveButtonEl = $state<HTMLButtonElement | null>(null);
 
 function handleGlobalKeydown(event: KeyboardEvent) {
-	const activeElement = document.activeElement;
-	const isInputActive =
-		activeElement &&
-		(activeElement.tagName === "INPUT" ||
-			activeElement.tagName === "SELECT" ||
-			activeElement.tagName === "TEXTAREA");
-
-	if (event.key === "/" && !isInputActive) {
+	if (event.defaultPrevented || $keyboardShortcutHelpOpen || !isPlainShortcut(event)) return;
+	if (event.key === "/" && !showRepositoriesModal && !isTextEntryTarget(event.target)) {
 		event.preventDefault();
 		searchInputEl?.focus();
 	} else if (event.key === "Escape") {
@@ -97,7 +93,9 @@ const routeView = $derived<CatalogView | null>(
 const activeView = $derived(routeView ?? selectedView);
 const repositoryLabels = $derived(new Map(repositories.map((repo) => [repo.id, repo.label])));
 const repositoriesById = $derived(new Map(repositories.map((repo) => [repo.id, repo])));
-const uninstalledAvailableSkills = $derived(availableSkills.filter((skill) => !skill.registered));
+const uninstalledAvailableSkills = $derived(
+	availableSkills.filter((skill) => !skill.registered && !skill.stale),
+);
 const selectedKey = $derived(
 	skillId
 		? detailKind === "available" && repositoryId
@@ -122,7 +120,7 @@ const filteredAvailable = $derived.by(() => {
 	const needle = query.trim().toLocaleLowerCase();
 	return availableSkills.filter((skill) => {
 		if (repositoryFilter !== "all" && skill.repositoryId !== repositoryFilter) return false;
-		if (remoteFilter === "available" && skill.registered) return false;
+		if (remoteFilter === "available" && (skill.registered || skill.stale)) return false;
 		if (remoteFilter === "updates" && !skill.updateAvailable) return false;
 		if (remoteFilter === "invoked" && skill.usage.invokedLast30Days === 0) return false;
 		if (remoteFilter === "stale" && !skill.stale) return false;
@@ -289,6 +287,14 @@ function instructionMarkdown(markdown: string): string {
 	return end < 0 ? markdown : markdown.slice(end + 4).trimStart();
 }
 
+function browseAvailableSkills() {
+	query = "";
+	repositoryFilter = "all";
+	remoteFilter = "available";
+	switchView("available");
+	void tick().then(() => searchInputEl?.focus());
+}
+
 function switchView(view: CatalogView) {
 	selectedView = view;
 	if (selectedKey) navigate(buildSkillsPath());
@@ -425,7 +431,7 @@ $effect(() => {
 			</label>
 			{#if activeView === "available"}
 				<label><span class="sr-only">Repository</span><select bind:value={repositoryFilter}><option value="all">All repositories</option>{#each repositories as repository (repository.id)}<option value={repository.id}>{repository.label !== repository.id ? `${repository.label} (${repository.id})` : repository.label}</option>{/each}</select></label>
-				<label><span class="sr-only">Remote skill state</span><select bind:value={remoteFilter}><option value="available">Not installed</option><option value="all">All states</option><option value="updates">Updates available</option><option value="invoked">Invoked in 30 days</option><option value="stale">No longer available</option></select></label>
+				<label><span class="sr-only">Remote skill state</span><select bind:value={remoteFilter}><option value="available">Ready to install</option><option value="all">All states</option><option value="updates">Updates available</option><option value="invoked">Invoked in 30 days</option><option value="stale">No longer available</option></select></label>
 			{/if}
 			<span class="result-count">{visibleCount} {visibleCount === 1 ? "skill" : "skills"}</span>
 		</div>
@@ -434,12 +440,33 @@ $effect(() => {
 			<div class="catalog-state" role="status">Loading the skill catalog…</div>
 		{:else if error && installedSkills.length === 0 && availableSkills.length === 0}
 			<div class="catalog-state error" role="alert"><strong>We couldn't load the skill catalog.</strong><span>{error}</span><button type="button" class="ui-button" onclick={() => void loadCatalog()}>Try again</button></div>
+		{:else if repositories.length === 0 && (activeView === "available" || installedSkills.length === 0)}
+			<div class="catalog-state">
+				<strong>No skill repositories are configured.</strong>
+				<span>Ask an administrator to configure <code>skill_repositories</code> in <code>leitwerk.yaml</code> and restart Leitwerk.</span>
+			</div>
+		{:else if availableSkills.length === 0 && (activeView === "available" || installedSkills.length === 0)}
+			<div class="catalog-state">
+				{#if repositories.some((repository) => repository.error)}
+					<strong>Skill repository refresh failed.</strong>
+					<span>Open Repositories to check the error and try again.</span>
+				{:else if repositories.some((repository) => !repository.lastRefreshedAt)}
+					<strong>The skill catalog needs a refresh.</strong>
+					<span>Open Repositories and choose Refresh all to look for skills.</span>
+				{:else}
+					<strong>No remote skills were discovered.</strong>
+					<span>Check the configured repository paths and make sure each skill contains a root <code>SKILL.md</code>.</span>
+				{/if}
+			</div>
 		{:else if activeView === "installed" && installedSkills.length === 0}
-			<div class="catalog-state"><strong>No skills are installed.</strong><span>Open Available remotely to install a skill from a configured repository.</span></div>
-		{:else if activeView === "available" && repositories.length === 0}
-			<div class="catalog-state"><strong>No skill repositories are configured.</strong><span>Add <code>skill_repositories</code> to <code>leitwerk.yaml</code>, then restart Leitwerk.</span></div>
-		{:else if activeView === "available" && availableSkills.length === 0}
-			<div class="catalog-state"><strong>No remote skills were discovered.</strong><span>Check repository paths and ensure each skill contains a root <code>SKILL.md</code>.</span></div>
+			<div class="catalog-state">
+				<strong>No skills are installed.</strong>
+				{#if uninstalledAvailableSkills.length}
+					<button type="button" class="ui-button" onclick={browseAvailableSkills}>Browse available skills</button>
+				{:else}
+					<span>No remote skills are ready to install. Check the latest refresh in Repositories.</span>
+				{/if}
+			</div>
 		{:else if visibleCount === 0}
 			<div class="catalog-state"><strong>No skills match these filters.</strong><span>Clear the search or broaden the selected state.</span></div>
 		{:else}
@@ -578,7 +605,7 @@ $effect(() => {
 	.skills-page { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 0; height: 100%; gap: var(--space-lg); }
 	.catalog-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--space-md); padding: var(--space-2xs) 2px var(--space-xl); overflow-y: auto; }
 	.catalog-tabs { display: flex; gap: var(--space-2xs); padding: 4px; width: fit-content; border-radius: var(--radius-md); background: var(--chronicle-panel-muted); }
-	.catalog-tabs button { min-height: 36px; padding: 0 13px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--chronicle-text-muted); font-weight: 620; cursor: pointer; }
+	.catalog-tabs button { min-height: 44px; padding: 0 13px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--chronicle-text-muted); font-weight: 620; cursor: pointer; }
 	.catalog-tabs button[aria-pressed="true"] { background: white; color: var(--chronicle-text); box-shadow: 0 3px 10px rgba(24, 33, 43, 0.07); }
 	.catalog-tabs span { margin-left: 5px; color: var(--chronicle-text-faint); font-size: var(--type-caption); }
 	.view-explanation { margin: calc(-1 * var(--space-xs)) 0 0; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); }
@@ -594,7 +621,8 @@ $effect(() => {
 	input, select { width: 100%; min-height: 40px; border: 1px solid var(--chronicle-border); border-radius: var(--radius-sm); background: var(--chronicle-bg); color: var(--chronicle-text); padding: 8px 12px; }
 	input { padding-left: 38px; }
 	.result-count { color: var(--chronicle-text-muted); font-size: var(--type-body-sm); white-space: nowrap; }
-	.catalog-state { display: grid; gap: 4px; padding: var(--space-lg); border-radius: var(--radius-md); background: var(--chronicle-panel-muted); color: var(--chronicle-text-muted); }
+	.catalog-state { overflow-wrap: anywhere; display: grid; gap: 4px; padding: var(--space-lg); border-radius: var(--radius-md); background: var(--chronicle-panel-muted); color: var(--chronicle-text-muted); }
+	.catalog-state button { justify-self: start; margin-top: var(--space-xs); }
 	.catalog-state strong { color: var(--chronicle-text); }
 	.catalog-state.error, .inline-error, .action-note.error { background: var(--chronicle-danger-surface-soft); color: var(--chronicle-danger-text); }
 	.inline-error, .action-note { margin: 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--chronicle-panel-muted); font-size: var(--type-body-sm); }
@@ -683,5 +711,10 @@ $effect(() => {
 	@media (max-width: 1320px) { .skills-page { display: block; height: auto; min-height: 100%; } .catalog-pane.with-detail { display: none; } .detail-pane { width: 100%; min-width: 0; min-height: calc(100dvh - 2 * var(--space-lg)); height: auto; overflow: visible; border-radius: var(--radius-lg); box-shadow: none; } .mobile-detail-nav { display: flex; } }
 	@media (max-width: 960px) { .detail-pane { min-height: calc(100dvh - 28px); border-radius: 0; } }
 	@media (max-width: 760px) { .catalog-controls { display: grid; grid-template-columns: 1fr 1fr; } .search-field, .result-count { grid-column: 1 / -1; } .result-count { justify-self: start; } .catalog-tabs { width: 100%; } .catalog-tabs button { flex: 1 1 50%; } .skill-table { table-layout: auto; } .skill-table th:first-child { width: auto; } .skill-table th:nth-child(3) { width: 132px; } .skill-table th:nth-child(2), .skill-table td:nth-child(2), .skill-table th:nth-child(4), .skill-table td:nth-child(4), .skill-table th:nth-child(5), .skill-table td:nth-child(5) { display: none; } .skill-table td:first-child { min-width: 0; } .detail-pane { padding: var(--space-lg); } .detail-close { display: none; } .detail-meta { grid-template-columns: 1fr; } .detail-meta .full { grid-column: auto; } }
+	@media (max-width: 430px) {
+		.catalog-tabs { width: 100%; }
+		.catalog-tabs button { flex: 1 1 auto; padding: 4px; font-size: var(--type-body-sm); }
+		.catalog-tabs span { margin-left: 2px; }
+	}
 	@media (max-width: 430px) { .catalog-controls { grid-template-columns: 1fr; } .catalog-controls > * { grid-column: 1; } .skill-table th, .skill-table td { padding-left: 8px; padding-right: 8px; } .skill-table th:nth-child(3) { width: 116px; } .detail-actions, .remove-confirmation > div, .repository-modal-footer { flex-wrap: wrap; } }
 </style>

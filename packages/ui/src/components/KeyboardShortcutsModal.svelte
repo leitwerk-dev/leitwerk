@@ -31,8 +31,8 @@ let { open, title, description = null, items, onClose }: Props = $props();
 	<ul class="shortcut-list">
 		{#each items as item (`${item.label}-${item.keys.join("-")}`)}
 			<li class="shortcut-row">
-				<div class="shortcut-keys" aria-hidden="true">
-					{#each item.keys as key (`${item.label}-${key}`)}<kbd>{key}</kbd>{/each}
+				<div class="shortcut-keys">
+					{#each item.keys as key (`${item.label}-${key}`)}<kbd>{key}</kbd> {/each}
 				</div>
 				<span>{item.label}</span>
 			</li>
@@ -46,7 +46,7 @@ let { open, title, description = null, items, onClose }: Props = $props();
 	.shortcut-header p { margin: 0; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.55; }
 	.shortcut-list { margin: 0; padding: 0; overflow-y: auto; list-style: none; display: grid; gap: 8px; }
 	.shortcut-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: center; padding: 10px 12px; border-radius: var(--radius-md); background: var(--chronicle-panel-muted); }
-	.shortcut-keys { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+	.shortcut-keys { max-width: 9rem; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 	.shortcut-row span { font-size: var(--type-body); line-height: 1.45; color: var(--chronicle-text); }
 	kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 7px; border: 1px solid var(--chronicle-border-strong); border-radius: 8px; background: var(--chronicle-bg); font-family: var(--font-mono); font-size: var(--type-caption); font-weight: 700; color: var(--chronicle-text); }
 </style>

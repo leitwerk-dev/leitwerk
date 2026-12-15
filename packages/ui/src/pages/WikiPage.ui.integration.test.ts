@@ -198,6 +198,9 @@ it("deletes a complete group from the index only after explicit confirmation", a
 	await vi.waitFor(() => expect(test.button("Delete group and all entries")).toBeTruthy());
 	test.button("Delete group and all entries").click();
 	await vi.waitFor(() => expect(test.target.textContent).toContain("No solution wikis yet"));
+	expect(test.target.querySelector('a[href="/processes/new"]')?.textContent).toBe(
+		"Browse process types",
+	);
 	expect(test.requests.find((request) => request.method === "DELETE")?.path).toBe(
 		`/api/wiki/topics/${topic.id}?revision=3`,
 	);

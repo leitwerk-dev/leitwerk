@@ -106,6 +106,56 @@ afterEach(async () => {
 });
 
 describe("SkillsPage", () => {
+	it.each([
+		{ repositories: [], message: "No skill repositories are configured" },
+		{
+			repositories: [{ ...catalog().repositories[0], error: "Cannot read upstream" }],
+			message: "Skill repository refresh failed",
+		},
+		{
+			repositories: [{ ...catalog().repositories[0], lastRefreshedAt: null }],
+			message: "The skill catalog needs a refresh",
+		},
+		{ repositories: catalog().repositories, message: "No remote skills were discovered" },
+	])("explains an empty catalog without sending the operator to an empty view: $message", async ({
+		repositories,
+		message,
+	}) => {
+		vi.mocked(fetchSkills).mockResolvedValue({
+			repositories,
+			availableSkills: [],
+			installedSkills: [],
+		});
+		const target = mountSubject();
+		await flush();
+		expect(target.textContent).toContain(message);
+		expect(target.textContent).not.toContain("Browse available skills");
+	});
+
+	it("offers only installable candidates and clears unrelated filters on the way there", async () => {
+		vi.mocked(fetchSkills).mockResolvedValue({
+			...catalog(),
+			installedSkills: [],
+			availableSkills: [remote, { ...remote, id: "gone", label: "Retired candidate", stale: true }],
+		});
+		const target = mountSubject();
+		await flush();
+		const search = target.querySelector<HTMLInputElement>('input[type="search"]');
+		if (!search) throw new Error("Missing skill search");
+		search.value = "unrelated";
+		search.dispatchEvent(new Event("input", { bubbles: true }));
+		await flush();
+		click(
+			[...target.querySelectorAll("button")].find((item) =>
+				item.textContent?.includes("Browse available skills"),
+			) ?? null,
+		);
+		await flush();
+		expect(search.value).toBe("");
+		expect(target.textContent).toContain("Review changes");
+		expect(target.textContent).not.toContain("Retired candidate");
+	});
+
 	it("shows bundled skills and their instructions without install or remove actions", async () => {
 		const bundled = {
 			...installed,

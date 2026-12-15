@@ -88,12 +88,14 @@ let {
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-family: var(--font-display);
-		font-size: clamp(var(--type-title-md), 1.15rem + 0.4vw, var(--type-title-lg));
+		font-size: clamp(1.375rem, 1.15rem + 0.4vw, var(--type-title-lg));
 		line-height: 1.08;
 		font-weight: 650;
 		letter-spacing: -0.012em;
 		color: var(--chronicle-text);
 	}
+
+	.page-header-actions:empty { display: none; }
 
 	.page-header-actions {
 		display: flex;
@@ -140,7 +142,7 @@ let {
 		}
 
 		.page-header[data-mobile-layout="compact"] h1 {
-			font-size: 1.02rem;
+			font-size: var(--type-title-md);
 			white-space: nowrap;
 		}
 	}

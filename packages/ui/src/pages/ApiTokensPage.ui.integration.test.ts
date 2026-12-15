@@ -26,8 +26,8 @@ const data = {
 	csrfToken: "csrf",
 };
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-async function render() {
-	const { target } = mountTest(ApiTokensPage, { authEnabled: false, actor: ADMIN_ACTOR });
+async function render(authEnabled = false) {
+	const { target } = mountTest(ApiTokensPage, { authEnabled, actor: ADMIN_ACTOR });
 	await flush();
 	return target;
 }
@@ -48,6 +48,12 @@ afterEach(async () => {
 	else Reflect.deleteProperty(navigator, "clipboard");
 	vi.resetAllMocks();
 });
+it("keeps personal creation separate from shared ownership", async () => {
+	const target = await render(true);
+	expect(button(target, "Create token").hasAttribute("aria-describedby")).toBe(false);
+	expect(target.textContent).not.toContain("Every visitor shares");
+});
+
 it("shows anonymous ownership, metadata, expiration choices and revoke-all confirmation", async () => {
 	const target = await render();
 	expect(target.textContent).toContain("Every visitor shares");

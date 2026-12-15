@@ -141,6 +141,28 @@ test.describe("skills responsive and keyboard behavior", () => {
 		});
 	}
 
+	test("shortcut help follows the page and closing help preserves the selected skill", async ({
+		page,
+		leitwerk: _leitwerk,
+	}) => {
+		await mockSkills(page);
+		await page.goto("/skills/installed/review");
+		await expect(page.getByRole("tab", { name: "Instructions" })).toBeVisible();
+		await page.keyboard.press("?");
+		const skillsHelp = page.getByRole("dialog", { name: "Skills", exact: true });
+		await expect(skillsHelp).toContainText("Switch tabs in skill details");
+		await page.keyboard.press("Escape");
+		await expect(skillsHelp).toBeHidden();
+		await expect(page).toHaveURL(/\/skills\/installed\/review$/);
+		await page.goto("/wiki");
+		await expect(page.getByRole("heading", { name: "Solution wikis", exact: true })).toBeVisible();
+		await page.keyboard.press("?");
+		const wikiHelp = page.getByRole("dialog", { name: "Solution wikis", exact: true });
+		await expect(wikiHelp).toContainText("Toggle shortcuts");
+		await expect(wikiHelp).not.toContainText("Jump to latest");
+		await expect(wikiHelp).not.toContainText("Switch tabs in skill details");
+	});
+
 	test("repository dialog establishes, contains, and restores focus", async ({
 		page,
 		leitwerk: _leitwerk,

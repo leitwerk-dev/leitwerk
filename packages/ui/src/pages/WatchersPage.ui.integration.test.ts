@@ -83,6 +83,17 @@ afterEach(async () => {
 });
 
 describe("WatchersPage", () => {
+	it("keeps the recorded interval and last check visible before expanding an overdue watcher", async () => {
+		fetch.mockResolvedValue([{ ...morning, status: "overdue" }]);
+		const { target } = mountTest(WatchersPage, {});
+		await flush();
+		const row = button(target, morning.label);
+		expect(row.getAttribute("aria-expanded")).toBe("false");
+		expect(row.textContent).toContain("Overdue");
+		expect(row.textContent).toContain("Every 30s");
+		expect(row.querySelector("time")?.dateTime).toBe(checkedAt);
+	});
+
 	it("groups watchers and filters individual rows without changing global counts", async () => {
 		fetch.mockResolvedValue([morning, release, triage]);
 		const { target } = mountTest(WatchersPage, {});
