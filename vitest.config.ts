@@ -76,6 +76,7 @@ export default defineConfig({
 	},
 	test: {
 		reporters: ["agent"],
+		tags: [{ name: "sandbox-start" }],
 		setupFiles: [resolve(repoRoot, "tests/vitest.setup.ts")],
 		execArgv: sharedExecArgv,
 		projects: [
@@ -195,13 +196,7 @@ export default defineConfig({
 						...externalIntegrationTests,
 						...composedIntegrationTests,
 					],
-					exclude: [
-						"**/*.ui.integration.test.ts",
-						// Only the full gate has already exercised this test before the build.
-						...(process.env.LEITWERK_FULL_TEST_PHASE === "test:integration"
-							? ["sandbox/tests/supervisor.integration.test.ts"]
-							: []),
-					],
+					exclude: ["**/*.ui.integration.test.ts"],
 				},
 			},
 			{

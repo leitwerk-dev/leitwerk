@@ -1,3 +1,4 @@
+import type { ProcessesListResponseBody } from "@leitwerk-dev/protocol/http-contracts";
 import { waitForValue } from "@leitwerk-dev/test-support/integration";
 import { expect, test as plainTest } from "vitest";
 import { type Fixture, fixture, test } from "../../../sandbox/testing/fixture.js";
@@ -91,9 +92,14 @@ plainTest(
 			"GitLab",
 			"Jira",
 		]);
-		await f.restart();
+		await f.restartOnNewPort();
+		const { processes } = (
+			await f.context.app.inject("/api/processes")
+		).json<ProcessesListResponseBody>();
+		const current = processes.map(({ process }) => process.externalUrl).filter(Boolean);
 		const restarted = await f.controlState<typeof state>();
 		expect(restarted.tickets).toHaveLength(4);
+		expect(current.sort()).toEqual(restarted.tickets.map((ticket) => ticket.url).sort());
 		for (const ticket of restarted.tickets) {
 			expect(new URL(ticket.url).origin).toBe(f.url);
 			expect((await fetch(ticket.url)).status).toBe(200);

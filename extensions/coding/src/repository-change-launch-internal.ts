@@ -1,6 +1,7 @@
 import { parseRepoLocator, trimString } from "@leitwerk-dev/domain";
 import type { Codec, FormDefinition, ProcessLaunchConfig } from "@leitwerk-dev/process-sdk";
 import type { RepositoryChangeWorkflow } from "./repository-change-process.js";
+import { type RepositorySource, repositoryBinding } from "./repository-host/project-binding.js";
 
 /** @public */
 export interface RepositoryChangeOptions {
@@ -103,22 +104,10 @@ export function repositoryIssueChangeLaunchConfig<
 	title: string,
 	repository: string,
 	metadata: Record<string, unknown>,
-	source?: {
-		/** @internal */ id?: number;
-		/** @internal */ html_url: string;
-		/** @internal */ ssh_url: string;
-		/** @internal */ clone_url?: string;
-	},
+	source?: RepositorySource,
 ): ProcessLaunchConfig<P> {
 	const issue = params.origin === "issue";
-	const settingsRepository =
-		source?.id !== undefined
-			? {
-					origin: new URL(source.html_url).origin,
-					repositoryId: source.id,
-					aliases: [source.ssh_url, ...(source.clone_url ? [source.clone_url] : [])],
-				}
-			: undefined;
+	const settingsRepository = repositoryBinding(source);
 	return {
 		processId: `${provider}_repo_change_process`,
 		params,

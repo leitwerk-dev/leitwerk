@@ -196,15 +196,18 @@ ID returns its recorded result. Changing that request is rejected. Use
 `lost-ticket-response` or `lost-pr-response` with `enabled: true` to exercise writes
 whose provider response is lost.
 
-Scenario choices persist in `forgejo-scenarios.json` by launch request ID.
-Reusing the ID for a different Forgejo scenario returns HTTP 409. A review
+The controls reserve request IDs in `forgejo-scenarios.json`. Reusing an ID
+from the UI or another Forgejo scene returns HTTP 409. The scripted worker
+reads the scene from the process's saved launch input after a restart. A review
 variant affects feedback only. For example, `forgejo-feedback-no-change` still
 repairs a failing notebook check. A CI variant affects pipeline failures only.
 
 Local repository identities remain stable when the HTTP listener moves.
-Older workspaces retain their original Forgejo and GitLab origins. If the
-ticket composition shared a bare Garden repository, GitHub gets a separate
-copy and Forgejo keeps the existing path. Open links from the running UI or
+Older delivery workspaces retain existing Forgejo and GitLab Settings identities.
+In older ticket workspaces, GitLab keeps the original Settings identity. Forgejo
+and GitHub use distinct repository origins, and GitHub gets a separate copy of
+the shared Garden repository. Unfinished tickets still validate against the
+original installation. Open links from the running UI or
 controls after changing ports. Previously copied absolute links still refer
 to the old port.
 

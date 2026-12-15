@@ -104,4 +104,7 @@ test("named and UI Forgejo launches carry the same repository identity and honor
 	expect(
 		(await f.admitScenario("forgejo-ci-restart", { requestId: "named-scenario" })).statusCode,
 	).toBe(409);
+	expect((await f.admitScenario("forgejo-ci-restart", { requestId: "direct-ui" })).statusCode).toBe(
+		409,
+	);
 }, 60000);

@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer } from "node:net";
 import type { SandboxCompositionFactory } from "@leitwerk-dev/dev-sandbox";
 import { startSandboxHarness } from "@leitwerk-dev/dev-sandbox/testing";
 import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
@@ -44,6 +46,25 @@ export async function fixture(
 			return new Notebook(sandbox.root);
 		},
 		restart: sandbox.restart,
+		async restartOnNewPort() {
+			// A waiting decision is visible before the worker finishes its last snapshot.
+			await waitForValue(
+				() => sandbox.context.deps.leases.listActive(),
+				(leases) => !leases.length,
+				12000,
+			);
+			// Reserve the previous port until the restarted listener has bound a different one.
+			const oldPort = Number(new URL(sandbox.url).port);
+			const reservation = createServer();
+			try {
+				await sandbox.restart(async () => {
+					reservation.listen(oldPort, "127.0.0.1");
+					await once(reservation, "listening");
+				});
+			} finally {
+				reservation.close();
+			}
+		},
 		async launch(name: string, launcherInput: Record<string, unknown> = {}, production = false) {
 			if (!production) {
 				const response = await sandbox.admitScenario(name, { input: launcherInput });

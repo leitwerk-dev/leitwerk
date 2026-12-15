@@ -29,45 +29,31 @@ export function forgejoScenarios(
 ) {
 	const file = "forgejo-scenarios.json";
 	const state = readLocalJson(root, file, { version: 1, requests: {} as Record<string, string> });
-	const scenarios: SandboxScenario[] = Object.entries(forgejoScenarioDescriptions)
+	return Object.entries(forgejoScenarioDescriptions)
 		.filter(([name]) => scripted || name === "forgejo-change")
-		.map(([name, description]) => ({
-			name,
-			description,
-			launcherId,
-			async prepareLaunch(requestId) {
-				// Bind before admission so a fast worker or a replay sees the same choice.
-				const key = `request:${requestId}`;
-				if (state.requests[key] && state.requests[key] !== name)
-					throw new SandboxControlError(
-						409,
-						"This request id already belongs to a different scenario",
-					);
-				if (!state.requests[key]) {
-					state.requests[key] = name;
-					writeLocalJson(root, file, state);
-				}
-				return {
-					forgejoProfile: "local",
-					repository,
-					prompt: "Document the weekly garden review in notes.txt.",
-				};
-			},
-		}));
-	return {
-		scenarios,
-		sceneFor(context: AppContext, instanceId: string) {
-			for (const [key, name] of Object.entries(state.requests)) {
-				const run = context.deps.launchRuns.getByIdempotencyKey(key.slice("request:".length));
-				if (run?.instanceId === instanceId) return name;
-			}
-			// Retained workspaces may still contain launches from the old sandbox launcher.
-			const legacy = context.deps.launchRuns
-				.listByInstance(instanceId)
-				.find((run) => run.launcherId?.startsWith("sandbox.forgejo-"));
-			return legacy?.launcherId?.slice("sandbox.".length) ?? "forgejo-change";
-		},
-	};
+		.map(
+			([name, description]): SandboxScenario => ({
+				name,
+				description,
+				launcherId,
+				async prepareLaunch(requestId, _input, existingLaunch) {
+					const key = `request:${requestId}`;
+					if (state.requests[key] ? state.requests[key] !== name : existingLaunch)
+						throw new SandboxControlError(409, "This request ID already belongs to another launch");
+					if (!state.requests[key]) {
+						state.requests[key] = name;
+						writeLocalJson(root, file, state);
+					}
+					return {
+						// The server retains launcher input. Only the script reads this field.
+						...(scripted && { sandboxScenario: name }),
+						forgejoProfile: "local",
+						repository,
+						prompt: "Document the weekly garden review in notes.txt.",
+					};
+				},
+			}),
+		);
 }
 
 /** File remotes are accepted only when they name one of this composition's seeds. */
@@ -111,7 +97,6 @@ export function forgejoScripts(
 	forgejo: LocalForgejoAdapter,
 	context: () => AppContext,
 	fallback: StubToolCallScriptResolver,
-	sceneFor: ReturnType<typeof forgejoScenarios>["sceneFor"],
 ): StubToolCallScriptResolver {
 	return async (input) => {
 		const process = input.instanceId ? context().deps.processes.getById(input.instanceId) : null;
@@ -119,10 +104,6 @@ export function forgejoScripts(
 		const state = JSON.parse(process.stateJson ?? "{}");
 		const remote = state.extensionState?.forgejoRepoChange ?? {};
 		const turn = process.selectedTurnId;
-		const scene =
-			turn === "repair_woodpecker_pipeline" || turn === "revise_from_pull_request_feedback"
-				? sceneFor(context(), process.id)
-				: undefined;
 		const call = scriptedTools(input);
 		const response = (...calls: Array<ReturnType<typeof call>>) => ({
 			calls,
@@ -154,6 +135,19 @@ export function forgejoScripts(
 				call("implementation_ready", { markdown: "Updated notes.txt with the weekly review." }),
 			);
 		}
+		if (turn !== "repair_woodpecker_pipeline" && turn !== "revise_from_pull_request_feedback")
+			return response(
+				markdown(
+					notebookReview(turn, "garden", () => {
+						git("diff", "--check");
+						git("diff", "--cached", "--check");
+					}),
+				),
+			);
+		const intent = context().deps.processes.getLaunchIntent(process.id);
+		// Before named scenarios used the UI launcher, the launcher ID held the choice.
+		const scene =
+			intent?.launcherInput.sandboxScenario ?? intent?.launcherId.replace(/^sandbox\./, "");
 		const operator = () =>
 			call("cannot_repair", {
 				markdown: "Operator judgment is required to resolve this evidence.",
@@ -195,15 +189,6 @@ export function forgejoScripts(
 				call("changes_ready", { markdown: "Fixed check.txt after inspecting the failed check." }),
 			);
 		}
-		if (turn !== "revise_from_pull_request_feedback")
-			return response(
-				markdown(
-					notebookReview(turn, "garden", () => {
-						git("diff", "--check");
-						git("diff", "--cached", "--check");
-					}),
-				),
-			);
 		if (remote.repairReason === "rebase") {
 			const record = JSON.parse(
 				readFileSync(localPath(directory, ".git/leitwerk-rebase.json"), "utf8"),

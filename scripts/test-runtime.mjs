@@ -56,18 +56,22 @@ export function validReport(report) {
 	);
 }
 
-// Historical reports measured process E2E and jsdom together. Keep that workload
-// comparable while retaining the separate measurements in new reports.
+// Compare the same workloads across phase splits without changing recorded timings.
 function comparisonPhases(report) {
-	const process = report.phases.find(({ phase }) => phase === "test:e2e:process");
-	const ui = report.phases.find(({ phase }) => phase === "test:ui-integration");
-	if (!process || !ui) return report.phases;
-	return report.phases.flatMap((entry) => {
-		if (entry.phase === "test:ui-integration") return [];
-		return entry.phase === "test:e2e:process"
-			? [{ phase: "test:e2e", seconds: process.seconds + ui.seconds }]
-			: [entry];
-	});
+	let phases = report.phases;
+	for (const [main, split, combined] of [
+		["test:e2e:process", "test:ui-integration", "test:e2e"],
+		["test:integration", "test:sandbox-start", "test:integration"],
+	]) {
+		const part = phases.find(({ phase }) => phase === split);
+		if (!part || !phases.some(({ phase }) => phase === main)) continue;
+		phases = phases
+			.filter((entry) => entry !== part)
+			.map((entry) =>
+				entry.phase === main ? { phase: combined, seconds: entry.seconds + part.seconds } : entry,
+			);
+	}
+	return phases;
 }
 
 function compatible(current, sample) {

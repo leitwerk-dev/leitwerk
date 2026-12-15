@@ -8,17 +8,27 @@ import { LocalGitLabAdapter, setupGitLabIntegration } from "@leitwerk-dev/gitlab
 import jiraExtension, { setupJiraIntegration } from "@leitwerk-dev/jira";
 import { LocalJiraAdapter } from "@leitwerk-dev/jira/testing";
 import { createNotebookComposition } from "./composition.js";
-import { localForges } from "./local-forges.js";
+import { localForges, localIntegration } from "./local-forges.js";
 
 const composition: SandboxCompositionFactory = (input) => {
 	const notebook = createNotebookComposition(undefined, undefined, { localTickets: false })(input);
-	const { forgejo, github, seedGitHub } = localForges(input);
 	const gitlab = new LocalGitLabAdapter(
 		input.paths.directory,
 		"https://gitlab.sandbox.test",
 		() => input.urls.backend,
 	);
-	const jira = new LocalJiraAdapter(input.paths.directory, "https://jira.sandbox.test");
+	// All four ticket tools pinned the original listener in approved destinations.
+	// GitLab's Garden project retains that installation across listener changes.
+	const legacyOrigin =
+		gitlab.state.projects[0]?.path_with_namespace === "examples/garden" &&
+		gitlab.baseUrl.startsWith("http://127.0.0.1:")
+			? gitlab.baseUrl
+			: undefined;
+	const { forgejo, github, seedGitHub, registerReceipts } = localForges(input, { legacyOrigin });
+	const jira = new LocalJiraAdapter(
+		input.paths.directory,
+		legacyOrigin ?? "https://jira.sandbox.test",
+	);
 	const ticketCreation = { enabled: true, defaultLabels: ["created-by-leitwerk"] };
 	return {
 		...notebook,
@@ -65,44 +75,29 @@ const composition: SandboxCompositionFactory = (input) => {
 				{
 					manifest: { id: "forgejo", version: "1" },
 					setupServer: (api) =>
-						void setupForgejoIntegration(
-							api,
-							{ profiles: () => ["local"], client: () => forgejo.client() },
-							ticketCreation,
-						),
+						void setupForgejoIntegration(api, localIntegration(forgejo.client()), ticketCreation),
 				},
 				{
 					manifest: { id: "github", version: "1" },
 					setupServer: (api) =>
-						void setupGitHubIntegration(
-							api,
-							{ profiles: () => ["local"], client: () => github.client() },
-							{ ticketCreation },
-						),
+						void setupGitHubIntegration(api, localIntegration(github.client()), { ticketCreation }),
 				},
 				{
 					manifest: { id: "gitlab", version: "1" },
 					setupServer: (api) =>
-						void setupGitLabIntegration(
-							api,
-							{ profiles: () => ["local"], client: () => gitlab.client() },
-							{ ticketCreation },
-						),
+						void setupGitLabIntegration(api, localIntegration(gitlab.client()), { ticketCreation }),
 				},
 				{
 					...jiraExtension,
 					setupServer: (api) =>
 						void setupJiraIntegration(
 							api,
-							{
-								profiles: () => ["local"],
-								client: () => ({
-									...jira.client(),
-									get webBaseUrl() {
-										return input.urls.backend;
-									},
-								}),
-							},
+							localIntegration({
+								...jira.client(),
+								get webBaseUrl() {
+									return input.urls.backend;
+								},
+							}),
 							{ ticketCreation },
 						),
 				},
@@ -111,19 +106,19 @@ const composition: SandboxCompositionFactory = (input) => {
 		controlState: () => ({
 			...notebook.controlState?.(),
 			tickets: [
-				...forgejo.state.repositories.flatMap((r) =>
-					r.issues.map((issue) => ({
-						title: issue.title,
-						url: issue.html_url,
-						destinationId: `Forgejo · ${r.repository.full_name} #${issue.number}`,
-					})),
-				),
-				...github.state.repositories.flatMap((r) =>
-					r.issues.map((issue) => ({
-						title: issue.title,
-						url: issue.html_url,
-						destinationId: `GitHub · ${r.repository.full_name} #${issue.number}`,
-					})),
+				...(
+					[
+						["Forgejo", forgejo],
+						["GitHub", github],
+					] as const
+				).flatMap(([provider, adapter]) =>
+					adapter.state.repositories.flatMap((r) =>
+						r.issues.map((issue) => ({
+							title: issue.title,
+							url: issue.html_url,
+							destinationId: `${provider} · ${r.repository.full_name} #${issue.number}`,
+						})),
+					),
 				),
 				...(gitlab.state.issues ?? []).map((issue) => ({
 					title: issue.title,
@@ -145,25 +140,7 @@ const composition: SandboxCompositionFactory = (input) => {
 		}),
 		async registerControls(context) {
 			await notebook.registerControls?.(context);
-			for (const [route, adapter] of [
-				["/__local/receipts/:repository/:number", forgejo],
-				["/__local/github/receipts/:repository/:number", github],
-			] as const) {
-				context.app.get<{ Params: { repository: string; number: string } }>(
-					route,
-					async (request, reply) => {
-						const repository = adapter.state.repositories.find(
-							(candidate) => candidate.repository.id === Number(request.params.repository),
-						);
-						const issue = repository?.issues.find(
-							(candidate) => candidate.number === Number(request.params.number),
-						);
-						return issue
-							? reply.type("text/plain").send(`${issue.title}\n\n${issue.body}`)
-							: reply.code(404).send();
-					},
-				);
-			}
+			registerReceipts(context.app);
 			context.app.get<{ Params: { key: string } }>("/browse/:key", async (request, reply) => {
 				const issue = jira.state.issues.find((issue) => issue.key === request.params.key);
 				return issue

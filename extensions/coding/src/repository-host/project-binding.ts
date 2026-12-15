@@ -1,4 +1,58 @@
-import { type IntegrationToolExecutionContext, objectArg } from "@leitwerk-dev/process-sdk";
+import {
+	type IntegrationToolExecutionContext,
+	objectArg,
+	repositorySettingsIdentity,
+	type ServerExtensionAPI,
+	scopedSettingsCapability,
+} from "@leitwerk-dev/process-sdk";
+
+/** @internal */
+export interface RepositorySource {
+	id?: number;
+	html_url: string;
+	ssh_url: string;
+	clone_url?: string;
+}
+
+/** Bind launches and discovery to the same web origin, even when the API host differs. @internal */
+export function repositoryBinding(source?: RepositorySource) {
+	if (source?.id === undefined) return;
+	return {
+		origin: new URL(source.html_url).origin,
+		repositoryId: source.id,
+		aliases: [source.ssh_url, ...(source.clone_url ? [source.clone_url] : [])],
+	};
+}
+
+/** @internal */
+export function registerRepositoryDiscovery(
+	api: ServerExtensionAPI,
+	integration: {
+		profiles?(): readonly string[];
+		client(profile: string): {
+			listRepositories(): Promise<readonly (RepositorySource & { full_name: string })[]>;
+		};
+	},
+) {
+	const settings = api.get(scopedSettingsCapability);
+	if (!settings || Array.isArray(settings)) return;
+	settings.registerDiscovery("repository", async () => {
+		const subjects = [];
+		for (const profile of integration.profiles?.() ?? []) {
+			for (const repo of await integration.client(profile).listRepositories()) {
+				const binding = repositoryBinding(repo);
+				if (!binding) continue;
+				subjects.push({
+					scopeType: "repository",
+					identity: repositorySettingsIdentity(binding.origin, binding.repositoryId),
+					label: repo.full_name,
+					aliases: binding.aliases,
+				});
+			}
+		}
+		return subjects;
+	});
+}
 
 /** @public */
 export interface RepositoryProjectBinding {

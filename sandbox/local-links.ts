@@ -1,4 +1,9 @@
 import type { SandboxInput } from "@leitwerk-dev/dev-sandbox";
+import type {
+	ProcessDetailUiSnapshotResponseBody,
+	ProcessDiagnosticsData,
+	ProcessesListResponseBody,
+} from "@leitwerk-dev/protocol/http-contracts";
 import type { AppContext } from "@leitwerk-dev/server";
 
 /** Retain recorded provider evidence. Only readdress browser links served by these compositions. */
@@ -13,31 +18,36 @@ export function localLink(url: string, backend: string) {
 
 /** Project retained links onto the listener serving this request, without rewriting stored IDs or text. */
 export function registerLocalLinks(app: AppContext["app"], input: SandboxInput) {
-	app.addHook("preSerialization", async (request, _reply, payload) => {
+	app.addHook("preSerialization", async (request, reply, payload) => {
 		// Command replays must return the original receipt, including its recorded URL.
-		if (request.method !== "GET") return payload;
-		if (request.routeOptions.url === "/__local/state") return links(payload, input.urls.backend);
-		if (
-			request.url.startsWith("/api/processes/") &&
-			payload &&
-			typeof payload === "object" &&
-			"process" in payload
-		) {
-			const detail = payload as {
-				process: unknown;
-				projects?: unknown;
-				launchConfiguration?: unknown;
-			};
+		if (request.method !== "GET" || reply.statusCode !== 200) return payload;
+		const route = request.routeOptions.url;
+		const backend = input.urls.backend;
+		if (route === "/__local/state") return links(payload, backend);
+		const external = <T extends { externalUrl: string | null }>(item: T) =>
+			item.externalUrl ? { ...item, externalUrl: localLink(item.externalUrl, backend) } : item;
+		if (route === "/api/processes") {
+			const list = payload as ProcessesListResponseBody;
 			return {
-				...detail,
-				process: links(detail.process, input.urls.backend),
-				...("projects" in detail && { projects: links(detail.projects, input.urls.backend) }),
-				...("launchConfiguration" in detail && {
-					launchConfiguration: links(detail.launchConfiguration, input.urls.backend),
-				}),
+				...list,
+				processes: list.processes.map((item) => ({
+					...item,
+					process: external(item.process),
+					projects: item.projects.map(external),
+				})),
 			};
 		}
-		return payload;
+		const detail = "/api/processes/:instanceId";
+		if (route !== detail && route !== `${detail}/diagnostics` && route !== `${detail}/ui-snapshot`)
+			return payload;
+		const data = payload as ProcessDiagnosticsData | ProcessDetailUiSnapshotResponseBody;
+		const launch = data.launchConfiguration;
+		return {
+			...data,
+			process: external(data.process),
+			...("projects" in data && { projects: data.projects.map(external) }),
+			launchConfiguration: { ...launch, projects: launch.projects.map(external) },
+		};
 	});
 }
 

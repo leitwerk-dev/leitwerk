@@ -1,9 +1,13 @@
+import path from "node:path";
 import { type SandboxCompositionFactory, SandboxControlError } from "@leitwerk-dev/dev-sandbox";
 import { startSandboxHarness } from "@leitwerk-dev/dev-sandbox/testing";
+import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import { LocalForgejoAdapter } from "@leitwerk-dev/forgejo/testing";
 import { LocalGitHubAdapter } from "@leitwerk-dev/github/testing";
+import { LocalGitLabAdapter } from "@leitwerk-dev/gitlab/testing";
 import { repositorySettingsIdentity } from "@leitwerk-dev/process-sdk";
 import { waitForValue } from "@leitwerk-dev/test-support/integration";
+import { createExtensionTestHarness } from "@leitwerk-dev/test-support/process";
 import { expect, test as plainTest } from "vitest";
 import composition from "../composition.js";
 import { test } from "../testing/fixture.js";
@@ -18,6 +22,9 @@ plainTest(
 			const seed = { owner: "examples", name: "garden" };
 			new LocalForgejoAdapter(options).seed(seed);
 			new LocalGitHubAdapter(options).seed(seed);
+			const gitlab = new LocalGitLabAdapter(options.root, oldOrigin);
+			if (!gitlab.state.projects.length)
+				gitlab.addProject("examples/garden", path.join(options.root, "repositories/notebook.git"));
 			return ticketComposition(input);
 		});
 		onTestFinished(() => sandbox.stop());
@@ -43,6 +50,19 @@ plainTest(
 		expect(github.git.head(copy, "main")).toBe(forgejo.git.head(original, "main"));
 		await sandbox.restart();
 		expect(await refresh()).toEqual(identities);
+		const catalog = await sandbox.composition.createCatalog();
+		const tools = await createExtensionTestHarness({
+			extensions: catalog.modules.map(({ module }) => module),
+		});
+		onTestFinished(() => tools.close());
+		// Old drafts were approved against the shared listener, including its port.
+		for (const provider of ["github", "jira", "forgejo", "gitlab"]) {
+			const name = `${provider}_create_issue`;
+			const { destinations } = await tools.listToolDestinations(name, SYSTEM_ACTOR);
+			const snapshot = await tools.resolveToolDestination(name, destinations[0].id, SYSTEM_ACTOR);
+			expect(snapshot.data).toMatchObject({ baseUrl: oldOrigin });
+			await tools.validateToolDestination(name, snapshot);
+		}
 	},
 	30000,
 );

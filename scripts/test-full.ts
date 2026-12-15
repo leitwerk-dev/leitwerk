@@ -58,6 +58,7 @@ for (const phase of phases) {
 			`--outputFile=${path.join(logDir, `${filename}.json`)}`,
 		);
 	}
+	if (phase === "test:integration") args.push("--tags-filter=!sandbox-start");
 	const logFd = logPath === undefined ? undefined : openSync(logPath, "w");
 	let result: ReturnType<typeof spawnSync>;
 	try {
@@ -65,7 +66,6 @@ for (const phase of phases) {
 			cwd: process.cwd(),
 			env: {
 				...validationEnv,
-				LEITWERK_FULL_TEST_PHASE: phase,
 				TURBO_DISABLE_UPDATE_CHECK: "1",
 				NODE_OPTIONS: [process.env.NODE_OPTIONS, "--no-deprecation"].filter(Boolean).join(" "),
 			},

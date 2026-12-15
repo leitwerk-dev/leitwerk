@@ -33,9 +33,7 @@ test("Jira scene discovery deduplicates launches and publishes both mapped repos
 		reset: false,
 		actor: SYSTEM_ACTOR,
 	});
-	const oldUrl = f.url;
-	await f.restart();
-	expect(f.url).not.toBe(oldUrl);
+	await f.restartOnNewPort();
 	await f.wait(process.id, "plan_decision");
 	const retained = await f.context.deps.scopedSettingsService?.preview(subject.id);
 	expect(retained?.fields.find((field) => field.key === key)?.effective?.value).toEqual(value);

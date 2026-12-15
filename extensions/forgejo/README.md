@@ -78,8 +78,9 @@ server-owned.
 
 `ForgejoClientLike` describes the public client contract. Alternate compositions
 can call `setupForgejoIntegration` with an implementation and an optional provider
-clock. Settings discovery uses the same clients, profile origins, repository
-IDs and clone aliases. Tools, ticket approvals, durable writes and issue/PR
+clock. Settings discovery and launches use the repository web origin,
+repository ID and clone aliases. Ticket approvals retain the profile's API
+origin to validate the installation. Tools, durable writes and issue/PR
 polling remain shared.
 Confirmed ticket readback after a lost response records the durable receipt even
 when the original create response was unavailable.
