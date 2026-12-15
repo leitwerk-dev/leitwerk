@@ -1,13 +1,8 @@
-import { fileURLToPath } from "node:url";
-import { type SandboxCompositionFactory, withSandboxLaunchers } from "@leitwerk-dev/dev-sandbox";
-import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
-import { setupForgejoIntegration } from "@leitwerk-dev/forgejo";
-import { LocalForgejoAdapter } from "@leitwerk-dev/forgejo/testing";
+import type { SandboxCompositionFactory } from "@leitwerk-dev/dev-sandbox";
+import forgejoExtension, { setupForgejoIntegration } from "@leitwerk-dev/forgejo";
+import type { LocalForgejoAdapter } from "@leitwerk-dev/forgejo/testing";
 import { createForgejoRepoChange } from "@leitwerk-dev/forgejo-repo-change";
-import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
-import { setupGitHubIntegration } from "@leitwerk-dev/github";
-import { LocalGitHubAdapter } from "@leitwerk-dev/github/testing";
-import type { LeitwerkExtensionModule } from "@leitwerk-dev/process-sdk";
+import githubExtension, { setupGitHubIntegration } from "@leitwerk-dev/github";
 import { createPollingTestExtension } from "@leitwerk-dev/test-support";
 import {
 	type LocalRepositorySeed,
@@ -15,10 +10,12 @@ import {
 	writeLocalJson,
 } from "@leitwerk-dev/test-support/local-git";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
-import { setupWoodpeckerIntegration } from "@leitwerk-dev/woodpecker";
+import woodpeckerExtension, { setupWoodpeckerIntegration } from "@leitwerk-dev/woodpecker";
 import { LocalWoodpeckerAdapter } from "@leitwerk-dev/woodpecker/testing";
 import { createNotebookComposition } from "./composition.js";
-import { forgejoScenarios, forgejoScripts, localGitSsh } from "./forgejo-workflows.js";
+import { forgejoScenarios, forgejoScripts } from "./forgejo-workflows.js";
+import { localForges } from "./local-forges.js";
+import { localGitExtension, localGitSsh, localIntegration } from "./local-integrations.js";
 import { providerControls } from "./provider-controls.js";
 import { notebookScriptResolver } from "./scenarios.js";
 
@@ -36,8 +33,19 @@ const defaultSeeds: LocalRepositorySeed[] = [
 	},
 ];
 
+function forgejoGitSsh(forgejo: LocalForgejoAdapter) {
+	return localGitSsh("local", forgejo.git, (locator, branch) =>
+		forgejo.state.repositories.some(
+			({ repository }) => repository.ssh_url === locator && repository.default_branch === branch,
+		),
+	);
+}
+
 /** Public-only composition for real local PR delivery, providers and tickets. */
-export function createProviderComposition(seeds = defaultSeeds): SandboxCompositionFactory {
+export function createProviderComposition(
+	seeds = defaultSeeds,
+	gitSsh = forgejoGitSsh,
+): SandboxCompositionFactory {
 	if (!seeds.length) throw new Error("At least one workflow seed is required");
 	return (input) => {
 		const clock = readLocalJson(input.paths.directory, "providers-clock.json", {
@@ -45,10 +53,39 @@ export function createProviderComposition(seeds = defaultSeeds): SandboxComposit
 			now: Date.now(),
 		});
 		const pollingOptions = { now: () => clock.now };
-		const options = { root: input.paths.directory, baseUrl: input.urls.backend, ...pollingOptions };
-		const forgejo = new LocalForgejoAdapter(options);
-		const github = new LocalGitHubAdapter(options);
-		const woodpecker = new LocalWoodpeckerAdapter(options);
+		const { forgejo, github, seedGitHub, registerReceipts } = localForges(input, pollingOptions);
+		const woodpecker = new LocalWoodpeckerAdapter({
+			root: input.paths.directory,
+			...pollingOptions,
+			baseUrl: "https://woodpecker.sandbox.test",
+		});
+		const workflow = createForgejoRepoChange({ docker: false });
+		const scenarios = forgejoScenarios(
+			input.paths.directory,
+			`${seeds[0].owner}/${seeds[0].name}`,
+			workflow.launcher.launcher.id,
+			input.mode === "scripted",
+		);
+		workflow.process.repositoryCredentials = () => [];
+		const controls = providerControls(forgejo, woodpecker, poll);
+		const providers = [
+			createPollingTestExtension(forgejoExtension.manifest, (api) =>
+				setupForgejoIntegration(api, localIntegration(forgejo.client()), undefined, pollingOptions),
+			),
+			createPollingTestExtension(githubExtension.manifest, (api) =>
+				setupGitHubIntegration(api, localIntegration(github.client()), pollingOptions),
+			),
+			createPollingTestExtension(woodpeckerExtension.manifest, (api) =>
+				setupWoodpeckerIntegration(api, localIntegration(woodpecker.client()), pollingOptions),
+			),
+		];
+		async function poll() {
+			clock.now = Math.max(clock.now, Date.now()) + 60_000;
+			writeLocalJson(input.paths.directory, "providers-clock.json", clock);
+			const results = [];
+			for (const provider of providers) results.push(await provider.poll());
+			return results;
+		}
 		const notebook = createNotebookComposition(
 			undefined,
 			(notebook, context) =>
@@ -60,51 +97,8 @@ export function createProviderComposition(seeds = defaultSeeds): SandboxComposit
 						notebookScriptResolver(notebook, context),
 					),
 				}),
+			{ extensions: [localGitExtension(gitSsh(forgejo)), workflow.extension, ...providers] },
 		)(input);
-		const workflow = createForgejoRepoChange({ docker: false });
-		const scenarios = forgejoScenarios(forgejo, `${seeds[0].owner}/${seeds[0].name}`);
-		withSandboxLaunchers(workflow.process, scenarios);
-		workflow.process.repositoryCredentials = () => [];
-		const controls = providerControls(forgejo, woodpecker, poll);
-		const client =
-			<T>(value: T) =>
-			(profile: string): T => {
-				if (profile !== "local") throw new Error("Unknown local provider profile");
-				return value;
-			};
-		const providers = [
-			createPollingTestExtension({ id: "forgejo", version: "0.1.9" }, (api) =>
-				setupForgejoIntegration(
-					api,
-					{ profiles: () => ["local"], client: client(forgejo.client()) },
-					undefined,
-					pollingOptions,
-				),
-			),
-			createPollingTestExtension({ id: "github", version: "0.1.9" }, (api) =>
-				setupGitHubIntegration(api, { client: client(github.client()) }, pollingOptions),
-			),
-			createPollingTestExtension({ id: "woodpecker", version: "0.1.9" }, (api) =>
-				setupWoodpeckerIntegration(api, { client: client(woodpecker.client()) }, pollingOptions),
-			),
-		];
-		async function poll() {
-			clock.now = Math.max(clock.now, Date.now()) + 60_000;
-			writeLocalJson(input.paths.directory, "providers-clock.json", clock);
-			const results = [];
-			for (const provider of providers) results.push(await provider.poll());
-			return results;
-		}
-		const modules: LeitwerkExtensionModule[] = [
-			{
-				manifest: { id: "git-ssh", version: "0.1.9" },
-				setupServer(api) {
-					api.provide(gitSshIntegration, localGitSsh(forgejo));
-				},
-			},
-			workflow.extension,
-			...providers,
-		];
 		return {
 			...notebook,
 			scenarios: [...notebook.scenarios, ...scenarios],
@@ -124,37 +118,18 @@ export function createProviderComposition(seeds = defaultSeeds): SandboxComposit
 					},
 				},
 			},
-			development: {
-				...notebook.development,
-				extensions: [
-					...notebook.development.extensions,
-					...[
-						"@leitwerk-dev/forgejo",
-						"@leitwerk-dev/github",
-						"@leitwerk-dev/woodpecker",
-						"@leitwerk-dev/git-ssh",
-						"@leitwerk-dev/forgejo-repo-change",
-					].map((name) => fileURLToPath(new URL("../", import.meta.resolve(name)))),
-				],
-			},
 			async initialize() {
 				await notebook.initialize?.();
 				for (const seed of seeds) {
 					forgejo.seed({ ...seed, labels: ["use-leitwerk", "leitwerk-done"] });
 					woodpecker.seed(`${seed.owner}/${seed.name}`);
 				}
-				github.seed({ owner: "examples", name: "workshop" });
+				seedGitHub("workshop");
 				woodpecker.seed("examples/workshop");
-			},
-			async createCatalog() {
-				const catalog = await notebook.createCatalog();
-				return buildExtensionCatalogFromModules([
-					...catalog.modules.map((m) => m.module),
-					...modules,
-				]);
 			},
 			controlState: () => ({
 				...notebook.controlState?.(),
+				forgejoDelivery: true,
 				providers: { forgejo: forgejo.state, github: github.state, woodpecker: woodpecker.state },
 				providerTime: clock.now,
 			}),
@@ -162,18 +137,7 @@ export function createProviderComposition(seeds = defaultSeeds): SandboxComposit
 			async registerControls(context) {
 				await notebook.registerControls?.(context);
 				controls.register(context);
-				context.app.get<{ Params: { repository: string; number: string } }>(
-					"/__local/receipts/:repository/:number",
-					async (request, reply) => {
-						const repo = forgejo.state.repositories.find(
-							(r) => r.repository.id === Number(request.params.repository),
-						);
-						const issue = repo?.issues.find((i) => i.number === Number(request.params.number));
-						return issue
-							? reply.type("text/plain").send(`${issue.title}\n\n${issue.body}`)
-							: reply.code(404).send();
-					},
-				);
+				registerReceipts(context.app);
 			},
 		};
 	};

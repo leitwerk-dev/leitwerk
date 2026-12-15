@@ -88,6 +88,8 @@ interface LocalGitHubOptions {
 	root: string;
 	/** @public */
 	baseUrl: string;
+	/** @internal */
+	webBaseUrl?: () => string;
 	/** @public */
 	now?: () => number;
 	/** @public */
@@ -255,7 +257,7 @@ export class LocalGitHubAdapter extends LocalForgeStore<LocalGitHubState, LocalG
 			title: input.title,
 			body: input.body ?? "",
 			state: "open",
-			html_url: `${this.options.baseUrl}/__local/github/receipts/${repo.repository.id}/${number}`,
+			html_url: `${this.webBaseUrl}/__local/github/receipts/${repo.repository.id}/${number}`,
 			updated_at: this.timestamp(),
 			user: { login: input.author ?? "developer" },
 			labels: [],

@@ -12,7 +12,11 @@ Choose the smallest validation boundary that verifies the change; `npm run test:
 | Confined to `tools/api-explorer-prototype/` | `npm run check --prefix tools/api-explorer-prototype` and browser visual checks |
 | Confined to `tools/workflow-graph-prototype/` | `npm run check --prefix tools/workflow-graph-prototype` and browser visual checks |
 
-`npm run test:full` executes 13 phases in order: `lint`, `parity:build`, `test:server-start`, `test:default-worker`, `check:boundaries`, `release:check`, `typecheck`, `test:parity:built`, `test:unit`, `test:integration`, `test:e2e:process`, `test:ui-integration`, and `test:browser`. Validate a sibling workspace together with core via:
+`npm run test:full` runs `lint`, `test:sandbox-start`, `parity:build`, `test:server-start`, `test:default-worker`, `check:boundaries`, `release:check`, `typecheck`, `test:parity:built`, `test:unit`, `test:integration`, `test:e2e:process`, `test:ui-integration`, and `test:browser` in order.
+
+Run `npm run test:sandbox-start` after `npm ci` in a clean checkout to verify that the source supervisor serves the UI and the ready API. Full validation runs this check once before building. A standalone `npm run test:integration` still includes it.
+
+To validate a sibling workspace together with core, run the following command.
 
 ```sh
 npm run test:full -- --composition=../my-extensions/leitwerk.composition.yaml

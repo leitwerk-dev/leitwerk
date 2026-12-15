@@ -11,6 +11,8 @@ const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 activateDevelopmentComposition(process.cwd());
 const phases = [
 	"lint",
+	// A build can mask missing workspace exports during source startup.
+	"test:sandbox-start",
 	"parity:build",
 	"test:server-start",
 	"test:default-worker",
@@ -27,6 +29,7 @@ const phases = [
 
 const validationEnv = validationEnvironment();
 const vitestPhases = new Set([
+	"test:sandbox-start",
 	"test:unit",
 	"test:integration",
 	"test:e2e:process",
@@ -55,6 +58,7 @@ for (const phase of phases) {
 			`--outputFile=${path.join(logDir, `${filename}.json`)}`,
 		);
 	}
+	if (phase === "test:integration") args.push("--tags-filter=!sandbox-start");
 	const logFd = logPath === undefined ? undefined : openSync(logPath, "w");
 	let result: ReturnType<typeof spawnSync>;
 	try {

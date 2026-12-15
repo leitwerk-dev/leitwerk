@@ -71,6 +71,8 @@ export interface SandboxScenario<T = unknown> {
 	prepareLaunch?(
 		requestId: string,
 		input: Record<string, unknown>,
+		/** A prior launch already owns this idempotency key. @internal */
+		existingLaunch?: boolean,
 	): Promise<Record<string, unknown>>;
 	/** @internal */
 	startupDelays?: {
@@ -228,7 +230,7 @@ export async function createSandboxApp(
 							}),
 			}),
 		});
-		const app = context.app;
+		const { app, deps } = context;
 		app.addHook("onRequest", async (request, reply) => {
 			if (!request.url.startsWith("/__local")) return;
 			const origin = request.headers.origin;
@@ -240,12 +242,13 @@ export async function createSandboxApp(
 		});
 		app.get("/__local/state", async () => ({
 			...composition.controlState?.(),
+			mode: input.mode,
 			scenariosAvailable: composition.scenarios.map((s) => s.name),
 			scenarioDescriptions: composition.scenarios.map(({ name, description }) => ({
 				name,
 				description,
 			})),
-			processes: context?.deps.processes.listAll(),
+			processes: deps.processes.listAll(),
 			uiUrl: input.urls.ui,
 			backendUrl: input.urls.backend,
 		}));
@@ -258,15 +261,23 @@ export async function createSandboxApp(
 					return reply.code(400).send({ error: "A known scenario and request id are required" });
 				if (!isRecord(scenarioInput))
 					return reply.code(400).send({ error: "Scenario input must be an object" });
+				const launcherId = scenario.launcherId ?? `sandbox.${scenario.name}`;
+				const existing = deps.launchRuns.getByIdempotencyKey(requestId);
+				if (existing && existing.launcherId !== launcherId) {
+					// The same scene may have moved from a dedicated launcher to a shared one.
+					if (existing.launcherId === `sandbox.${scenario.name}`)
+						return reply.code(202).send({ launchRunId: existing.id, instanceId: null });
+					return reply.code(409).send({ error: "This request ID belongs to another launcher" });
+				}
 				let launcherInput: Record<string, unknown>;
 				try {
-					launcherInput = (await scenario.prepareLaunch?.(requestId, scenarioInput)) ?? {};
+					launcherInput =
+						(await scenario.prepareLaunch?.(requestId, scenarioInput, !!existing)) ?? {};
 				} catch (error) {
 					if (error instanceof SandboxControlError)
 						return reply.code(error.statusCode).send({ error: error.message });
 					throw error;
 				}
-				const launcherId = scenario.launcherId ?? `sandbox.${scenario.name}`;
 				const admitted = await app.inject({
 					method: "POST",
 					url: `/api/launchers/${encodeURIComponent(launcherId)}/launch-runs`,

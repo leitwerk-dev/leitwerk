@@ -25,11 +25,19 @@ A scenario may instead set `launcherId` to use an existing launcher.
 
 `POST /__local/scenarios` accepts `{ name, requestId, input? }` and admits the launch
 through `/api/launchers/.../launch-runs` with `requestId` as its idempotency key.
-Optional `prepareLaunch(requestId, input)` seeds adapters and returns launcher input.
-It may run again with the same request id; its durable writes must be idempotent. Throw
+Optional `prepareLaunch(requestId, input, existingLaunch)` seeds adapters and returns
+launcher input. If the scenario moved to a shared launcher, its earlier
+`sandbox.<name>` IDs still replay. IDs from other launchers return HTTP 409.
+For the same launcher, `existingLaunch` lets a scenario detect a previous admission,
+including one from the UI. Its durable writes must be idempotent. Throw
 `SandboxControlError(status, message)` to reject a request. Startup delays belong to
 scenario registrations. Controls may emit local events and invoke `/__local/poll`;
 they must not assign process lifecycle state.
+
+HTTP 202 confirms admission. Read `GET /api/launch-runs/{launchRunId}` to check
+preparation and process creation. Keep local script choices associated with
+the request across restarts. Let the launcher set external IDs, repository
+bindings and branch names.
 
 In scripted mode, use `scriptedSandboxModel` with the profile configured by
 `sandboxConfig`. `readSandboxSettings(input, name)` reads local composition settings,
@@ -41,12 +49,18 @@ retains it, and preflight reads the same file.
 `createSandboxApp(config, input, factory)` applies the composition's process
 configuration. It returns the application context, polling, and an idempotent
 `stop()` that closes workers, the application and the composition. Register a
-composition-owned page at `/__local`. `/__local/state` contains scenario
-descriptions, processes and configured URLs alongside composition-owned state.
+composition-owned page at `/__local`. `/__local/state` contains `mode`,
+scenario descriptions, processes and configured URLs alongside composition-owned
+state. Register scenarios for the selected mode and advertise controls alongside
+the routes that implement them. Provider state alone does not imply a control
+is available.
 Controls accept only same-origin browser requests. Listeners use `127.0.0.1`.
 
 Use `startSandboxHarness(factory)` from `@leitwerk-dev/dev-sandbox/testing` to test a
 scripted composition with an ephemeral port and disposable storage.
+The listener binds after the factory runs. Read `input.urls.backend` when
+creating browser links. A restart can bind a different port. Keep installation
+identities and repository aliases stable across listener changes.
 
 Use `leitwerk-dev sandbox` with installed packages, or call the `/launcher` export
 with `{ publicRoot, workspaceRoot, compositionEntry }` from a source checkout.

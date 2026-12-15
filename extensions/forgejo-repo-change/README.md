@@ -13,7 +13,9 @@ checks repository visibility, SSH read access, and dry-run SSH write access befo
 launching. The `use_leitwerk` watcher launches labeled source issues through the
 same admission checks. Configure its profile, trigger/done labels, repositories,
 and polling interval under `process_configs.forgejo_repo_change_process.watchers`.
-See the [Forgejo integration](../forgejo/README.md) for provider configuration.
+Both launch paths use the same repository identity as Settings refresh, even
+when the API and website have different hosts. See the
+[Forgejo integration](../forgejo/README.md) for provider configuration.
 
 By default the selected Forgejo profile also names the Woodpecker and Git SSH
 profiles. Override this wiring in non-secret workflow configuration:

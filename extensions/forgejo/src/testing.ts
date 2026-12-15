@@ -64,6 +64,8 @@ interface LocalForgejoOptions {
 	root: string;
 	/** @public */
 	baseUrl: string;
+	/** @internal */
+	webBaseUrl?: () => string;
 	/** @public */
 	now?: () => number;
 	/** @public */
@@ -79,7 +81,9 @@ interface LocalForgejoOptions {
 /** Persistent local Forgejo. Register its client through setupForgejoIntegration. @public */
 export class LocalForgejoAdapter extends LocalForgeStore<LocalForgejoState, LocalForgejoOptions> {
 	/** @internal */
-	readonly baseUrl: string;
+	get baseUrl() {
+		return this.options.baseUrl;
+	}
 	/** @public */
 	constructor(options: LocalForgejoOptions) {
 		super(options, "forgejo.json", {
@@ -88,7 +92,6 @@ export class LocalForgejoAdapter extends LocalForgeStore<LocalForgejoState, Loca
 			repositories: [],
 			failAfterIssueWrite: false,
 		});
-		this.baseUrl = options.baseUrl;
 		for (const repo of this.state.repositories) {
 			repo.reactions ??= [];
 			repo.replies ??= [];
@@ -218,7 +221,7 @@ function forgejoClient(store: LocalForgejoAdapter): ForgejoClientLike {
 				title: input.title,
 				body: input.body,
 				state: "open",
-				html_url: `${store.baseUrl}/__local/receipts/${r.repository.id}/${number}`,
+				html_url: `${store.webBaseUrl}/__local/receipts/${r.repository.id}/${number}`,
 				updated_at: store.timestamp(),
 				user: { login: "leitwerk-bot" },
 				labels: r.labels.filter((l) => input.labels?.includes(l.id)),

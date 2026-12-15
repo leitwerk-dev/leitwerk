@@ -1,3 +1,4 @@
+import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import { waitForValue } from "@leitwerk-dev/test-support/integration";
 import { expect, test } from "vitest";
 import composition from "../../../sandbox/jira-gitlab-composition.js";
@@ -12,6 +13,36 @@ test("Jira scene discovery deduplicates launches and publishes both mapped repos
 	const process = await waitForValue(() => f.context.deps.processes.listAll()[0], Boolean, 12000);
 	if (!process) throw new Error("Missing Jira scene");
 	await f.wait(process.id, "plan_decision");
+	expect(process.externalUrl).toBe(`${f.url}/jira/browse/ATLAS-1`);
+	const settings = f.context.deps.scopedSettingsService;
+	const subject = settings
+		?.listScopes()
+		.subjects.find((s) => s.scopeType === "jira.component" && s.label.includes("Delivery API"));
+	if (!settings || !subject) throw new Error("Missing component settings");
+	const key = "jira-gitlab-change.repositories";
+	const mapping = (await settings.preview(subject.id)).fields.find(
+		(field) => field.key === key,
+	)?.override;
+	if (!mapping || !Array.isArray(mapping.value)) throw new Error("Missing repository mapping");
+	const value = [JSON.stringify({ ...JSON.parse(mapping.value[0]), projectId: 3 })];
+	settings.write({
+		subjectId: subject.id,
+		key,
+		value,
+		expectedRevision: mapping.revision,
+		reset: false,
+		actor: SYSTEM_ACTOR,
+	});
+	await f.restartOnNewPort();
+	await f.wait(process.id, "plan_decision");
+	const retained = await f.context.deps.scopedSettingsService?.preview(subject.id);
+	expect(retained?.fields.find((field) => field.key === key)?.effective?.value).toEqual(value);
+	const source = (await f.context.app.inject(`/api/processes/${process.id}`)).json().process
+		.externalUrl;
+	expect(source).toBe(`${f.url}/jira/browse/ATLAS-1`);
+	const snapshot = (await f.context.app.inject(`/api/processes/${process.id}/ui-snapshot`)).json();
+	expect(snapshot.process.externalUrl).toBe(source);
+	expect((await fetch(source)).status).toBe(200);
 	await f.post("/__local/jira/issues", payload);
 	expect(f.context.deps.processes.listAll()).toHaveLength(1);
 	expect(f.context.deps.projects.listByInstance(process.id)).toHaveLength(2);
@@ -26,6 +57,12 @@ test("Jira scene discovery deduplicates launches and publishes both mapped repos
 		12000,
 	);
 	expect(state.gitlab.mrs).toHaveLength(2);
+	expect(
+		f.context.deps.projects
+			.listByInstance(process.id)
+			.map((project) => project.externalUrl)
+			.sort(),
+	).toEqual(state.gitlab.mrs.map((mr: { web_url: string }) => mr.web_url).sort());
 	expect(state.jira.comments["501"] ?? []).toEqual([]);
 	expect(
 		state.jira.remoteLinks["501"].map((link: { object: { url: string } }) => link.object.url),
@@ -33,11 +70,17 @@ test("Jira scene discovery deduplicates launches and publishes both mapped repos
 		`${f.context.config.server.base_url}/processes/${process.id}`,
 		...state.gitlab.mrs.map((mr: { web_url: string }) => mr.web_url),
 	]);
+	const link = state.jira.remoteLinks["501"][0].object.url;
+	const redirect = await fetch(link, { redirect: "manual" });
+	expect(redirect.status).toBe(302);
+	expect(redirect.headers.get("location")).toBe(`${f.input.urls.ui}/processes/${process.id}`);
 	for (const mr of state.gitlab.mrs) {
-		const response = await f.context.app.inject(new URL(mr.web_url).pathname);
-		expect(response.statusCode).toBe(200);
-		expect(response.body).toContain("+Show the expected delivery date range.");
-		expect(response.body).not.toContain("+Display the expected delivery date range.");
+		expect(new URL(mr.web_url).origin).toBe(f.url);
+		const response = await fetch(mr.web_url);
+		expect(response.status).toBe(200);
+		const diff = await response.text();
+		expect(diff).toContain("+Show the expected delivery date range.");
+		expect(diff).not.toContain("+Display the expected delivery date range.");
 	}
 }, 60000);
 
@@ -64,7 +107,11 @@ test("the production GitLab launcher bypasses both optional turns in the sandbox
 		12000,
 	);
 	expect(state.gitlab.mrs).toHaveLength(1);
-	const response = await f.context.app.inject(new URL(state.gitlab.mrs[0].web_url).pathname);
-	expect(response.body).toContain("+Display the expected delivery date range.");
-	expect(response.body).toContain("+Show the date range for expected delivery.");
+	const url = state.gitlab.mrs[0].web_url;
+	expect(new URL(url).origin).toBe(f.url);
+	const response = await fetch(url);
+	expect(response.status).toBe(200);
+	const diff = await response.text();
+	expect(diff).toContain("+Display the expected delivery date range.");
+	expect(diff).toContain("+Show the date range for expected delivery.");
 }, 60000);

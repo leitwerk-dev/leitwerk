@@ -19,6 +19,7 @@ import {
 	jiraEligible,
 	jiraIsEpic,
 	jiraIssueExternalId,
+	jiraIssueUrl,
 	jiraSplitChildMatches,
 	jiraSubjectIdentity,
 	jiraToMarkdown,
@@ -407,7 +408,7 @@ export function createJiraGitLabLauncher() {
 			jiraBaseUrl: client.baseUrl,
 			issueId: issue.id,
 			issueKey: issue.key,
-			issueUrl: `${client.baseUrl}/browse/${encodeURIComponent(issue.key)}`,
+			issueUrl: jiraIssueUrl(client, issue.key),
 			prompt: jiraChangePrompt(issue),
 			issue,
 		};

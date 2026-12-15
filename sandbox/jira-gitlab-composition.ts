@@ -1,23 +1,29 @@
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import coding from "@leitwerk-dev/coding";
-import type { SandboxCompositionFactory } from "@leitwerk-dev/dev-sandbox";
+import { type SandboxCompositionFactory, scriptedSandboxModel } from "@leitwerk-dev/dev-sandbox";
 import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
-import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
+import gitlabExtension from "@leitwerk-dev/gitlab";
 import { LocalGitLabAdapter, setupGitLabIntegration } from "@leitwerk-dev/gitlab/testing";
 import { createGitLabRepoChange } from "@leitwerk-dev/gitlab-repo-change";
 import jira, { jiraSubjectIdentity, setupJiraIntegration } from "@leitwerk-dev/jira";
 import { createJiraGitLabChange } from "@leitwerk-dev/jira-gitlab-change";
-import { createPollingTestExtension, fixtureModelProviders } from "@leitwerk-dev/test-support";
+import { createPollingTestExtension } from "@leitwerk-dev/test-support";
 import { LocalGit } from "@leitwerk-dev/test-support/local-git";
+import { builtInDevelopment } from "./development.js";
 import { jiraGitLabScripts } from "./jira-gitlab-scripts.js";
 import { type JiraScene, JiraSceneStore, jiraComponents } from "./jira-gitlab-store.js";
+import { localGitExtension, localGitSsh, localIntegration } from "./local-integrations.js";
+import { localLink, registerLocalLinks } from "./local-links.js";
 
 const composition: SandboxCompositionFactory = (input) => {
 	if (input.mode !== "scripted") throw new Error("Jira/GitLab review scenes require scripted mode");
 	const git = new LocalGit(input.paths.directory);
-	const gitlab = new LocalGitLabAdapter(input.paths.directory, input.urls.backend);
+	const gitlab = new LocalGitLabAdapter(
+		input.paths.directory,
+		"https://gitlab.sandbox.test",
+		() => input.urls.backend,
+	);
 	const store = new JiraSceneStore(input.paths.directory, "https://jira.sandbox.test/context");
 	const now = () => store.state.now;
 	const direct = createGitLabRepoChange({ docker: false });
@@ -27,30 +33,38 @@ const composition: SandboxCompositionFactory = (input) => {
 	// Local file transport is confined to these seeds; no SSH material enters workers.
 	direct.process.repositoryCredentials = () => [];
 	coordinated.process.repositoryCredentials = () => [];
-	const client =
-		<T>(value: T) =>
-		(profile: string): T => {
-			if (profile !== "sandbox") throw new Error("Unknown local provider profile");
-			return value;
-		};
 	const providers = [
 		{
 			...createPollingTestExtension(jira.manifest, (api) =>
 				setupJiraIntegration(
 					api,
-					{ profiles: () => ["sandbox"], client: client(store.client()) },
+					localIntegration(
+						{
+							...store.client(),
+							get webBaseUrl() {
+								return `${input.urls.backend}/jira`;
+							},
+						},
+						"sandbox",
+					),
 					{ now },
 				),
 			),
 			scopedSettings: jira.scopedSettings,
 		},
-		createPollingTestExtension({ id: "gitlab", version: "0.3.0" }, (api) => {
-			return setupGitLabIntegration(
-				api,
-				{ profiles: () => ["sandbox"], client: client(gitlab.client()) },
-				{ now },
-			);
-		}),
+		createPollingTestExtension(gitlabExtension.manifest, (api) =>
+			setupGitLabIntegration(api, localIntegration(gitlab.client(), "sandbox"), { now }),
+		),
+	];
+	const gitSsh = localGitSsh("sandbox", git, (locator) =>
+		gitlab.state.projects.some((project) => project.ssh_url_to_repo === locator),
+	);
+	const extensions = [
+		coding,
+		localGitExtension(gitSsh),
+		...providers,
+		direct.extension,
+		coordinated.extension,
 	];
 	async function poll() {
 		store.state.now = Math.max(store.state.now, Date.now()) + 60_000;
@@ -68,17 +82,7 @@ const composition: SandboxCompositionFactory = (input) => {
 				watchers: { use_leitwerk: { enabled: true, profile: "sandbox", projects: ["100"] } },
 			},
 		},
-		development: {
-			extensions: [
-				"coding",
-				"gitlab",
-				"gitlab-repo-change",
-				"jira",
-				"jira-gitlab-change",
-				"git-ssh",
-			].map((name) => fileURLToPath(new URL("../", import.meta.resolve(`@leitwerk-dev/${name}`)))),
-			watchPaths: [fileURLToPath(new URL(".", import.meta.url))],
-		},
+		development: builtInDevelopment(extensions),
 		scenarios: [],
 		initialize() {
 			for (const name of ["delivery-api", "checkout-web", "design-system"]) {
@@ -97,53 +101,12 @@ const composition: SandboxCompositionFactory = (input) => {
 				gitlab.addProject(`atlas/${name}`, repo.bare);
 			}
 		},
-		createCatalog: () =>
-			buildExtensionCatalogFromModules([
-				coding,
-				{
-					manifest: { id: "sandbox-model", version: "1.0.0" },
-					modelProviders: fixtureModelProviders({
-						id: "sandbox-model",
-						modelId: "scripted",
-						server: true,
-					}),
-				},
-				{
-					manifest: { id: "git-ssh", version: "0.3.0" },
-					setupServer(api) {
-						api.provide(gitSshIntegration, {
-							profiles: () => ["sandbox"],
-							async preflight(request) {
-								const project = gitlab.state.projects.find(
-									(project) => project.ssh_url_to_repo === request.repoLocator,
-								);
-								if (!project || request.credentialRef !== "sandbox")
-									return {
-										ok: false,
-										access: "read",
-										detail: "Repository is outside this sandbox",
-									};
-								git.head(request.repoLocator, request.baseBranch);
-								if (request.requireWrite)
-									git.run(request.repoLocator, [
-										"push",
-										"--dry-run",
-										request.repoLocator,
-										`${request.baseBranch}:refs/heads/sandbox-preflight`,
-									]);
-								return { ok: true };
-							},
-						});
-					},
-				},
-				...providers,
-				direct.extension,
-				coordinated.extension,
-			]),
+		createCatalog: () => buildExtensionCatalogFromModules([scriptedSandboxModel, ...extensions]),
 		scriptedPi: (context) => jiraGitLabScripts(git, context, gitlab.state.projects),
 		controlState: () => ({ jira: store.state, gitlab: gitlab.state }),
 		poll,
 		async registerControls(context) {
+			registerLocalLinks(context.app, input);
 			const settings = context.deps.scopedSettingsService;
 			if (!settings) throw new Error("Scoped settings are required");
 			await settings.refresh();
@@ -180,6 +143,9 @@ const composition: SandboxCompositionFactory = (input) => {
 				store.state.mappingsSeeded = true;
 				store.save();
 			}
+			context.app.get<{ Params: { id: string } }>("/processes/:id", async (request, reply) =>
+				reply.redirect(`${input.urls.ui}/processes/${encodeURIComponent(request.params.id)}`),
+			);
 			context.app.get("/__local", async (_request, reply) =>
 				reply
 					.type("text/html")
@@ -204,7 +170,7 @@ const composition: SandboxCompositionFactory = (input) => {
 				return reply
 					.type("text/plain")
 					.send(
-						`${issue.key}: ${issue.fields.summary}\n\n${issue.fields.description}\n\nStatus: ${issue.fields.status.name ?? issue.fields.status.statusCategory.key}\nLabels: ${issue.fields.labels.join(", ")}\n\nLinks:\n${(store.state.remoteLinks[issue.id] ?? []).map((link) => `${link.object.title}: ${link.object.url}`).join("\n")}\n\n${(store.state.comments[issue.id] ?? []).map((comment) => comment.body).join("\n\n")}`,
+						`${issue.key}: ${issue.fields.summary}\n\n${issue.fields.description}\n\nStatus: ${issue.fields.status.name ?? issue.fields.status.statusCategory.key}\nLabels: ${issue.fields.labels.join(", ")}\n\nLinks:\n${(store.state.remoteLinks[issue.id] ?? []).map((link) => `${link.object.title}: ${localLink(link.object.url, input.urls.backend)}`).join("\n")}\n\n${(store.state.comments[issue.id] ?? []).map((comment) => comment.body).join("\n\n")}`,
 					);
 			});
 			context.app.get<{ Params: { repo: string; iid: string } }>(

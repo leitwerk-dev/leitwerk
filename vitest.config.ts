@@ -76,6 +76,7 @@ export default defineConfig({
 	},
 	test: {
 		reporters: ["agent"],
+		tags: [{ name: "sandbox-start" }],
 		setupFiles: [resolve(repoRoot, "tests/vitest.setup.ts")],
 		execArgv: sharedExecArgv,
 		projects: [

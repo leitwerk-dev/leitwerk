@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer } from "node:net";
 import type { SandboxCompositionFactory } from "@leitwerk-dev/dev-sandbox";
 import { startSandboxHarness } from "@leitwerk-dev/dev-sandbox/testing";
 import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
@@ -30,6 +32,11 @@ export async function fixture(
 	return {
 		...driver,
 		root: sandbox.root,
+		get url() {
+			return sandbox.url;
+		},
+		controlState: sandbox.controlState,
+		admitScenario: sandbox.admitScenario,
 		input: sandbox.input,
 		config: sandbox.config,
 		get context() {
@@ -39,14 +46,38 @@ export async function fixture(
 			return new Notebook(sandbox.root);
 		},
 		restart: sandbox.restart,
-		async launch(name: string, launcherInput: Record<string, unknown> = {}, production = false) {
-			const response = await postImmediateLaunch(
-				sandbox.url,
-				production ? name : `sandbox.${name}`,
-				{
-					launcherInput,
-				},
+		async restartOnNewPort() {
+			// A waiting decision is visible before the worker finishes its last snapshot.
+			await waitForValue(
+				() => sandbox.context.deps.leases.listActive(),
+				(leases) => !leases.length,
+				12000,
 			);
+			// Reserve the previous port until the restarted listener has bound a different one.
+			const oldPort = Number(new URL(sandbox.url).port);
+			const reservation = createServer();
+			try {
+				await sandbox.restart(async () => {
+					reservation.listen(oldPort, "127.0.0.1");
+					await once(reservation, "listening");
+				});
+			} finally {
+				reservation.close();
+			}
+		},
+		async launch(name: string, launcherInput: Record<string, unknown> = {}, production = false) {
+			if (!production) {
+				const response = await sandbox.admitScenario(name, { input: launcherInput });
+				expect(response.statusCode, JSON.stringify(response.body)).toBe(202);
+				const run = await waitForValue(
+					() => sandbox.context.deps.launchRuns.getById(String(response.body.launchRunId)),
+					(run) => Boolean(run?.instanceId) || run?.status === "failed",
+					12000,
+				);
+				if (!run?.instanceId) throw new Error(`Scenario launch failed: ${JSON.stringify(run)}`);
+				return run.instanceId;
+			}
+			const response = await postImmediateLaunch(sandbox.url, name, { launcherInput });
 			const body = (await response.json()) as { process: { id: string } };
 			expect(response.status, JSON.stringify(body)).toBe(201);
 			return body.process.id;
@@ -60,12 +91,16 @@ export async function fixture(
 			if (!question) throw new Error("Missing question");
 			return question;
 		},
-		answerFirstOption: (question: ProcessQuestionRequest) =>
+		answer: (question: ProcessQuestionRequest, option: number) =>
 			driver.post(
 				`/api/processes/${question.instanceId}/question-requests/${question.id}/answers`,
 				{
 					draft: [
-						{ selectedOptionIds: [question.questions[0].options[0].id], freeText: "", comment: "" },
+						{
+							selectedOptionIds: [question.questions[0].options[option].id],
+							freeText: "",
+							comment: "",
+						},
 					],
 				},
 			),

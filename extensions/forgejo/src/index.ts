@@ -1,7 +1,9 @@
+import { registerRepositoryDiscovery } from "@leitwerk-dev/coding/repository-host";
 import {
 	coreHostCapabilities,
 	type LeitwerkExtensionModule,
 	repositorySettingsIdentity,
+	type ServerExtensionAPI,
 	scopedSettingsCapability,
 } from "@leitwerk-dev/process-sdk";
 import { type ForgejoIntegration, forgejoIntegration } from "./capability.js";
@@ -25,30 +27,22 @@ const extension: LeitwerkExtensionModule = {
 		const profiles = parseForgejoProfiles(config);
 		const ticketCreation = parseForgejoTicketCreationConfig(config);
 		const settings = api.get(scopedSettingsCapability);
-		if (settings && !Array.isArray(settings))
-			settings.registerDiscovery("repository", async () => {
-				const subjects = [];
-				for (const profile of profiles.values()) {
-					for (const repo of await new ForgejoClient(profile).listRepositories()) {
-						if (repo.id === undefined) continue;
-						subjects.push({
-							scopeType: "repository",
-							identity: repositorySettingsIdentity(profile.baseUrl, repo.id),
-							label: repo.full_name,
-							aliases: [repo.ssh_url, ...(repo.clone_url ? [repo.clone_url] : [])],
-						});
-					}
-				}
-				return subjects;
-			});
+		function requireProfile(name: string) {
+			const profile = profiles.get(name);
+			if (!profile) throw new Error(`Unknown Forgejo profile '${name}'`);
+			return profile;
+		}
 		const integration: ForgejoIntegration = {
-			profiles() {
-				return [...profiles.keys()].sort();
-			},
-			client(profile) {
-				const value = profiles.get(profile);
-				if (!value) throw new Error(`Unknown Forgejo profile '${profile}'`);
-				return new ForgejoClient(value);
+			profiles: () => [...profiles.keys()].sort(),
+			client: (name) => new ForgejoClient(requireProfile(name)),
+			settingsOrigin(name, repo) {
+				const origin = new URL(requireProfile(name).baseUrl).origin;
+				const web = new URL(repo.html_url).origin;
+				// Earlier launches bound the website when discovery had not yet run.
+				if (origin === web || !settings || Array.isArray(settings)) return origin;
+				const retained = (url: string) =>
+					settings.findSubject("repository", repositorySettingsIdentity(url, repo.id));
+				return !retained(origin) && retained(web) ? web : origin;
 			},
 		};
 		setupForgejoIntegration(api, integration, ticketCreation);
@@ -57,9 +51,9 @@ const extension: LeitwerkExtensionModule = {
 
 export default extension;
 
-/** Register shared tools and polling with an explicit integration. @public */
+/** Register shared discovery, tools and polling with an explicit integration. @public */
 export function setupForgejoIntegration(
-	api: Parameters<NonNullable<LeitwerkExtensionModule["setupServer"]>>[0],
+	api: ServerExtensionAPI,
 	integration: ForgejoIntegration,
 	ticketCreation: import("./client.js").ForgejoTicketCreationConfig = {
 		defaultLabels: ["created-by-leitwerk"],
@@ -72,6 +66,7 @@ export function setupForgejoIntegration(
 	} = {},
 ) {
 	api.provide(forgejoIntegration, integration);
+	registerRepositoryDiscovery(api, integration);
 	const deps = api.get(coreHostCapabilities.serverSetup);
 	if (!deps || Array.isArray(deps)) return;
 	registerForgejoTools(api, integration, ticketCreation, deps.projects);

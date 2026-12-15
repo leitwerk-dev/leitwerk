@@ -1,7 +1,11 @@
 import { conflictKey } from "@leitwerk-dev/coding/repository-rebase";
 import { FORGEJO_PR_CONFLICT_KIND, setupForgejoIntegration } from "@leitwerk-dev/forgejo";
 import { GITHUB_PR_STATE_KIND, setupGitHubIntegration } from "@leitwerk-dev/github";
-import type { CoreServerSetupDeps, ServerExtensionAPI } from "@leitwerk-dev/process-sdk";
+import {
+	type CoreServerSetupDeps,
+	coreHostCapabilities,
+	type ServerExtensionAPI,
+} from "@leitwerk-dev/process-sdk";
 import { createTestServerSetupCapability } from "@leitwerk-dev/test-support";
 import { describe, expect, it, vi } from "vitest";
 
@@ -50,7 +54,11 @@ for (const provider of ["forgejo", "github"] as const) {
 				observe,
 			},
 		} as unknown as Partial<CoreServerSetupDeps>);
-		const api = { get: () => deps, provide() {}, tool() {} } as unknown as ServerExtensionAPI;
+		const api = {
+			get: (token: unknown) => (token === coreHostCapabilities.serverSetup ? deps : undefined),
+			provide() {},
+			tool() {},
+		} as unknown as ServerExtensionAPI;
 		const integration = { client: () => client } as never;
 		const options = { now: () => now };
 		const poller =

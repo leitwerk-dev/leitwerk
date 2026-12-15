@@ -105,10 +105,11 @@ describe("runtime comparison", () => {
 			).warning,
 		).toBe(warning);
 	});
-	it("compares separate E2E and jsdom timings with historical combined timings", () => {
+	it("compares split sandbox and jsdom timings with historical combined timings", () => {
 		const legacy = {
 			...report(),
 			phases: [
+				{ phase: "test:integration", seconds: 30 },
 				{ phase: "test:e2e", seconds: 100 },
 				{ phase: "test:browser", seconds: 30 },
 			],
@@ -116,6 +117,8 @@ describe("runtime comparison", () => {
 		const current = {
 			...legacy,
 			phases: [
+				{ phase: "test:sandbox-start", seconds: 5 },
+				{ phase: "test:integration", seconds: 25 },
 				{ phase: "test:e2e:process", seconds: 90 },
 				{ phase: "test:ui-integration", seconds: 10 },
 				{ phase: "test:browser", seconds: 30 },
@@ -124,8 +127,8 @@ describe("runtime comparison", () => {
 		// Baselines can contain both report shapes during rollout.
 		const samples = Array.from({ length: 10 }, (_, index) => (index % 2 ? legacy : current));
 		expect(compareRuntime(current, samples)).toMatchObject({
-			baselineSeconds: 130,
-			currentSeconds: 130,
+			baselineSeconds: 160,
+			currentSeconds: 160,
 			growthPercent: 0,
 			warning: false,
 		});

@@ -42,6 +42,11 @@ persistent local scenarios.
 paginated discovery and issue/comment reads, including installations below a URL
 context path. Load it with `jira-gitlab-change` to launch coordinated GitLab changes.
 
+An injected client can supply a separate `webBaseUrl` for issue links in
+ticket receipts and coordinated GitLab changes. The installation `baseUrl`
+still identifies projects, components and issues. Configured Jira profiles
+use their existing base URL for both purposes.
+
 `jira_get_source_issue` returns `descriptionMarkdown` for Markdown consumers while
 `fields.description` retains the original Jira wiki markup. The shared
 `jiraToMarkdown` and `markdownToJira` converters preserve code and escaped

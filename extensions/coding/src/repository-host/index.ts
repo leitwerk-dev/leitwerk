@@ -1,5 +1,6 @@
 export {
 	type RepositoryProjectBinding,
+	registerRepositoryDiscovery,
 	resolveRepositoryProjectBinding,
 } from "./project-binding.js";
 export {

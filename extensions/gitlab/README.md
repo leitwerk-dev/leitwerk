@@ -106,6 +106,9 @@ conflict observations remain available.
 `gitlab_approve_merge_request` approves the bound MR when its current source SHA matches the supplied full SHA. The write key includes that SHA. A repeated call reconciles the bot's existing approval and does not approve again. A SHA that is no longer HEAD is left unapproved. `gitlab_unapprove_merge_request` removes that approval when the same SHA is still HEAD. A repeated call does not unapprove again. A moved HEAD is left unchanged so the next review can decide.
 
 The extension contains no Renovate selection or repair policy. `./testing` exports a persistent `LocalGitLabAdapter` with real local repository ancestry for integration tests.
+When using a movable HTTP listener, pass a browser origin callback as the
+third constructor argument. Issue and merge request links follow that listener.
+Existing projects keep the installation origin used for Settings and mappings.
 
 ## CI repair evidence
 

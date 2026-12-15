@@ -6,6 +6,8 @@ import type { AppContext } from "@leitwerk-dev/server";
 import type { LocalGit } from "@leitwerk-dev/test-support/local-git";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
 
+import { scriptedTools } from "./scripted-turns.js";
+
 /** Script the real turn contracts; publication remains owned by the workflow. */
 export function jiraGitLabScripts(
 	git: LocalGit,
@@ -17,13 +19,19 @@ export function jiraGitLabScripts(
 		toolCallScriptResolver(input) {
 			const process = input.instanceId ? context().deps.processes.getById(input.instanceId) : null;
 			if (!process || !input.workspaceRoot) throw new Error("Missing scripted workspace");
+			if (
+				process.processId !== "gitlab_repo_change_process" &&
+				process.processId !== "jira_gitlab_change_process"
+			)
+				throw new Error(`Unsupported scripted process '${process.processId}'`);
 			const projects = context().deps.projects.listByInstance(process.id);
 			const turn = process.selectedTurnId;
+			const call = scriptedTools(input);
 			const result = (toolName: string, args: Record<string, unknown>) => ({
 				thinkingChunks: [
 					`Scripted example: ${turn}. Keep the delivery wording consistent across the selected repositories and record a separate result for each checkout.`,
 				],
-				calls: [{ toolName, args }],
+				calls: [call(toolName, args)],
 			});
 			const markdown = (markdown: string) => result("markdown_result", { markdown });
 			const names = projects.map((project) => {
@@ -43,7 +51,7 @@ export function jiraGitLabScripts(
 							(name) =>
 								`${name}\n\nUpdate the repository overview, delivery contract, and customer-facing wording. Preserve existing date and time-zone behavior.`,
 						),
-						"### Validation\n\nCheck staged, unstaged, and new files; run whitespace checks in every checkout. After approval, simplify the changes and publish a merge request for each changed repository.",
+						"### Validation\n\nCheck staged, unstaged and new files. Run whitespace checks in every checkout. Follow the selected approval and simplification settings, then publish a merge request for each changed repository.",
 					].join("\n\n"),
 					acceptanceCriteria: [
 						"API and checkout use the same delivery-window wording",
@@ -102,13 +110,13 @@ export function jiraGitLabScripts(
 							markdown: `${names.join("\n\n")}\n\nUpdated the delivery contract and wording. Staged README changes, unstaged notes, and a new customer-copy file are ready for simplification. Whitespace checks passed in every repository.`,
 						})
 					: markdown(
-							"Applied the saved findings in every repository: combined the duplicated customer-copy sentences and retained the delivery contract. Re-ran staged and unstaged whitespace checks; all passed. Changes remain uncommitted for delivery.",
+							"Combined the duplicated customer-copy sentences in every repository and retained the delivery contract. Staged and unstaged whitespace checks passed. Changes remain uncommitted for delivery.",
 						);
 			}
-			if (input.tools.some((tool) => tool.name === "cannot_repair"))
+			if (turn === "revise_from_merge_request_feedback" || turn === "repair_gitlab_pipeline")
 				return result("cannot_repair", {
 					markdown:
-						"This scripted review scene has no repair recipe. Use the sandbox controls to supply a passing pipeline or inspect the operator actions.",
+						"The scripted review ends at open merge requests. Inspect the operator actions to resolve this delivery problem.",
 				});
 			throw new Error(`No scripted Jira/GitLab behavior for ${turn}`);
 		},

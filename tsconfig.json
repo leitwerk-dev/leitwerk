@@ -73,9 +73,6 @@
 			"path": "extensions/ticket-creation"
 		},
 		{
-			"path": "sandbox"
-		},
-		{
 			"path": "extensions/forgejo"
 		},
 		{
@@ -110,6 +107,9 @@
 		},
 		{
 			"path": "packages/workflow-graph"
+		},
+		{
+			"path": "sandbox"
 		}
 	],
 	"files": []

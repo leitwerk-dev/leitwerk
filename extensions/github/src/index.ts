@@ -1,8 +1,8 @@
+import { registerRepositoryDiscovery } from "@leitwerk-dev/coding/repository-host";
 import {
 	coreHostCapabilities,
 	type LeitwerkExtensionModule,
-	repositorySettingsIdentity,
-	scopedSettingsCapability,
+	type ServerExtensionAPI,
 } from "@leitwerk-dev/process-sdk";
 import {
 	parseTicketCreationConfig,
@@ -31,23 +31,6 @@ const extension: LeitwerkExtensionModule = {
 	manifest,
 	setupServer(api, config) {
 		const profiles = parseGitHubProfiles(config);
-		const settings = api.get(scopedSettingsCapability);
-		if (settings && !Array.isArray(settings))
-			settings.registerDiscovery("repository", async () => {
-				const subjects = [];
-				for (const profile of profiles.values()) {
-					for (const repo of await new GitHubClient(profile).listRepositories()) {
-						if (repo.id === undefined) continue;
-						subjects.push({
-							scopeType: "repository",
-							identity: repositorySettingsIdentity(repo.html_url, repo.id),
-							label: repo.full_name,
-							aliases: [repo.ssh_url, ...(repo.clone_url ? [repo.clone_url] : [])],
-						});
-					}
-				}
-				return subjects;
-			});
 		const integration: GitHubReviewIntegration = {
 			profiles: () => [...profiles.keys()],
 			client(profile) {
@@ -65,9 +48,9 @@ const extension: LeitwerkExtensionModule = {
 
 export default extension;
 
-/** Register shared tools and polling with an explicit integration. @public */
+/** Register shared discovery, tools and polling with an explicit integration. @public */
 export function setupGitHubIntegration(
-	api: Parameters<NonNullable<LeitwerkExtensionModule["setupServer"]>>[0],
+	api: ServerExtensionAPI,
 	integration: GitHubIntegration,
 	options: {
 		/** @public */
@@ -77,6 +60,7 @@ export function setupGitHubIntegration(
 	} = {},
 ) {
 	api.provide(githubIntegration, integration);
+	registerRepositoryDiscovery(api, integration);
 	const deps = api.get(coreHostCapabilities.serverSetup);
 	if (!deps || Array.isArray(deps)) return;
 	registerGitHubTools(api, integration);

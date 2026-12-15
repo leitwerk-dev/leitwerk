@@ -51,7 +51,9 @@ use a separate API token and a distinct `bot_login` for the same GitHub API host
 ## Explicit integration composition
 
 `GitHubClientLike` and `setupGitHubIntegration` let local compositions supply a
-client while retaining shared tools and watchers. GitHub PR review uses a separate
+client while retaining shared tools and watchers. Supply `profiles()` to
+include those clients in repository discovery. Settings identifies repositories
+by their web origin and ID and records the clone aliases. GitHub PR review uses a separate
 internal capability that the GitHub extension registers at startup. Local reviewer
 tests can provide it explicitly using `LocalGitHubAdapter.reviewClient()`. The
 optional provider clock changes polling eligibility; it does not bypass event
@@ -95,7 +97,8 @@ rename durable protocol identities.
 
 Import `LocalGitHubAdapter` from `@leitwerk-dev/github/testing` and supply its
 `client()` through `setupGitHubIntegration`. Construct the adapter with an owned
-`root` directory, a local `baseUrl`, and an optional `now` clock. Provider state
+`root` directory, a local `baseUrl`, and an optional `now` clock. A `webBaseUrl`
+callback can supply the current listener for issue and PR links. Provider state
 persists in `github.json`; unknown resources fail locally. Production registration
 does not import this entrypoint. The adapter never falls back to HTTP.
 

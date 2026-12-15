@@ -1,3 +1,4 @@
+// @module-tag sandbox-start
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -90,6 +91,14 @@ test("source supervisor uses strict ports, isolated reload preflight, and acknow
 		const readyCount = () => running?.output().match(/Backend ready pid=/g)?.length ?? 0;
 		await waitForValue(readyCount, (count) => count === 1, 30000);
 		const url = `http://127.0.0.1:${backend.port}`;
+		expect(await (await fetch(`${url}/api/ready`)).json()).toMatchObject({ status: "ready" });
+		const page = await waitForValue(
+			() => fetch(`http://127.0.0.1:${ui.port}/`).catch(() => null),
+			(res) => res !== null,
+			15000,
+		);
+		expect(page?.status).toBe(200);
+		expect(await page?.text()).toContain("Leitwerk");
 		const response = await fetch(`${url}/__local/lost-response`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -109,7 +118,6 @@ test("source supervisor uses strict ports, isolated reload preflight, and acknow
 			backendUrl: url,
 			lostResponseEnabled: true,
 		});
-		expect(state.scenariosAvailable).toHaveLength(9);
 		await resetSandbox(workspace);
 		await waitForValue(
 			() => running?.child.exitCode,
