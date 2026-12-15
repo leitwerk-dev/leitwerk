@@ -219,6 +219,8 @@ export async function executeSelectedTurn(
 					`Selected turn '${currentTurnId}' of type '${selectedTurnType}' cannot call run.turn()`,
 				);
 			}
+			// Custom worker handlers may supply a different definition from the compiled turn.
+			const custom = turnDef !== resolvedWorkerProcess.turns.get(currentTurnId)?.definition;
 			const llmSession = input.session;
 			turnDef = applyOutcomeContract(
 				turnDef,
@@ -229,7 +231,7 @@ export async function executeSelectedTurn(
 						llmSession.iteration,
 					),
 			);
-			assertValidLlmTurnDefinition(currentTurnId, turnDef);
+			if (custom) assertValidLlmTurnDefinition(currentTurnId, turnDef);
 			if (!piHandle) {
 				throw new TurnExecutionError(
 					currentTurnId,

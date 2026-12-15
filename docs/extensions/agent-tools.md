@@ -80,6 +80,8 @@ const verifyBuild = llmTurn({
 });
 ```
 
+LLM outcome names must differ from Pi built-in and framework tool names. Each explicit `turnResultMarkdownParameter` must name a required string, including when the outcome publishes no product.
+
 `requiredOutcomeMarkdown` reserves the `markdown` argument and requires it on both tools. To publish from one outcome, declare a separate required string such as `report`. Set `turnResultMarkdownParameter: "report"` and `publishedProduct` on that outcome. Its tool now takes `report` in place of `markdown`.
 
 After accepting a result, the worker records parameters and Markdown, requests a bounded acknowledgement from the model, uploads the session snapshot, and waits for durable server confirmation.

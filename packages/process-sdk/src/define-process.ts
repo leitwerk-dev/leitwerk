@@ -37,6 +37,7 @@ import {
 } from "./process-graph.js";
 import type { ServerExtensionEventMap } from "./server-events.js";
 import {
+	routeTargetCount,
 	validateProcessActionPreviewDefinition,
 	validateProcessActionSchedulingDefinition,
 	validateTurnDefinition,
@@ -76,7 +77,7 @@ type ProcessQueuedInput = Parameters<ServerProcessContext["queueInput"]>[0];
 type MaybePromise<T> = T | Promise<T>;
 
 /** @public */
-type StaticRouteTarget = {
+export type StaticRouteTarget = {
 	choose?: never;
 	branches?: never;
 	to?: TurnId;
@@ -496,11 +497,7 @@ function normalizeStaticRouteTarget(
 	target: StaticRouteTarget,
 	knownTurnIds: ReadonlySet<TurnId>,
 ): NormalizedRouteTarget {
-	const declaredTargetCount =
-		(target.to !== undefined ? 1 : 0) +
-		(target.complete === true ? 1 : 0) +
-		(target.lifecycleStatus !== undefined ? 1 : 0);
-	if (declaredTargetCount !== 1) {
+	if (routeTargetCount(target) !== 1) {
 		throw new Error(
 			`${context} must declare exactly one target via 'to', 'complete', or 'lifecycleStatus'`,
 		);
@@ -531,7 +528,7 @@ function buildOutcomeTransition<TParams, TState>(
 			`Turn '${turnId}' outcome '${outcome}' must compile state routing before a static transition`,
 		);
 	}
-	if (!hasDeclaredStaticRouteTarget(target)) {
+	if (!routeTargetCount(target)) {
 		return { nextTurnId: turnId };
 	}
 	return normalizeStaticRouteTarget(`Turn '${turnId}' outcome '${outcome}'`, target, knownTurnIds);
@@ -916,61 +913,6 @@ function compileMappedTurnTransitions<TParams, TState>(input: {
 	});
 }
 
-function hasDeclaredStaticRouteTarget(target: StaticRouteTarget): boolean {
-	return (
-		target.to !== undefined || target.complete === true || target.lifecycleStatus !== undefined
-	);
-}
-
-function resolveExternalActionRoute<TParams, TState>(input: {
-	turnId: TurnId;
-	externalActionId: string;
-	spec: ProcessHumanTurnExternalActionSpec<TParams, TState>;
-	knownTurnIds: ReadonlySet<TurnId>;
-}): NormalizedActionRoute {
-	const target = normalizeStaticRouteTarget(
-		`Human turn '${input.turnId}' external action '${input.externalActionId}'`,
-		input.spec,
-		input.knownTurnIds,
-	);
-	return {
-		...target,
-		trigger: getExternalActionTransitionTrigger({ externalActionId: input.externalActionId }),
-	};
-}
-
-function validateExternalActionPublishedInputTarget<TParams, TState>(input: {
-	turnId: TurnId;
-	externalActionId: string;
-	spec: ProcessHumanTurnExternalActionSpec<TParams, TState>;
-	turnDefinitionsById: TurnDefinitionRecord<TParams, TState>;
-}): void {
-	const publication = input.spec.publishInput;
-	if (!publication) {
-		return;
-	}
-	if (input.spec.to === undefined) {
-		throw new Error(
-			`Human turn '${input.turnId}' external action '${input.externalActionId}' publishes input '${publication.productName}' but does not route to a consuming turn`,
-		);
-	}
-	const targetTurn = input.turnDefinitionsById[input.spec.to];
-	if (!targetTurn || targetTurn.kind !== "llm") {
-		throw new Error(
-			`Human turn '${input.turnId}' external action '${input.externalActionId}' publishes input '${publication.productName}' but target turn '${input.spec.to}' is not an LLM turn`,
-		);
-	}
-	const consumed = new Set([
-		...(targetTurn.consumedProducts ?? []),
-		...(targetTurn.optionalConsumedProducts ?? []),
-	]);
-	if (!consumed.has(publication.productName)) {
-		throw new Error(
-			`Human turn '${input.turnId}' external action '${input.externalActionId}' publishes input '${publication.productName}' but target turn '${input.spec.to}' does not consume it`,
-		);
-	}
-}
-
 function validateActionPrimaryPrompt(
 	turnId: TurnId,
 	actionId: string,
@@ -1069,20 +1011,30 @@ function compileExternalActionTransitions<TParams, TState>(
 	},
 	actionIdByTrigger = new Map<string, string>(),
 ): readonly ProcessTurnTransition[] {
-	const entries = Object.entries(input.spec.externalActions ?? {});
-	return compileDeclarations(entries, ([externalActionId, actionSpec]) => {
-		const route = { ...input, externalActionId, spec: actionSpec };
-		validateExternalActionPublishedInputTarget(route);
-		const transition = resolveExternalActionRoute(route);
-		const existingActionId = actionIdByTrigger.get(transition.trigger);
-		if (existingActionId) {
-			throw new Error(
-				`Human turn '${input.turnId}' contains duplicate trigger '${transition.trigger}' across action '${existingActionId}' and external action '${externalActionId}'`,
-			);
-		}
-		actionIdByTrigger.set(transition.trigger, externalActionId);
-		return transition;
-	});
+	return compileDeclarations(
+		Object.entries(input.spec.externalActions ?? {}),
+		([externalActionId, action]) => {
+			const context = `Turn '${input.turnId}' external action '${externalActionId}'`;
+			const target = normalizeStaticRouteTarget(context, action, input.knownTurnIds);
+			const trigger = getExternalActionTransitionTrigger({ externalActionId });
+			const existing = actionIdByTrigger.get(trigger);
+			if (existing)
+				throw new Error(`${context} duplicates trigger '${trigger}' of action '${existing}'`);
+			if (action.publishInput) {
+				const { productName } = action.publishInput;
+				const consumer = target.nextTurnId && input.turnDefinitionsById[target.nextTurnId];
+				const publication = `${context} publishes input '${productName}' but target turn '${target.nextTurnId}'`;
+				if (!consumer || consumer.kind !== "llm")
+					throw new Error(`${publication} is not an LLM turn`);
+				if (
+					!consumer.consumedProducts?.includes(productName) &&
+					!consumer.optionalConsumedProducts?.includes(productName)
+				)
+					throw new Error(`${publication} does not consume it`);
+			}
+			return { ...target, trigger };
+		},
+	);
 }
 
 function validateHappyPathConnectivity(input: ProcessGraphView): string[] {

@@ -1042,13 +1042,18 @@ export function createRepositoryChangePublication<P>(
 		ctx.reportProgress(deliveryProgress(current, adapter.label, "await_evidence"));
 		return result("awaiting");
 	};
-	type ExternalAction = ProcessHumanTurnExternalActionSpec<P, RepositoryChangeState>;
+	type ExternalAction<Event = unknown> = ProcessHumanTurnExternalActionSpec<
+		P,
+		RepositoryChangeState,
+		Event
+	>;
 	const deliveryActions: Record<string, ExternalAction> = Object.create(null);
 	const operatorActions: Record<string, ExternalAction> = {};
-	function addDeliveryAction(action: ExternalAction) {
+	function addDeliveryAction<Event>(action: ExternalAction<Event>) {
 		if (Object.hasOwn(deliveryActions, action.id))
 			throw new Error(`Duplicate external action '${action.id}' on '${ids.deliver}'`);
-		deliveryActions[action.id] = action;
+		deliveryActions[action.id] = action as ExternalAction;
+		return deliveryActions[action.id];
 	}
 	for (const source of adapter.sources) {
 		if (adapter.maintenance && source.kind === "observation") continue;
@@ -1111,14 +1116,13 @@ export function createRepositoryChangePublication<P>(
 			["ci", ids.ciRepair],
 			["operator", ids.operator],
 		] as const) {
-			const action: ExternalAction = {
+			const action = addDeliveryAction({
 				id: `maintenance_${kind}`,
 				label: "Maintain MR",
 				source: adapter.maintenance.source,
 				to,
-				effect: ({ event }) => ({ state: (event as PublicationMaintenanceEvent).state }),
-			};
-			addDeliveryAction(action);
+				effect: ({ event }) => ({ state: event.state }),
+			});
 			if (kind === "feedback" || kind === "conflict") operatorActions[action.id] = action;
 		}
 	}

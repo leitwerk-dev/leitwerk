@@ -164,6 +164,8 @@ const review = humanTurn({
 });
 ```
 
+The form fields `primaryPrompt` and `publish` in this example are internal APIs. Their behavior can change between releases.
+
 Leitwerk supplies Retry and Continue. A server extension can request a retry through `deps.commands.retryProcess(instanceId)` under the process lock.
 
 ### External actions

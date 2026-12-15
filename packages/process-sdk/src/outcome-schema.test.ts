@@ -147,6 +147,18 @@ it("rejects resolvers that redeclare the worker's Markdown argument", () => {
 	);
 });
 
+it("requires a declared string when an outcome replaces injected Markdown", () => {
+	const turn = llmTurn({
+		description: "Publish",
+		prompt: "Publish the report.",
+		turnResultMarkdown: requiredOutcomeMarkdown,
+		outcomes: {
+			done: { description: "Save", parameters: {}, turnResultMarkdownParameter: "body" },
+		},
+	});
+	expect(() => resolveOutcomeContract(turn, { params: {}, state: {} })).toThrow(/body.*string/);
+});
+
 it("rejects a resolved schema that invalidates a published Markdown field", () => {
 	const turn = llmTurn({
 		description: "Publish",
@@ -189,6 +201,7 @@ it("freezes contextual contracts, including Markdown, while new starts resolve c
 	});
 	const frozen = resolveOutcomeContract(turn, { params: {}, state: { canWrite: false } });
 	const replacement = applyOutcomeContract(turn, JSON.parse(JSON.stringify(frozen)));
+	expect(() => applyOutcomeContract(turn, { ...frozen, outcomes: {} })).toThrow(/completion tool/);
 	const saved = replacement.outcomes?.done;
 	assert.isDefined(saved);
 	const input = { action: { kind: "write", text: "ok" } };

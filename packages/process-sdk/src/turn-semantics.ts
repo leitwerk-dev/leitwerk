@@ -9,6 +9,7 @@ import type {
 	HumanTurnDefinition,
 	LlmTurnDefinition,
 	ProcessToolOutcomeSpec,
+	StaticRouteTarget,
 	TurnDefinition,
 } from "./define-process.js";
 import { validateMappedTurn } from "./mapped-turn.js";
@@ -129,6 +130,8 @@ function validateOutcomeTurnResultContract<TParams = unknown, TState = unknown>(
 	return errors;
 }
 
+const reservedTools = new Set<string>(RESERVED_INTEGRATION_TOOL_NAMES);
+
 function validateOutcomeToolParameters<TParams = unknown, TState = unknown>(
 	turnKindLabel: string,
 	turnId: string,
@@ -141,6 +144,8 @@ function validateOutcomeToolParameters<TParams = unknown, TState = unknown>(
 	>) {
 		const outcomeContext = `${turnKindLabel} turn '${turnId}' outcome '${outcome}'`;
 		if (!outcome.trim()) errors.push(`${turnKindLabel} turn '${turnId}' has an empty outcome id`);
+		if (turn && reservedTools.has(outcome))
+			errors.push(`${outcomeContext} uses a reserved tool name`);
 		if (!outcomeSpec.description?.trim())
 			errors.push(`${outcomeContext} must declare a description`);
 		if (outcomeSpec.publishedProduct !== undefined) {
@@ -243,10 +248,6 @@ export function validateLlmTurnDefinition<
 			errors.push(`LLM turn '${turnId}' integrationTools must be an array`);
 		} else {
 			const seen = new Set<string>();
-			const conflictingNames = new Set<string>([
-				...RESERVED_INTEGRATION_TOOL_NAMES,
-				...Object.keys(declaredOutcomes ?? {}),
-			]);
 			for (const name of turnDef.integrationTools) {
 				if (typeof name !== "string" || name.trim() === "") {
 					errors.push(`LLM turn '${turnId}' integration tool names must be non-empty strings`);
@@ -255,7 +256,7 @@ export function validateLlmTurnDefinition<
 				if (seen.has(name)) {
 					errors.push(`LLM turn '${turnId}' declares duplicate integration tool '${name}'`);
 				}
-				if (conflictingNames.has(name)) {
+				if (reservedTools.has(name) || Object.hasOwn(declaredOutcomes ?? {}, name)) {
 					errors.push(
 						`LLM turn '${turnId}' integration tool '${name}' conflicts with a built-in, framework, or outcome tool`,
 					);
@@ -320,6 +321,13 @@ export function validateAutomaticTurnDefinition<
 	];
 }
 
+/** @internal */
+export function routeTargetCount({ to, complete, lifecycleStatus }: StaticRouteTarget) {
+	return (
+		Number(to !== undefined) + Number(complete === true) + Number(lifecycleStatus !== undefined)
+	);
+}
+
 function validateExternalActions<TParams, TState>(
 	kind: string,
 	turnId: string,
@@ -333,11 +341,7 @@ function validateExternalActions<TParams, TState>(
 			errors.push(`${context} has mismatched id '${externalAction.id}'`);
 		if (!externalAction.source.kind.trim())
 			errors.push(`${context} must declare a non-empty source kind`);
-		const targetCount =
-			(externalAction.to !== undefined ? 1 : 0) +
-			(externalAction.complete === true ? 1 : 0) +
-			(externalAction.lifecycleStatus !== undefined ? 1 : 0);
-		if (targetCount !== 1)
+		if (routeTargetCount(externalAction) !== 1)
 			errors.push(
 				`${context} must declare exactly one target via 'to', 'complete', or 'lifecycleStatus'`,
 			);
@@ -429,11 +433,7 @@ export function validateExternalTurnDefinition<TParams = unknown, TState = unkno
 				`External turn '${turnId}' source transition ${index} must declare a non-empty kind`,
 			);
 		}
-		const targetCount =
-			(transition.to !== undefined ? 1 : 0) +
-			(transition.complete === true ? 1 : 0) +
-			(transition.lifecycleStatus !== undefined ? 1 : 0);
-		if (targetCount !== 1) {
+		if (routeTargetCount(transition) !== 1) {
 			errors.push(
 				`External turn '${turnId}' source transition ${index} must declare exactly one target`,
 			);

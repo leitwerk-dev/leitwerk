@@ -131,6 +131,15 @@ describe("process definition validation", () => {
 		expect(() => compileProcess(declaration({ producer }))).toThrow(/report.*[Mm]arkdown/);
 	});
 
+	it.each(["abort_turn", "ask_questions", "read"])("reserves the LLM tool name %s", (name) => {
+		const turn = llmTurn<Data, Data>({
+			description: "Draft",
+			prompt: "Write",
+			outcomes: { [name]: { description: "Save", parameters: {}, complete: true } },
+		});
+		expect(() => compileProcess(declaration({ turn }))).toThrow(/reserved/);
+	});
+
 	it("rejects dynamic parameters on automatic outcomes", () => {
 		const turn = automaticTurn<Data, Data>({
 			description: "Check",
