@@ -40,7 +40,7 @@ it("filters effective mappings, searches repository labels, and keeps resolution
 				mapping: [
 					{ value: "catalog-repository", label: "example/catalog · primary / HTTPS" },
 					{
-						value: JSON.stringify({ origin: "https://gitlab.example.test", projectId: 48 }),
+						value: JSON.stringify({ origin: "https://code.example.test", projectId: 48 }),
 						label: "example/shop · primary / HTTPS",
 					},
 				],
@@ -71,7 +71,7 @@ it("filters effective mappings, searches repository labels, and keeps resolution
 	await vi.waitFor(() => expect(document.body.textContent).toContain("1 of 3 components mapped"));
 	expect(document.body.textContent).toContain("example/catalog");
 	expect(
-		document.querySelector('a[href="https://gitlab.example.test/projects/48"]')?.textContent,
+		document.querySelector('a[href="https://code.example.test/projects/48"]')?.textContent,
 	).toBe("example/shop");
 	button("Unmapped").click();
 	await tick();
