@@ -90,8 +90,9 @@ the branch starts at that source commit. Otherwise it starts at the pin.
 An explicit `--revision <commit-or-tag>` selects that exact revision and
 works without a release lock.
 `--checkout PATH` and `--repository URL` select a different checkout and clone
-source. Use a Git credential helper or SSH for private repositories. Clone URLs
-must omit credentials, query strings and fragments. Existing checkouts retain
+source. Use a Git credential helper or SSH for private repositories. SSH URLs
+may include a username. Omit passwords, HTTPS user information, query strings
+and fragments from clone URLs. Existing checkouts retain
 their branch, commits and edits. The initial revision and repository arguments
 only apply to new checkouts.
 

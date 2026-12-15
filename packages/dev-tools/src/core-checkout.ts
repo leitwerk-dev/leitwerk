@@ -54,7 +54,8 @@ async function cloneCore(root: string, checkout: string, options: DevelopmentOpt
 	// Git records the original URL in the retained checkout's config.
 	if (repository.includes("://")) {
 		const url = URL.parse(repository);
-		if (!url || url.password || (url.username && url.protocol !== "ssh:") || url.search || url.hash)
+		const ssh = url && ["ssh:", "git+ssh:", "ssh+git:"].includes(url.protocol);
+		if (!url || url.password || (url.username && !ssh) || url.search || url.hash)
 			throw new Error("Use a credential-free repository URL and a Git credential helper");
 	}
 	// A failed fetch must not leave the remote's default branch as a retained checkout.

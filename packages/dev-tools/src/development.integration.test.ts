@@ -246,6 +246,7 @@ describe("extension development commands", () => {
 	it.each([
 		"https://example-token@localhost/core",
 		"https://localhost/core?token=example-token",
+		"git+ssh://git:example-token@localhost/core",
 	])("rejects credentials before Git can record or print the clone URL (%#)", async (repository) => {
 		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const { root } = fixture();
@@ -256,6 +257,26 @@ describe("extension development commands", () => {
 		await expect(attempt).rejects.toThrow("credential-free");
 		await expect(attempt).rejects.not.toThrow("example-token");
 	});
+
+	it("keeps the SSH user on Git's SSH transports", async () => {
+		const { root } = fixture();
+		const seed = path.join(root, "extra");
+		git(seed, "init", "-b", "main");
+		const revision = commit(seed, "fixture");
+		// Rewrite the transport to a real local remote without contacting an SSH server.
+		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		vi.stubEnv("GIT_CONFIG_COUNT", "1");
+		vi.stubEnv("GIT_CONFIG_KEY_0", `url.${seed}.insteadOf`);
+		for (const scheme of ["ssh", "git+ssh", "ssh+git"]) {
+			const repository = `${scheme}://git@localhost/core`;
+			vi.stubEnv("GIT_CONFIG_VALUE_0", repository);
+			const checkout = await prepareCheckout(root, path.join(root, scheme), {
+				repository,
+				revision,
+			});
+			expect(git(checkout, "config", "remote.origin.url")).toBe(repository);
+		}
+	}, 30_000);
 
 	it("leaves no retained checkout after a failed fetch", async () => {
 		const { root, options } = coreFixture();
