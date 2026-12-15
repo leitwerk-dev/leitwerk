@@ -66,12 +66,38 @@ const nextTurn = $derived.by(() => {
 });
 
 function repositoryName(project: ProcessLaunchConfigurationProjectView) {
-	const path = project.repoLocator
-		.split(/[?#]/)[0]
-		.replace(/\/+$/, "")
-		.replace(/\.git$/, "");
-	return path.split("/").pop() || project.key;
+	let path = project.repoLocator.split(/[?#]/)[0].replace(/\/+$/, "");
+	if (project.repoLocatorKind === "remote_url") {
+		// Keep the remote namespace, but never user info, query or fragment.
+		const scp = path.match(/^[^/@:]+@[^/:]+:(.+)$/);
+		if (scp) path = scp[1];
+		else {
+			try {
+				path = new URL(path).pathname;
+			} catch {
+				return project.key;
+			}
+		}
+	} else {
+		path = path.split("/").pop() ?? "";
+	}
+	return path.replace(/^\/+/, "").replace(/\.git$/, "") || project.key;
 }
+
+const repositoryTargets = $derived.by(() => {
+	const counts = new Map<string, number>();
+	const targets = projects.map((project) => {
+		const name = repositoryName(project);
+		counts.set(name, (counts.get(name) ?? 0) + 1);
+		return { key: project.key, name, branch: project.baseBranch };
+	});
+	return targets.map(({ key, name, branch }) => ({
+		key,
+		branch,
+		label: counts.get(name) === 1 ? name : `${key} · ${name}`,
+	}));
+});
+
 const splitOptionsOpen = $derived(Boolean(openAction && splitActions.includes(openAction)));
 const sectionTitle = $derived.by(() => {
 	if (openAction && !hasSplitAction) {
@@ -367,8 +393,8 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 			<p class="action-description">{sectionDescription}</p>
 			{#if hasSplitAction}
 				<div class="action-scope">
-					{#each projects as project (project.key)}
-						<span>{repositoryName(project)} → {project.baseBranch}</span>
+					{#each repositoryTargets as target (target.key)}
+						<span>{target.label} → {target.branch}</span>
 					{/each}
 					{#if nextTurn?.effectiveModelProfileId}
 						<span>{nextTurn.description} · {splitOptionsOpen ? "Default · " : ""}{nextTurn.effectiveModelProfileId}</span>

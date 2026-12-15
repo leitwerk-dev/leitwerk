@@ -44,6 +44,8 @@ In the process overview, **Deliverables and evidence** lists recorded links from
 2. If a form opens, fill in the requested details. When **Next-turn model** is available, you can choose the model for the step this action starts.
 3. Submit the form to run the action. To delay an action that offers **When to run**, choose **Run later**, set **Run at**, and click **Schedule action**. Use **Edit** or **Cancel** on the **Scheduled action** card if plans change.
 
+Before approving a plan, check the repositories and base branches shown beside the action. Remote repositories include their namespace. When two names match, the project key distinguishes them.
+
 Actions that need no input and cannot abort the process run with one click. If an action has an options caret, such as **Options for Approve plan**, the main button runs it immediately with the default settings. Open the caret to change the model or schedule the action, when available. Check which model is selected for the next turn. Choose **Run with settings** to run now, or **Cancel** to discard those changes without running the action. Actions that can abort the process open a form for confirmation.
 
 ## Review issue drafts
