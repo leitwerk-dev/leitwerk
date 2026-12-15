@@ -47,7 +47,7 @@ interface SourceFire extends ExternalSourceFireInput {
 
 interface ImmediateFire extends SourceFire {
 	queuedCount?: number;
-	pendingFireIds?: readonly string[];
+	pending?: readonly PendingExternalSourceFire[];
 }
 
 interface ResolvedExternalSourceArming extends ExternalSourceArmingLike {
@@ -344,7 +344,9 @@ function terminal(process: ProcessInstance): boolean {
 }
 
 // After-success hooks can re-enter a pass. Request another pass without waiting on ourselves.
-function coalesceByInstance(run: (instanceId: string) => Promise<"again" | undefined>) {
+function coalesceByInstance(
+	run: (instanceId: string) => Promise<"consumed" | "again" | undefined>,
+) {
 	const rerun = new Map<string, boolean>();
 	return async (instanceId: string) => {
 		if (rerun.has(instanceId)) {
@@ -352,10 +354,13 @@ function coalesceByInstance(run: (instanceId: string) => Promise<"again" | undef
 			return;
 		}
 		try {
-			for (let pass = 0; pass < 20; pass++) {
+			// Bound re-entry without limiting the number of groups a subscription can consume.
+			for (let retries = 0; retries < 20; ) {
 				rerun.set(instanceId, false);
 				const result = await run(instanceId);
-				if (result !== "again" && !rerun.get(instanceId)) return;
+				if (result === "consumed") retries = 0;
+				else if (result === "again" || rerun.get(instanceId)) retries++;
+				else return;
 			}
 		} finally {
 			rerun.delete(instanceId);
@@ -559,9 +564,22 @@ export function createExternalSourceService(
 		allArmingsReconciled = true;
 	}
 
+	// Only keyed rows can change in place. Check them under the same lock as the transition.
+	function changedWhileQueued(fire: PendingExternalSourceFire) {
+		if (!fire.mergeKey) return false;
+		const current = deps.pendingExternalSourceFires.getByMergeKey(
+			fire.instanceId,
+			fire.armingId,
+			fire.mergeKey,
+		);
+		return current?.id !== fire.id || current.queuedCount !== fire.queuedCount;
+	}
+
 	const FireExternalSource: OperationSpec<ImmediateFire, Record<string, unknown>> = {
 		kind: "fire_external_source",
 		async decide(ctx, input) {
+			if (input.pending?.some(changedWhileQueued))
+				return reject("external_source_superseded", "Queued events changed before consumption");
 			const arming = resolveArming(input.instanceId, input.armingId);
 			if (input.generation && (!arming || generationFor(arming) !== input.generation)) {
 				return reject("external_source_superseded", "External source subscription was superseded");
@@ -655,7 +673,7 @@ export function createExternalSourceService(
 				if (state !== null) mutation.patch.stateJson = state;
 			}
 
-			for (const id of input.pendingFireIds ?? []) {
+			for (const { id } of input.pending ?? []) {
 				mutation.write(({ repos }) => {
 					repos.pendingExternalSourceFires.delete(id);
 				});
@@ -817,15 +835,17 @@ export function createExternalSourceService(
 	};
 
 	const DropExternalSourceFire: OperationSpec<
-		KnownFire & { code: string; message: string; pendingFireId?: string }
+		KnownFire & { code: string; message: string; pending?: PendingExternalSourceFire }
 	> = {
 		kind: "drop_external_source_fire",
 		decide(ctx, fire) {
 			const mutation = new Mutation(ctx.process);
-			const { pendingFireId, code, message } = fire;
-			if (pendingFireId)
+			const { pending, code, message } = fire;
+			if (pending && changedWhileQueued(pending))
+				return reject("external_source_superseded", "Queued events changed before removal");
+			if (pending)
 				mutation.write(({ repos }) => {
-					repos.pendingExternalSourceFires.delete(pendingFireId);
+					repos.pendingExternalSourceFires.delete(pending.id);
 				});
 			appendExternalSourceEvent(mutation, "dropped", { ...unarmedEventData(fire), code, message });
 			return accept({ mutation });
@@ -875,15 +895,18 @@ export function createExternalSourceService(
 		fires: readonly PendingExternalSourceFire[],
 		code: string,
 		message: string,
-	): Promise<void> {
+	) {
+		let retry = false;
 		for (const fire of fires) {
-			await deps.commands.run(DropExternalSourceFire, {
+			const result = await deps.commands.run(DropExternalSourceFire, {
 				...fire,
 				code,
 				message,
-				pendingFireId: fire.id,
+				pending: fire,
 			});
+			if (!result.ok && result.code === "external_source_superseded") retry = true;
 		}
+		return retry ? ("again" as const) : undefined;
 	}
 
 	const drainQueued = coalesceByInstance(async (instanceId) => {
@@ -893,12 +916,11 @@ export function createExternalSourceService(
 			return;
 		}
 		if (terminal(process)) {
-			await dropQueuedFires(
+			return dropQueuedFires(
 				pending,
 				"external_source_terminal",
 				"Queued external source was dropped because the process is terminal",
 			);
-			return;
 		}
 		await reconcileArmings(instanceId);
 		const active = listArmingsForProcess(process);
@@ -906,7 +928,7 @@ export function createExternalSourceService(
 		const drainable = pending.find((entry) => activeIds.has(entry.armingId));
 		if (!drainable) {
 			if (process.lifecycleStatus === "waiting") {
-				await dropQueuedFires(
+				return dropQueuedFires(
 					pending,
 					"external_source_no_longer_exposed",
 					"Queued external source was dropped because the selected turn no longer exposes that external action",
@@ -922,11 +944,12 @@ export function createExternalSourceService(
 			instanceId,
 			armingId: drainable.armingId,
 			...mergePendingFires(group),
-			pendingFireIds: group.map((pendingFire) => pendingFire.id),
+			pending: group,
 		});
 		// The committed fire removed its rows even if a hook failed before requesting a drain.
-		if (result.stage !== "pre_commit") return "again";
-		await dropQueuedFires(group, result.code ?? "external_source_failed", result.error);
+		if (result.stage !== "pre_commit") return "consumed";
+		if (result.code === "external_source_superseded") return "again";
+		return dropQueuedFires(group, result.code ?? "external_source_failed", result.error);
 	});
 
 	return {
