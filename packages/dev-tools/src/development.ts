@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { run } from "./command.js";
+import { coreEnvironment, coreStatus } from "./core-checkout.js";
 import {
 	assertSelection,
 	type DevelopmentOptions,
@@ -52,9 +53,7 @@ export async function runDevelopment(
 	const root = workspaceRoot(options);
 	const selection = assertSelection(options);
 	if (command === "core:status") {
-		console.info(
-			selection.mode === "local" ? `Local core: ${selection.checkout}` : "Released npm packages",
-		);
+		console.info(coreStatus(root, selection.mode === "local" ? selection.checkout : undefined));
 		return;
 	}
 	if (!["dev", "build", "typecheck", "test:full"].includes(command))
@@ -64,10 +63,9 @@ export async function runDevelopment(
 		await hook(root, "leitwerk:before-test");
 	}
 	if (selection.mode === "local") {
-		const checkout = selection.checkout as string;
 		await run("npm", ["run", command], {
-			cwd: checkout,
-			env: { ...process.env, LEITWERK_COMPOSITION_PATH: localComposition(options, checkout) },
+			cwd: selection.checkout,
+			env: { ...coreEnvironment(), LEITWERK_COMPOSITION_PATH: localComposition(root, selection) },
 		});
 	} else if (command === "dev") {
 		await (await import("./dev.js")).develop(options);

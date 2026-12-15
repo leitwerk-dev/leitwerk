@@ -76,29 +76,51 @@ port options and `reset` pass through to the checkout's sandbox launcher. See th
 ## Local core
 
 ```sh
-leitwerk-dev core:use-local --revision <commit-or-tag>
+leitwerk-dev core:use-local
 leitwerk-dev core:status
 leitwerk-dev dev
 leitwerk-dev core:use-release
 ```
 
-On first use, the CLI clones the public repository to `.leitwerk-base` and checks
-out the explicit revision on a `development` branch. A `public_git_sha` in the
-workspace's `leitwerk-base.lock.yaml` supplies the revision when omitted.
+On first use, the CLI clones the public repository to `.leitwerk-base` and
+creates a `development` branch. By default it reads the full `public_git_sha`
+from the workspace's `leitwerk-base.lock.yaml`. When the commit's single
+`Release-Source` line names its only parent and that parent is on `origin/main`,
+the branch starts at that source commit. Otherwise it starts at the pin.
+An explicit `--revision <commit-or-tag>` selects that exact revision and
+works without a release lock.
 `--checkout PATH` and `--repository URL` select a different checkout and clone
-source. Existing checkouts retain their branch, commits and edits; the initial
-revision and repository arguments do not retarget an existing checkout.
+source. Use a Git credential helper or SSH for private repositories. SSH URLs
+may include a username. Omit passwords, HTTPS user information, query strings
+and fragments from clone URLs. When invoked from a Git hook, the CLI excludes
+the hook's repository paths and index from core commands and their npm scripts.
+Your Git configuration and authentication settings still apply. Existing
+checkouts retain their branch, commits and edits. The initial revision and
+repository arguments only apply to new checkouts.
 
-Selection installs both locked dependency graphs, links every public workspace
-package consistently, builds core, and writes ignored selection/composition files
-under `.leitwerk`. Manifests and npm lockfiles remain unchanged. The selected
+Keep released packages in the extension workspace. When migrating from `file:`
+dependencies, regenerate stale links in `package-lock.json` and verify `npm ci`
+in a fresh clone. Selection installs each locked dependency graph independently
+and builds core before linking the workspace's `node_modules/@leitwerk-dev` to
+the checkout's matching directory. Core must supply the entire scope. Selection
+and status check both npm workspaces and extensions listed only in the composition.
+A package missing from core or a nested copy that shadows core blocks selection.
+The installed `leitwerk-dev` launcher stays available even if the checkout moves
+or its build output is removed. Run `core:use-release` to restore the workspace
+or `core:use-local --checkout PATH` to select the new location.
+
+`core:status` checks resolution and reports the release pin when available.
+In local mode it also checks both lockfiles and reports the checkout, branch,
+commit, uncommitted changes and divergence from the release source using local
+Git history. Ignore `.leitwerk-base/` and the selection and composition files
+under `.leitwerk/`. Manifests and npm lockfiles remain unchanged. The selected
 checkout runs `dev`, `build`, `typecheck` and its full composed test gate. Changing
 either lockfile or replacing links with a manual npm install requires rerunning
 `core:use-local`.
 
-`core:use-release` restores the workspace's locked installation and keeps the
-checkout, branches and edits. Existing private-runner selection files remain
-readable. Interrupted switches block ordinary commands until a switch succeeds.
+`core:use-release` keeps the checkout, branches and edits. Existing private-runner
+selection files remain readable. Interrupted switches block ordinary commands
+until a switch succeeds.
 Normal commands never clone, fetch, switch branches, or select local mode merely
 because a checkout exists.
 

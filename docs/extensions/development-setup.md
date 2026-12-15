@@ -11,7 +11,7 @@ mkdir -p leitwerk-extensions/extensions/first-process/src
 cd leitwerk-extensions
 ```
 
-Save this as the root `package.json`. The example uses release `0.4.0`. Keep the Leitwerk package versions in sync when upgrading.
+Save this as the root `package.json`. Replace `0.4.0` in both manifests with the exact version from the [latest release](https://github.com/leitwerk-dev/leitwerk/releases/latest). Keep all Leitwerk package versions in sync when upgrading.
 
 ```json
 {
@@ -20,7 +20,10 @@ Save this as the root `package.json`. The example uses release `0.4.0`. Keep the
   "workspaces": ["extensions/*"],
   "scripts": {
     "dev": "leitwerk-dev dev",
-    "build": "leitwerk-dev build"
+    "build": "leitwerk-dev build",
+    "core:use-local": "leitwerk-dev core:use-local",
+    "core:status": "leitwerk-dev core:status",
+    "core:use-release": "leitwerk-dev core:use-release"
   },
   "dependencies": {
     "@leitwerk-dev/models": "0.4.0",
@@ -153,23 +156,30 @@ For packages with typed exports, build the declarations first. Then run `npm exe
 
 ## Optional local core
 
-Keep an optional core checkout (for example `.leitwerk-base/`) inside the extension repository and switch modes explicitly:
+Keep using `npm ci` and `npm run dev` for extension work. If the extension needs a change to core, keep the released dependencies in your manifests and npm lockfile. Ignore `.leitwerk-base/` and `.leitwerk/` in Git.
+
+Download `leitwerk-base.lock.yaml` from the matching [release assets](https://github.com/leitwerk-dev/leitwerk/releases) and save it in the workspace root. On first use the CLI creates a separate Git checkout in `.leitwerk-base/`. Its `development` branch starts at the source commit used to build the release, so your upstream changes omit the release's version edits.
 
 ```sh
-npm exec -- leitwerk-dev core:use-local --revision <commit-or-tag>
+npm run core:use-local
+npm run core:status
+npm run dev
 ```
 
-First use clones the core revision, installs dependencies, and links one consistent local public package graph. Existing checkouts retain their branch and local edits. Keep mode-selection metadata gitignored and separate from committed manifests and `package-lock.json`. Never mix local SDK packages with registry copies of other `@leitwerk-dev/*` packages.
+If the source cannot be verified, the CLI uses the pinned release commit. To choose an exact commit or tag, or to start without a release lock, use `npm run core:use-local -- --revision <commit-or-tag>` on first use. To clone a fork, pass `--repository` with a credential-free URL. Use SSH or a Git credential helper for authentication.
 
-In local-core mode, launchers resolve Leitwerk and extension code via the `source` export condition, while Pi dependencies continue using published import entries. Subsequent `dev`, `build`, `typecheck`, and `test:full` commands delegate to the linked checkout.
+Reusing an existing checkout preserves its branch and edits. Check the selected branch, commit and local changes with `npm run core:status`.
 
-Return to released packages:
+The CLI installs each repository's locked dependencies, builds core and links the workspace's `node_modules/@leitwerk-dev` to core's installed scope. All extensions must resolve the same core packages. If you change either lockfile or reinstall dependencies, rerun `npm run core:use-local`. The selected checkout runs `dev`, `build`, `typecheck` and `test:full`. Source launchers use the `source` export condition for Leitwerk and extensions and the published import entries for Pi.
+
+Commit the core change and its tests in the core checkout. Commit the extension separately. After the core change ships, update the release lock, package versions and npm lockfile together. Return to the released packages and verify the extension.
 
 ```sh
-npm exec -- leitwerk-dev core:use-release
+npm run core:use-release
+npm run build
 ```
 
-This restores the committed npm installation without deleting the local checkout. Ordinary `dev`, `build`, and `test` commands never clone, fetch, or switch dependency modes implicitly.
+You can switch back at any time. The checkout and your work stay on disk. Ordinary development commands never clone, fetch or switch dependency modes implicitly.
 
 ## Reload behavior
 

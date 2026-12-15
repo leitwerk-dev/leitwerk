@@ -52,7 +52,7 @@ sandbox [--sandbox=NAME] [--llm=scripted|real] [--ui-port=N] [--backend-port=N] 
 --composition PATH  Composition manifest relative to the workspace
 --checkout PATH     Core checkout to select with core:use-local
 --repository URL    Repository to clone on first use
---revision REF      Initial revision; defaults to public_git_sha in the release lock
+--revision REF      Exact initial revision (default: source of the locked release)
 
 Only core:use-local and core:use-release change dependency selection. Existing checkouts retain their branch and edits.`);
 		} else {

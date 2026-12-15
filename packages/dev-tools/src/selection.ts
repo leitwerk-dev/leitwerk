@@ -1,21 +1,25 @@
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
+	readlinkSync,
 	realpathSync,
 	renameSync,
-	rmSync,
 	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { parse, stringify } from "yaml";
+import { stringify } from "yaml";
 import { run } from "./command.js";
 import { loadWorkspaceComposition } from "./composition.js";
+import { coreEnvironment, prepareCheckout } from "./core-checkout.js";
 import { isInside, packageDirectory, readJson, workspacePackages } from "./workspace.js";
+
+const scope = "@leitwerk-dev";
 
 /** @internal */
 export interface DevelopmentOptions {
@@ -47,11 +51,10 @@ export function compositionPath(options: DevelopmentOptions): string {
 function statePath(root: string) {
 	return path.join(root, ".leitwerk", "development.json");
 }
-function hash(file: string) {
-	return createHash("sha256").update(readFileSync(file)).digest("hex");
-}
-function consumers(root: string) {
-	return [root, ...workspacePackages(root).map((entry) => entry.dir)];
+
+function lockHashes(root: string, checkout: string) {
+	const digest = (dir: string) => hash("sha256", readFileSync(path.join(dir, "package-lock.json")));
+	return { privateLock: digest(root), publicLock: digest(checkout) };
 }
 
 function readSelection(root: string): Selection {
@@ -70,32 +73,27 @@ function writeSelection(root: string, state: Selection) {
 	renameSync(`${file}.tmp`, file);
 }
 
-export function assertSelection(options: DevelopmentOptions): Selection {
+export function assertSelection(options: DevelopmentOptions) {
 	const root = workspaceRoot(options);
 	const selection = readSelection(root);
 	if (selection.mode === "switching")
 		throw new Error("Dependency switch did not finish. Rerun core:use-local or core:use-release.");
 	if (selection.mode === "local") {
 		const checkout = realpathSync(selection.checkout ?? path.join(root, ".leitwerk-base"));
-		if (
-			selection.privateLock !== hash(path.join(root, "package-lock.json")) ||
-			selection.publicLock !== hash(path.join(checkout, "package-lock.json"))
-		)
+		const { privateLock, publicLock } = lockHashes(root, checkout);
+		if (selection.privateLock !== privateLock || selection.publicLock !== publicLock)
 			throw new Error("Dependencies changed. Run core:use-local again.");
-		for (const source of workspacePackages(checkout)) {
-			for (const consumer of consumers(root)) {
-				if (packageDirectory(source.name, consumer) !== source.dir)
-					throw new Error(
-						`${source.name} does not resolve to local source. Run core:use-local again.`,
-					);
-			}
-		}
-		return { ...selection, checkout };
+		return loadLocalSelection(options, root, checkout);
 	}
-	for (const consumer of consumers(root)) {
+	assertReleasedPackages(root);
+	return { mode: "release" } as const;
+}
+
+function assertReleasedPackages(root: string) {
+	for (const consumer of [root, ...workspacePackages(root).map((entry) => entry.dir)]) {
 		const manifest = readJson(path.join(consumer, "package.json"));
 		for (const name of Object.keys({ ...manifest.dependencies, ...manifest.devDependencies })) {
-			if (!name.startsWith("@leitwerk-dev/")) continue;
+			if (!name.startsWith(`${scope}/`)) continue;
 			const installed = packageDirectory(name, consumer);
 			if (
 				!isInside(path.join(root, "node_modules"), installed) &&
@@ -104,12 +102,50 @@ export function assertSelection(options: DevelopmentOptions): Selection {
 				throw new Error(`${name} is linked to source in release mode. Run core:use-release.`);
 		}
 	}
-	return selection;
 }
 
-export function localComposition(options: DevelopmentOptions, checkout: string): string {
+function loadLocalSelection(
+	options: DevelopmentOptions,
+	root: string,
+	checkout: string,
+	released: string[] = [],
+) {
 	const input = loadWorkspaceComposition(compositionPath(options));
-	const file = path.join(workspaceRoot(options), ".leitwerk", "development.composition.yaml");
+	const sources = workspacePackages(checkout);
+	if (!sources.length || sources.some(({ name }) => !name.startsWith(`${scope}/`)))
+		throw new Error(`Expected core workspaces under ${scope} in ${checkout}`);
+	const entries = new Set(released);
+	const consumers = new Set([root, input.workspaceRoot, checkout]);
+	for (const { dir } of [...input.packages, ...sources]) consumers.add(dir);
+	if (input.workspaceRoot !== root) {
+		for (const { dir } of workspacePackages(root)) consumers.add(dir);
+	}
+	for (const consumer of consumers) {
+		const installed = path.join(consumer, "node_modules", scope);
+		if (existsSync(installed)) {
+			for (const entry of readdirSync(installed)) entries.add(entry);
+		}
+		for (const source of sources) {
+			if (packageDirectory(source.name, consumer) !== source.dir)
+				throw new Error(
+					`${source.name} does not resolve to local source from ${consumer}. Run core:use-local again.`,
+				);
+		}
+	}
+	const names = new Set(sources.map(({ name }) => name));
+	for (const entry of entries) {
+		const name = `${scope}/${entry}`;
+		if (!names.has(name))
+			throw new Error(`Core checkout does not provide ${name}. Check the selected revision.`);
+	}
+	return { mode: "local", checkout, input } as const;
+}
+
+export function localComposition(
+	root: string,
+	{ checkout, input }: ReturnType<typeof loadLocalSelection>,
+) {
+	const file = path.join(root, ".leitwerk", "development.composition.yaml");
 	mkdirSync(path.dirname(file), { recursive: true });
 	writeFileSync(
 		file,
@@ -126,76 +162,84 @@ export function localComposition(options: DevelopmentOptions, checkout: string):
 	return file;
 }
 
-function linkPackages(root: string, checkout: string) {
-	for (const consumer of consumers(root)) {
-		for (const source of workspacePackages(checkout)) {
-			const target = path.join(consumer, "node_modules", source.name);
-			mkdirSync(path.dirname(target), { recursive: true });
-			// Unlink only the installed package, never its target or the source checkout.
-			if (lstatSync(target, { throwIfNoEntry: false }))
-				rmSync(target, { recursive: true, force: true });
-			symlinkSync(path.relative(path.dirname(target), source.dir), target, "dir");
-		}
+// npm can retain a link in the lock even after a file: dependency is replaced.
+// Reject it before npm ci can install dependencies into a separate checkout.
+function checkConsumerLock(root: string) {
+	const lock = readJson<{ packages?: Record<string, { link?: boolean }> }>(
+		path.join(root, "package-lock.json"),
+	);
+	for (const [location, entry] of Object.entries(lock.packages ?? {})) {
+		if (entry.link && /(^|\/)node_modules\/@leitwerk-dev\/[^/]+$/.test(location))
+			throw new Error(
+				`Unexpected link at ${location}. Use released Leitwerk packages and regenerate package-lock.json.`,
+			);
 	}
 }
+
+function activateLocal(options: DevelopmentOptions, root: string, checkout: string) {
+	const modules = path.join(root, "node_modules");
+	const installed = path.join(modules, scope);
+	const local = path.join(checkout, "node_modules", scope);
+	const hadRelease = existsSync(installed);
+	const released = hadRelease ? readdirSync(installed) : [];
+
+	// npm already linked core's workspace packages. Switch the whole scope only
+	// after building, so the installed CLI stays usable if the build fails.
+	mkdirSync(modules, { recursive: true });
+	const previous = path.join(modules, ".leitwerk-release");
+	const launcher = path.join(modules, ".bin/leitwerk-dev");
+	const savedLauncher = path.join(previous, ".launcher");
+	const ownsLauncher =
+		hadRelease &&
+		lstatSync(launcher, { throwIfNoEntry: false })?.isSymbolicLink() &&
+		path.resolve(path.dirname(launcher), readlinkSync(launcher)) ===
+			path.join(installed, "dev-tools/dist/cli.js");
+	if (hadRelease) renameSync(installed, previous);
+	try {
+		// npm's bin link would otherwise switch the selector itself to a different
+		// version, or break core:use-release if the checkout disappeared.
+		if (ownsLauncher) {
+			renameSync(launcher, savedLauncher);
+			symlinkSync("../.leitwerk-release/dev-tools/dist/cli.js", launcher);
+		}
+		symlinkSync(path.relative(modules, local), installed, "dir");
+		localComposition(root, loadLocalSelection(options, root, checkout, released));
+		writeSelection(root, { mode: "local", checkout, ...lockHashes(root, checkout) });
+	} catch (error) {
+		if (lstatSync(installed, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(installed);
+		if (ownsLauncher && lstatSync(savedLauncher, { throwIfNoEntry: false }))
+			renameSync(savedLauncher, launcher);
+		if (hadRelease) renameSync(previous, installed);
+		throw error;
+	}
+}
+
+const install = (cwd: string, env = process.env) =>
+	run("npm", ["ci", "--include=dev", "--no-audit", "--no-fund"], { cwd, env });
 
 export async function useLocal(options: DevelopmentOptions): Promise<void> {
 	const root = workspaceRoot(options);
 	const retained = readSelection(root).checkout;
-	const checkout = path.resolve(root, options.checkout ?? retained ?? ".leitwerk-base");
-	if (realpathSync(root) === checkout || isInside(path.join(root, "node_modules"), checkout))
-		throw new Error("Core checkout must be separate from the workspace and installed packages");
-	if (!existsSync(checkout)) {
-		const lockFile = path.join(root, "leitwerk-base.lock.yaml");
-		const lock = existsSync(lockFile) ? parse(readFileSync(lockFile, "utf8")) : undefined;
-		const revision: unknown = options.revision ?? lock?.public_git_sha;
-		if (typeof revision !== "string" || !revision.trim() || revision.startsWith("-"))
-			throw new Error(
-				"A new checkout requires --revision or a release lock containing public_git_sha",
-			);
-		await run(
-			"git",
-			[
-				"clone",
-				"--filter=blob:none",
-				"--",
-				options.repository ?? "https://github.com/leitwerk-dev/leitwerk.git",
-				checkout,
-			],
-			{ cwd: root },
-		);
-		await run("git", ["fetch", "origin", revision], { cwd: checkout });
-		await run("git", ["switch", "-c", "development", "FETCH_HEAD"], { cwd: checkout });
-	}
-	const topLevel = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-		cwd: checkout,
-		encoding: "utf8",
-	}).trim();
-	if (realpathSync(topLevel) !== realpathSync(checkout) || realpathSync(checkout) === root)
-		throw new Error("Core path must be a separate Git checkout");
+	const directory = path.resolve(root, options.checkout ?? retained ?? ".leitwerk-base");
+	checkConsumerLock(root);
+	const checkout = await prepareCheckout(root, directory, options);
 	writeSelection(root, { mode: "switching", checkout });
-	await run("npm", ["ci", "--include=dev", "--no-audit", "--no-fund"], { cwd: checkout });
-	await run("npm", ["ci", "--include=dev", "--no-audit", "--no-fund"], { cwd: root });
-	linkPackages(root, realpathSync(checkout));
-	const env = { ...process.env };
-	delete env.LEITWERK_COMPOSITION_PATH;
+	await install(root);
+	const env = coreEnvironment();
+	await install(checkout, env);
 	await run("npm", ["run", "build"], { cwd: checkout, env });
 	await run("npm", ["run", "--if-present", "build:ext-ui"], { cwd: checkout, env });
-	localComposition(options, checkout);
-	writeSelection(root, {
-		mode: "local",
-		checkout: realpathSync(checkout),
-		privateLock: hash(path.join(root, "package-lock.json")),
-		publicLock: hash(path.join(checkout, "package-lock.json")),
-	});
+	activateLocal(options, root, checkout);
 	console.info(`Using local core at ${checkout}. Its branch and edits are preserved.`);
 }
 
 export async function useRelease(options: DevelopmentOptions): Promise<void> {
 	const root = workspaceRoot(options);
 	const checkout = readSelection(root).checkout;
+	checkConsumerLock(root);
 	writeSelection(root, { mode: "switching", checkout });
-	await run("npm", ["ci", "--include=dev", "--no-audit", "--no-fund"], { cwd: root });
+	await install(root);
+	assertReleasedPackages(root);
 	writeSelection(root, { mode: "release", checkout });
 	console.info("Using released npm packages. The core checkout and branches are retained.");
 }
