@@ -47,16 +47,14 @@ export async function createTicketFixture(
 				.publish("saved")
 				.complete(),
 		)
-		.server((api) =>
-			api.action({
-				id: "change_instructions",
-				label: "Change instructions",
-				executionMode: "side_effect",
-				async execute(input, ctx) {
-					changeInstructions(ctx.process.id, String(input.prompt));
-				},
-			}),
-		)
+		.action({
+			id: "change_instructions",
+			label: "Change instructions",
+			executionMode: "side_effect",
+			async execute(input, ctx) {
+				changeInstructions(ctx.process.id, String(input.prompt));
+			},
+		})
 		.define();
 	const test = await createExtensionIntegrationHarness({
 		extensions: [

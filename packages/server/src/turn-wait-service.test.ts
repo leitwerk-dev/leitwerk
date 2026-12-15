@@ -28,12 +28,11 @@ import { createTurnWaitService } from "./turn-wait-service.js";
 function setup(
 	predicate: TurnWaitPredicate<Record<string, never>, Record<string, never>>,
 	kind: "automatic" | "llm" = "automatic",
-	definitionOverride?: ExtensionProcessDefinition<Record<string, never>, Record<string, never>>,
+	overrides: Partial<ExtensionProcessDefinition<Record<string, never>, Record<string, never>>> = {},
 ) {
 	const deps = createOwnedTestDeps();
-	const definition =
-		definitionOverride ??
-		createFixtureProcess({
+	const definition = {
+		...createFixtureProcess({
 			id: "wait_fixture",
 			entry: "work",
 			turns: {
@@ -42,7 +41,9 @@ function setup(
 					waitFor: predicate,
 				},
 			},
-		});
+		}),
+		...overrides,
+	};
 	const processGraphs = createProcessGraphRegistry([definition]);
 	const registry = buildProcessActionRegistry({ processes: processGraphs });
 	const config = getDefaultConfig();
@@ -101,7 +102,6 @@ function setup(
 	];
 	return {
 		deps,
-		definition,
 		process,
 		engine,
 		supervisor,
@@ -321,9 +321,8 @@ describe("server-owned turn readiness", () => {
 			if (updateState) ctx.setState({});
 			return false;
 		});
-		const s = setup(predicate, kind);
 		const serialize = vi.fn(() => ({ observed: true }));
-		s.definition.stateCodec = { ...emptyParamsCodec, serialize };
+		const s = setup(predicate, kind, { stateCodec: { ...emptyParamsCodec, serialize } });
 		expect(await s.start()).toMatchObject({
 			ok: true,
 			process: { lifecycleStatus: "waiting", currentExecution: null },

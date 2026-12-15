@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ProcessActionRegistry } from "../../process-action-registry.js";
+import { buildProcessActionRegistry } from "../../process-action-registry.js";
 import { createProcessOperationCoordinator } from "../../process-operation-coordinator.js";
 import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
 import {
@@ -342,15 +342,11 @@ describe("ProcessEngine operation decisions", () => {
 				}),
 			},
 		});
-		const processActionRegistry = {
-			getTurnDefinition: (_processId: string, turnId: string) =>
-				processDefinition.turns.get(turnId)?.definition,
-			getServerDefinition: () => undefined,
-			resolveContextData: () => ({ params: {}, state: {} }),
-		} as ProcessActionRegistry;
+		const processGraphs = createProcessGraphRegistry([processDefinition]);
+		const processActionRegistry = buildProcessActionRegistry({ processes: processGraphs });
 		const receiptDeps = {
 			...deps,
-			processGraphs: createProcessGraphRegistry([processDefinition]),
+			processGraphs,
 			getProcessActionRegistry: () => processActionRegistry,
 		};
 		const process = receiptDeps.processes.create({

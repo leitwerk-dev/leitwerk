@@ -18,10 +18,10 @@ describe("forgejoRepoChangeProcess", () => {
 			"push_ci_repair",
 			"finalize_pull_request_terminal",
 		]) {
-			expect(forgejoRepoChangeProcess.turns.has(removed)).toBe(false);
+			expect(Object.hasOwn(forgejoRepoChangeProcess.turns, removed)).toBe(false);
 		}
 
-		const delivery = forgejoRepoChangeProcess.turns.get("deliver_change")?.definition;
+		const delivery = forgejoRepoChangeProcess.turns.deliver_change;
 		expect(delivery).toMatchObject({
 			kind: "automatic",
 			integrationTools: expect.arrayContaining([
@@ -67,7 +67,7 @@ describe("forgejoRepoChangeProcess", () => {
 			},
 			labels: { trigger: "use-leitwerk", done: "leitwerk-done" },
 		};
-		const launch = await watcher.resolveLaunchConfig(event);
+		const launch = await watcher.resolveLaunchConfig(event, {});
 
 		expect(launch).toMatchObject({
 			processId: "forgejo_repo_change_process",
@@ -107,7 +107,7 @@ it("reuses the feedback turn for conflict repair even after CI retries are exhau
 		},
 	});
 	const params = { owner: "owner", repo: "repo", workBranch: "work", baseBranch: "main" };
-	const deliver = forgejoRepoChangeProcess.turns.get("deliver_change")?.definition;
+	const deliver = forgejoRepoChangeProcess.turns.deliver_change;
 	if (deliver?.kind !== "automatic") throw new Error("delivery");
 	const action = deliver.externalActions?.forgejo_merge_conflict;
 	expect(action?.to).toBe("revise_from_pull_request_feedback");
@@ -132,7 +132,7 @@ it("reuses the feedback turn for conflict repair even after CI retries are exhau
 	expect(() => action?.effect?.({ state: effect?.state, params, event } as never)).toThrow(
 		"Stale or invalid",
 	);
-	const operator = forgejoRepoChangeProcess.turns.get("ci_operator_action")?.definition;
+	const operator = forgejoRepoChangeProcess.turns.ci_operator_action;
 	if (operator?.kind !== "human") throw new Error("operator");
 	const retry = await ("choose" in operator.actions.retry_repair
 		? operator.actions.retry_repair.choose({ ctx: { state: effect?.state } } as never)

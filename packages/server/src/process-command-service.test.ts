@@ -2,27 +2,28 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildFailedTurnRecoveryMetadata as genericFailedTurnRecovery } from "@leitwerk-dev/domain";
-import type { createServerProcessBuilder, TurnDefinition } from "@leitwerk-dev/process-sdk";
+import { humanTurn, type ProcessActionDefinition } from "@leitwerk-dev/process-sdk";
 import type { WsFrame } from "@leitwerk-dev/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessEngine } from "./process-engine/engine.js";
 import type { ProcessEngineDeps } from "./process-engine/types.js";
-import { getProcessGraph } from "./process-graph.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { createFilesystemSessionReader } from "./process-session-store.js";
 import { createFakeWorkerSupervisor as createFakeSupervisor } from "./test-helpers/fake-worker-supervisor.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
-import { defineGraphFixtureProcess } from "./test-helpers/process-binding-fixtures.js";
 import {
 	createDefaultTestProcessGraphRegistry,
 	createFixtureLlmTurn,
+	createFixtureProcess,
+	createProcessGraphRegistry,
+	createTicketFixture,
 } from "./test-helpers/process-fixtures.js";
 import { prepareSuccessfulLlmTurnStarts as createSuccessfulLlmTurnStarts } from "./test-helpers/turn-start-preflight-fixtures.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
-const ticketProcessGraph = getProcessGraph(processGraphs, "ticket_issue_process");
+const ticket = createTicketFixture();
 
 function createTestEngine(
 	deps: ReturnType<typeof createTestDeps>,
@@ -47,236 +48,69 @@ function createLlmTestConfig() {
 
 const prepareSuccessfulLlmTurnStarts = createSuccessfulLlmTurnStarts({ profileId: "claude_fast" });
 
-const defaultTurnDefinitions = new Map<string, TurnDefinition>([
-	[
-		"generate_plan",
-		createFixtureLlmTurn("Generate the candidate plan", {
-			completionMode: "turn_end",
-			turnEnd: undefined,
-			prompt: async () => "Generate a plan",
-			outcomes: { plan_saved: { description: "saved", parameters: {} } },
-		}),
-	],
-	[
-		"plan_review",
+const revisionForm = {
+	id: "request_revision_form",
+	title: "Request revision",
+	fields: [
 		{
-			id: "plan_review",
-			description: "Review the generated plan",
-			kind: "human",
-			actions: {},
+			id: "message",
+			label: "Revision request",
+			kind: "textarea" as const,
+			required: true,
+			primaryPrompt: true,
 		},
 	],
-	[
-		"implement",
-		createFixtureLlmTurn("Implement", {
-			completionMode: "turn_end",
-			turnEnd: undefined,
-			context: "full",
-			outcomes: { done: { description: "done", parameters: {} } },
-		}),
-	],
-	[
-		"handoff_review",
-		{
-			id: "handoff_review",
-			description: "Handoff review",
-			kind: "automatic",
-			outcomes: { created: { description: "created", parameters: {} } },
-			run: async () => ({ outcome: "created", params: {} }),
-		},
-	],
-	[
-		"run_llm_review",
-		createFixtureLlmTurn("Run review", {
-			completionMode: "turn_end",
-			turnEnd: undefined,
-			branchType: "leaf_branch",
-			context: "full",
-			prompt: async () => "Review",
-			outcomes: {
-				issues_found: { description: "issues", parameters: {} },
-				no_issues: { description: "clean", parameters: {} },
-			},
-		}),
-	],
-	[
-		"address_review",
-		createFixtureLlmTurn("Address review", {
-			completionMode: "turn_end",
-			turnEnd: undefined,
-			context: "full",
-			outcomes: { comments_addressed: { description: "done", parameters: {} } },
-		}),
-	],
-	[
-		"verify_build",
-		createFixtureLlmTurn("Verify build", {
-			completionMode: "turn_end",
-			turnEnd: undefined,
-			context: "full",
-			outcomes: {
-				build_failing: { description: "failing", parameters: {} },
-				build_passing: { description: "passing", parameters: {} },
-			},
-		}),
-	],
-	[
-		"fix_build",
-		createFixtureLlmTurn("Fix build", {
-			completionMode: "turn_end",
-			turnEnd: undefined,
-			context: "full",
-			outcomes: { build_fixed: { description: "fixed", parameters: {} } },
-		}),
-	],
-	[
-		"commit_and_complete",
-		createFixtureLlmTurn("Commit and complete", {
-			completionMode: "turn_end",
-			turnEnd: undefined,
-			context: "full",
-			prompt: async () => "Commit",
-			outcomes: { committed: { description: "committed", parameters: {} } },
-		}),
-	],
-	[
-		"implementation_review",
-		{
-			id: "implementation_review",
-			description: "Review the implementation",
-			kind: "human",
-			actions: {},
-		},
-	],
-]);
-
-function createProcess(
-	server: (api: ReturnType<typeof createServerProcessBuilder>) => void,
-	options: Partial<{
-		id: string;
-		displayName: string;
-		graph: typeof ticketProcessGraph;
-		turnDefinitions: ReadonlyMap<string, TurnDefinition>;
-	}> = {},
-) {
-	const graph = options.graph ?? ticketProcessGraph;
-	const turnDefinitions = options.turnDefinitions ?? defaultTurnDefinitions;
-	return defineGraphFixtureProcess({
-		id: options.id ?? "ticket_issue_process",
-		displayName: options.displayName ?? "Implement Ticket Issue",
-		graph,
-		turnDefinitions,
-		paramsCodec: { parse: () => ({}), serialize: (value: unknown) => value },
-		stateCodec: { parse: () => ({}), serialize: (value: unknown) => value },
-		initialState: () => ({}),
-		server,
-	});
-}
-
-function withTurnOverrides(
-	overrides: readonly (readonly [string, TurnDefinition])[],
-	source: ReadonlyMap<string, TurnDefinition> = defaultTurnDefinitions,
-): ReadonlyMap<string, TurnDefinition> {
-	const turnDefinitions = new Map(source);
-	for (const [turnId, turnDefinition] of overrides) {
-		turnDefinitions.set(turnId, turnDefinition);
-	}
-	return turnDefinitions;
-}
+};
 
 function createPlanReviewActionRegistry() {
-	const turnDefinitions = withTurnOverrides([
-		[
-			"generate_plan",
+	return buildProcessActionRegistry({
+		processes: createProcessGraphRegistry([
 			{
-				id: "generate_plan",
-				description: "Generate the candidate plan",
-				kind: "llm" as const,
-				availableTools: [],
-				model: "default",
-				completionMode: "turn_end" as const,
-				branchType: "primary" as const,
-				context: "fresh" as const,
-				prompt: async () => "Generate a plan",
-				outcomes: {
-					plan_saved: {
-						description: "The candidate plan is ready for review",
-						parameters: {
-							summary: {
-								type: "string",
-								description: "Plan summary",
-								required: true,
-								requiredErrorCode: "summary_required",
+				...ticket,
+				turns: {
+					...ticket.turns,
+					generate_plan: {
+						...ticket.turns.generate_plan,
+						description: "Generate the candidate plan",
+					},
+					plan_review: humanTurn({
+						description: "Review the generated plan",
+						reviewSemanticRef: "plan",
+						actions: {
+							approve_plan: {
+								label: "Approve plan",
+								acceptanceState: "accepted",
+								trigger: "plan_approved",
+								to: "implement",
 							},
-							acceptanceCriteria: {
-								type: "array",
-								description: "Acceptance criteria",
-								items: { type: "string" },
-								required: true,
-								requiredErrorCode: "acceptance_criteria_required",
-								minItems: 1,
-								minItemsErrorCode: "acceptance_criteria_required",
-							},
-							planMarkdown: {
-								type: "string",
-								description: "Plan markdown",
-								required: true,
-								requiredErrorCode: "plan_markdown_required",
+							request_revision: {
+								label: "Request revision",
+								acceptanceState: "requires_changes",
+								form: revisionForm,
+								trigger: "revision_requested",
+								to: "generate_plan",
 							},
 						},
-					},
+					}),
 				},
 			},
-		],
-		[
-			"plan_review",
-			{
-				id: "plan_review",
-				description: "Review the generated plan",
-				kind: "human" as const,
-				actions: { approve_plan: { label: "Approve plan", acceptanceState: "accepted" } },
-			},
-		],
-	]);
-	return buildProcessActionRegistry({
-		processes: new Map([
-			[
-				"ticket_issue_process",
-				defineGraphFixtureProcess({
-					id: "ticket_issue_process",
-					displayName: "Implement Ticket Issue",
-					graph: ticketProcessGraph,
-					turnDefinitions,
-					paramsCodec: { parse: () => ({}), serialize: (value: unknown) => value },
-					stateCodec: {
-						parse: (value: unknown) => (value ?? {}) as Record<string, unknown>,
-						serialize: (value: unknown) => value,
-					},
-					initialState: () => ({}),
-					server(api) {
-						api.onTurnOutcome("generate_plan", async (event, ctx) => {
-							if (event.outcome !== "plan_saved") {
-								return;
-							}
-							await ctx.transition({
-								turnId: "plan_review",
-								lifecycleStatus: "waiting",
-								state: { ...ctx.state },
-							});
-						});
-						api.action({
-							id: "approve_plan",
-							label: "Approve",
-							async plan(_input, ctx) {
-								await ctx.transition({ turnId: "implement", trigger: "plan_approved" });
-							},
-						});
-					},
-				}),
-			],
 		]),
 	});
 }
+
+function createActionRegistry(action: ProcessActionDefinition) {
+	return buildProcessActionRegistry({
+		processes: createProcessGraphRegistry([{ ...ticket, server: { actions: [action] } }]),
+	});
+}
+
+const handoffReview: ProcessActionDefinition = {
+	id: "handoff_review",
+	label: "Handoff review",
+	async plan(_input, ctx) {
+		await ctx.transition({ turnId: "run_llm_review", state: {} });
+	},
+};
 
 const tempRoots: string[] = [];
 
@@ -1007,9 +841,7 @@ describe("createProcessEngine external action dispatch", () => {
 			lifecycleStatus: "active",
 		});
 		const supervisor = createFakeSupervisor([process.id]);
-		const registry = buildProcessActionRegistry({
-			processes: new Map([["ticket_issue_process", createProcess(() => {})]]),
-		});
+		const registry = buildProcessActionRegistry({ processes: processGraphs });
 		const commands = createTestEngine(deps, {
 			getSupervisor: () => supervisor,
 			getProcessActionRegistry: () => registry,
@@ -1049,44 +881,7 @@ describe("createProcessEngine process transition effects", () => {
 			resultPiEntryId: "assistant-plan",
 		});
 		const supervisor = createFakeSupervisor();
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					createProcess(
-						(api) => {
-							api.action({
-								id: "approve_plan",
-								label: "Approve",
-								async plan(_input, ctx) {
-									await ctx.transition({ turnId: "implement", trigger: "plan_approved" });
-								},
-							});
-						},
-						{
-							turnDefinitions: withTurnOverrides([
-								[
-									"plan_review",
-									{
-										id: "plan_review",
-										description: "Review the generated plan",
-										kind: "human",
-										reviewSemanticRef: "plan",
-										actions: {
-											approve_plan: { label: "Approve plan", acceptanceState: "accepted" },
-											request_revision: {
-												label: "Request revision",
-												acceptanceState: "requires_changes",
-											},
-										},
-									},
-								],
-							]),
-						},
-					),
-				],
-			]),
-		});
+		const registry = createPlanReviewActionRegistry();
 		const commands = createTestEngine(deps, {
 			config: createLlmTestConfig(),
 			getSupervisor: () => supervisor,
@@ -1149,59 +944,7 @@ describe("createProcessEngine process transition effects", () => {
 			stateJson: JSON.stringify({}),
 		});
 		const supervisor = createFakeSupervisor();
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					createProcess(
-						(api) => {
-							api.action({
-								id: "request_revision",
-								label: "Request revision",
-								form: {
-									id: "request_revision_form",
-									title: "Request revision",
-									fields: [
-										{
-											id: "message",
-											label: "Revision request",
-											kind: "textarea",
-											required: true,
-										},
-									],
-								},
-								async plan(input, ctx) {
-									const message = typeof input.message === "string" ? input.message.trim() : "";
-									if (!message) {
-										throw new Error("message is required");
-									}
-									await ctx.transition({ turnId: "generate_plan", trigger: "revision_requested" });
-								},
-							});
-						},
-						{
-							turnDefinitions: withTurnOverrides([
-								[
-									"plan_review",
-									{
-										id: "plan_review",
-										description: "Review the generated plan",
-										kind: "human",
-										reviewSemanticRef: "plan",
-										actions: {
-											request_revision: {
-												label: "Request revision",
-												acceptanceState: "requires_changes",
-											},
-										},
-									},
-								],
-							]),
-						},
-					),
-				],
-			]),
-		});
+		const registry = createPlanReviewActionRegistry();
 		const commands = createTestEngine(deps, {
 			getSupervisor: () => supervisor,
 			getProcessActionRegistry: () => registry,
@@ -1240,82 +983,40 @@ describe("createProcessEngine process transition effects", () => {
 			stateJson: JSON.stringify({}),
 		});
 		const supervisor = createFakeSupervisor();
-		const poemCreatorTurns = new Map([
-			["draft_poem", { turnType: "llm" as const }],
-			["poem_review", { turnType: "human" as const }],
-		]);
-		const poemCreatorProcess = createProcess(
-			(api) => {
-				api.action({
-					id: "request_poem_revision",
-					label: "Request revision",
-					form: {
-						id: "request_poem_revision_form",
-						title: "Request revision",
-						fields: [
-							{ id: "message", label: "Revision request", kind: "textarea", required: true },
-						],
-					},
-					async plan(_input, ctx) {
-						await ctx.transition({ turnId: "draft_poem", trigger: "revision_requested" });
-					},
-				});
-			},
-			{
+		const poemGraphs = createProcessGraphRegistry([
+			createFixtureProcess({
 				id: "poem_creator_process",
-				displayName: "Poem Creator",
-				graph: {
-					id: "poem_creator_process",
-					entryTurnIds: new Set(["draft_poem"]),
-					turns: poemCreatorTurns,
-				} as typeof ticketProcessGraph,
-				turnDefinitions: new Map([
-					[
-						"draft_poem",
-						{
-							id: "draft_poem",
-							description: "Draft poem",
-							kind: "llm",
-							availableTools: [],
-							completionMode: "turn_end",
-							branchType: "primary",
-							context: "fresh",
-							prompt: async () => "Draft poem",
-							outcomes: { completed: { description: "done", parameters: {} } },
-						},
-					],
-					[
-						"poem_review",
-						{
-							id: "poem_review",
-							description: "Review the poem",
-							kind: "human",
-							actions: {
-								request_poem_revision: {
-									label: "Request revision",
-									acceptanceState: "requires_changes",
-									externalTriggers: [
-										{
-											id: "poem_review_file",
-											label: "Configured poem review file",
-											description: "Write revision feedback to the poem review trigger file.",
-										},
-									],
-									trigger: "revision_requested",
-									to: "draft_poem",
-								},
+				entry: "draft_poem",
+				turns: {
+					draft_poem: createFixtureLlmTurn("Draft poem", {
+						turnEnd: { outcome: "completed", params: {}, to: "poem_review" },
+					}),
+					poem_review: humanTurn({
+						description: "Review the poem",
+						actions: {
+							request_poem_revision: {
+								label: "Request revision",
+								acceptanceState: "requires_changes",
+								form: revisionForm,
+								externalTriggers: [
+									{
+										id: "poem_review_file",
+										label: "Configured poem review file",
+										description: "Write revision feedback to the poem review trigger file.",
+									},
+								],
+								trigger: "revision_requested",
+								to: "draft_poem",
 							},
 						},
-					],
-				]),
-			},
-		);
-		const registry = buildProcessActionRegistry({
-			processes: new Map([["poem_creator_process", poemCreatorProcess]]),
-		});
+					}),
+				},
+			}),
+		]);
+		const registry = buildProcessActionRegistry({ processes: poemGraphs });
 		const commands = createTestEngine(deps, {
 			getSupervisor: () => supervisor,
-			processGraphs: new Map([["poem_creator_process", poemCreatorProcess]]),
+			processGraphs: poemGraphs,
 			getProcessActionRegistry: () => registry,
 		});
 
@@ -1372,25 +1073,7 @@ describe("createProcessEngine process transition effects", () => {
 			lifecycleStatus: "active",
 		});
 		const supervisor = createFakeSupervisor([process.id]);
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					createProcess((api) => {
-						api.action({
-							id: "handoff_review",
-							label: "Handoff review",
-							async plan(_input, ctx) {
-								await ctx.transition({
-									turnId: "run_llm_review",
-									state: {},
-								});
-							},
-						});
-					}),
-				],
-			]),
-		});
+		const registry = createActionRegistry(handoffReview);
 		const commands = createTestEngine(deps, {
 			config: createLlmTestConfig(),
 			getSupervisor: () => supervisor,
@@ -1420,25 +1103,7 @@ describe("createProcessEngine process transition effects", () => {
 				throw new Error("worker stop failed");
 			},
 		});
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					createProcess((api) => {
-						api.action({
-							id: "handoff_review",
-							label: "Handoff review",
-							async plan(_input, ctx) {
-								await ctx.transition({
-									turnId: "run_llm_review",
-									state: {},
-								});
-							},
-						});
-					}),
-				],
-			]),
-		});
+		const registry = createActionRegistry(handoffReview);
 		const commands = createTestEngine(deps, {
 			config: createLlmTestConfig(),
 			getSupervisor: () => supervisor,
@@ -1466,25 +1131,7 @@ describe("createProcessEngine process transition effects", () => {
 			lifecycleStatus: "active",
 		});
 		const supervisor = createFakeSupervisor();
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					createProcess((api) => {
-						api.action({
-							id: "handoff_review",
-							label: "Handoff review",
-							async plan(_input, ctx) {
-								await ctx.transition({
-									turnId: "run_llm_review",
-									state: {},
-								});
-							},
-						});
-					}),
-				],
-			]),
-		});
+		const registry = createActionRegistry(handoffReview);
 		const commands = createTestEngine(deps, {
 			config: createLlmTestConfig(),
 			getSupervisor: () => supervisor,
@@ -1507,26 +1154,17 @@ describe("createProcessEngine process transition effects", () => {
 			lifecycleStatus: "waiting",
 			stateJson: JSON.stringify({}),
 		});
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					createProcess((api) => {
-						api.action({
-							id: "approve_plan",
-							label: "Approve plan",
-							executionMode: "side_effect",
-							async execute(_input, ctx) {
-								await ctx.transition({
-									turnId: "implement",
-									trigger: "plan_approved",
-									state: {},
-								});
-							},
-						});
-					}),
-				],
-			]),
+		const registry = createActionRegistry({
+			id: "approve_plan",
+			label: "Approve plan",
+			executionMode: "side_effect",
+			async execute(_input, ctx) {
+				await ctx.transition({
+					turnId: "implement",
+					trigger: "plan_approved",
+					state: {},
+				});
+			},
 		});
 		const commands = createTestEngine(deps, {
 			getSupervisor: () => createFakeSupervisor(),
@@ -1559,25 +1197,16 @@ describe("createProcessEngine process transition effects", () => {
 			lifecycleStatus: "active",
 		});
 		const supervisor = createFakeSupervisor([process.id]);
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					createProcess((api) => {
-						api.action({
-							id: "restart_review",
-							label: "Restart review",
-							async plan(_input, ctx) {
-								await ctx.transition({
-									turnId: "run_llm_review",
-									state: {},
-									effect: { runtime: "restart_worker" },
-								});
-							},
-						});
-					}),
-				],
-			]),
+		const registry = createActionRegistry({
+			id: "restart_review",
+			label: "Restart review",
+			async plan(_input, ctx) {
+				await ctx.transition({
+					turnId: "run_llm_review",
+					state: {},
+					effect: { runtime: "restart_worker" },
+				});
+			},
 		});
 		const commands = createTestEngine(deps, {
 			getSupervisor: () => supervisor,
@@ -1712,40 +1341,7 @@ describe("createProcessEngine future action cleanup", () => {
 			nextRunAt: "2026-04-25T09:00:00.000Z",
 		});
 		const supervisor = createFakeSupervisor();
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					createProcess(
-						(api) => {
-							api.action({
-								id: "approve_plan",
-								label: "Approve",
-								async plan(_input, ctx) {
-									await ctx.transition({ turnId: "implement", trigger: "plan_approved" });
-								},
-							});
-						},
-						{
-							turnDefinitions: withTurnOverrides([
-								[
-									"plan_review",
-									{
-										id: "plan_review",
-										description: "Review the generated plan",
-										kind: "human",
-										reviewSemanticRef: "plan",
-										actions: {
-											approve_plan: { label: "Approve plan", acceptanceState: "accepted" },
-										},
-									},
-								],
-							]),
-						},
-					),
-				],
-			]),
-		});
+		const registry = createPlanReviewActionRegistry();
 		const commands = createTestEngine(deps, {
 			getSupervisor: () => supervisor,
 			getProcessActionRegistry: () => registry,
@@ -1786,63 +1382,35 @@ describe("createProcessEngine future action cleanup", () => {
 				payloadJson: JSON.stringify({ input: {}, actionLabel: "Send to implementation review" }),
 				nextRunAt: "2026-04-25T09:00:00.000Z",
 			});
-			const scheduledProcessDefinition = createProcess(
-				(api) => {
-					api.action({
-						id: "send_to_implementation_review",
-						label: "Send to implementation review",
-						async plan(_input, ctx) {
-							await ctx.transition({
-								turnId: "implementation_review",
-								trigger: "scheduled_review",
-								state: { ...ctx.state },
-							});
-						},
-					});
-					api.action({
-						id: "accept_implementation",
-						label: "Accept implementation",
-						async plan(_input, ctx) {
-							await ctx.transition({ lifecycleStatus: "completed", turnId: null });
-						},
-					});
-				},
+			const localProcessGraphs = createProcessGraphRegistry([
 				{
-					turnDefinitions: withTurnOverrides([
-						[
-							"plan_review",
-							{
-								id: "plan_review",
-								description: "Review the generated plan",
-								kind: "human",
-								actions: {
-									send_to_implementation_review: {
-										label: "Send to implementation review",
-										acceptanceState: "accepted",
-										trigger: "scheduled_review",
-										to: "implementation_review",
-									},
+					...ticket,
+					turns: {
+						...ticket.turns,
+						plan_review: humanTurn({
+							description: "Review the generated plan",
+							actions: {
+								send_to_implementation_review: {
+									label: "Send to implementation review",
+									acceptanceState: "accepted",
+									trigger: "scheduled_review",
+									to: "implementation_review",
 								},
 							},
-						],
-						[
-							"implementation_review",
-							{
-								id: "implementation_review",
-								description: "Review the implementation",
-								kind: "human",
-								actions: {
-									accept_implementation: {
-										label: "Accept implementation",
-										acceptanceState: "accepted",
-									},
+						}),
+						implementation_review: humanTurn({
+							description: "Review the implementation",
+							actions: {
+								accept_implementation: {
+									label: "Accept implementation",
+									acceptanceState: "accepted",
+									complete: true,
 								},
 							},
-						],
-					]),
+						}),
+					},
 				},
-			);
-			const localProcessGraphs = new Map([["ticket_issue_process", scheduledProcessDefinition]]);
+			]);
 			const registry = buildProcessActionRegistry({ processes: localProcessGraphs });
 			const commands = createTestEngine(deps, {
 				toastTtlMs: 1234,

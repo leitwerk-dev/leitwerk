@@ -43,8 +43,8 @@ describe("GitLab publication routing", () => {
 		const containerProcess = createGitLabRepoChange({ docker: true }).process;
 		expect(process.runtime).toMatchObject({ docker: false });
 		expect(containerProcess.runtime).toMatchObject({ docker: true });
-		expect(process.turns.has("deliver_change")).toBe(true);
-		expect(process.turns.has("repair_gitlab_pipeline")).toBe(true);
+		expect(Object.hasOwn(process.turns, "deliver_change")).toBe(true);
+		expect(Object.hasOwn(process.turns, "repair_gitlab_pipeline")).toBe(true);
 	});
 	it("prioritizes terminal MR state and rejects another request", () => {
 		expect(

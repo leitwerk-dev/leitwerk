@@ -100,11 +100,8 @@ function createCaptureFixture(
 		paramsCodec: simpleParamsCodec,
 		stateCodec: structuralStateCodec,
 		initialState: createEmptyStructuralProcessState,
-		worker(api) {
-			api.start(turnId);
-		},
-		ui(api) {
-			api.leafOutcome({ rendererId: `test:${id}.leaf_outcome`, capture });
+		ui: {
+			leafOutcome: { rendererId: `test:${id}.leaf_outcome`, capture },
 		},
 	});
 	const extension: LeitwerkExtensionModule = {
@@ -272,7 +269,7 @@ async function setupCapture(
 		extensionCatalog: buildExtensionCatalogFromModules([fixture.extension]),
 	});
 	harnesses.push(harness);
-	const turnId = fixture.process.entryTurnId;
+	const turnId = fixture.process.entry;
 	const process = harness.ctx.deps.processes.create({
 		processId: fixture.process.id,
 		lifecycleStatus: "active",

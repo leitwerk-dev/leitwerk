@@ -6,24 +6,18 @@ import type {
 } from "@leitwerk-dev/domain";
 import type { ExtensionCatalog } from "@leitwerk-dev/extension-runtime";
 import type {
-	BuiltServerProcessDefinition,
-	ExtensionProcessDefinition,
+	CompiledProcess,
 	ProcessActionDefinition,
 	ProcessActionExecutionSource,
 	ProcessActionPreviewDefinition,
 	ProcessActionSchedulingDefinition,
+	ProcessTurnBinding,
 	TurnAcceptanceState,
 	TurnDefinition,
 } from "@leitwerk-dev/process-sdk";
 import {
-	createServerProcessBuilder,
 	getExternalActionArmingId,
 	getExternalSourceTransitionId,
-	isAutomaticTurnDefinition,
-	isExternalTurnDefinition,
-	isHumanTurnDefinition,
-	resolveHumanTurnView,
-	toProcessGraphView,
 } from "@leitwerk-dev/process-sdk";
 import type {
 	ProcessExternalSourceSummary,
@@ -129,16 +123,12 @@ export interface ProcessActionRegistry {
 		projects?: readonly ProcessProject[],
 	): ProcessSelectedTurnSummary | null;
 	/** @internal */
-	getServerDefinition(processId: string): BuiltServerProcessDefinition | undefined;
-	/** @internal */
 	getTurnDefinition(
 		processId: string,
 		turnId: string,
 	): TurnDefinition<unknown, unknown> | undefined;
 	/** @internal */
-	getProcessGraph(processId: string): ExtensionProcessDefinition | undefined;
-	/** @internal */
-	getProcessDisplayName(processId: string): string | undefined;
+	getProcessGraph(processId: string): CompiledProcess | undefined;
 	/** @internal */
 	resolveContextData(
 		processId: string,
@@ -172,18 +162,20 @@ export function resolveTurnIntegrationToolNames(
 ): readonly string[] {
 	const turn = registry.getTurnDefinition(process.processId, turnId);
 	if (turn?.kind !== "llm" && turn?.kind !== "automatic") return [];
-	const dynamic =
-		turn.kind === "llm" && turn.resolveIntegrationTools
-			? (() => {
-					const context = registry.resolveContextData(process.processId, process);
-					return turn.resolveIntegrationTools?.(context.params, context.state) ?? [];
-				})()
-			: [];
-	return [...new Set([...(turn.integrationTools ?? []), ...dynamic])];
+	if (turn.kind !== "llm" || !turn.resolveIntegrationTools) {
+		return [...new Set(turn.integrationTools ?? [])];
+	}
+	const { params, state } = registry.resolveContextData(process.processId, process);
+	return [
+		...new Set([
+			...(turn.integrationTools ?? []),
+			...(turn.resolveIntegrationTools(params, state) ?? []),
+		]),
+	];
 }
 
 function resolveProcessContextData(
-	processDef: ExtensionProcessDefinition | undefined,
+	processDef: CompiledProcess | undefined,
 	process: Pick<ProcessInstance, "paramsJson" | "stateJson">,
 ): ProcessContextData {
 	if (!processDef) {
@@ -199,25 +191,13 @@ function resolveProcessContextData(
 	return { params, state };
 }
 
-function resolveCurrentTurnForProcess(
-	processDef: ExtensionProcessDefinition | undefined,
-	process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
-): { turnId: string; turnDef: TurnDefinition<unknown, unknown> } | null {
-	if (!processDef || !process.selectedTurnId) {
-		return null;
-	}
-
-	const selectedTurn = processDef.turns.get(process.selectedTurnId)?.definition;
-	if (!selectedTurn) {
-		return null;
-	}
-
-	return { turnId: process.selectedTurnId, turnDef: selectedTurn };
+function selectedTurn(processDef: CompiledProcess | undefined, turnId: string | null) {
+	return turnId ? processDef?.turns.get(turnId) : undefined;
 }
 
 function listExternalTriggers(
 	turnId: string,
-	turnDef: TurnDefinition<unknown, unknown>,
+	{ definition: turnDef, humanView }: ProcessTurnBinding,
 	ctx: {
 		process: ProcessInstance;
 		projects: readonly ProcessProject[];
@@ -225,7 +205,7 @@ function listExternalTriggers(
 		state: unknown;
 	},
 ): ProcessExternalSourceSummary[] {
-	if (isExternalTurnDefinition(turnDef)) {
+	if (turnDef.kind === "external") {
 		return turnDef.transitions.map((transition, index) => ({
 			id: getExternalSourceTransitionId({ turnId, source: transition.source, index }),
 			kind: transition.source.kind,
@@ -233,20 +213,14 @@ function listExternalTriggers(
 			description: transition.source.description ?? null,
 		}));
 	}
-	if (
-		!isHumanTurnDefinition(turnDef) &&
-		(!(isAutomaticTurnDefinition(turnDef) || turnDef.kind === "llm") ||
-			ctx.process.lifecycleStatus !== "waiting")
-	)
-		return [];
-	const triggers = isHumanTurnDefinition(turnDef)
-		? resolveHumanTurnView({ turnId, turn: turnDef }).externalTriggers.map((trigger) => ({
-				id: trigger.id,
-				kind: "human_action_external_trigger",
-				label: trigger.label,
-				description: trigger.description,
-			}))
-		: [];
+	if (turnDef.kind !== "human" && ctx.process.lifecycleStatus !== "waiting") return [];
+	const triggers =
+		humanView?.externalTriggers.map(({ id, label, description }) => ({
+			id,
+			kind: "human_action_external_trigger",
+			label,
+			description,
+		})) ?? [];
 	return [
 		...triggers,
 		...Object.entries(turnDef.externalActions ?? {})
@@ -262,51 +236,37 @@ function listExternalTriggers(
 	];
 }
 
-function resolveCurrentVisibleActionForProcess(
-	processDef: ExtensionProcessDefinition | undefined,
-	process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
-	actionId: string,
+function actionPreview(
+	visible:
+		| { preview?: ProcessActionPreviewDefinition; scheduling?: ProcessActionSchedulingDefinition }
+		| undefined,
+	action: ProcessActionDefinition | undefined,
 ) {
-	const currentTurn = resolveCurrentTurnForProcess(processDef, process);
-	if (!currentTurn || !isHumanTurnDefinition(currentTurn.turnDef)) {
-		return null;
-	}
-	const view = resolveHumanTurnView({ turnId: currentTurn.turnId, turn: currentTurn.turnDef });
-	return view.actions.find((candidate) => candidate.actionId === actionId) ?? null;
-}
-
-function isTurnScopedActionForProcess(
-	processDef: ExtensionProcessDefinition | undefined,
-	actionId: string,
-): boolean {
-	if (!processDef) {
-		return false;
-	}
-	for (const { definition: turnDef } of processDef.turns.values()) {
-		if (isHumanTurnDefinition(turnDef) && Object.hasOwn(turnDef.actions, actionId)) return true;
-	}
-	return false;
+	return (
+		visible?.preview ??
+		visible?.scheduling?.preview ??
+		action?.preview ??
+		action?.scheduling?.preview ??
+		null
+	);
 }
 
 function buildSelectedTurnSummaryForProcess(
-	processDef: ExtensionProcessDefinition | undefined,
+	processDef: CompiledProcess | undefined,
 	process: ProcessInstance,
 	projects: readonly ProcessProject[] = [],
 ): ProcessSelectedTurnSummary | null {
-	const currentTurn = resolveCurrentTurnForProcess(processDef, process);
-	if (!currentTurn) {
-		return null;
-	}
+	const turnId = process.selectedTurnId;
+	const turn = selectedTurn(processDef, turnId);
+	if (!turnId || !turn) return null;
 	const { params, state } = resolveProcessContextData(processDef, process);
 	const wait = pendingTurnWait(process);
 	return {
-		turnId: currentTurn.turnId,
-		kind: currentTurn.turnDef.kind,
-		description: currentTurn.turnDef.description,
-		commentary: isHumanTurnDefinition(currentTurn.turnDef)
-			? (currentTurn.turnDef.commentary ?? null)
-			: null,
-		externalTriggers: listExternalTriggers(currentTurn.turnId, currentTurn.turnDef, {
+		turnId,
+		kind: turn.definition.kind,
+		description: turn.definition.description,
+		commentary: turn.definition.kind === "human" ? (turn.definition.commentary ?? null) : null,
+		externalTriggers: listExternalTriggers(turnId, turn, {
 			process,
 			projects,
 			params,
@@ -327,8 +287,7 @@ function resolveActionTarget<
 	Definition extends ProcessActionPreviewDefinition | ProcessActionSchedulingDefinition,
 >(
 	definition: Definition | null,
-	processDef: ExtensionProcessDefinition | undefined,
-	process: Pick<ProcessInstance, "selectedTurnId">,
+	turn: ProcessTurnBinding | undefined,
 ): ResolvedAction<Definition> | null {
 	if (!definition) return null;
 	const metadata: ProcessActionPreviewDefinition | ProcessActionSchedulingDefinition = definition;
@@ -339,13 +298,10 @@ function resolveActionTarget<
 	if (preview.kind === "terminal") {
 		return { definition, candidateSelectedTurnId: null, lifecycleStatus: preview.lifecycleStatus };
 	}
-	if (!processDef || !process.selectedTurnId) return null;
-	const transitions =
-		toProcessGraphView(processDef).turns.get(process.selectedTurnId)?.transitions ?? [];
-	const matchingTransitions = transitions.filter(
+	const matchingTransitions = turn?.transitions.filter(
 		(transition) => transition.trigger === preview.trigger,
 	);
-	if (matchingTransitions.length !== 1) return null;
+	if (matchingTransitions?.length !== 1) return null;
 	const [transition] = matchingTransitions;
 	return {
 		definition,
@@ -354,165 +310,95 @@ function resolveActionTarget<
 	};
 }
 
-function resolveActionPreviewForProcess(
-	processDef: ExtensionProcessDefinition | undefined,
-	process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
-	action: ProcessActionDefinition | undefined,
-	actionId: string,
-): ResolvedActionPreview | null {
-	const visibleAction = resolveCurrentVisibleActionForProcess(processDef, process, actionId);
-	const definition =
-		visibleAction?.preview ??
-		visibleAction?.scheduling?.preview ??
-		action?.preview ??
-		action?.scheduling?.preview ??
-		null;
-	return resolveActionTarget(definition, processDef, process);
-}
-
-function resolveTurnScopedActionForProcess(
-	processDef: ExtensionProcessDefinition | undefined,
-	process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
-	actionId: string,
-	source: ProcessActionExecutionSource,
-): ResolvedTurnScopedAction | null {
-	const currentTurn = resolveCurrentTurnForProcess(processDef, process);
-	if (!currentTurn || !isHumanTurnDefinition(currentTurn.turnDef)) return null;
-	const view = resolveHumanTurnView({ turnId: currentTurn.turnId, turn: currentTurn.turnDef });
-	const action = view.actions.find((candidate) => candidate.actionId === actionId);
-	if (!action) return null;
-	const common = {
-		turnId: currentTurn.turnId,
-		semanticEntryRefKey: currentTurn.turnDef.reviewSemanticRef ?? null,
-		acceptanceState: action.acceptanceState,
-	};
-	if (source !== "external") {
-		return { ...common, kind: "ui_human_action", turnType: "human" };
-	}
-	const externalTrigger = view.externalTriggers.find((trigger) => trigger.actionId === actionId);
-	if (!externalTrigger) return null;
-	return {
-		...common,
-		kind: "external_human_trigger",
-		turnType: "external",
-		externalTrigger: {
-			id: externalTrigger.id,
-			actionId: externalTrigger.actionId,
-			label: externalTrigger.label,
-			description: externalTrigger.description,
-		},
-	};
-}
-
 /** @internal */
-export function buildProcessActionRegistry(
-	catalog: Pick<ExtensionCatalog, "processes">,
-): ProcessActionRegistry {
-	const serverDefs = new Map<string, BuiltServerProcessDefinition>();
-	const processDefs = new Map<string, ExtensionProcessDefinition>();
-
-	for (const [processId, processDef] of catalog.processes) {
-		processDefs.set(processId, processDef);
-		if (!processDef.server) {
-			continue;
-		}
-		const builder = createServerProcessBuilder();
-		processDef.server(builder);
-		serverDefs.set(processId, builder.getDefinition());
-	}
-
+export function buildProcessActionRegistry({
+	processes,
+}: Pick<ExtensionCatalog, "processes">): ProcessActionRegistry {
 	return {
 		getAction(processId, actionId) {
-			const def = serverDefs.get(processId);
-			if (!def) return undefined;
-			return def.actions.get(actionId);
+			return processes.get(processId)?.server.actions.get(actionId);
 		},
 
 		isTurnScopedAction(processId, actionId) {
-			return isTurnScopedActionForProcess(processDefs.get(processId), actionId);
+			for (const turn of processes.get(processId)?.turns.values() ?? []) {
+				if (turn.humanView?.actions.some((action) => action.actionId === actionId)) return true;
+			}
+			return false;
 		},
 
-		listVisibleActions(processId: string, process: ProcessInstance) {
-			const def = serverDefs.get(processId);
-			const processDef = processDefs.get(processId);
-			const currentTurn = resolveCurrentTurnForProcess(processDef, process);
-			if (!def || !currentTurn || !isHumanTurnDefinition(currentTurn.turnDef)) {
-				return [];
-			}
-
-			const view = resolveHumanTurnView({
-				turnId: currentTurn.turnId,
-				turn: currentTurn.turnDef,
-			});
+		listVisibleActions(processId, process) {
+			const definition = processes.get(processId);
+			const turn = selectedTurn(definition, process.selectedTurnId);
+			if (!definition || !turn?.humanView) return [];
 			const visible: VisibleProcessActionSummary[] = [];
-			for (const turnAction of view.actions) {
-				const action = def.actions.get(turnAction.actionId);
-				if (!action) {
-					continue;
-				}
-				const previewDef =
-					turnAction.preview ??
-					turnAction.scheduling?.preview ??
-					action.preview ??
-					action.scheduling?.preview ??
-					null;
+			for (const turnAction of turn.humanView.actions) {
+				const action = definition.server.actions.get(turnAction.actionId);
+				if (!action) continue;
 				visible.push({
 					id: action.id,
 					label: turnAction.label ?? action.label,
 					description: turnAction.description ?? null,
 					form: action.form,
 					destructive: turnAction.destructive,
-					preview: resolveActionTarget(previewDef, processDef, process),
+					preview: resolveActionTarget(actionPreview(turnAction, action), turn),
 				});
 			}
 			return visible;
 		},
 
 		getSelectedTurnSummary(processId, process, projects) {
-			return buildSelectedTurnSummaryForProcess(processDefs.get(processId), process, projects);
-		},
-
-		getServerDefinition(processId) {
-			return serverDefs.get(processId);
+			return buildSelectedTurnSummaryForProcess(processes.get(processId), process, projects);
 		},
 		getTurnDefinition(processId, turnId) {
-			return processDefs.get(processId)?.turns.get(turnId)?.definition;
+			return processes.get(processId)?.turns.get(turnId)?.definition;
 		},
 		getProcessGraph(processId) {
-			return processDefs.get(processId);
-		},
-		getProcessDisplayName(processId) {
-			return processDefs.get(processId)?.displayName;
+			return processes.get(processId);
 		},
 		resolveContextData(processId, process) {
-			return resolveProcessContextData(processDefs.get(processId), process);
+			return resolveProcessContextData(processes.get(processId), process);
 		},
 		resolveTurnScopedAction(processId, process, actionId, source) {
-			return resolveTurnScopedActionForProcess(
-				processDefs.get(processId),
-				process,
-				actionId,
-				source,
+			const turnId = process.selectedTurnId;
+			const turn = selectedTurn(processes.get(processId), turnId);
+			if (!turnId || turn?.definition.kind !== "human" || !turn.humanView) return null;
+			const action = turn.humanView.actions.find((candidate) => candidate.actionId === actionId);
+			if (!action) return null;
+			const common = {
+				turnId,
+				semanticEntryRefKey: turn.definition.reviewSemanticRef ?? null,
+				acceptanceState: action.acceptanceState,
+			};
+			if (source !== "external") {
+				return { ...common, kind: "ui_human_action", turnType: "human" };
+			}
+			const trigger = turn.humanView.externalTriggers.find(
+				(candidate) => candidate.actionId === actionId,
 			);
+			if (!trigger) return null;
+			return {
+				...common,
+				kind: "external_human_trigger",
+				turnType: "external",
+				externalTrigger: { ...trigger },
+			};
 		},
 		resolveActionPreview(processId, process, actionId) {
-			return resolveActionPreviewForProcess(
-				processDefs.get(processId),
-				process,
-				serverDefs.get(processId)?.actions.get(actionId),
-				actionId,
+			const definition = processes.get(processId);
+			const turn = selectedTurn(definition, process.selectedTurnId);
+			const visible = turn?.humanView?.actions.find((candidate) => candidate.actionId === actionId);
+			return resolveActionTarget(
+				actionPreview(visible, definition?.server.actions.get(actionId)),
+				turn,
 			);
 		},
 		resolveActionScheduling(processId, process, actionId) {
-			const action = serverDefs.get(processId)?.actions.get(actionId);
+			const definition = processes.get(processId);
+			const action = definition?.server.actions.get(actionId);
 			if (action?.executionMode === "side_effect") return null;
-			const processDef = processDefs.get(processId);
-			const visibleAction = resolveCurrentVisibleActionForProcess(processDef, process, actionId);
-			return resolveActionTarget(
-				visibleAction?.scheduling ?? action?.scheduling ?? null,
-				processDef,
-				process,
-			);
+			const turn = selectedTurn(definition, process.selectedTurnId);
+			const visible = turn?.humanView?.actions.find((candidate) => candidate.actionId === actionId);
+			return resolveActionTarget(visible?.scheduling ?? action?.scheduling ?? null, turn);
 		},
 	};
 }

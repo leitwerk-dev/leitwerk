@@ -1,7 +1,7 @@
 import {
+	compileProcess,
 	defineProcess,
 	defineProcessWatcherSource,
-	type ExtensionProcessDefinition,
 	type LauncherModelProfileSummary,
 	llmTurn,
 	parseProcessWatcherLaunchModelConfig,
@@ -60,7 +60,7 @@ const testWatcherSource = defineProcessWatcherSource<TestWatcherConfig, TestWatc
 	},
 });
 
-const testProcess = defineProcess<TestParams, TestState>({
+const declaration = defineProcess<TestParams, TestState>({
 	id: "test_process",
 	displayName: "Test Process",
 	entry: "triage",
@@ -105,17 +105,17 @@ const testProcess = defineProcess<TestParams, TestState>({
 			turnEnd: { outcome: "done", params: {}, complete: true },
 		}),
 	},
-	watchers(api) {
-		api.watcher({
+	watchers: [
+		{
 			id: "ticket_default",
 			label: "Ticket Default",
 			description: "Watch Ticket",
 			source: testWatcherSource,
-			matches(event, ctx) {
+			matches(event: TestWatcherEvent, ctx) {
 				observedWatcherContexts.push([...(ctx.modelProfiles ?? [])]);
 				return event.reject !== true;
 			},
-			resolveLaunchConfig(event, ctx) {
+			resolveLaunchConfig(event: TestWatcherEvent, ctx) {
 				observedWatcherContexts.push([...(ctx.modelProfiles ?? [])]);
 				return {
 					processId: "test_process",
@@ -125,29 +125,11 @@ const testProcess = defineProcess<TestParams, TestState>({
 					startTurnId: "triage",
 				};
 			},
-		});
-	},
+		},
+	],
 });
 
-const duplicateWatcherProcess: ExtensionProcessDefinition = {
-	...testProcess,
-	watchers(api) {
-		api.watcher({
-			id: "ticket_default",
-			label: "Ticket Default",
-			description: "Watch Ticket",
-			source: testWatcherSource,
-			resolveLaunchConfig: () => ({ processId: "test_process", params: {} }),
-		});
-		api.watcher({
-			id: "ticket_default",
-			label: "Ticket Duplicate",
-			description: "Watch Ticket duplicate",
-			source: testWatcherSource,
-			resolveLaunchConfig: () => ({ processId: "test_process", params: {} }),
-		});
-	},
-};
+const testProcess = compileProcess(declaration);
 
 function createConfig() {
 	const config = getDefaultConfig();
@@ -197,8 +179,10 @@ describe("buildProcessWatcherRegistry", () => {
 	});
 
 	it("fails startup when a process declares duplicate watcher ids", () => {
-		const catalog = { processes: new Map([["test_process", duplicateWatcherProcess]]) };
-		expect(() => buildProcessWatcherRegistry(catalog, createConfig())).toThrowError();
+		const watchers = declaration.watchers ?? [];
+		expect(() => compileProcess({ ...declaration, watchers: [...watchers, ...watchers] })).toThrow(
+			"Process watcher 'ticket_default' is already registered",
+		);
 	});
 
 	it("accepts removed watcher model defaults while retaining structural validation", () => {

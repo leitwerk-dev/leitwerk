@@ -158,8 +158,8 @@ export function createJiraGitLabChange(options: {
 		},
 	});
 	process.runtime = { ...process.runtime, developmentTools: true, docker: options.docker };
-	const plan = process.turns.get("generate_plan")?.definition;
-	const delivery = process.turns.get("deliver_change")?.definition;
+	const plan = process.turns.generate_plan;
+	const delivery = process.turns.deliver_change;
 	if (plan?.kind !== "llm" || delivery?.kind !== "automatic")
 		throw new Error("Jira change requires planning and delivery turns");
 	plan.waitFor = launcher.ready;
@@ -213,8 +213,7 @@ export function createJiraGitLabChange(options: {
 		}
 		return result;
 	};
-	for (const binding of process.turns.values()) {
-		const turn = binding.definition;
+	for (const turn of Object.values(process.turns)) {
 		if (turn.kind !== "llm") continue;
 		const originalPrompt = turn.prompt;
 		const originalTools = turn.resolveIntegrationTools;

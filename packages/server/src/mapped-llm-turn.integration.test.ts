@@ -101,21 +101,19 @@ const processDefinition = flow
 	.initialState((params) => ({ pending: params.items, kept: [] }))
 	.turn(review)
 	.turn(summarize)
-	.ui((api) =>
-		api.leafOutcome({
-			rendererId: "mapped-test:item",
-			capture({ mappedResult }) {
-				return mappedResult
-					? {
-							rendererId: "mapped-test:item",
-							schemaVersion: 1,
-							props: mappedResult as unknown as Record<string, unknown>,
-							fallbackMarkdown: JSON.stringify(mappedResult),
-						}
-					: null;
-			},
-		}),
-	)
+	.leafOutcome({
+		rendererId: "mapped-test:item",
+		capture({ mappedResult }) {
+			return mappedResult
+				? {
+						rendererId: "mapped-test:item",
+						schemaVersion: 1,
+						props: mappedResult as unknown as Record<string, unknown>,
+						fallbackMarkdown: JSON.stringify(mappedResult),
+					}
+				: null;
+		},
+	})
 	.define();
 
 async function fixture(

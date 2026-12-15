@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionCatalog } from "@leitwerk-dev/extension-runtime";
 import type {
-	ExtensionProcessDefinition,
+	CompiledProcess,
 	LauncherContext,
 	LauncherModelProfileSummary,
 	LauncherReadiness,
@@ -11,14 +11,12 @@ import type {
 	ResolvedProcessLauncher,
 	UiLauncherSummary,
 } from "@leitwerk-dev/process-sdk";
-import { buildProcessLaunchers, SafeLaunchPreparationError } from "@leitwerk-dev/process-sdk";
+import { SafeLaunchPreparationError } from "@leitwerk-dev/process-sdk";
 import type { CommitMessageConfig } from "./config/config-types.js";
 import { buildProcessLaunchPlan, validateLaunchPreparationChecks } from "./process-launch-plan.js";
 
 interface RegisteredProcessLauncher {
-	processId: string;
-	displayName: string;
-	processDef: ExtensionProcessDefinition;
+	processDef: CompiledProcess;
 	definition: ProcessLauncherDefinition;
 }
 
@@ -36,8 +34,8 @@ function buildResolvedProcessLauncher(
 ): ResolvedProcessLauncher {
 	return {
 		launcherId: launcher.definition.id,
-		processId: launcher.processId,
-		displayName: launcher.displayName,
+		processId: launcher.processDef.id,
+		displayName: launcher.processDef.displayName,
 		launchConfig,
 		launchPlan: buildProcessLaunchPlan({
 			processDef: launcher.processDef,
@@ -56,27 +54,19 @@ export function buildProcessLauncherRegistry(
 ): ProcessLauncherService {
 	const launchers = new Map<string, RegisteredProcessLauncher>();
 
-	for (const [processId, processDef] of catalog.processes) {
-		const built = buildProcessLaunchers(processDef);
-		for (const [launcherId, definition] of built?.launchers ?? new Map()) {
+	for (const processDef of catalog.processes.values()) {
+		for (const [launcherId, definition] of processDef.launchers) {
 			if (launchers.has(launcherId)) {
 				throw new Error(`Launcher '${launcherId}' is already registered`);
 			}
-			launchers.set(launcherId, {
-				processId,
-				displayName: processDef.displayName,
-				processDef,
-				definition,
-			});
+			launchers.set(launcherId, { processDef, definition });
 		}
 	}
 
 	function requireUiLauncher(launcherId: string) {
 		const launcher = launchers.get(launcherId);
 		if (!launcher) throw new Error(`Unknown launcher '${launcherId}'`);
-		const ui = launcher.definition.ui;
-		if (!ui) throw new Error(`Launcher '${launcherId}' is not UI-visible`);
-		return { launcher, ui };
+		return { launcher, ui: launcher.definition.ui };
 	}
 
 	const createLauncherContext = (
@@ -101,7 +91,11 @@ export function buildProcessLauncherRegistry(
 		const resolve = preview
 			? (ui.resolvePreviewConfig ?? ui.resolveLaunchConfig)
 			: ui.resolveLaunchConfig;
-		const resolved = await resolve.call(ui, input, createLauncherContext(launcher.processId, ctx));
+		const resolved = await resolve.call(
+			ui,
+			input,
+			createLauncherContext(launcher.processDef.id, ctx),
+		);
 		if (!resolved.ok) return resolved;
 		const result = buildResolvedProcessLauncher(
 			launcher,
@@ -140,20 +134,15 @@ export function buildProcessLauncherRegistry(
 	}
 
 	const uiLaunchers = [...launchers.values()]
-		.filter((launcher) => launcher.definition.ui)
 		.map(
 			(launcher): UiLauncherSummary => ({
 				id: launcher.definition.id,
-				processId: launcher.processId,
-				displayName: launcher.displayName,
+				processId: launcher.processDef.id,
+				displayName: launcher.processDef.displayName,
 				label: launcher.definition.label,
 				description: launcher.definition.description,
-				card: launcher.definition.ui?.card ?? {},
-				launchConfigSchema: launcher.definition.ui?.launchConfigSchema ?? {
-					id: launcher.definition.id,
-					title: launcher.definition.label,
-					fields: [],
-				},
+				card: launcher.definition.ui.card,
+				launchConfigSchema: launcher.definition.ui.launchConfigSchema,
 			}),
 		)
 		.sort((a, b) => a.label.localeCompare(b.label));
@@ -172,13 +161,13 @@ export function buildProcessLauncherRegistry(
 
 		async resolveUiDefaults(launcherId, ctx = {}) {
 			const { launcher, ui } = requireUiLauncher(launcherId);
-			return (await ui.resolveDefaults?.(createLauncherContext(launcher.processId, ctx))) ?? {};
+			return (await ui.resolveDefaults?.(createLauncherContext(launcher.processDef.id, ctx))) ?? {};
 		},
 
 		async resolveUiOptions(launcherId, input, ctx = {}) {
 			const { launcher, ui } = requireUiLauncher(launcherId);
 			return (
-				(await ui.resolveOptions?.(input, createLauncherContext(launcher.processId, ctx))) ?? {}
+				(await ui.resolveOptions?.(input, createLauncherContext(launcher.processDef.id, ctx))) ?? {}
 			);
 		},
 
@@ -186,7 +175,7 @@ export function buildProcessLauncherRegistry(
 			const { launcher, ui } = requireUiLauncher(launcherId);
 			const input = await ui.resolveRelaunchInput?.(
 				{ ...previousInput },
-				createLauncherContext(launcher.processId, ctx),
+				createLauncherContext(launcher.processDef.id, ctx),
 			);
 			return input ? { ...input } : { ...previousInput };
 		},

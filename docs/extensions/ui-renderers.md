@@ -77,7 +77,7 @@ In the built manifest (`dist/ui/manifest.json`), point `module` at the emitted `
 
 ### Server capture (`LeafOutcomeCaptureContext`)
 
-Attach a durable capture hook via `ui(api) { api.leafOutcome({ rendererId, capture(ctx) }) }`, returning `{ rendererId, schemaVersion?, props, fallbackMarkdown? }` or `null`. Keep `rendererId` stable across upgrades so historical results continue to render.
+Attach a durable capture hook via `.leafOutcome({ rendererId, capture(ctx) })` on `flow.process(...)` (or `ui: { leafOutcome: { rendererId, capture(ctx) } }` in `defineProcess(...)`), returning `{ rendererId, schemaVersion?, props, fallbackMarkdown? }` or `null`. Keep `rendererId` stable across upgrades so historical results continue to render.
 
 `capture(ctx)` receives `process`, `projects`, `params`, `state`, plus:
 

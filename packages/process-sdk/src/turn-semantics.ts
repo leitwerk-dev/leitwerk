@@ -11,11 +11,9 @@ import type {
 	ProcessToolOutcomeSpec,
 	TurnDefinition,
 } from "./define-process.js";
-import { llmTurn } from "./define-process.js";
 import { validateMappedTurn } from "./mapped-turn.js";
 import { compileOutcomeParameters } from "./outcome-schema.js";
 import { validatePiBuiltInToolArray } from "./pi-config.js";
-import { REQUIRED_MARKDOWN_RESULT_TURN_RESULT } from "./tool-renderers.js";
 import {
 	type ProcessActionPreviewDefinition,
 	type ProcessActionSchedulingDefinition,
@@ -322,52 +320,33 @@ export function validateAutomaticTurnDefinition<
 	];
 }
 
-/** Intrinsic checks shared by standalone turn validation and route compilation. @internal */
-export function validateExternalActions<TParams, TState>(
+function validateExternalActions<TParams, TState>(
 	kind: string,
 	turnId: string,
 	actions: HumanTurnDefinition<TParams, TState>["externalActions"],
 ): string[] {
 	const errors: string[] = [];
 	for (const [externalActionId, externalAction] of Object.entries(actions ?? {})) {
-		if (externalActionId.trim() === "") {
-			errors.push(
-				kind === "Human"
-					? `Human turn '${turnId}' declares an empty external action id`
-					: `${kind} turn '${turnId}' contains an external action with an empty id`,
-			);
-		}
-		if (externalAction.id !== externalActionId) {
-			errors.push(
-				`${kind} turn '${turnId}' external action '${externalActionId}' has mismatched ${kind === "Human" ? "spec " : ""}id '${externalAction.id}'`,
-			);
-		}
-		if (externalAction.source.kind.trim() === "") {
-			errors.push(
-				`${kind} turn '${turnId}' external action '${externalActionId}' must declare a non-empty source kind`,
-			);
-		}
+		const context = `${kind} turn '${turnId}' external action '${externalActionId}'`;
+		if (!externalActionId.trim()) errors.push(`${context} must have a non-empty id`);
+		if (externalAction.id !== externalActionId)
+			errors.push(`${context} has mismatched id '${externalAction.id}'`);
+		if (!externalAction.source.kind.trim())
+			errors.push(`${context} must declare a non-empty source kind`);
 		const targetCount =
 			(externalAction.to !== undefined ? 1 : 0) +
 			(externalAction.complete === true ? 1 : 0) +
 			(externalAction.lifecycleStatus !== undefined ? 1 : 0);
-		if (targetCount !== 1) {
+		if (targetCount !== 1)
 			errors.push(
-				`${kind} turn '${turnId}' external action '${externalActionId}' must declare exactly one target${kind === "Human" ? " via 'to', 'complete', or 'lifecycleStatus'" : ""}`,
+				`${context} must declare exactly one target via 'to', 'complete', or 'lifecycleStatus'`,
 			);
-		}
 		if (externalAction.publishInput) {
 			errors.push(...validateProcessProductName(externalAction.publishInput.productName));
-			if (externalAction.publishInput.inputField.trim() === "") {
-				errors.push(
-					`${kind} turn '${turnId}' external action '${externalActionId}' publishInput must declare a non-empty inputField`,
-				);
-			}
-			if (externalAction.complete === true || externalAction.lifecycleStatus !== undefined) {
-				errors.push(
-					`${kind} turn '${turnId}' external action '${externalActionId}' cannot publish input on a terminal route`,
-				);
-			}
+			if (!externalAction.publishInput.inputField.trim())
+				errors.push(`${context} publishInput must declare a non-empty inputField`);
+			if (externalAction.complete === true || externalAction.lifecycleStatus !== undefined)
+				errors.push(`${context} cannot publish input on a terminal route`);
 		}
 	}
 
@@ -423,6 +402,7 @@ export function validateHumanTurnDefinition<TParams = unknown, TState = unknown>
 		}
 	}
 
+	errors.push(...validateExternalActions("Human", turnId, turnDef.externalActions));
 	const duplicateNote = findDuplicateBy(turnDef.notesFields ?? [], (field) => field.id);
 	if (duplicateNote !== undefined) {
 		errors.push(`Human turn '${turnId}' contains duplicate notes field id '${duplicateNote.id}'`);
@@ -464,13 +444,19 @@ export function validateTurnDefinition<TParams = unknown, TState = unknown>(
 	turnId: string,
 	turnDef: TurnDefinition<TParams, TState>,
 ): string[] {
-	return isLlmTurnDefinition(turnDef)
-		? validateLlmTurnDefinition(turnId, turnDef)
-		: isAutomaticTurnDefinition(turnDef)
-			? validateAutomaticTurnDefinition(turnId, turnDef)
-			: isHumanTurnDefinition(turnDef)
-				? validateHumanTurnDefinition(turnId, turnDef)
-				: validateExternalTurnDefinition(turnId, turnDef);
+	const kind = turnDef.kind;
+	switch (kind) {
+		case "llm":
+			return validateLlmTurnDefinition(turnId, turnDef);
+		case "automatic":
+			return validateAutomaticTurnDefinition(turnId, turnDef);
+		case "human":
+			return validateHumanTurnDefinition(turnId, turnDef);
+		case "external":
+			return validateExternalTurnDefinition(turnId, turnDef);
+		default:
+			return [`Unknown turn kind '${kind}'`];
+	}
 }
 
 /** @internal */
@@ -480,39 +466,4 @@ export function assertValidLlmTurnDefinition<
 	TState = unknown,
 >(turnId: string, turnDef: LlmTurnDefinition<TOutcome, TParams, TState>): void {
 	assertNoValidationErrors(validateLlmTurnDefinition(turnId, turnDef));
-}
-
-/** @internal */
-export function createRootBranchReviewTurn<
-	TOutcome extends string,
-	TParams = unknown,
-	TState = unknown,
->(
-	def: Omit<
-		LlmTurnDefinition<TOutcome, TParams, TState>,
-		"kind" | "branchType" | "completionMode" | "startFrom" | "restorePrimaryLeafAfterTurn"
-	> &
-		Partial<
-			Pick<
-				LlmTurnDefinition<TOutcome, TParams, TState>,
-				"completionMode" | "startFrom" | "restorePrimaryLeafAfterTurn"
-			>
-		>,
-): LlmTurnDefinition<TOutcome, TParams, TState> {
-	const {
-		completionMode = "turn_end",
-		startFrom = { kind: "session_root" },
-		restorePrimaryLeafAfterTurn = true,
-		turnResultMarkdown = REQUIRED_MARKDOWN_RESULT_TURN_RESULT,
-		...rest
-	} = def;
-
-	return llmTurn({
-		completionMode,
-		branchType: "root_branch",
-		startFrom,
-		restorePrimaryLeafAfterTurn,
-		turnResultMarkdown,
-		...rest,
-	});
 }

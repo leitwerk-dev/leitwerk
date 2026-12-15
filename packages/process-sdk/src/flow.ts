@@ -2,7 +2,6 @@ import path from "node:path";
 import {
 	assertValidProcessProductName,
 	humanizeProcessLabel,
-	normalizeStringArray,
 	type ProcessInstance,
 	type ProcessProject,
 	type ProcessTurnStartSelection,
@@ -10,7 +9,6 @@ import {
 	type ScopedSettingsSnapshot,
 	type TurnId,
 	type TurnProgressReport,
-	trimString,
 } from "@leitwerk-dev/domain";
 import type {
 	AutomaticTurnDefinition,
@@ -26,7 +24,6 @@ import type {
 	ProcessHumanTurnActionSpec,
 	ProcessHumanTurnExternalActionSpec,
 	ProcessOutcomeBranchSpec,
-	ProcessOutcomeEffect,
 	ProcessOutcomeExecution,
 	ProcessRuntimeTurnContext,
 	ProcessToolOutcomeSpec,
@@ -43,14 +40,15 @@ import type {
 	ExternalSourceEffectContext,
 	FormDefinition,
 	ProcessActionDefinition,
-	ProcessLauncherAPI,
+	ProcessCleanupHandler,
 	ProcessLauncherDefinition,
+	ProcessLeafOutcomeDefinition,
 	ProcessRuntimeCapabilities,
-	ProcessWatcherAPI,
+	ProcessTurnOutcomeEvent,
 	ProcessWatcherDefinition,
-	ServerProcessAPI,
+	ServerProcessContext,
+	ServerTurnOutcomeHandler,
 	TurnDiagnosticReport,
-	UiProcessAPI,
 	WorkerCompleteInput,
 } from "./extension-api.js";
 import { isPathInside } from "./fs-utils.js";
@@ -74,8 +72,6 @@ import type {
 /** @public */
 type MaybePromise<T> = T | Promise<T>;
 
-/** @internal */
-export const DEFAULT_PLAN_RESULT_OUTCOME_ID = "plan_saved" as const;
 /** @internal */
 export const DEFAULT_FLOW_PRODUCT_NAME = "default" as const;
 const ASSISTANT_OUTPUT_TURN_RESULT = { mode: "assistant_output", required: true } as const;
@@ -138,26 +134,6 @@ export type FlowTurn<TParams = unknown, TState = unknown> =
 			/** @public */
 			definition: TurnDefinition<TParams, TState>;
 	  };
-
-/** @internal */
-export interface PlanFieldOptions {
-	/** @internal */
-	description?: string;
-	/** @internal */
-	requiredErrorCode?: string;
-}
-
-/** @internal */
-export interface PlanAcceptanceCriteriaOptions extends PlanFieldOptions {
-	/** @internal */
-	minItems?: number;
-	/** @internal */
-	minItemsErrorCode?: string;
-}
-
-export interface PlanSavedStateInput<TParams = unknown, TState = unknown> {
-	effect: ProcessOutcomeEffect<TParams, TState>;
-}
 
 /** @public */
 export interface FlowRepoContext {
@@ -999,107 +975,6 @@ export class AutomaticOutcomeBuilder<
 	}
 }
 
-/** @internal */
-export class PlanResultBuilder<TParams = unknown, TState = unknown> extends RouteAndEffectBuilder<
-	TParams,
-	TState,
-	FlowLlmOutcomeEffectContext<TParams, TState>
-> {
-	private resultDescription = "The candidate plan is ready for operator review";
-	private summarySpec: OutcomeToolParameterSpec | null = null;
-	private acceptanceCriteriaSpec: OutcomeToolParameterSpec | null = null;
-	private reviewTurnId: TurnId | null = null;
-
-	/** @internal */
-	description(text: string): this {
-		this.resultDescription = text;
-		return this;
-	}
-
-	/** @internal */
-	summary(options: string | PlanFieldOptions = {}): this {
-		const resolved = typeof options === "string" ? { description: options } : options;
-		this.summarySpec = {
-			type: "string",
-			description: resolved.description ?? "Short summary of the proposed plan",
-			required: true,
-			requiredErrorCode: resolved.requiredErrorCode ?? "summary_required",
-		};
-		return this;
-	}
-
-	/** @internal */
-	acceptanceCriteria(options: string | PlanAcceptanceCriteriaOptions = {}): this {
-		const resolved = typeof options === "string" ? { description: options } : options;
-		this.acceptanceCriteriaSpec = {
-			type: "array",
-			description: resolved.description ?? "Acceptance criteria for the requested change",
-			items: { type: "string" },
-			required: true,
-			requiredErrorCode: resolved.requiredErrorCode ?? "acceptance_criteria_required",
-			minItems: resolved.minItems ?? 1,
-			minItemsErrorCode: resolved.minItemsErrorCode ?? "acceptance_criteria_required",
-		};
-		return this;
-	}
-
-	/** @internal */
-	review(turnId: TurnId): this {
-		this.reviewTurnId = turnId;
-		return this.setTarget({ to: turnId });
-	}
-
-	/** @internal */
-	buildOutcome(): ProcessToolOutcomeSpec<TParams, TState> {
-		if (!this.summarySpec) {
-			throw new Error("plan result must declare .summary(...)");
-		}
-		if (!this.acceptanceCriteriaSpec) {
-			throw new Error("plan result must declare .acceptanceCriteria(...)");
-		}
-		if (!this.reviewTurnId) {
-			throw new Error("plan result must declare .review(turnId)");
-		}
-		const stateEffect = this.flowEffect ? wrapOutcomeCallback(this.flowEffect) : undefined;
-		return {
-			description: this.resultDescription,
-			parameters: {
-				summary: this.summarySpec,
-				acceptanceCriteria: this.acceptanceCriteriaSpec,
-			},
-			to: this.reviewTurnId,
-			async effect(execution) {
-				const plan = await stateEffect?.(execution);
-				const planRevision = execution.ctx.process.planRevision + 1;
-				const summary = trimString(execution.event.params.summary);
-				const acceptanceCriteria = normalizeStringArray(execution.event.params.acceptanceCriteria);
-				const planMarkdown =
-					typeof execution.event.turnResultMarkdown === "string"
-						? execution.event.turnResultMarkdown
-						: trimString(execution.event.params.planMarkdown);
-				return {
-					...plan,
-					processPatch: { ...plan?.processPatch, planRevision },
-					broadcasts: [
-						...(plan?.broadcasts ?? []),
-						{
-							type: "plan.updated",
-							payload: { planRevision, reviewState: "awaiting_approval", approved: false, summary },
-						},
-					],
-					emit: [
-						...(plan?.emit ?? []),
-						{
-							type: DEFAULT_PLAN_RESULT_OUTCOME_ID,
-							data: { planRevision, summary, planMarkdown, acceptanceCriteria },
-						},
-					],
-				};
-			},
-		};
-	}
-}
-
 /** @public */
 export class LlmTurnEndBuilder<TParams = unknown, TState = unknown>
 	extends RouteAndEffectBuilder<TParams, TState, FlowLlmOutcomeEffectContext<TParams, TState>>
@@ -1658,27 +1533,6 @@ export class LlmFlowBuilder<
 		configure(builder);
 		this.outcomeToolBuilders.set(id, builder);
 		return this;
-	}
-
-	/** @internal */
-	producesPlan(
-		configure: (plan: PlanResultBuilder<TParams, TState>) => PlanResultBuilder<TParams, TState>,
-	): FlowLlmTurn<TParams, TState, typeof DEFAULT_PLAN_RESULT_OUTCOME_ID> {
-		const definition = this.buildBaseDefinition();
-		const plan = configure(new PlanResultBuilder<TParams, TState>());
-		const outcome = plan.buildOutcome();
-		return {
-			id: this.turnId,
-			definition: {
-				...definition,
-				outcomes: {
-					[DEFAULT_PLAN_RESULT_OUTCOME_ID]: outcome,
-				},
-				turnResultMarkdown: OUTCOME_TOOL_ARGUMENT_TURN_RESULT,
-				resultSemanticRef: "plan",
-				publishedProduct: "plan",
-			},
-		};
 	}
 
 	/** @internal */
@@ -2446,26 +2300,26 @@ export class ExternalFlowBuilder<TParams = unknown, TState = unknown>
 }
 
 /** @public */
-type Hook<TApi> = (api: TApi) => void;
-
-function chainHooks<TApi>(hooks: readonly Hook<TApi>[]): Hook<TApi> {
-	return (api) => {
-		for (const hook of hooks) hook(api);
-	};
-}
-
-/** @public */
 export abstract class FlowComponentBuilder<TParams = unknown, TState = unknown> {
 	/** @internal */
 	readonly turns: FlowTurn<TParams, TState>[] = [];
 	/** @internal */
-	readonly serverHooks: Hook<ServerProcessAPI<TParams, TState>>[] = [];
+	readonly actions: ProcessActionDefinition<TParams, TState>[] = [];
 	/** @internal */
-	readonly uiHooks: Hook<UiProcessAPI<TParams, TState>>[] = [];
+	readonly turnOutcomeHandlers: Array<{
+		/** @internal */
+		turnId: string;
+		/** @internal */
+		handler: ServerTurnOutcomeHandler<TParams, TState>;
+	}> = [];
 	/** @internal */
-	readonly launcherHooks: Hook<ProcessLauncherAPI<TParams>>[] = [];
+	readonly cleanupHandlers: ProcessCleanupHandler<TParams, TState>[] = [];
 	/** @internal */
-	readonly watcherHooks: Hook<ProcessWatcherAPI<TParams>>[] = [];
+	leafOutcomeDef: ProcessLeafOutcomeDefinition<TParams, TState> | null = null;
+	/** @internal */
+	readonly launcherDefs: ProcessLauncherDefinition<TParams>[] = [];
+	/** @internal */
+	readonly watcherDefs: ProcessWatcherDefinition<TParams, unknown, unknown>[] = [];
 
 	/** @public */
 	turn(turn: FlowTurn<TParams, TState>): this {
@@ -2474,46 +2328,51 @@ export abstract class FlowComponentBuilder<TParams = unknown, TState = unknown> 
 	}
 
 	/** @internal */
-	server(hook: Hook<ServerProcessAPI<TParams, TState>>): this {
-		this.serverHooks.push(hook);
-		return this;
-	}
-
-	/** @internal */
 	action(definition: ProcessActionDefinition<TParams, TState>): this {
-		this.serverHooks.push((api) => api.action(definition));
+		this.actions.push(definition);
 		return this;
 	}
 
 	/** @internal */
-	ui(hook: Hook<UiProcessAPI<TParams, TState>>): this {
-		this.uiHooks.push(hook);
+	onTurnOutcome(
+		turnId: string,
+		handler: (
+			event: ProcessTurnOutcomeEvent,
+			ctx: ServerProcessContext<TParams, TState>,
+		) => void | Promise<void>,
+	): this {
+		this.turnOutcomeHandlers.push({ turnId, handler });
+		return this;
+	}
+
+	/** @internal */
+	onCleanup(handler: ProcessCleanupHandler<TParams, TState>): this {
+		this.cleanupHandlers.push(handler);
 		return this;
 	}
 
 	/** @public */
-	launcher(
-		definitionOrHook: ProcessLauncherDefinition<TParams> | Hook<ProcessLauncherAPI<TParams>>,
-	): this {
-		if (typeof definitionOrHook === "function") {
-			this.launcherHooks.push(definitionOrHook);
-		} else {
-			this.launcherHooks.push((api) => api.launcher(definitionOrHook));
+	leafOutcome(definition: ProcessLeafOutcomeDefinition<TParams, TState>): this {
+		if (this.leafOutcomeDef) {
+			throw new Error("Leaf outcome is already registered");
 		}
+		this.leafOutcomeDef = definition;
+		return this;
+	}
+
+	/** @public */
+	launcher(definition: ProcessLauncherDefinition<TParams>): this {
+		this.launcherDefs.push(definition);
 		return this;
 	}
 
 	/** @public */
 	watcher<TEvent = unknown, TConfig = unknown>(
-		definitionOrHook:
-			| ProcessWatcherDefinition<TParams, TEvent, TConfig>
-			| Hook<ProcessWatcherAPI<TParams>>,
+		definition: ProcessWatcherDefinition<TParams, TEvent, TConfig>,
 	): this {
-		if (typeof definitionOrHook === "function") {
-			this.watcherHooks.push(definitionOrHook);
-		} else {
-			this.watcherHooks.push((api) => api.watcher(definitionOrHook));
-		}
+		this.watcherDefs.push(
+			definition as unknown as ProcessWatcherDefinition<TParams, unknown, unknown>,
+		);
 		return this;
 	}
 }
@@ -2649,10 +2508,14 @@ export class FlowProcessBuilder<TParams = unknown, TState = unknown> extends Flo
 	/** @internal */
 	use(fragment: FlowFragmentBuilder<TParams, TState>): this {
 		this.turns.push(...fragment.turns);
-		this.serverHooks.push(...fragment.serverHooks);
-		this.uiHooks.push(...fragment.uiHooks);
-		this.launcherHooks.push(...fragment.launcherHooks);
-		this.watcherHooks.push(...fragment.watcherHooks);
+		this.actions.push(...fragment.actions);
+		this.turnOutcomeHandlers.push(...fragment.turnOutcomeHandlers);
+		this.cleanupHandlers.push(...fragment.cleanupHandlers);
+		if (fragment.leafOutcomeDef) {
+			this.leafOutcome(fragment.leafOutcomeDef);
+		}
+		this.launcherDefs.push(...fragment.launcherDefs);
+		this.watcherDefs.push(...fragment.watcherDefs);
 		return this;
 	}
 
@@ -2672,13 +2535,24 @@ export class FlowProcessBuilder<TParams = unknown, TState = unknown> extends Flo
 			throw new Error(`Flow process '${this.processId}' must declare .initialState(...)`);
 		}
 
-		const turns: TurnDefinitionRecord<TParams, TState> = {};
+		const turns: TurnDefinitionRecord<TParams, TState> = Object.create(null);
 		for (const turn of this.turns) {
 			if (Object.hasOwn(turns, turn.id)) {
 				throw new Error(`Flow process '${this.processId}' declares duplicate turn '${turn.id}'`);
 			}
 			turns[turn.id] = turn.definition;
 		}
+
+		const turnOutcomeHandlers: Record<string, ServerTurnOutcomeHandler<TParams, TState>[]> =
+			Object.create(null);
+		for (const { turnId, handler } of this.turnOutcomeHandlers) {
+			turnOutcomeHandlers[turnId] ??= [];
+			turnOutcomeHandlers[turnId].push(handler);
+		}
+		const hasServer =
+			this.actions.length > 0 ||
+			this.turnOutcomeHandlers.length > 0 ||
+			this.cleanupHandlers.length > 0;
 
 		const input: DefinedProcessInput<TParams, TState> = {
 			...this.configuration,
@@ -2692,10 +2566,18 @@ export class FlowProcessBuilder<TParams = unknown, TState = unknown> extends Flo
 			stateCodec,
 			initialState,
 			turns,
-			...(this.serverHooks.length > 0 ? { server: chainHooks(this.serverHooks) } : {}),
-			...(this.uiHooks.length > 0 ? { ui: chainHooks(this.uiHooks) } : {}),
-			...(this.launcherHooks.length > 0 ? { launchers: chainHooks(this.launcherHooks) } : {}),
-			...(this.watcherHooks.length > 0 ? { watchers: chainHooks(this.watcherHooks) } : {}),
+			...(hasServer
+				? {
+						server: {
+							actions: this.actions,
+							turnOutcomeHandlers,
+							cleanupHandlers: this.cleanupHandlers,
+						},
+					}
+				: {}),
+			...(this.leafOutcomeDef ? { ui: { leafOutcome: this.leafOutcomeDef } } : {}),
+			...(this.launcherDefs.length > 0 ? { launchers: this.launcherDefs } : {}),
+			...(this.watcherDefs.length > 0 ? { watchers: this.watcherDefs } : {}),
 		};
 		return defineProcess(input);
 	}

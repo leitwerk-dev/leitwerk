@@ -1,5 +1,6 @@
 import type {
 	defineExternalActionSource,
+	ExtensionProcessDefinition,
 	ProcessWatcherDefinition,
 } from "@leitwerk-dev/process-sdk";
 import type { GitIdentity } from "./finalization-git.js";
@@ -50,7 +51,7 @@ export function createPullRequestChangeProcess<
 			"id" | "label" | "description"
 		>;
 	},
-) {
+): ExtensionProcessDefinition<P, RepositoryChangeState> {
 	const { watcher, publication: adapter, ...definition } = config;
 	const publication = createRepositoryChangePublication(adapter);
 	publication.fragment.watcher({
@@ -68,8 +69,7 @@ export function createPullRequestChangeProcess<
 			{ projectKey: "repo", kind: "git_ssh", credentialRef: params.sshCredentialRef },
 		],
 	});
-	process.runtime = { ...process.runtime, docker };
-	return process;
+	return { ...process, runtime: { ...process.runtime, docker } };
 }
 
 /** Tools implementing the shared pull-request publication protocol. @internal */

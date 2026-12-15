@@ -2,7 +2,7 @@ import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
 import { gitlabIntegration } from "@leitwerk-dev/gitlab";
 import type { LeitwerkExtensionModule } from "@leitwerk-dev/process-sdk";
 import { createGitLabRepoChangeLauncher } from "./launcher.js";
-import { createGitLabRepoChangeProcess, registerGitLabRepoChangeMaintenance } from "./process.js";
+import { gitLabRepoChangeDefinition } from "./process.js";
 
 /** @public */
 export const manifest = {
@@ -23,14 +23,14 @@ export function createGitLabRepoChange(options: {
 }) {
 	if (typeof options.docker !== "boolean") throw new Error("docker must be a boolean");
 	const launcher = createGitLabRepoChangeLauncher();
-	const process = createGitLabRepoChangeProcess(launcher, options.docker);
+	const { process, maintenance } = gitLabRepoChangeDefinition(launcher, options.docker);
 	const extension: LeitwerkExtensionModule = {
 		manifest,
 		setupCatalog(api) {
 			api.registerProcess(process);
 		},
 		setupServer(api) {
-			registerGitLabRepoChangeMaintenance(api, process);
+			maintenance?.register(api, process);
 			const integration = api.require(gitlabIntegration);
 			if (Array.isArray(integration)) throw new Error("GitLab integration must be singular");
 			const ssh = api.require(gitSshIntegration);

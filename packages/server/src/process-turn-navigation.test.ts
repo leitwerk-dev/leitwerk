@@ -1,10 +1,10 @@
-import { defineProcess, getProcessGraph, humanTurn, llmTurn } from "@leitwerk-dev/process-sdk";
+import { compileProcess, getProcessGraph, humanTurn, llmTurn } from "@leitwerk-dev/process-sdk";
 import type { ProcessTimelineTurnSummary } from "@leitwerk-dev/protocol";
 import { describe, expect, it } from "vitest";
 import { presentProcessTurnNavigation } from "./process-turn-navigation.js";
 
 const codec = { parse: () => ({}), serialize: (value: Record<string, never>) => value };
-const process = defineProcess({
+const process = compileProcess({
 	id: "change",
 	displayName: "Change",
 	entry: "implement",

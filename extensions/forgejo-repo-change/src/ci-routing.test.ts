@@ -3,7 +3,7 @@ import { deliveryTurn, routingState } from "./routing.test-fixture.js";
 import { forgejoRepoChangeProcess as process } from "./testing/default-process.js";
 
 function operatorTurn() {
-	const turn = process.turns.get("ci_operator_action")?.definition;
+	const turn = process.turns.ci_operator_action;
 	if (turn?.kind !== "human") throw new Error("Missing operator turn");
 	return turn;
 }

@@ -3,7 +3,7 @@ import { createGitLabRepoChange } from "./index.js";
 
 it("registers exactly the ten business turns and only human-comment plan revisions", () => {
 	const { process } = createGitLabRepoChange({ docker: false });
-	expect([...process.turns.keys()].sort()).toEqual(
+	expect(Object.keys(process.turns).sort()).toEqual(
 		[
 			"generate_plan",
 			"plan_decision",
@@ -17,7 +17,7 @@ it("registers exactly the ten business turns and only human-comment plan revisio
 			"ci_operator_action",
 		].sort(),
 	);
-	const turn = process.turns.get("plan_decision")?.definition;
+	const turn = process.turns.plan_decision;
 	expect(turn?.kind).toBe("human");
 	if (turn?.kind === "human")
 		expect(Object.keys(turn.actions)).toEqual(["approve_plan", "request_revision"]);

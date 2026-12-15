@@ -382,11 +382,9 @@ export const poemCreatorProcess = flow
 			),
 	)
 	.turn({ id: poemTurnIds.poemReviewFeedback, definition: poemReviewFeedbackSpec })
-	.ui((api) => {
-		api.leafOutcome(
-			createPoemLeafOutcome("@leitwerk-dev/showcase-processes:poem_creator_process.leaf_outcome"),
-		);
-	})
+	.leafOutcome(
+		createPoemLeafOutcome("@leitwerk-dev/showcase-processes:poem_creator_process.leaf_outcome"),
+	)
 	.launcher({
 		id: "poem_creator_process.poem_creator_ui",
 		label: "Poem Creator",

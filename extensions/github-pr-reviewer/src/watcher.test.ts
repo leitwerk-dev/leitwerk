@@ -9,7 +9,6 @@ import {
 } from "@leitwerk-dev/github";
 import {
 	type AutomaticFailedTurnRetry,
-	buildProcessWatchers,
 	type CoreServerSetupDeps,
 	IntegrationHttpError,
 } from "@leitwerk-dev/process-sdk";
@@ -159,7 +158,7 @@ function fixture() {
 	let startupRecovery: CoreServerSetupDeps["commands"]["retryStartupAutomatically"] =
 		missingStartup;
 	const watcher = { enabled: true, config, watcherId: "review", processId: PROCESS_ID };
-	const definition = buildProcessWatchers(reviewProcess)?.watchers.get(watcher.watcherId);
+	const definition = reviewProcess.watchers?.find(({ id }) => id === watcher.watcherId);
 	const startWatcher: CoreServerSetupDeps["launchRuns"]["startWatcher"] = async (
 		_,
 		event,

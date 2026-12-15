@@ -1,11 +1,11 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
-import { createEventBus, createWorkerProcessBuilder, llmTurn } from "@leitwerk-dev/process-sdk";
+import { createEventBus, llmTurn, type WorkerTurnHandler } from "@leitwerk-dev/process-sdk";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
 import type { InputDelivery, WorkerStartPayload } from "@leitwerk-dev/worker-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { automaticProcess, workerProcess } from "../test-helpers/worker-process.js";
 import { FakeGitOps } from "../workspace/fake-git-ops.test-helper.js";
 import {
 	createManualWorkerRuntimeScheduler,
@@ -52,37 +52,10 @@ afterEach(async () => {
 	}
 });
 
-function automaticProcess(
-	handler: Parameters<ReturnType<typeof createWorkerProcessBuilder>["turn"]>[1],
-): ResolvedWorkerProcess {
-	const builder = createWorkerProcessBuilder();
-	builder.start("run");
-	builder.turn("run", handler);
-	const definition = builder.getDefinition();
-	return {
-		processId: "harness_process",
-		startTurnId: "run",
-		turns: new Map([
-			[
-				"run",
-				{
-					definition: {
-						id: "run",
-						kind: "automatic",
-						description: "Harness automatic turn",
-					} as never,
-				},
-			],
-		]),
-		definition,
-		params: {},
-		state: {},
-	};
-}
-
-function llmProcess(): ResolvedWorkerProcess {
-	const turn = {
-		...llmTurn({
+function llmProcess() {
+	return workerProcess(
+		"run",
+		llmTurn({
 			description: "Harness LLM turn",
 			availableTools: [],
 			branchType: "primary",
@@ -90,22 +63,7 @@ function llmProcess(): ResolvedWorkerProcess {
 			prompt: async () => "Run the harness turn",
 			turnEnd: { outcome: "done", params: {}, complete: true },
 		}),
-		id: "run",
-	};
-	const builder = createWorkerProcessBuilder();
-	builder.start("run");
-	builder.turn("run", async (run) => {
-		await run.turn(turn);
-	});
-	const definition = builder.getDefinition();
-	return {
-		processId: "harness_process",
-		startTurnId: "run",
-		turns: new Map([["run", { definition: turn }]]),
-		definition,
-		params: {},
-		state: {},
-	};
+	);
 }
 
 function input(sequence: number, bodyMarkdown = `input ${sequence}`): InputDelivery {
@@ -143,7 +101,7 @@ function automaticStart(
 	return {
 		processSnapshot: {
 			id: INSTANCE_ID,
-			processId: "harness_process",
+			processId: "test_process",
 			selectedTurnId: "run",
 			lifecycleStatus: "active",
 			paramsJson: "{}",
@@ -214,7 +172,7 @@ function deferred(): { promise: Promise<void>; resolve(): void } {
 }
 
 function createAutomaticHarness(
-	handler: Parameters<ReturnType<typeof createWorkerProcessBuilder>["turn"]>[1] = async (run) => {
+	handler: WorkerTurnHandler = async (run) => {
 		await run.complete({ outcome: "done", params: {} });
 	},
 ): WorkerRuntimeHarness {

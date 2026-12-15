@@ -54,9 +54,10 @@ it.each([
 ] as const)("%s %s preserves evidence and budget, publishing only when necessary", async (origin, name, publishRequired) => {
 	const state = feedbackState();
 	const before = structuredClone(state);
-	const turn = process.turns.get(
-		origin === "ci" ? "repair_woodpecker_pipeline" : "revise_from_pull_request_feedback",
-	)?.definition;
+	const turn =
+		process.turns[
+			origin === "ci" ? "repair_woodpecker_pipeline" : "revise_from_pull_request_feedback"
+		];
 	if (turn?.kind !== "llm") throw new Error("Missing feedback turn");
 	const outcome = turn.outcomes?.[name];
 	expect(outcome).toMatchObject({ to: "deliver_change" });
@@ -76,7 +77,7 @@ it.each([
 });
 
 it("cannot_repair routes feedback to the operator without planning publication", () => {
-	const turn = process.turns.get("revise_from_pull_request_feedback")?.definition;
+	const turn = process.turns.revise_from_pull_request_feedback;
 	if (turn?.kind !== "llm") throw new Error("Missing feedback turn");
 	const outcome = turn.outcomes?.cannot_repair;
 	expect(outcome).toMatchObject({ to: "ci_operator_action" });

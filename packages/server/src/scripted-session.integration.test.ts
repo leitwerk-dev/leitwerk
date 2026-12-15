@@ -31,12 +31,6 @@ const processDefinition = defineProcess<Record<string, never>, Record<string, ne
 	paramsCodec: emptyParamsCodec,
 	stateCodec: emptyParamsCodec,
 	initialState: () => ({}),
-	worker(proc) {
-		proc.start("respond");
-		proc.turn("respond", async (run) => {
-			await run.turn(turn);
-		});
-	},
 });
 
 async function fixture(resolver: StubToolCallScriptResolver) {

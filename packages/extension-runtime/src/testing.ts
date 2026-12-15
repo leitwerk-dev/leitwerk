@@ -1,13 +1,8 @@
 import type { ProcessInstance, ProcessProject } from "@leitwerk-dev/domain";
-import {
-	type BuiltServerProcessDefinition,
-	type BuiltWorkerProcessDefinition,
-	createServerProcessBuilder,
-	createWorkerProcessBuilder,
-	type ExtensionProcessDefinition,
-	type LeitwerkExtensionModule,
-	type ServerProcessContext,
-	type WorkerProcessContext,
+import type {
+	LeitwerkExtensionModule,
+	ServerProcessContext,
+	WorkerProcessContext,
 } from "@leitwerk-dev/process-sdk";
 import {
 	buildExtensionCatalog,
@@ -180,32 +175,3 @@ export function createTestWorkerProcessContext<TParams = unknown, TState = unkno
 		workspaceRoot: options.workspaceRoot,
 	};
 }
-
-/** @internal */
-export function buildWorkerProcessForTest<TParams = unknown, TState = unknown>(
-	process: ExtensionProcessDefinition<TParams, TState>,
-): BuiltWorkerProcessDefinition<TParams, TState> | undefined {
-	if (!process.worker) {
-		return undefined;
-	}
-	const builder = createWorkerProcessBuilder<TParams, TState>();
-	process.worker(builder);
-	return builder.getDefinition();
-}
-
-/** @internal */
-export function buildServerProcessForTest<TParams = unknown, TState = unknown>(
-	process: ExtensionProcessDefinition<TParams, TState>,
-): BuiltServerProcessDefinition<TParams, TState> | undefined {
-	if (!process.server) {
-		return undefined;
-	}
-	const builder = createServerProcessBuilder<TParams, TState>();
-	process.server(builder);
-	return builder.getDefinition();
-}
-
-export {
-	buildProcessLaunchers as buildProcessLaunchersForTest,
-	buildProcessWatchers as buildProcessWatchersForTest,
-} from "@leitwerk-dev/process-sdk";

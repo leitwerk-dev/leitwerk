@@ -1,5 +1,12 @@
 export type { ModelRequirements } from "@leitwerk-dev/protocol";
 export type {
+	LauncherFieldDefinition,
+	LauncherFieldOptionDefinition,
+	LauncherReadiness,
+	LauncherReadinessIssue,
+	LauncherValidationError,
+} from "@leitwerk-dev/protocol/launcher-contract";
+export type {
 	BrowserUiExtensionAPI,
 	BrowserUiExtensionContext,
 	BrowserUiExtensionModule,
@@ -11,7 +18,6 @@ export {
 	type CapabilityToken,
 	createCapabilityToken,
 } from "./capabilities.js";
-export { emptyParamsCodec } from "./codecs.js";
 export {
 	BUILT_IN_COMMIT_MESSAGE_RULES,
 	COMMIT_MESSAGE_PROJECT_METADATA_KEY,
@@ -58,6 +64,8 @@ export type { OutcomeParameterContext } from "./define-process.js";
 export {
 	type AutomaticTurnDefinition,
 	automaticTurn,
+	compileProcess,
+	type DefinedProcessInput,
 	defineProcess,
 	type ExternalSourceTransition,
 	getExternalActionArmingId,
@@ -73,16 +81,16 @@ export {
 	type ProcessHumanTurnExternalActionSpec,
 	type ProcessLifecycleEffects,
 	type ProcessToolOutcomeSpec,
-	resolveHumanTurnView,
-	routeTurnOutcomes,
+	revisionAction,
 	type TurnDefinition,
-	validateProcessDefinition,
 } from "./define-process.js";
 export { parseDurationMs } from "./duration-parse.js";
 export { createEventBus } from "./event-bus.js";
 export type {
+	BuiltServerProcessDefinition,
 	CatalogExtensionAPI,
 	Codec,
+	CompiledProcess,
 	ExtensionProcessDefinition,
 	ExternalActionSource,
 	ExternalEventDescription,
@@ -108,6 +116,7 @@ export type {
 	ProcessRuntimeCapabilities,
 	ProcessTitleSourceField,
 	ProcessTurnBinding,
+	ProcessTurnOutcomeEvent,
 	ProcessWatcherDefinition,
 	ProcessWatcherPresentation,
 	ProcessWatcherSource,
@@ -120,6 +129,7 @@ export type {
 	ServerExtensionLogger,
 	ServerProcessContext,
 	ServerTransitionRequest,
+	ServerTurnOutcomeHandler,
 	TicketCreationCapability,
 	TicketCreationDestinationList,
 	TicketCreationDestinationProvider,
@@ -136,6 +146,7 @@ export type {
 	WorkerTurnHandler,
 } from "./extension-api.js";
 export {
+	emptyParamsCodec,
 	findUiLauncherById,
 	isTurnPreparationSupersededError,
 	SafeLaunchPreparationError,
@@ -184,22 +195,11 @@ export {
 } from "./flow.js";
 export { atomicWriteUtf8, hasErrorCode, isEnoent, isPathInside } from "./fs-utils.js";
 export {
-	acceptedReviewHandoffAction,
-	revisionAction,
-} from "./graph-fragments.js";
-export {
 	createCapabilityAccessor,
 	type ProvidedCapability,
 } from "./host-capabilities.js";
 export { IntegrationHttpClient, IntegrationHttpError } from "./integration-http.js";
 export { parseJsonData } from "./json-data.js";
-export type {
-	LauncherFieldDefinition,
-	LauncherFieldOptionDefinition,
-	LauncherReadiness,
-	LauncherReadinessIssue,
-	LauncherValidationError,
-} from "./launcher-contract.js";
 export {
 	normalizeLeafOutcomeCaptureResult,
 	validateLeafOutcomeCaptureResult,
@@ -282,18 +282,7 @@ export {
 	type ProcessGraphRegistry,
 	type ProcessGraphView,
 	serializeProcessGraph,
-	toProcessGraphView,
-	validateProcessGraphProducts,
-	validateProcessGraphTurnTransitions,
 } from "./process-graph.js";
-export {
-	buildProcessLaunchers,
-	createProcessLauncherBuilder,
-} from "./process-launcher-builder.js";
-export {
-	buildProcessWatchers,
-	createProcessWatcherBuilder,
-} from "./process-watcher-builder.js";
 export {
 	runDueProcessWatcherChecks,
 	runProcessWatcherCheck,
@@ -320,10 +309,6 @@ export type {
 	ServerExtensionEventPayloadInputMap,
 } from "./server-events.js";
 export {
-	type BuiltServerProcessDefinition,
-	createServerProcessBuilder,
-} from "./server-process-builder.js";
-export {
 	createEmptyStructuralProcessState,
 	parseStructuralProcessState,
 	type StructuralProcessState,
@@ -340,7 +325,6 @@ export {
 } from "./tool-renderers.js";
 export {
 	assertValidLlmTurnDefinition,
-	createRootBranchReviewTurn,
 	isAutomaticTurnDefinition,
 	isExternalTurnDefinition,
 	isHumanTurnDefinition,
@@ -390,10 +374,6 @@ export type {
 } from "./types.js";
 export { RESERVED_INTEGRATION_TOOL_NAMES } from "./types.js";
 export {
-	buildUiProcessDefinition,
-	createUiProcessBuilder,
-} from "./ui-process-builder.js";
-export {
 	createWikiIntegration,
 	topicWikiCapability,
 	type WikiIntegration,
@@ -402,7 +382,3 @@ export {
 	wikiInstructions,
 	wikiToolNames,
 } from "./wiki.js";
-export {
-	type BuiltWorkerProcessDefinition,
-	createWorkerProcessBuilder,
-} from "./worker-process-builder.js";

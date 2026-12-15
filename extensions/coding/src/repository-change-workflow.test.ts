@@ -1,9 +1,8 @@
 import {
-	buildServerProcessForTest,
 	createTestProcessInstance,
 	createTestServerProcessContext,
 } from "@leitwerk-dev/extension-runtime/testing";
-import { flow } from "@leitwerk-dev/process-sdk";
+import { compileProcess, flow } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { repositoryChangeWorkflow } from "./repository-change-launch-internal.js";
 import { createRepositoryChangeProcess } from "./repository-change-process.js";
@@ -28,18 +27,15 @@ function fixture() {
 		workflow: repositoryChangeWorkflow(readLabels),
 		publication: { entryTurnId: "deliver_change", fragment: publication },
 	});
-	expect(process.turns.get("implement")).toHaveProperty(
-		"definition.startFrom.kind",
-		"session_root",
-	);
-	const handlers = buildServerProcessForTest(process)?.turnOutcomeHandlers;
+	expect(process.turns.implement).toHaveProperty("startFrom.kind", "session_root");
+	const handlers = compileProcess(process).server.turnOutcomeHandlers;
 	async function outcome(
 		turnId: "generate_plan" | "implement",
 		params: Params = { origin: "issue" },
 		state = process.stateCodec.parse({}),
 	) {
 		const transition = vi.fn();
-		await handlers?.get(turnId)?.[0](
+		await handlers.get(turnId)?.[0](
 			{
 				turnRecordId: "turn-1",
 				turnId,
@@ -68,7 +64,7 @@ function fixture() {
 describe("repository change routing", () => {
 	it("gives commit-message generation read-only tools and the actual implementation evidence", () => {
 		const { process } = fixture();
-		const turn = process.turns.get("generate_commit_message")?.definition;
+		const turn = process.turns.generate_commit_message;
 		expect(turn).toMatchObject({
 			kind: "llm",
 			availableTools: ["read", "grep", "find", "ls"],

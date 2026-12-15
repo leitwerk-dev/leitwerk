@@ -10,7 +10,7 @@ import {
 
 describe("poem creator turn prompts", () => {
 	it("defines the poem review turn with no_issues and leave_feedback only", () => {
-		const turn = poemCreatorProcess.turns.get("review_poem_draft")?.definition;
+		const turn = poemCreatorProcess.turns.review_poem_draft;
 		expect(turn?.kind).toBe("llm");
 		if (turn?.kind !== "llm") {
 			throw new Error("expected review_poem_draft to be an LLM turn");

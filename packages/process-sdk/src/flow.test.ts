@@ -1,22 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { compileProcess } from "./define-process.js";
 import { flow, type LlmFlowBuilder } from "./flow.js";
 import { buildProcessFlowView } from "./process-flow-view.js";
-import { toProcessGraphView } from "./process-graph.js";
 import { validateLlmTurnDefinition } from "./turn-semantics.js";
 
 describe("flow", () => {
-	it.each([
-		"llm",
-		"automatic",
-		"human",
-		"external",
-	] as const)("preserves %s builder identity and fluent descriptions", (kind) => {
-		const turn = flow[kind]("example");
-		expect(turn.id).toBe("example");
-		expect(turn.description("First description")).toBe(turn);
-		expect(turn.description("Updated description")).toBe(turn);
-	});
-
 	it("compiles waiting LLM external actions into fixed graph edges and validates them", () => {
 		const source = { kind: "fixture.mr", label: "Fix MR", config: {} };
 		const turn = flow
@@ -38,10 +26,11 @@ describe("flow", () => {
 			.initialState(() => ({}))
 			.turn(turn)
 			.define();
-		expect(toProcessGraphView(process).turns.get("repair")?.transitions).toContainEqual(
+		const graph = compileProcess(process).graph;
+		expect(graph.turns.get("repair")?.transitions).toContainEqual(
 			expect.objectContaining({ nextTurnId: "repair", trigger: "external:fix" }),
 		);
-		expect(buildProcessFlowView(toProcessGraphView(process)).edges).toContainEqual(
+		expect(buildProcessFlowView(graph).edges).toContainEqual(
 			expect.objectContaining({ label: "Fix MR", lifecycleStatus: "completed" }),
 		);
 		expect(
@@ -77,14 +66,17 @@ describe("flow", () => {
 		});
 	});
 
-	it("builds a discoverable plan-producing LLM turn", async () => {
+	it("builds an LLM turn with published result and outcome tool", async () => {
 		const turn = flow
 			.llm<{ prompt: string }, Record<string, never>>("generate_plan")
 			.description("Draft plan")
 			.tools("read", "grep")
 			.freshPrimary()
 			.prompt((ctx) => `Plan ${ctx.params.prompt}`)
-			.producesPlan((plan) => plan.summary().acceptanceCriteria().review("plan_decision"));
+			.outcomeTool("plan_saved", (tool) =>
+				tool.description("Save plan").requiredString("summary").to("plan_decision"),
+			)
+			.publish("plan");
 
 		expect(turn.id).toBe("generate_plan");
 		expect(turn.definition).toMatchObject({
@@ -103,20 +95,8 @@ describe("flow", () => {
 			to: "plan_decision",
 			parameters: {
 				summary: { type: "string", required: true },
-				acceptanceCriteria: { type: "array", required: true, minItems: 1 },
 			},
-			effect: expect.any(Function),
 		});
-	});
-
-	it("fails fast when a plan result is incomplete", () => {
-		expect(() =>
-			flow
-				.llm("generate_plan")
-				.description("Draft plan")
-				.prompt(() => "Plan")
-				.producesPlan((plan) => plan.summary().review("plan_decision")),
-		).toThrow(/acceptanceCriteria/);
 	});
 
 	it.each([

@@ -1,109 +1,25 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
 import {
-	type createServerProcessBuilder,
+	compileProcess,
+	type DefinedProcessInput,
 	flow,
-	type ProcessGraphView,
 	resolveOutcomeContract,
 	SafeOutcomePlanningError,
-	type TurnDefinition,
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { buildProcessActionRegistry } from "../../process-action-registry.js";
-import { getProcessGraph } from "../../process-graph.js";
 import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
-import { defineGraphFixtureProcess } from "../../test-helpers/process-binding-fixtures.js";
-import { createDefaultTestProcessGraphRegistry } from "../../test-helpers/process-fixtures.js";
 import {
-	createCommentsAddressedOutcomeTools,
-	createCommittedOutcomeTools,
-	createDoneOutcomeTools,
-	createPlanSavedOutcomeTools,
-	createTestLlmTurn,
-} from "../../test-helpers/turn-fixtures.js";
+	createDefaultTestProcessGraphRegistry,
+	createProcessGraphRegistry,
+	createTicketFixture,
+} from "../../test-helpers/process-fixtures.js";
 import { buildTurnOutcomeWrites } from "./turn-outcome.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
-const ticketProcessGraph = getProcessGraph(processGraphs, "ticket_issue_process");
 
-const testTurns = new Map<string, TurnDefinition>([
-	["generate_plan", createTestLlmTurn("generate_plan", createPlanSavedOutcomeTools())],
-	[
-		"plan_review",
-		{
-			id: "plan_review",
-			description: "Plan review",
-			kind: "human",
-			actions: {},
-		},
-	],
-	[
-		"implement",
-		createTestLlmTurn("implement", createDoneOutcomeTools({ includeChangedProjects: true })),
-	],
-	[
-		"handoff_review",
-		createTestLlmTurn("handoff_review", {
-			created: { description: "created", parameters: {} },
-		}),
-	],
-	[
-		"run_llm_review",
-		createTestLlmTurn("run_llm_review", {
-			issues_found: { description: "issues", parameters: {} },
-			no_issues: { description: "clean", parameters: {} },
-		}),
-	],
-	["address_review", createTestLlmTurn("address_review", createCommentsAddressedOutcomeTools())],
-	[
-		"verify_build",
-		createTestLlmTurn("verify_build", {
-			build_failing: { description: "failing", parameters: {} },
-			build_passing: { description: "passing", parameters: {} },
-		}),
-	],
-	[
-		"fix_build",
-		createTestLlmTurn("fix_build", {
-			build_fixed: { description: "fixed", parameters: {} },
-			build_unfixable: { description: "unfixable", parameters: {} },
-		}),
-	],
-	["commit_and_complete", createTestLlmTurn("commit_and_complete", createCommittedOutcomeTools())],
-	[
-		"implementation_review",
-		{
-			id: "implementation_review",
-			description: "Implementation review",
-			kind: "human",
-			actions: {},
-		},
-	],
-	[
-		"mr_polish_review",
-		{
-			id: "mr_polish_review",
-			description: "MR polish review",
-			kind: "human",
-			actions: {},
-		},
-	],
-]);
-
-function makeProcess(
-	server: (api: ReturnType<typeof createServerProcessBuilder>) => void,
-	graph: ProcessGraphView = ticketProcessGraph,
-	processId = "ticket_issue_process",
-) {
-	return defineGraphFixtureProcess({
-		id: processId,
-		displayName: "Implement Ticket Issue",
-		graph,
-		turnDefinitions: testTurns,
-		paramsCodec: { parse: () => ({}), serialize: (v: unknown) => v },
-		stateCodec: { parse: () => ({}), serialize: (v: unknown) => v },
-		initialState: () => ({}),
-		server,
-	});
+function makeProcess(server: DefinedProcessInput["server"]) {
+	return compileProcess({ ...createTicketFixture(), server });
 }
 
 function createAgent(overrides: Partial<ProcessInstance> = {}): {
@@ -133,48 +49,53 @@ describe("buildTurnOutcomeWrites", () => {
 			processes: new Map([
 				[
 					"ticket_issue_process",
-					makeProcess((api) => {
-						api.onTurnOutcome("generate_plan", async (event, ctx) => {
-							if (event.outcome !== "plan_saved") {
-								return;
-							}
-							expect(event.prepared).toEqual(prepared);
-							await ctx.transition({
-								turnId: "plan_review",
-								lifecycleStatus: "waiting",
-								state: {},
-							});
-							const summary = typeof event.params.summary === "string" ? event.params.summary : "";
-							const planMarkdown =
-								typeof event.params.planMarkdown === "string" ? event.params.planMarkdown : "";
-							const acceptanceCriteria = Array.isArray(event.params.acceptanceCriteria)
-								? event.params.acceptanceCriteria.filter(
-										(value): value is string => typeof value === "string",
-									)
-								: [];
-							ctx.applyLifecycleEffects?.({
-								processPatch: { planRevision: 1 },
-							});
-							ctx.emitEvent("plan_saved", {
-								planRevision: 1,
-								summary,
-								planMarkdown,
-								acceptanceCriteria,
-							});
-							ctx.queueInput({
-								source: "action_prompt",
-								kind: "instruction",
-								bodyMarkdown: "First",
-							});
-						});
-						api.onTurnOutcome("generate_plan", async (_event, ctx) => {
-							ctx.applyLifecycleEffects?.({ processPatch: { planRevision: 2 } });
-							ctx.queueInput({
-								source: "action_prompt",
-								kind: "instruction",
-								bodyMarkdown: "Second",
-							});
-						});
+					makeProcess({
+						turnOutcomeHandlers: {
+							generate_plan: [
+								async (event, ctx) => {
+									if (event.outcome !== "plan_saved") {
+										return;
+									}
+									expect(event.prepared).toEqual(prepared);
+									await ctx.transition({
+										turnId: "plan_review",
+										lifecycleStatus: "waiting",
+										state: {},
+									});
+									const summary =
+										typeof event.params.summary === "string" ? event.params.summary : "";
+									const planMarkdown =
+										typeof event.params.planMarkdown === "string" ? event.params.planMarkdown : "";
+									const acceptanceCriteria = Array.isArray(event.params.acceptanceCriteria)
+										? event.params.acceptanceCriteria.filter(
+												(value): value is string => typeof value === "string",
+											)
+										: [];
+									ctx.applyLifecycleEffects?.({
+										processPatch: { planRevision: 1 },
+									});
+									ctx.emitEvent("plan_saved", {
+										planRevision: 1,
+										summary,
+										planMarkdown,
+										acceptanceCriteria,
+									});
+									ctx.queueInput({
+										source: "action_prompt",
+										kind: "instruction",
+										bodyMarkdown: "First",
+									});
+								},
+								async (_event, ctx) => {
+									ctx.applyLifecycleEffects?.({ processPatch: { planRevision: 2 } });
+									ctx.queueInput({
+										source: "action_prompt",
+										kind: "instruction",
+										bodyMarkdown: "Second",
+									});
+								},
+							],
+						},
 					}),
 				],
 			]),
@@ -266,10 +187,8 @@ describe("buildTurnOutcomeWrites", () => {
 					),
 			)
 			.define();
-		const processGraphs = new Map([[processId, definition]]);
-		const registry = buildProcessActionRegistry({
-			processes: new Map([[processId, definition]]),
-		});
+		const processGraphs = createProcessGraphRegistry([definition]);
+		const registry = buildProcessActionRegistry({ processes: processGraphs });
 		const deps = createTestDeps();
 		const process = deps.processes.create({
 			processId,
@@ -307,9 +226,7 @@ describe("buildTurnOutcomeWrites", () => {
 			selectedTurnId: "address_review",
 			lifecycleStatus: "active",
 		});
-		const registry = buildProcessActionRegistry({
-			processes: new Map([["ticket_issue_process", makeProcess(() => {})]]),
-		});
+		const registry = buildProcessActionRegistry({ processes: processGraphs });
 		const planned = await buildTurnOutcomeWrites({
 			process,
 			projects: [],
@@ -362,12 +279,7 @@ describe("buildTurnOutcomeWrites", () => {
 			selectedTurnId: "fix_build",
 			lifecycleStatus: "active",
 		});
-		const mrPolishGraph = getProcessGraph(processGraphs, "mr_polish_process");
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				["mr_polish_process", makeProcess(() => {}, mrPolishGraph, "mr_polish_process")],
-			]),
-		});
+		const registry = buildProcessActionRegistry({ processes: processGraphs });
 		const planned = await buildTurnOutcomeWrites({
 			process,
 			projects: [],
@@ -397,18 +309,20 @@ describe("buildTurnOutcomeWrites", () => {
 			processes: new Map([
 				[
 					"ticket_issue_process",
-					makeProcess((api) => {
-						api.onTurnOutcome("implement", async (event, ctx) => {
-							if (event.outcome === "done") {
-								ctx.emitEvent("review_requested", {
-									changedProjects: Array.isArray(event.params.changedProjects)
-										? event.params.changedProjects.filter(
-												(value): value is string => typeof value === "string",
-											)
-										: [],
-								});
-							}
-						});
+					makeProcess({
+						turnOutcomeHandlers: {
+							implement: async (event, ctx) => {
+								if (event.outcome === "done") {
+									ctx.emitEvent("review_requested", {
+										changedProjects: Array.isArray(event.params.changedProjects)
+											? event.params.changedProjects.filter(
+													(value): value is string => typeof value === "string",
+												)
+											: [],
+									});
+								}
+							},
+						},
 					}),
 				],
 			]),
@@ -470,12 +384,8 @@ describe("buildTurnOutcomeWrites", () => {
 			processes: new Map([
 				[
 					"ticket_issue_process",
-					defineGraphFixtureProcess({
-						id: "ticket_issue_process",
-						displayName: "Implement Ticket Issue",
-						graph: ticketProcessGraph,
-						turnDefinitions: testTurns,
-						paramsCodec: { parse: () => ({}), serialize: (v: unknown) => v },
+					compileProcess({
+						...createTicketFixture(),
 						stateCodec: {
 							parse: (value: unknown) => {
 								const record =
@@ -489,15 +399,16 @@ describe("buildTurnOutcomeWrites", () => {
 							serialize: (v: unknown) => v,
 						},
 						initialState: () => ({ readyForHumanReview: false }),
-						server(api) {
-							api.onTurnOutcome("commit_and_complete", async (_event, ctx) => {
-								await ctx.transition({
-									state: {
-										...ctx.state,
-										readyForHumanReview: true,
-									},
-								});
-							});
+						server: {
+							turnOutcomeHandlers: {
+								commit_and_complete: async (_event, ctx) => {
+									await ctx.transition({
+										state: {
+											readyForHumanReview: true,
+										},
+									});
+								},
+							},
 						},
 					}),
 				],
@@ -535,13 +446,15 @@ describe("buildTurnOutcomeWrites", () => {
 			processes: new Map([
 				[
 					"ticket_issue_process",
-					makeProcess((api) => {
-						api.onTurnOutcome("generate_plan", () => {
-							throw new SafeOutcomePlanningError(
-								"invalid_candidates",
-								"Candidate evidence is invalid",
-							);
-						});
+					makeProcess({
+						turnOutcomeHandlers: {
+							generate_plan: () => {
+								throw new SafeOutcomePlanningError(
+									"invalid_candidates",
+									"Candidate evidence is invalid",
+								);
+							},
+						},
 					}),
 				],
 			]),
@@ -606,7 +519,7 @@ it("rejects direct terminal submissions against the frozen union before running 
 		.initialState(() => ({}))
 		.turn(turn)
 		.define();
-	const graphs = new Map([[definition.id, definition]]);
+	const graphs = createProcessGraphRegistry([definition]);
 	const registry = buildProcessActionRegistry({ processes: graphs });
 	const deps = createTestDeps();
 	const process = deps.processes.create({

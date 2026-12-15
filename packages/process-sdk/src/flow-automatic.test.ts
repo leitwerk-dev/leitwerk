@@ -4,6 +4,7 @@ import {
 	createTestWorkerProcessContext,
 } from "@leitwerk-dev/extension-runtime/testing";
 import { describe, expect, it } from "vitest";
+import { compileProcess } from "./define-process.js";
 import { flow } from "./flow.js";
 
 function runRepoLookup(
@@ -61,7 +62,14 @@ describe("flow automatic turns", () => {
 			)
 			.define();
 
-		const deliver = process.turns.get("deliver")?.definition;
+		const compiled = compileProcess(process);
+		expect(compiled.graph.turns.get("deliver")?.transitions).toEqual(
+			expect.arrayContaining([
+				{ trigger: "external:resume", nextTurnId: "deliver" },
+				{ trigger: "external:cancel", lifecycleStatus: "aborted" },
+			]),
+		);
+		const deliver = compiled.turns.get("deliver")?.definition;
 		expect(deliver).toMatchObject({
 			kind: "automatic",
 			externalActions: {

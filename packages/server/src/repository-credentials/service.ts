@@ -15,7 +15,10 @@ export class RepositoryCredentialService implements RepositoryCredentialRegistra
 	readonly #providers = new Map<string, RepositoryCredentialProvider>();
 
 	constructor(
-		private readonly processDefinitions: ReadonlyMap<string, ExtensionProcessDefinition>,
+		private readonly processDefinitions: ReadonlyMap<
+			string,
+			Pick<ExtensionProcessDefinition, "paramsCodec" | "repositoryCredentials">
+		>,
 	) {}
 
 	register(provider: RepositoryCredentialProvider): void {

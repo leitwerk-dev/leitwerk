@@ -1,7 +1,7 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
 import {
+	compileProcess,
 	createEmptyStructuralProcessState,
-	defineProcess,
 	type ProcessActionDefinition,
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -25,7 +25,7 @@ function action(id: string, definition: Omit<ProcessActionDefinition, "id" | "la
 }
 
 function buildProcessDefinition() {
-	return defineProcess({
+	return compileProcess({
 		id: processId,
 		displayName: "Selection process",
 		entry: "plan_review",
@@ -76,15 +76,13 @@ function buildProcessDefinition() {
 			serialize: (value: unknown) => value,
 		},
 		initialState: () => createEmptyStructuralProcessState(),
-		server(api) {
-			api.action(
+		server: {
+			actions: [
 				action("approve", {
 					async plan(_input, ctx) {
 						await ctx.transition({ turnId: "implement", trigger: "approved" });
 					},
 				}),
-			);
-			api.action(
 				action("stay", {
 					plan: async (_input, ctx) => {
 						ctx.queueInput({
@@ -94,13 +92,11 @@ function buildProcessDefinition() {
 						});
 					},
 				}),
-			);
-			api.action(
 				action("impure", {
 					executionMode: "side_effect",
 					execute: async () => {},
 				}),
-			);
+			],
 		},
 	});
 }

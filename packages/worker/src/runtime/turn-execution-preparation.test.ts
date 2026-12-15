@@ -1,33 +1,14 @@
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
-import {
-	createWorkerProcessBuilder,
-	type LlmTurnDefinition,
-	TurnPreparationSupersededError,
-} from "@leitwerk-dev/process-sdk";
+import { type LlmTurnDefinition, TurnPreparationSupersededError } from "@leitwerk-dev/process-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { workerProcess } from "../test-helpers/worker-process.js";
 import type { PreparedLlmSession } from "./bootstrap-session.js";
 
 const executeLlmTurn = vi.fn();
 vi.mock("./llm-turn-execution.js", () => ({ executeLlmTurn }));
 
 const { executeSelectedTurn } = await import("./turn-execution.js");
-
-function llmProcess(definition: LlmTurnDefinition): ResolvedWorkerProcess {
-	const builder = createWorkerProcessBuilder();
-	builder.start("analyze");
-	builder.turn("analyze", async (run) => {
-		await run.turn(definition);
-	});
-	return {
-		processId: "test_process",
-		startTurnId: "analyze",
-		turns: new Map([["analyze", { definition }]]) as never,
-		definition: builder.getDefinition(),
-		params: {},
-		state: {},
-	};
-}
 
 function session(process: ResolvedWorkerProcess, checkpoint?: unknown): PreparedLlmSession {
 	return {
@@ -82,7 +63,7 @@ const scheduler = {
 
 async function run(definition: LlmTurnDefinition, checkpoint?: unknown) {
 	const emissions: unknown[] = [];
-	const process = llmProcess(definition);
+	const process = workerProcess("analyze", definition);
 	const result = await executeSelectedTurn({
 		session: session(process, checkpoint),
 		piHandle: {} as never,

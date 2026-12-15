@@ -43,7 +43,11 @@ it("manual execution accepts exactly one automatic turn and survives reopening",
 		execution: "manual",
 	});
 	try {
-		const process = await test.createProcess(definition);
+		await expect(test.createProcess({ ...definition, id: "missing" })).rejects.toThrow(
+			"must be registered",
+		);
+		// The catalog owns the entry, even when the caller holds a modified copy.
+		const process = await test.createProcess({ ...definition, entry: "second" });
 		expect(process.snapshot().turns).toHaveLength(0);
 		const first = await process.runTurn();
 		expect(first.turn).toMatchObject({

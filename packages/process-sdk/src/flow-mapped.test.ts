@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ProcessRuntimeTurnContext } from "./define-process.js";
+import { compileProcess } from "./define-process.js";
 import type { Codec } from "./extension-api.js";
 import { SafeOutcomePlanningError } from "./extension-api.js";
 import { flow } from "./flow.js";
@@ -9,7 +9,6 @@ import {
 	type MappedTurnServerContext,
 	yieldMappedItemResult,
 } from "./mapped-turn.js";
-import { getProcessTurnTransitions } from "./process-definition-internals.js";
 import { validateLlmTurnDefinition } from "./turn-semantics.js";
 
 interface Item {
@@ -223,7 +222,7 @@ describe("mapped LLM turns", () => {
 			)
 			.collect(({ state }) => state)
 			.complete().definition;
-		const ctx: ProcessRuntimeTurnContext<Record<string, never>, State> = {
+		const ctx = {
 			...serverContext({ kept: [] }),
 			callIntegrationTool,
 			reportProgress,
@@ -252,7 +251,6 @@ describe("mapped LLM turns", () => {
 		expect(() => definition.prepare?.({ ...ctx, iteration: undefined })).toThrow(
 			/requires an active item/,
 		);
-		if (!ctx.iteration) throw new Error("missing iteration");
 		expect(() =>
 			definition.prompt({ ...ctx, prepared, iteration: { ...ctx.iteration, item: { id: "b" } } }),
 		).toThrow(/Item needs id and name/);
@@ -311,7 +309,7 @@ describe("mapped LLM turns", () => {
 			)
 			.define();
 
-		expect(getProcessTurnTransitions(process.turns.get("review_item"))).toEqual([
+		expect(compileProcess(process).graph.turns.get("review_item")?.transitions).toEqual([
 			{ nextTurnId: "review_kept", trigger: "collect:review" },
 			{ nextTurnId: "deliver", trigger: "collect:done" },
 		]);

@@ -4,6 +4,7 @@ import type {
 	ExtensionProcessDefinition,
 	LeitwerkExtensionModule,
 	ProcessLaunchConfig,
+	ProcessLauncherDefinition,
 } from "@leitwerk-dev/process-sdk";
 import { type AppContext, createAppContext, type LeitwerkConfig } from "@leitwerk-dev/server";
 import { fixtureModelProviders } from "@leitwerk-dev/test-support";
@@ -122,7 +123,7 @@ export interface SandboxComposition {
 /** @public */
 export type SandboxCompositionFactory = (input: SandboxInput) => SandboxComposition;
 
-const ownLaunchers = new WeakMap<object, ExtensionProcessDefinition<never, never>["launchers"]>();
+const ownLaunchers = new WeakMap<object, readonly ProcessLauncherDefinition[]>();
 
 /** @public */
 export interface WithSandboxLaunchersOptions {
@@ -140,49 +141,42 @@ export function withSandboxLaunchers<T, S>(
 	scenarios: readonly SandboxScenario<T>[],
 	options: WithSandboxLaunchersOptions = {},
 ): ExtensionProcessDefinition<T, S> {
-	type Launchers = ExtensionProcessDefinition<T, S>["launchers"];
-	if (!ownLaunchers.has(definition))
-		ownLaunchers.set(
-			definition,
-			definition.launchers as ExtensionProcessDefinition<never, never>["launchers"],
-		);
 	const own =
-		options.ownLaunchers === "replace" ? undefined : (ownLaunchers.get(definition) as Launchers);
-	return Object.assign(definition, {
-		launchers(api: Parameters<NonNullable<Launchers>>[0]) {
-			own?.call(definition, api);
-			for (const scenario of scenarios) {
-				const launch = scenario.launch;
-				if (!launch) continue;
-				api.launcher({
-					id: `sandbox.${scenario.name}`,
-					label: `Local: ${scenario.name}`,
-					description: scenario.description,
-					visibility: "ui",
-					ui: {
-						card: { title: `Local: ${scenario.name}`, description: scenario.description },
-						launchConfigSchema: {
-							id: `sandbox_${scenario.name}`,
-							title: scenario.name,
-							fields: [],
-							submitLabel: "Start scenario",
+		(ownLaunchers.get(definition) as typeof definition.launchers) ?? definition.launchers ?? [];
+	ownLaunchers.set(definition, own);
+	const launchers = options.ownLaunchers === "replace" ? [] : [...own];
+	for (const scenario of scenarios) {
+		const launch = scenario.launch;
+		if (!launch) continue;
+		launchers.push({
+			id: `sandbox.${scenario.name}`,
+			label: `Local: ${scenario.name}`,
+			description: scenario.description,
+			visibility: "ui",
+			ui: {
+				card: { title: `Local: ${scenario.name}`, description: scenario.description },
+				launchConfigSchema: {
+					id: `sandbox_${scenario.name}`,
+					title: scenario.name,
+					fields: [],
+					submitLabel: "Start scenario",
+				},
+				resolveLaunchConfig(input) {
+					return {
+						ok: true,
+						launchConfig: {
+							...launch(input, `sandbox/${scenario.name}/${randomUUID().slice(0, 8)}`),
+							startTurnId: definition.entry,
+							externalId: `sandbox:${scenario.name}:${randomUUID()}`,
+							title: `Local: ${scenario.name}`,
 						},
-						resolveLaunchConfig(input) {
-							return {
-								ok: true,
-								launchConfig: {
-									...launch(input, `sandbox/${scenario.name}/${randomUUID().slice(0, 8)}`),
-									startTurnId: definition.entryTurnId,
-									externalId: `sandbox:${scenario.name}:${randomUUID()}`,
-									title: `Local: ${scenario.name}`,
-								},
-							};
-						},
-					},
-				});
-			}
-		},
-	});
+					};
+				},
+			},
+		});
+	}
+	definition.launchers = launchers;
+	return definition;
 }
 
 function assertScenarios(scenarios: readonly SandboxScenario[]): void {

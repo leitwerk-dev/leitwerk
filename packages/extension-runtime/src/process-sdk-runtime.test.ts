@@ -1,23 +1,19 @@
 import type {
 	ExtensionProcessDefinition,
 	LeitwerkExtensionModule,
+	ProcessLauncherDefinition,
+	ProcessWatcherDefinition,
 } from "@leitwerk-dev/process-sdk";
 import {
+	compileProcess,
 	createCapabilityAccessor,
 	createEventBus,
-	createProcessLauncherBuilder,
-	createProcessWatcherBuilder,
-	createServerProcessBuilder,
-	createUiProcessBuilder,
-	createWorkerProcessBuilder,
-	defineProcess,
 	defineProcessWatcherSource,
+	emptyParamsCodec,
 	humanTurn,
-	llmTurn,
 	MARKDOWN_RESULT_TOOL_NAME,
 	validateLeafOutcomeCaptureResult,
 } from "@leitwerk-dev/process-sdk";
-import { markDefinedProcess } from "@leitwerk-dev/process-sdk/runtime-internals";
 import { describe, expect, it, vi } from "vitest";
 import {
 	buildWorkerRuntimeDefinition,
@@ -25,7 +21,7 @@ import {
 	setupServerExtensions,
 	setupWorkerExtensions,
 } from "./index.js";
-import { buildExtensionCatalogFromModules, buildProcessLaunchersForTest } from "./testing.js";
+import { buildExtensionCatalogFromModules } from "./testing.js";
 
 describe("createEventBus", () => {
 	it("delivers emitted data to subscribed handlers", () => {
@@ -71,31 +67,29 @@ const testWatcherSource = defineProcessWatcherSource<Record<string, never>>({
 	presentConfig: () => ({ targetSummary: "Test target" }),
 });
 
-describe("createWorkerProcessBuilder", () => {
-	it("records the start node and registered nodes", () => {
-		const proc = createWorkerProcessBuilder<{ mode: string }, { attempts: number }>();
-		const handler = vi.fn();
-		proc.start("entry_turn");
-		proc.turn("entry_turn", handler);
+const entry = {
+	kind: "llm",
+	availableTools: [],
+	description: "Entry",
+	branchType: "primary",
+	context: "fresh",
+	prompt: async () => "entry",
+	turnEnd: { outcome: "done", complete: true },
+} as const;
 
-		const definition = proc.getDefinition();
-		expect(definition.startTurnId).toBe("entry_turn");
-		expect(definition.turns.get("entry_turn")).toBe(handler);
-	});
-
-	it("rejects duplicate node ids", () => {
-		const proc = createWorkerProcessBuilder();
-		proc.turn("entry_turn", async () => {});
-
-		expect(() => proc.turn("entry_turn", async () => {})).toThrow(/already registered/);
-	});
-});
+const baseProcess = {
+	id: "test_process",
+	displayName: "Test Process",
+	entry: "entry_turn",
+	paramsCodec: emptyParamsCodec,
+	stateCodec: emptyParamsCodec,
+	initialState: () => ({}),
+	turns: { entry_turn: entry },
+} satisfies ExtensionProcessDefinition;
 
 describe("buildWorkerRuntimeDefinition", () => {
-	const process = defineProcess<{ flag: boolean }, { attempts: number }>({
-		id: "test_process",
-		displayName: "Test Process",
-		entry: "entry_turn",
+	const process = compileProcess<{ flag: boolean }, { attempts: number }>({
+		...baseProcess,
 		piConfig: {
 			systemPromptTemplate: "You are working with {{flag}}",
 		},
@@ -119,16 +113,6 @@ describe("buildWorkerRuntimeDefinition", () => {
 			serialize: (value: { attempts: number }) => value,
 		},
 		initialState: (params: { flag: boolean }) => ({ attempts: params.flag ? 1 : 0 }),
-		turns: {
-			entry_turn: llmTurn({
-				availableTools: [],
-				description: "Entry",
-				branchType: "primary",
-				context: "fresh",
-				prompt: async () => "entry",
-				turnEnd: { outcome: "done", params: {}, complete: true },
-			}),
-		},
 	});
 
 	it("builds a resolved worker process with parsed params and state", () => {
@@ -141,7 +125,7 @@ describe("buildWorkerRuntimeDefinition", () => {
 
 		expect(runtime).toMatchObject({
 			processId: "test_process",
-			startTurnId: "entry_turn",
+			entryTurnId: "entry_turn",
 			params: { flag: false },
 			state: { attempts: 7 },
 			piConfig: {
@@ -149,7 +133,7 @@ describe("buildWorkerRuntimeDefinition", () => {
 			},
 			runtime: { developmentTools: false, docker: true },
 		});
-		expect(runtime?.definition.turns.has("entry_turn")).toBe(true);
+		expect(runtime.workerTurns.has("entry_turn")).toBe(true);
 	});
 
 	it("falls back to codec/default-derived params, state, and disabled capabilities", () => {
@@ -164,91 +148,63 @@ describe("buildWorkerRuntimeDefinition", () => {
 
 	it("preserves explicitly supplied undefined params and state", () => {
 		const runtime = buildWorkerRuntimeDefinition(process, { params: undefined, state: undefined });
-		expect(runtime?.params).toBeUndefined();
-		expect(runtime?.state).toBeUndefined();
-		expect(runtime?.processId).toBe(process.id);
-	});
-
-	it("returns undefined when the process has no worker definition", () => {
-		const runtime = buildWorkerRuntimeDefinition({
-			...process,
-			worker: undefined,
-		});
-
-		expect(runtime).toBeUndefined();
-	});
-
-	it("returns undefined when the worker definition has no start node", () => {
-		const runtime = buildWorkerRuntimeDefinition({
-			...process,
-			worker(proc) {
-				proc.turn("entry_turn", async () => {});
-			},
-		});
-
-		expect(runtime).toBeUndefined();
+		expect(runtime.params).toBeUndefined();
+		expect(runtime.state).toBeUndefined();
+		expect(runtime.processId).toBe(process.id);
 	});
 });
 
 describe("createCatalogWorkerDefinitionResolver", () => {
 	it("resolves worker processes from the catalog by process id", async () => {
-		const process = defineProcess<Record<string, never>, { count: number }>({
-			id: "catalog_test",
-			displayName: "Catalog Test",
-			entry: "entry_turn",
-			paramsCodec: { parse: () => ({}), serialize: (value: Record<string, never>) => value },
-			stateCodec: { parse: () => ({ count: 0 }), serialize: (value: { count: number }) => value },
-			initialState: () => ({ count: 0 }),
-			turns: {
-				entry_turn: llmTurn({
-					availableTools: [],
-					description: "Entry",
-					branchType: "primary",
-					context: "fresh",
-					prompt: async () => "entry",
-					turnEnd: { outcome: "done", params: {}, complete: true },
-				}),
-			},
-		});
 		const catalog = await buildExtensionCatalogFromModules([
 			{
 				manifest: { id: "catalog-test", version: "0.1.0" },
 				setupCatalog(api) {
-					api.registerProcess(process);
+					api.registerProcess(baseProcess);
 				},
 			},
 		]);
 
 		const resolve = createCatalogWorkerDefinitionResolver(catalog);
-		expect(resolve("catalog_test")?.processId).toBe("catalog_test");
+		expect(resolve(baseProcess.id)?.processId).toBe(baseProcess.id);
 		expect(resolve("missing")).toBeUndefined();
 	});
 });
 
-describe("process builders", () => {
+function compileSpecProcess(overrides: Partial<ExtensionProcessDefinition>) {
+	return compileProcess({ ...baseProcess, ...overrides });
+}
+
+describe("declarative process definitions", () => {
 	it("collects server actions, turn outcome handlers, and cleanup hooks", () => {
-		const builder = createServerProcessBuilder<{ mode: string }, { attempts: number }>();
 		const outcomeHandler = vi.fn();
 		const cleanupHandler = vi.fn();
 		const plan = vi.fn();
-		builder.action({ id: "retry", label: "Retry", plan });
-		builder.onTurnOutcome("run_llm_review", outcomeHandler);
-		builder.onCleanup(cleanupHandler);
+		const definition = compileSpecProcess({
+			server: {
+				actions: [{ id: "retry", label: "Retry", plan }],
+				turnOutcomeHandlers: { entry_turn: outcomeHandler },
+				cleanupHandlers: [cleanupHandler],
+			},
+		}).server;
 
-		const definition = builder.getDefinition();
 		expect(definition.actions.get("retry")).toEqual({ id: "retry", label: "Retry", plan });
-		expect(definition.turnOutcomeHandlers.get("run_llm_review")).toEqual([outcomeHandler]);
+		expect(definition.turnOutcomeHandlers.get("entry_turn")).toEqual([outcomeHandler]);
 		expect(definition.cleanupHandlers).toEqual([cleanupHandler]);
 	});
 
 	it("requires execute-only actions to opt into side-effect execution", () => {
-		const builder = createServerProcessBuilder();
-
 		expect(() =>
-			builder.action({
-				id: "send_notification",
-				label: "Send notification",
-				execute: async () => {},
+			compileSpecProcess({
+				server: {
+					actions: [
+						{
+							id: "send_notification",
+							label: "Send notification",
+							execute: async () => {},
+						},
+					],
+				},
 			}),
 		).toThrow(
 			"Process action 'send_notification' with execute(...) must set executionMode: \"side_effect\"",
@@ -256,82 +212,77 @@ describe("process builders", () => {
 	});
 
 	it("collects explicit side-effect execute-only actions", () => {
-		const builder = createServerProcessBuilder();
 		const execute = vi.fn();
-		builder.action({
-			id: "send_notification",
-			label: "Send notification",
-			executionMode: "side_effect",
-			execute,
-		});
+		const definition = compileSpecProcess({
+			server: {
+				actions: [
+					{
+						id: "send_notification",
+						label: "Send notification",
+						executionMode: "side_effect",
+						execute,
+					},
+				],
+			},
+		}).server;
 
-		expect(builder.getDefinition().actions.get("send_notification")?.execute).toBe(execute);
+		expect(definition.actions.get("send_notification")?.execute).toBe(execute);
 	});
 
-	it("rejects invalid action previews on server actions", () => {
-		const builder = createServerProcessBuilder();
-
+	it.each(["preview", "scheduling"])("rejects an invalid action %s", (key) => {
+		const preview = { kind: "fixed_turn", turnId: "   " } as const;
 		expect(() =>
-			builder.action({
-				id: "retry",
-				label: "Retry",
-				preview: { kind: "fixed_turn", turnId: "   " },
-				plan: async () => {},
+			compileSpecProcess({
+				server: {
+					actions: [
+						{
+							id: "retry",
+							label: "Retry",
+							...(key === "preview" ? { preview } : { scheduling: { preview } }),
+							plan: async () => {},
+						},
+					],
+				},
 			}),
 		).toThrow(
-			"Process action 'retry' preview must declare a non-empty fixed turn id when turnId is not null",
+			`Process action 'retry' ${key} must declare a non-empty fixed turn id when turnId is not null`,
 		);
 	});
 
-	it("rejects invalid scheduling previews on server actions", () => {
-		const builder = createServerProcessBuilder();
-
+	it("rejects a server action that duplicates a human action", () => {
 		expect(() =>
-			builder.action({
-				id: "retry",
-				label: "Retry",
-				scheduling: { preview: { kind: "fixed_turn", turnId: "   " } },
-				plan: async () => {},
+			compileSpecProcess({
+				server: { actions: [{ id: "done", label: "Done", plan: async () => {} }] },
+				turns: {
+					entry_turn: humanTurn({
+						description: "Entry",
+						actions: { done: { label: "Finish", acceptanceState: "accepted", complete: true } },
+					}),
+				},
 			}),
-		).toThrow(
-			"Process action 'retry' scheduling must declare a non-empty fixed turn id when turnId is not null",
-		);
+		).toThrow("Process action 'done' is already registered");
 	});
 
 	it("collects a single leaf outcome definition", () => {
-		const builder = createUiProcessBuilder();
 		const capture = vi.fn();
-		builder.leafOutcome({ rendererId: "test:details.leaf_outcome", capture });
-		expect(builder.getDefinition().leafOutcome).toEqual({
+		const definition = compileSpecProcess({
+			ui: { leafOutcome: { rendererId: "test:details.leaf_outcome", capture } },
+		}).ui;
+		expect(definition?.leafOutcome).toEqual({
 			rendererId: "test:details.leaf_outcome",
 			capture,
 		});
 	});
 
-	it("rejects duplicate or invalid leaf outcome definitions and validates capture results", () => {
-		const builder = createUiProcessBuilder();
-		builder.leafOutcome({
-			rendererId: "test:process.leaf_outcome",
-			capture: () => ({
-				rendererId: "test:process.leaf_outcome",
-				props: {},
-			}),
-		});
-
+	it("rejects invalid leaf outcome definitions and validates capture results", () => {
 		expect(() =>
-			builder.leafOutcome({
-				rendererId: "test:other.leaf_outcome",
-				capture: () => ({
-					rendererId: "test:other.leaf_outcome",
-					props: {},
-				}),
-			}),
-		).toThrow("Leaf outcome is already registered");
-
-		expect(() =>
-			createUiProcessBuilder().leafOutcome({
-				rendererId: "",
-				capture: () => ({ rendererId: "", props: {} }),
+			compileSpecProcess({
+				ui: {
+					leafOutcome: {
+						rendererId: "",
+						capture: () => ({ rendererId: "", props: {} }),
+					},
+				},
 			}),
 		).toThrow("Leaf outcome definition must declare a non-empty rendererId");
 
@@ -413,187 +364,101 @@ describe("process builders", () => {
 		).rejects.toThrow(`Tool renderer '${MARKDOWN_RESULT_TOOL_NAME}' is already registered`);
 	});
 
-	it("collects launcher definitions", async () => {
-		const builder = createProcessLauncherBuilder<{ repoPath: string }>();
-		builder.launcher({
-			id: "local_repo_ui",
-			label: "Local Repo",
-			description: "Run against a local repository",
-			visibility: "ui",
-			ui: {
-				card: {},
-				launchConfigSchema: {
-					id: "local_repo_form",
-					title: "Local Repo",
-					fields: [{ id: "repoPath", label: "Repo", kind: "text", required: true }],
-				},
-				resolveLaunchConfig(input) {
-					return {
-						ok: true,
-						launchConfig: {
-							processId: "test_process",
-							params: { repoPath: String(input.repoPath ?? "") },
-						},
-					};
-				},
+	const launcher: ProcessLauncherDefinition = {
+		id: "local_repo_ui",
+		label: "Local Repo",
+		description: "Run against a local repository",
+		visibility: "ui",
+		ui: {
+			card: {},
+			launchConfigSchema: {
+				id: "local_repo_form",
+				title: "Local Repo",
+				fields: [{ id: "repoPath", label: "Repo", kind: "text", required: true }],
 			},
-		});
+			resolveLaunchConfig: (input) => ({
+				ok: true,
+				launchConfig: {
+					processId: "test_process",
+					params: { repoPath: String(input.repoPath ?? "") },
+				},
+			}),
+		},
+	};
 
-		const definition = builder.getDefinition();
-		const launcher = definition.launchers.get("local_repo_ui");
-		expect(launcher?.ui.launchConfigSchema).toMatchObject({
+	it("resolves launcher input with its registered schema and handler", async () => {
+		const { launchers } = compileSpecProcess({ launchers: [launcher] });
+		const ui = launchers.get("local_repo_ui")?.ui;
+		expect(ui?.launchConfigSchema).toMatchObject({
 			id: "local_repo_form",
 			fields: [{ id: "repoPath", kind: "text", required: true }],
 		});
-		expect(await launcher?.ui.resolveLaunchConfig({ repoPath: "/tmp/repo" }, {})).toEqual({
+		expect(await ui?.resolveLaunchConfig({ repoPath: "/tmp/repo" }, {})).toEqual({
 			ok: true,
 			launchConfig: { processId: "test_process", params: { repoPath: "/tmp/repo" } },
 		});
 	});
 
 	it("rejects non-UI launcher visibility", () => {
-		const builder = createProcessLauncherBuilder();
 		expect(() =>
-			builder.launcher({
-				id: "broken",
-				label: "Broken",
-				description: "Broken",
-				visibility: "watcher" as "ui",
-				ui: {
-					card: {},
-					launchConfigSchema: { id: "f", title: "F", fields: [] },
-					resolveLaunchConfig: () => ({
-						ok: true,
-						launchConfig: { processId: "test_process", params: {} },
-					}),
-				},
+			compileSpecProcess({
+				launchers: [{ ...launcher, visibility: "watcher" as "ui" }],
 			}),
 		).toThrow(/unsupported visibility/);
 	});
 
 	it("rejects UI launchers without a ui block", () => {
-		const builder = createProcessLauncherBuilder();
 		expect(() =>
-			builder.launcher({
-				id: "broken_ui",
-				label: "Broken UI",
-				description: "Broken UI",
-				visibility: "ui",
-			} as never),
-		).toThrow("UI launcher 'broken_ui' must define a ui block");
+			compileSpecProcess({
+				launchers: [{ ...launcher, ui: undefined } as never],
+			}),
+		).toThrow("UI launcher 'local_repo_ui' must define a ui block");
 	});
 
 	it("rejects duplicate launcher ids", () => {
-		const builder = createProcessLauncherBuilder();
-		const ui = {
-			card: {},
-			launchConfigSchema: { id: "f", title: "F", fields: [] },
-			resolveLaunchConfig: () => ({
-				ok: true as const,
-				launchConfig: { processId: "test_process", params: {} },
-			}),
-		};
-		builder.launcher({
-			id: "duplicate",
-			label: "First",
-			description: "First",
-			visibility: "ui",
-			ui,
-		});
-
 		expect(() =>
-			builder.launcher({
-				id: "duplicate",
-				label: "Second",
-				description: "Second",
-				visibility: "ui",
-				ui,
+			compileSpecProcess({
+				launchers: [launcher, { ...launcher, label: "Second" }],
 			}),
-		).toThrow(/already registered/);
+		).toThrow(/Launcher 'local_repo_ui' is already registered/);
 	});
 
-	it("builds process launchers from process definitions", async () => {
-		const process: ExtensionProcessDefinition<{ repoPath: string }, Record<string, never>> = {
-			id: "test_process",
-			displayName: "Test Process",
-			entryTurnId: "launch",
-			turns: new Map(),
-			paramsCodec: {
-				parse: () => ({ repoPath: "" }),
-				serialize: (value: { repoPath: string }) => value,
-			},
-			stateCodec: {
-				parse: () => ({}),
-				serialize: (value: Record<string, never>) => value,
-			},
-			initialState: () => ({}),
-			launchers(api) {
-				api.launcher({
-					id: "local_repo_ui",
-					label: "Local Repo",
-					description: "Run against a local repository",
-					visibility: "ui",
-					ui: {
-						card: {},
-						launchConfigSchema: { id: "f", title: "F", fields: [] },
-						resolveLaunchConfig: () => ({
-							ok: true,
-							launchConfig: { processId: "test_process", params: { repoPath: "/tmp/p" } },
-						}),
-					},
-				});
-			},
-		};
-
-		const built = buildProcessLaunchersForTest(process);
-		const launcher = built?.launchers.get("local_repo_ui");
-		expect(launcher?.ui.launchConfigSchema).toMatchObject({ id: "f", fields: [] });
-		expect(await launcher?.ui.resolveLaunchConfig({}, {})).toEqual({
-			ok: true,
-			launchConfig: { processId: "test_process", params: { repoPath: "/tmp/p" } },
-		});
+	it.each([
+		"card",
+		"launchConfigSchema",
+		"resolveLaunchConfig",
+	])("rejects an incomplete UI launcher missing %s at catalog admission", (field) => {
+		const ui = { ...launcher.ui, [field]: undefined };
+		expect(() => compileSpecProcess({ launchers: [{ ...launcher, ui }] })).toThrow(field);
 	});
 
-	it("collects process watcher definitions", async () => {
-		const builder = createProcessWatcherBuilder<{ repoPath: string }>();
-		builder.watcher({
-			id: "fs_repo",
-			label: "Filesystem Repo",
-			description: "Launch from filesystem events",
-			source: testWatcherSource,
-			resolveLaunchConfig: () => ({
-				processId: "test_process",
-				params: { repoPath: "/tmp/repo" },
-			}),
-		});
+	const watcher: ProcessWatcherDefinition = {
+		id: "fs_repo",
+		label: "Filesystem Repo",
+		description: "Launch from filesystem events",
+		source: testWatcherSource,
+		resolveLaunchConfig: () => ({
+			processId: "test_process",
+			params: { repoPath: "/tmp/repo" },
+		}),
+	};
 
-		const watcher = builder.getDefinition().watchers.get("fs_repo");
-		expect(watcher?.source).toMatchObject({ id: "test_source" });
-		expect(await watcher?.resolveLaunchConfig({}, {})).toEqual({
+	it("resolves watcher events with their registered source and handler", async () => {
+		const { watchers } = compileSpecProcess({ watchers: [watcher] });
+		const registered = watchers.get("fs_repo");
+		expect(registered?.source).toMatchObject({ id: "test_source" });
+		expect(await registered?.resolveLaunchConfig({}, {})).toEqual({
 			processId: "test_process",
 			params: { repoPath: "/tmp/repo" },
 		});
 	});
 
 	it("rejects duplicate process watcher ids", () => {
-		const builder = createProcessWatcherBuilder();
-		builder.watcher({
-			id: "duplicate",
-			label: "First",
-			description: "First watcher",
-			source: testWatcherSource,
-			resolveLaunchConfig: () => ({ processId: "test_process", params: {} }),
-		});
-
 		expect(() =>
-			builder.watcher({
-				id: "duplicate",
-				label: "Second",
-				description: "Second watcher",
-				source: testWatcherSource,
-				resolveLaunchConfig: () => ({ processId: "test_process", params: {} }),
+			compileSpecProcess({
+				watchers: [watcher, { ...watcher, label: "Second" }],
 			}),
-		).toThrow(/already registered/);
+		).toThrow(/Process watcher 'fs_repo' is already registered/);
 	});
 });
 
@@ -612,41 +477,30 @@ describe("extension catalog test helpers", () => {
 					id: "cap:review",
 					cardinality: "single",
 				});
-				api.registerProcess(
-					defineProcess({
-						id: "implement_process",
-						displayName: "Implement",
-						entry: "implement",
-						paramsCodec: { parse: () => ({}), serialize: (value) => value },
-						stateCodec: { parse: () => ({}), serialize: (value) => value },
-						initialState: () => ({}),
-						turns: {
-							implement: llmTurn({
-								availableTools: [],
-								description: capability.name,
-								branchType: "primary",
-								context: "full",
-								prompt: async () => "implement",
-								turnEnd: { outcome: "done", params: {}, complete: true },
-							}),
-							plan_review: humanTurn({
-								description: "Review the generated plan",
-								actions: {
-									approve_plan: {
-										label: "Approve plan",
-										acceptanceState: "accepted",
-										complete: true,
-									},
-									request_revision: {
-										label: "Request revision",
-										acceptanceState: "requires_changes",
-										to: "implement",
-									},
+				if (Array.isArray(capability)) throw new Error("Expected one review capability");
+				api.registerProcess({
+					...baseProcess,
+					id: "implement_process",
+					entry: "implement",
+					turns: {
+						implement: { ...entry, description: capability.name },
+						plan_review: humanTurn({
+							description: "Review the generated plan",
+							actions: {
+								approve_plan: {
+									label: "Approve plan",
+									acceptanceState: "accepted",
+									complete: true,
 								},
-							}),
-						},
-					}),
-				);
+								request_revision: {
+									label: "Request revision",
+									acceptanceState: "requires_changes",
+									to: "implement",
+								},
+							},
+						}),
+					},
+				});
 			},
 		};
 
@@ -664,200 +518,42 @@ describe("extension catalog test helpers", () => {
 	});
 
 	it("rejects processes whose entry turn is not declared", async () => {
-		const valid = defineProcess({
-			id: "invalid_entry_turn_process",
-			displayName: "Invalid Entry Turn",
-			entry: "real_turn",
-			paramsCodec: { parse: () => ({}), serialize: (value) => value },
-			stateCodec: { parse: () => ({}), serialize: (value) => value },
-			initialState: () => ({}),
-			turns: {
-				real_turn: llmTurn({
-					availableTools: [],
-					description: "Real turn",
-					branchType: "primary",
-					context: "fresh",
-					prompt: async () => "real",
-					turnEnd: { outcome: "done", params: {}, complete: true },
-				}),
-			},
-		});
-		const extension: LeitwerkExtensionModule = {
-			manifest: { id: "invalid-entry-turn", version: "0.1.0" },
-			setupCatalog(api) {
-				const corrupted = {
-					...valid,
-					entryTurnId: "missing_turn",
-				} as ExtensionProcessDefinition;
-				markDefinedProcess(corrupted);
-				api.registerProcess(corrupted);
-			},
-		};
-
-		await expect(buildExtensionCatalogFromModules([extension])).rejects.toThrow(
-			/entry turn 'missing_turn' is not declared in turns/i,
-		);
+		await expect(
+			buildExtensionCatalogFromModules([
+				{
+					manifest: { id: "invalid-entry-turn", version: "0.1.0" },
+					setupCatalog(api) {
+						api.registerProcess({ ...baseProcess, entry: "missing_turn" });
+					},
+				},
+			]),
+		).rejects.toThrow(/entry turn 'missing_turn' is not declared in turns/i);
 	});
 
-	it("rejects authored transitions on process turn bindings", async () => {
-		const valid = defineProcess({
-			id: "invalid_turn_ref_process",
-			displayName: "Invalid Turn Ref",
-			entry: "missing_turn",
-			paramsCodec: { parse: () => ({}), serialize: (value) => value },
-			stateCodec: { parse: () => ({}), serialize: (value) => value },
-			initialState: () => ({}),
-			turns: {
-				missing_turn: llmTurn({
-					availableTools: [],
-					description: "Missing turn",
-					branchType: "primary",
-					context: "fresh",
-					prompt: async () => "missing",
-					turnEnd: { outcome: "done", params: {}, complete: true },
-				}),
+	it.each([
+		"requiredSemanticMarkdownRefs",
+		"optionalSemanticMarkdownRefs",
+	] as const)("scopes %s to the process declaring the turn", async (field) => {
+		const refs = ["plan", "review"] as const;
+		const catalog = await buildExtensionCatalogFromModules([
+			{
+				manifest: { id: "semantic-markdown", version: "1" },
+				setupCatalog(api) {
+					for (const ref of refs) {
+						api.registerProcess({
+							...baseProcess,
+							id: ref,
+							turns: { entry_turn: { ...entry, [field]: [ref] } },
+						});
+					}
+				},
 			},
-		});
-		const extension: LeitwerkExtensionModule = {
-			manifest: { id: "invalid-turn-ref", version: "0.1.0" },
-			setupCatalog(api) {
-				const binding = valid.turns.get("missing_turn");
-				const corrupted = {
-					...valid,
-					turns: new Map([
-						[
-							"missing_turn",
-							{
-								definition: binding?.definition as NonNullable<typeof binding>["definition"],
-								transitions: [{ nextTurnId: "real_turn", outcome: "done" }],
-							},
-						],
-					]),
-				} as ExtensionProcessDefinition;
-				markDefinedProcess(corrupted);
-				api.registerProcess(corrupted);
-			},
-		};
-
-		await expect(buildExtensionCatalogFromModules([extension])).rejects.toThrow(
-			/must declare routing on the turn definition instead of authored transitions/,
-		);
-	});
-
-	it("allows process-owned required semantic markdown refs to diverge across processes", async () => {
-		const first = defineProcess({
-			id: "required_semantic_plan",
-			displayName: "Required semantic plan",
-			entry: "review_turn",
-			paramsCodec: { parse: () => ({}), serialize: (value) => value },
-			stateCodec: { parse: () => ({}), serialize: (value) => value },
-			initialState: () => ({}),
-			turns: {
-				review_turn: llmTurn({
-					availableTools: [],
-					description: "Review turn",
-					branchType: "primary",
-					context: "full",
-					prompt: async () => "review",
-					requiredSemanticMarkdownRefs: ["plan"],
-					turnEnd: { outcome: "done", params: {}, complete: true },
-				}),
-			},
-		});
-		const second = defineProcess({
-			id: "required_semantic_review",
-			displayName: "Required semantic review",
-			entry: "review_turn",
-			paramsCodec: { parse: () => ({}), serialize: (value) => value },
-			stateCodec: { parse: () => ({}), serialize: (value) => value },
-			initialState: () => ({}),
-			turns: {
-				review_turn: llmTurn({
-					availableTools: [],
-					description: "Review turn",
-					branchType: "primary",
-					context: "full",
-					prompt: async () => "review",
-					requiredSemanticMarkdownRefs: ["review"],
-					turnEnd: { outcome: "done", params: {}, complete: true },
-				}),
-			},
-		});
-		const extension: LeitwerkExtensionModule = {
-			manifest: { id: "required-semantic-markdown", version: "0.1.0" },
-			setupCatalog(api) {
-				api.registerProcess(first);
-				api.registerProcess(second);
-			},
-		};
-
-		const catalog = await buildExtensionCatalogFromModules([extension]);
-		expect(
-			catalog.processes.get("required_semantic_plan")?.turns.get("review_turn")?.definition
-				.requiredSemanticMarkdownRefs,
-		).toEqual(["plan"]);
-		expect(
-			catalog.processes.get("required_semantic_review")?.turns.get("review_turn")?.definition
-				.requiredSemanticMarkdownRefs,
-		).toEqual(["review"]);
-	});
-
-	it("allows process-owned optional semantic markdown refs to diverge across processes", async () => {
-		const first = defineProcess({
-			id: "optional_semantic_review",
-			displayName: "Optional semantic review",
-			entry: "review_turn",
-			paramsCodec: { parse: () => ({}), serialize: (value) => value },
-			stateCodec: { parse: () => ({}), serialize: (value) => value },
-			initialState: () => ({}),
-			turns: {
-				review_turn: llmTurn({
-					availableTools: [],
-					description: "Review turn",
-					branchType: "primary",
-					context: "full",
-					prompt: async () => "review",
-					optionalSemanticMarkdownRefs: ["review"],
-					turnEnd: { outcome: "done", params: {}, complete: true },
-				}),
-			},
-		});
-		const second = defineProcess({
-			id: "optional_semantic_plan",
-			displayName: "Optional semantic plan",
-			entry: "review_turn",
-			paramsCodec: { parse: () => ({}), serialize: (value) => value },
-			stateCodec: { parse: () => ({}), serialize: (value) => value },
-			initialState: () => ({}),
-			turns: {
-				review_turn: llmTurn({
-					availableTools: [],
-					description: "Review turn",
-					branchType: "primary",
-					context: "full",
-					prompt: async () => "review",
-					optionalSemanticMarkdownRefs: ["plan"],
-					turnEnd: { outcome: "done", params: {}, complete: true },
-				}),
-			},
-		});
-		const extension: LeitwerkExtensionModule = {
-			manifest: { id: "optional-semantic-markdown", version: "0.1.0" },
-			setupCatalog(api) {
-				api.registerProcess(first);
-				api.registerProcess(second);
-			},
-		};
-
-		const catalog = await buildExtensionCatalogFromModules([extension]);
-		expect(
-			catalog.processes.get("optional_semantic_review")?.turns.get("review_turn")?.definition
-				.optionalSemanticMarkdownRefs,
-		).toEqual(["review"]);
-		expect(
-			catalog.processes.get("optional_semantic_plan")?.turns.get("review_turn")?.definition
-				.optionalSemanticMarkdownRefs,
-		).toEqual(["plan"]);
+		]);
+		for (const ref of refs) {
+			expect(catalog.processes.get(ref)?.turns.get("entry_turn")?.definition).toMatchObject({
+				[field]: [ref],
+			});
+		}
 	});
 });
 

@@ -31,8 +31,8 @@ const dockerProcess = defineProcess<Record<string, never>, Record<string, never>
 			outcomes: { done: { description: "Done", parameters: {}, complete: true } },
 		}),
 	},
-	launchers(api) {
-		api.launcher({
+	launchers: [
+		{
 			id: "docker_preflight_test.ui",
 			label: "Docker preflight test",
 			description: "Launch a Docker-requiring worker",
@@ -49,8 +49,8 @@ const dockerProcess = defineProcess<Record<string, never>, Record<string, never>
 					},
 				}),
 			},
-		});
-	},
+		},
+	],
 });
 
 const extension: LeitwerkExtensionModule = {

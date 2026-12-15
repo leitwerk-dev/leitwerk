@@ -36,7 +36,7 @@ describe("Forgejo repository-change UI launcher", () => {
 		const params = f.process.paramsCodec.parse(launchConfig.params);
 		expect(await f.launcher.workflow.planDecision?.(params)).toMatchObject({ skip: true });
 		expect(await f.launcher.workflow.simplification?.(params)).toMatchObject({ skip: true });
-		expect([...f.process.turns.keys()]).toHaveLength(10);
+		expect(Object.keys(f.process.turns)).toHaveLength(10);
 		expect(launchConfig).toMatchObject({
 			processId: "forgejo_repo_change_process",
 			startTurnId: "generate_plan",

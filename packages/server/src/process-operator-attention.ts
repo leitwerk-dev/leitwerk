@@ -34,7 +34,7 @@ export function getProcessDisplayName(
 	deps: Pick<ProcessOperatorAttentionDeps, "processActionRegistry">,
 	processId: string,
 ): string | null {
-	return deps.processActionRegistry?.getProcessDisplayName(processId) ?? null;
+	return deps.processActionRegistry?.getProcessGraph(processId)?.displayName ?? null;
 }
 
 export function listCurrentVisibleActions(

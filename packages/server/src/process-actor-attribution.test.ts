@@ -48,10 +48,8 @@ function createAttributionActionRegistry(): ProcessActionRegistry {
 		resolveContextData: () => ({ params: {}, state: {} }),
 		resolveTurnScopedAction: () => null,
 		getSelectedTurnSummary: () => null,
-		getServerDefinition: () => undefined,
 		getTurnDefinition: () => undefined,
 		getProcessGraph: () => undefined,
-		getProcessDisplayName: () => undefined,
 		resolveActionPreview: () => null,
 		resolveActionScheduling: () => null,
 	};

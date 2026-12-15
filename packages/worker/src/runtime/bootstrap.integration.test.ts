@@ -10,7 +10,6 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { VERSION as PI_VERSION } from "@earendil-works/pi-coding-agent";
-import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
 import { llmTurn } from "@leitwerk-dev/process-sdk";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
@@ -23,6 +22,7 @@ import {
 } from "../pi-adapter.js";
 import { createCanonicalPiResourceBundle, sha256Digest } from "../pi-resource-bundle.js";
 import { createTestConfigSnapshot } from "../test-helpers/config-snapshot.js";
+import { workerProcess } from "../test-helpers/worker-process.js";
 import type { RunRootGitOps } from "../workspace/run-root.js";
 import { nodeWorkerRuntimeScheduler } from "./adapters.js";
 import { activatePreparedStart, bootstrapWorkerRuntime } from "./bootstrap.js";
@@ -151,32 +151,21 @@ describe("bootstrapWorkerRuntime", () => {
 				warnings: [],
 			};
 		});
-		const resolvedWorkerProcess: ResolvedWorkerProcess<
-			{ workingDirectory: string },
-			Record<string, never>
-		> = {
-			// Bootstrap needs the authored tree semantics before start acceptance.
+		const resolvedWorkerProcess = {
+			...workerProcess(
+				"run",
+				llmTurn({
+					description: "Run",
+					availableTools: [],
+					branchType: "primary",
+					context: "fresh",
+					prompt: async () => "run",
+					turnEnd: { outcome: "done", params: {}, complete: true },
+				}),
+			),
 			processId: "session_cwd_process",
-			startTurnId: "run",
-			turns: new Map([
-				[
-					"run",
-					{
-						definition: llmTurn({
-							description: "Run",
-							availableTools: [],
-							branchType: "primary",
-							context: "fresh",
-							prompt: async () => "run",
-							turnEnd: { outcome: "done", params: {}, complete: true },
-						}),
-					},
-				],
-			]),
-			definition: { startTurnId: "run", turns: new Map() },
-			runtime: { developmentTools: true },
+			runtime: { developmentTools: true, docker: false },
 			params: { workingDirectory: sessionTarget },
-			state: {},
 			piConfig: {
 				sessionCwdTemplate: "{{{workingDirectory}}}",
 				systemPromptTemplate: "Authored process instructions",
@@ -377,12 +366,9 @@ describe("bootstrapWorkerRuntime", () => {
 			prompt: async () => "review",
 			turnEnd: { outcome: "done", params: {}, complete: true },
 		});
-		const resolvedWorkerProcess: ResolvedWorkerProcess = {
+		const resolvedWorkerProcess = {
+			...workerProcess("review", reviewTurn),
 			processId: "root_review_process",
-			startTurnId: "review",
-			turns: new Map([["review", { definition: reviewTurn }]]),
-			definition: { startTurnId: "review", turns: new Map() },
-			params: {},
 			state: structuralState,
 		};
 		const model = {

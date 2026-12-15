@@ -18,7 +18,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { captureLeafOutcomeSnapshot } from "./leaf-outcome-snapshot-capture.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createFilesystemSessionReader } from "./process-session-store.js";
-import { buildProcessUiRegistry } from "./process-ui-registry.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
 
 const tempDirs: string[] = [];
@@ -88,19 +87,16 @@ function createProcessDefinition(
 		initialState() {
 			return createEmptyStructuralProcessState();
 		},
-		worker(api) {
-			api.start(turnId);
-		},
-		ui(api) {
-			api.leafOutcome({
+		ui: {
+			leafOutcome: {
 				rendererId,
 				capture,
-			});
+			},
 		},
 	});
 }
 
-async function createRegistries(processDef: ExtensionProcessDefinition) {
+async function captureOptions(processDef: ExtensionProcessDefinition) {
 	const module: LeitwerkExtensionModule = {
 		manifest: { id: `${processDef.id}-test`, version: "0.1.0" },
 		setupCatalog(api) {
@@ -108,9 +104,11 @@ async function createRegistries(processDef: ExtensionProcessDefinition) {
 		},
 	};
 	const catalog = await buildExtensionCatalogFromModules([module]);
+	const leafOutcomeDefinition = catalog.processes.get(processDef.id)?.ui?.leafOutcome;
+	if (!leafOutcomeDefinition) throw new Error("Missing test leaf outcome");
 	return {
 		processActionRegistry: buildProcessActionRegistry(catalog),
-		processUiRegistry: buildProcessUiRegistry(catalog),
+		leafOutcomeDefinition,
 	};
 }
 
@@ -166,7 +164,7 @@ describe("captureLeafOutcomeSnapshot", () => {
 			turnId,
 			() => null,
 		);
-		const { processActionRegistry, processUiRegistry } = await createRegistries(processDef);
+		const options = await captureOptions(processDef);
 		const process = deps.processes.create({
 			processId: processDef.id,
 			selectedTurnId: turnId,
@@ -203,8 +201,7 @@ describe("captureLeafOutcomeSnapshot", () => {
 		const snapshot = await captureLeafOutcomeSnapshot({
 			process,
 			projects: [],
-			processActionRegistry,
-			processUiRegistry,
+			...options,
 			turnRecords: deps.turnRecords,
 			sessionReader: createFilesystemSessionReader(treeFilesDir),
 			leaf: {
@@ -232,7 +229,7 @@ describe("captureLeafOutcomeSnapshot", () => {
 					fallbackMarkdown: "## Partial snapshot",
 				}) as LeafOutcomeCaptureResult,
 		);
-		const { processActionRegistry, processUiRegistry } = await createRegistries(processDef);
+		const options = await captureOptions(processDef);
 		const process = deps.processes.create({
 			processId: processDef.id,
 			selectedTurnId: turnId,
@@ -269,8 +266,7 @@ describe("captureLeafOutcomeSnapshot", () => {
 		const snapshot = await captureLeafOutcomeSnapshot({
 			process,
 			projects: [],
-			processActionRegistry,
-			processUiRegistry,
+			...options,
 			turnRecords: deps.turnRecords,
 			sessionReader: createFilesystemSessionReader(treeFilesDir),
 			leaf: {
@@ -319,7 +315,7 @@ describe("captureLeafOutcomeSnapshot", () => {
 				};
 			},
 		);
-		const { processActionRegistry, processUiRegistry } = await createRegistries(processDef);
+		const options = await captureOptions(processDef);
 		const process = deps.processes.create({
 			processId: processDef.id,
 			selectedTurnId: turnId,
@@ -339,8 +335,7 @@ describe("captureLeafOutcomeSnapshot", () => {
 		const snapshot = await captureLeafOutcomeSnapshot({
 			process,
 			projects: [],
-			processActionRegistry,
-			processUiRegistry,
+			...options,
 			turnRecords: deps.turnRecords,
 			sessionReader: createFilesystemSessionReader(treeFilesDir),
 			leaf: {

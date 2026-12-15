@@ -869,9 +869,10 @@ export async function createExtensionIntegrationHarness(
 		},
 		/** Create validated business data and start an active position through the engine. @public */
 		async createProcess(definition, input = {}) {
-			if (catalog.processes.get(definition.id) !== definition)
+			const registered = catalog.processes.get(definition.id);
+			if (!registered)
 				throw new Error(`Process '${definition.id}' must be registered by an extension`);
-			const fixture = createProcessFixture(input, definition);
+			const fixture = createProcessFixture(input, registered);
 			const { deps } = context();
 			const process = deps.transaction((repos) => {
 				const process = repos.processes.create({

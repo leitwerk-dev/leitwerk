@@ -122,7 +122,10 @@ export function scheduledLaunchOccurrenceKey(input: {
 }
 
 export interface BuildProcessLaunchPlanInput {
-	processDef: ExtensionProcessDefinition;
+	processDef: Pick<
+		ExtensionProcessDefinition,
+		"id" | "paramsCodec" | "initialState" | "stateCodec"
+	>;
 	launchConfig: ProcessLaunchConfig;
 	launcherId: string;
 	metadataAdditions?: Record<string, unknown>;
@@ -183,7 +186,7 @@ export function buildProcessLaunchPlan(input: BuildProcessLaunchPlanInput): Proc
 		);
 	}
 
-	const processDef = input.processDef as ExtensionProcessDefinition<unknown, unknown>;
+	const { processDef } = input;
 	const params = processDef.paramsCodec.parse(input.launchConfig.params);
 	const paramsJson = serializeJson(processDef.paramsCodec.serialize(params));
 	const initialState = processDef.initialState(params);

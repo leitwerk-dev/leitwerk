@@ -1,38 +1,10 @@
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
-import { createWorkerProcessBuilder } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import type { WorkerOperationEmission, WorkerOperationEmitter } from "../diagnostics.js";
+import { automaticProcess } from "../test-helpers/worker-process.js";
 import type { PreparedAutomaticSession } from "./bootstrap-session.js";
 import { executeSelectedTurn } from "./turn-execution.js";
-
-function automaticProcess(
-	handler: Parameters<ReturnType<typeof createWorkerProcessBuilder>["turn"]>[1],
-): ResolvedWorkerProcess {
-	const builder = createWorkerProcessBuilder();
-	builder.start("run");
-	builder.turn("run", handler);
-	const definition = builder.getDefinition();
-	return {
-		processId: "test_process",
-		startTurnId: "run",
-		turns: new Map([
-			[
-				"run",
-				{
-					definition: {
-						id: "run",
-						kind: "automatic",
-						description: "Run automatically",
-					} as never,
-				},
-			],
-		]),
-		definition,
-		params: {},
-		state: {},
-	};
-}
 
 const scheduler = {
 	setTimeout,

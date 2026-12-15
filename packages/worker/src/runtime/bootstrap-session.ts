@@ -84,9 +84,9 @@ function prepareSession(
 	const process = bootstrapped.resolvedWorkerProcess;
 	if (!process)
 		throw new Error(`Worker process '${bootstrapped.processSnapshot.processId}' is unavailable`);
-	const selectedTurnId = bootstrapped.processSnapshot.selectedTurnId ?? process.startTurnId;
-	const binding = process.turns?.get(selectedTurnId);
-	const handler = process.definition.turns.get(selectedTurnId);
+	const selectedTurnId = bootstrapped.processSnapshot.selectedTurnId ?? process.entryTurnId;
+	const binding = process.turns.get(selectedTurnId);
+	const handler = process.workerTurns.get(selectedTurnId);
 	if (!binding || !handler) throw new Error(`Selected turn '${selectedTurnId}' is unavailable`);
 	const turnStartState = payload.turnStart.state;
 	if (turnStartState.kind !== "starting" && turnStartState.kind !== "accepted") {

@@ -1,5 +1,5 @@
 import {
-	defineProcess,
+	compileProcess,
 	humanTurn,
 	llmTurn,
 	type ProcessActionDefinition,
@@ -8,7 +8,10 @@ import { describe, expect, it } from "vitest";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { preflightScheduledActionRequest } from "./scheduled-action-preflight.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
-import { createDefaultTestProcessGraphRegistry } from "./test-helpers/process-fixtures.js";
+import {
+	createDefaultTestProcessGraphRegistry,
+	withActionOverrides,
+} from "./test-helpers/process-fixtures.js";
 import { createTestProcessInstance } from "./test-helpers/process-model-fixtures.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
@@ -16,7 +19,7 @@ function buildRegistry(
 	action: ProcessActionDefinition,
 	options: { includeScheduling?: boolean } = {},
 ) {
-	const process = defineProcess<Record<string, never>, Record<string, unknown>>({
+	const process = compileProcess<Record<string, never>, Record<string, unknown>>({
 		id: "ticket_issue_process",
 		displayName: "Implement Ticket Issue",
 		entry: "plan_review",
@@ -51,11 +54,8 @@ function buildRegistry(
 			}),
 		},
 	});
-	process.server = (api) => {
-		api.action(action);
-	};
 	return buildProcessActionRegistry({
-		processes: new Map([["ticket_issue_process", process]]),
+		processes: new Map([[process.id, withActionOverrides(process, [action])]]),
 	});
 }
 

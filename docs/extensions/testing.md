@@ -63,9 +63,10 @@ Key options:
 
 | Surface | Methods |
 | --- | --- |
-| `harness` | `launch(launcherId, input, modelConfig?)`, `createProcess(input)`, `seedAcceptedTurn(instanceId, fixture)`, `request(req)`, `restart({ whileStopped?, extensionConfig? })`, `close()` |
+| `harness` | `launch(launcherId, input, modelConfig?)`, `createProcess(definition, fixture?)`, `seedAcceptedTurn(instanceId, fixture)`, `request(req)`, `restart({ whileStopped?, extensionConfig? })`, `close()` |
 | Process handle | `snapshot()`, `action(actionId, input?)`, `retry(options?)`, `supplyInput(text)`, `answerQuestions(answers)`, `respondToApproval(decision)`, `runTurn()`, `waitFor(predicate, options?)` |
 
+- `createProcess` looks up the registered process by `definition.id`. Its catalog entry supplies the codecs, initial state, and valid turn IDs for the fixture.
 - Scripted model callbacks receive the rendered prompt, declared tools, working directory, inherited branch text, and opaque branch identity.
 - `waitFor()` is bounded and reports the final observed snapshot on timeout.
 - `restart()` preserves file-backed SQLite and process handles while letting `whileStopped` mutate external fixtures or `extensionConfig` update wiring.

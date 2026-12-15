@@ -21,6 +21,7 @@ import {
 	createFixtureHumanTurn,
 	createFixtureLlmTurn,
 	createFixtureProcess,
+	createProcessGraphRegistry,
 } from "./test-helpers/process-fixtures.js";
 import {
 	createModelAvailabilitySnapshot,
@@ -297,7 +298,7 @@ it("refreshes blocked inherited schedules and preserves one-time selections, pay
 		},
 	});
 	const deps = createOwnedTestDeps();
-	const processGraphs = new Map([["policy", processDefinition]]);
+	const processGraphs = createProcessGraphRegistry([processDefinition]);
 	const processActionRegistry = buildProcessActionRegistry({ processes: processGraphs });
 	const policy = createServerProcessModelPolicy({
 		config: createTestModelPolicy().config,

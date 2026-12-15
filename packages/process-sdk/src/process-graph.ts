@@ -10,11 +10,10 @@ import type {
 } from "@leitwerk-dev/domain";
 import { humanizeProcessLabel, isValidProcessProductName, trimToNull } from "@leitwerk-dev/domain";
 import type { TurnDefinition } from "./define-process.js";
-import type { ExtensionProcessDefinition, ProcessTurnBinding } from "./extension-api.js";
-import { getProcessTurnTransitions } from "./process-definition-internals.js";
+import type { CompiledProcess, ProcessTurnBinding } from "./extension-api.js";
 
 /** @internal */
-export type ProcessGraphSource = ExtensionProcessDefinition<unknown, unknown>;
+export type ProcessGraphSource = CompiledProcess;
 /** @internal */
 export type ProcessGraphRegistry = ReadonlyMap<string, ProcessGraphSource>;
 
@@ -68,7 +67,9 @@ export interface ProcessGraphView {
 	turns: ReadonlyMap<TurnId, ProcessGraphTurnView>;
 }
 
-function turnPublishedProducts(definition: TurnDefinition<unknown, unknown>): string[] {
+function turnPublishedProducts<TParams, TState>(
+	definition: TurnDefinition<TParams, TState>,
+): string[] {
 	const products = new Set<string>();
 	if (definition.kind === "human") {
 		for (const action of Object.values(definition.actions)) {
@@ -99,8 +100,8 @@ function turnPublishedProducts(definition: TurnDefinition<unknown, unknown>): st
 	return [...products];
 }
 
-function toTurnView(
-	binding: ProcessTurnBinding<TurnDefinition<unknown, unknown>>,
+function toTurnView<TParams, TState>(
+	binding: ProcessTurnBinding<TurnDefinition<TParams, TState>>,
 ): ProcessGraphTurnView {
 	const definition = binding.definition;
 	const publishedProducts = turnPublishedProducts(definition);
@@ -116,7 +117,7 @@ function toTurnView(
 	const view: ProcessGraphTurnView = {
 		turnType: definition.kind,
 		description: definition.description,
-		transitions: getProcessTurnTransitions(binding).map((transition) => {
+		transitions: binding.transitions.map((transition) => {
 			const outcome =
 				(definition.kind === "llm" || definition.kind === "automatic") && transition.outcome
 					? definition.outcomes?.[transition.outcome]
@@ -165,8 +166,8 @@ function toTurnView(
 	return view;
 }
 
-function declaredFlowTools(
-	definition: Extract<TurnDefinition, { kind: "llm" }>,
+function declaredFlowTools<TParams, TState>(
+	definition: Extract<TurnDefinition<TParams, TState>, { kind: "llm" }>,
 ): ProcessFlowTool[] {
 	const tool = (
 		name: string,
@@ -191,7 +192,12 @@ function declaredFlowTools(
  * instead of maintaining a second graph representation.
  */
 /** @internal */
-export function toProcessGraphView(definition: ProcessGraphSource): ProcessGraphView {
+export function toProcessGraphView<TParams, TState>(
+	definition: Pick<
+		CompiledProcess<TParams, TState>,
+		"id" | "entryTurnId" | "alternateEntryTurnIds" | "happyPath" | "turns"
+	>,
+): ProcessGraphView {
 	const turns = new Map<TurnId, ProcessGraphTurnView>();
 	for (const [turnId, binding] of definition.turns) {
 		turns.set(turnId, toTurnView(binding));
@@ -199,7 +205,7 @@ export function toProcessGraphView(definition: ProcessGraphSource): ProcessGraph
 	return {
 		id: definition.id,
 		primaryEntryTurnId: definition.entryTurnId,
-		entryTurnIds: new Set([definition.entryTurnId, ...(definition.alternateEntryTurnIds ?? [])]),
+		entryTurnIds: new Set([definition.entryTurnId, ...definition.alternateEntryTurnIds]),
 		happyPath: definition.happyPath ? [...definition.happyPath] : null,
 		turns,
 	};
@@ -219,12 +225,7 @@ export function getProcessGraph(
 	if (!definition) {
 		throw new Error(`Unknown process definition: ${processId}`);
 	}
-	return toProcessGraphView(definition);
-}
-
-/** @internal */
-export function getAllProcessGraphs(registry: ProcessGraphRegistry): readonly ProcessGraphView[] {
-	return [...registry.values()].map((definition) => toProcessGraphView(definition));
+	return definition.graph;
 }
 
 /** @internal */
@@ -246,14 +247,6 @@ export function getTurnTransitionsForProcessGraph(
 }
 
 /** @internal */
-export function getReachableTurnIdsForProcessGraph(
-	registry: ProcessGraphRegistry,
-	processId: string,
-): readonly TurnId[] {
-	return [...getProcessGraph(registry, processId).turns.keys()];
-}
-
-/** @internal */
 export function isTurnAvailableForProcessGraph(
 	registry: ProcessGraphRegistry,
 	processId: string,
@@ -268,7 +261,7 @@ export function serializeProcessGraph(
 	processId: string,
 ): SerializedProcessGraph {
 	const definition = getProcessGraph(registry, processId);
-	const turnTransitions: Record<TurnId, ProcessTurnTransition[]> = {};
+	const turnTransitions: Record<TurnId, ProcessTurnTransition[]> = Object.create(null);
 	for (const [turnId, turn] of definition.turns) {
 		turnTransitions[turnId] = turn.transitions.map(
 			({ condition: _condition, ...transition }) => transition,
@@ -290,10 +283,6 @@ export function listLlmTurnIdsForProcessGraph(
 	return [...getProcessGraph(registry, processId).turns.entries()]
 		.filter(([, turn]) => turn.turnType === "llm")
 		.map(([turnId]) => turnId);
-}
-
-function isTerminalLifecycleStatus(value: string | undefined): value is "completed" | "aborted" {
-	return value === "completed" || value === "aborted";
 }
 
 /** @internal */
@@ -325,37 +314,6 @@ export function validateProcessGraphProducts(graph: ProcessGraphView): readonly 
 			if (!publishedProducts.has(productName)) {
 				errors.push(
 					`Turn '${turnId}' consumes product '${productName}' that is never published by this process`,
-				);
-			}
-		}
-	}
-	return errors;
-}
-
-/** @internal */
-export function validateProcessGraphTurnTransitions(graph: ProcessGraphView): readonly string[] {
-	const errors: string[] = [];
-	for (const [turnId, turn] of graph.turns) {
-		for (const transition of turn.transitions) {
-			const hasNextTurn = transition.nextTurnId !== undefined;
-			const hasLifecycleStatus = transition.lifecycleStatus !== undefined;
-			if (hasNextTurn === hasLifecycleStatus) {
-				errors.push(
-					`Turn transition from '${turnId}' must declare exactly one target: nextTurnId or lifecycleStatus`,
-				);
-				continue;
-			}
-			if (transition.nextTurnId !== undefined && !graph.turns.has(transition.nextTurnId)) {
-				errors.push(
-					`Turn transition from '${turnId}' references undeclared nextTurnId '${transition.nextTurnId}'`,
-				);
-			}
-			if (
-				transition.lifecycleStatus !== undefined &&
-				!isTerminalLifecycleStatus(transition.lifecycleStatus)
-			) {
-				errors.push(
-					`Turn transition from '${turnId}' references invalid lifecycleStatus '${transition.lifecycleStatus}'`,
 				);
 			}
 		}

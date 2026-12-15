@@ -104,11 +104,8 @@ const launcherUiTestProcess = defineProcess<LauncherUiTestParams, LauncherUiTest
 	initialState(params) {
 		return { launchedFrom: params.repoPath };
 	},
-	worker(api) {
-		api.start("launcher_entry_turn");
-	},
-	launchers(api) {
-		api.launcher({
+	launchers: [
+		{
 			id: "launcher_ui_test_process.local_repo_ui",
 			label: "Local Repo Flow",
 			description: "Launch from a local repository",
@@ -247,8 +244,8 @@ const launcherUiTestProcess = defineProcess<LauncherUiTestParams, LauncherUiTest
 					};
 				},
 			},
-		});
-	},
+		},
+	],
 });
 
 const launcherUiTestExtension: LeitwerkExtensionModule = {

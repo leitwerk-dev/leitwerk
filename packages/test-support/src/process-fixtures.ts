@@ -3,7 +3,11 @@ import {
 	createTestProcessInstance,
 	createTestProcessProject,
 } from "@leitwerk-dev/extension-runtime/testing";
-import type { ExtensionProcessDefinition } from "@leitwerk-dev/process-sdk";
+import {
+	type CompiledProcess,
+	compileProcess,
+	type ExtensionProcessDefinition,
+} from "@leitwerk-dev/process-sdk";
 
 /** Business position for an unaccepted fixture. @public */
 export interface ProcessFixturePosition {
@@ -40,8 +44,9 @@ export interface ProcessFixtureOptions<TParams = unknown, TState = unknown> {
 /** Construct deterministic business data, validating codecs and turns when defined. @public */
 export function createProcessFixture<TParams = unknown, TState = unknown>(
 	options: ProcessFixtureOptions<TParams, TState> = {},
-	definition?: ExtensionProcessDefinition<TParams, TState>,
+	process?: ExtensionProcessDefinition<TParams, TState> | CompiledProcess<TParams, TState>,
 ): ProcessInstance {
+	const definition = process && "entry" in process ? compileProcess(process) : process;
 	if (
 		options.planRevision !== undefined &&
 		(!Number.isSafeInteger(options.planRevision) || options.planRevision < 0)

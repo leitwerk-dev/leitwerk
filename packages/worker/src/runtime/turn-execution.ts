@@ -100,7 +100,7 @@ export async function executeSelectedTurn(
 			`Turn '${currentTurnId}' requires a Pi handle`,
 		);
 	}
-	const handler = resolvedWorkerProcess.definition.turns.get(currentTurnId);
+	const handler = resolvedWorkerProcess.workerTurns.get(currentTurnId);
 	if (!handler) throw new Error(`Validated turn handler '${currentTurnId}' is unavailable`);
 	const supplyId = randomUUID();
 	input.emit({

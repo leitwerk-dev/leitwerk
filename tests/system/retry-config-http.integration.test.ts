@@ -53,49 +53,41 @@ const retryConfigTestProcess = defineProcess<Record<string, unknown>, Record<str
 	initialState() {
 		return {};
 	},
-	worker(api) {
-		api.start("retry_config_entry");
-	},
-	launchers(api) {
-		for (const launcherId of [
-			"retry_config_test_process.primary_ui",
-			"retry_config_test_process.secondary_ui",
-		]) {
-			api.launcher({
-				id: launcherId,
-				label: launcherId.endsWith("primary_ui") ? "Primary UI" : "Secondary UI",
-				description: "Retry-config test launcher",
-				visibility: "ui",
-				ui: {
-					card: {},
-					launchConfigSchema: {
-						id: launcherId.replace(/\./g, "-"),
-						title: launcherId,
-						fields: [
-							{ id: "repoPath", label: "Repo Path", kind: "text", required: true },
-							{ id: "branch", label: "Branch", kind: "text" },
-						],
-						submitLabel: "Launch",
-					},
-					resolveRelaunchInput(input) {
-						return launcherId.endsWith("secondary_ui") ? { ...input, branch: "" } : input;
-					},
-					resolveLaunchConfig(input) {
-						return {
-							ok: true,
-							launchConfig: {
-								processId: "retry_config_test_process",
-								params: {
-									repoPath: typeof input.repoPath === "string" ? input.repoPath : "",
-									branch: typeof input.branch === "string" ? input.branch : "main",
-								},
-							},
-						};
-					},
+	launchers: ["retry_config_test_process.primary_ui", "retry_config_test_process.secondary_ui"].map(
+		(launcherId) => ({
+			id: launcherId,
+			label: launcherId.endsWith("primary_ui") ? "Primary UI" : "Secondary UI",
+			description: "Retry-config test launcher",
+			visibility: "ui",
+			ui: {
+				card: {},
+				launchConfigSchema: {
+					id: launcherId.replace(/\./g, "-"),
+					title: launcherId,
+					fields: [
+						{ id: "repoPath", label: "Repo Path", kind: "text", required: true },
+						{ id: "branch", label: "Branch", kind: "text" },
+					],
+					submitLabel: "Launch",
 				},
-			});
-		}
-	},
+				resolveRelaunchInput(input) {
+					return launcherId.endsWith("secondary_ui") ? { ...input, branch: "" } : input;
+				},
+				resolveLaunchConfig(input) {
+					return {
+						ok: true,
+						launchConfig: {
+							processId: "retry_config_test_process",
+							params: {
+								repoPath: typeof input.repoPath === "string" ? input.repoPath : "",
+								branch: typeof input.branch === "string" ? input.branch : "main",
+							},
+						},
+					};
+				},
+			},
+		}),
+	),
 });
 
 const noLauncherProcess = defineProcess<Record<string, unknown>, Record<string, never>>({
@@ -107,9 +99,6 @@ const noLauncherProcess = defineProcess<Record<string, unknown>, Record<string, 
 	stateCodec: retryConfigStateCodec,
 	initialState() {
 		return {};
-	},
-	worker(api) {
-		api.start("retry_config_entry");
 	},
 });
 

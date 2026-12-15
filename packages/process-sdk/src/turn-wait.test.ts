@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { emptyParamsCodec } from "./codecs.js";
+import { compileProcess } from "./define-process.js";
+import { emptyParamsCodec } from "./extension-api.js";
 import { flow } from "./flow.js";
 
 describe("turn readiness definitions", () => {
@@ -63,7 +64,7 @@ describe("turn readiness definitions", () => {
 				.turn(worker)
 				.define();
 		};
-		expect(() => build(false)).toThrow(/requires .waitFor/);
-		expect(() => build(true)).not.toThrow();
+		expect(() => compileProcess(build(false))).toThrow(/requires .waitFor/);
+		expect(() => compileProcess(build(true))).not.toThrow();
 	});
 });

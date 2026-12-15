@@ -1,4 +1,4 @@
-import { defineProcess, humanTurn, llmTurn } from "@leitwerk-dev/process-sdk";
+import { compileProcess, humanTurn, llmTurn } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import {
 	getProcessGraph,
@@ -17,7 +17,7 @@ const stateCodec = {
 };
 
 function createProcess() {
-	return defineProcess({
+	return compileProcess({
 		id: "graph_view_process",
 		displayName: "Graph View Process",
 		entry: "draft",
@@ -50,7 +50,7 @@ function createProcess() {
 }
 
 describe("process-graph", () => {
-	it("reads process-owned turns directly from defineProcess output", () => {
+	it("reads process-owned turns from the compiled catalog", () => {
 		const process = createProcess();
 		const registry = new Map([[process.id, process]]);
 
