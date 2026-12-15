@@ -57,6 +57,7 @@ const prepareSuccessfulLlmTurnStarts = createSuccessfulLlmTurnStarts();
 function createHarness(
 	options: {
 		fileDoneSource?: ExternalActionSource;
+		repeatReview?: boolean;
 		fileDoneWhen?: (ctx: ExternalSourceResolveContext) => boolean;
 		instructionEffect?: () => ProcessEffectPlan<Record<string, unknown>>;
 	} = {},
@@ -79,7 +80,7 @@ function createHarness(
 						label: "File done",
 						description: "Complete from file",
 						when: options.fileDoneWhen,
-						complete: true,
+						...(options.repeatReview ? { to: "review" } : { complete: true as const }),
 					},
 					file_instruction: {
 						id: "file_instruction",
@@ -254,6 +255,22 @@ describe("ExternalSourceService", () => {
 		).toBe(false);
 	});
 
+	it("queues an action on another turn without evaluating its condition or resolver", async () => {
+		const when = vi.fn(() => true);
+		const resolve = vi.fn();
+		const { deps, service } = createHarness({
+			fileDoneWhen: when,
+			fileDoneSource: source({ resolve }),
+		});
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { selectedTurnId: "draft" });
+
+		const result = await service.fire({ instanceId: id, armingId: "review:file_done" });
+		expect(result).toMatchObject({ ok: true, data: { queued: true } });
+		expect(when).not.toHaveBeenCalled();
+		expect(resolve).not.toHaveBeenCalled();
+	});
+
 	it("lists selected-turn external action armings and completes them", async () => {
 		const { deps, service } = createHarness();
 		const process = createWaitingProcess(deps);
@@ -346,6 +363,22 @@ describe("ExternalSourceService", () => {
 			selectedTurnId: null,
 			lifecycleStatus: "completed",
 		});
+	});
+
+	it("ignores queue bookkeeping supplied by a provider", async () => {
+		const { deps, service } = createHarness();
+		const other = createWaitingProcess(deps);
+		const armingId = "review:file_done";
+		deps.processes.update(other.id, { lifecycleStatus: "active" });
+		await service.fire({ instanceId: other.id, armingId });
+		const [queued] = deps.pendingExternalSourceFires.listByInstance(other.id);
+
+		const { id } = createWaitingProcess(deps);
+		const fire = { instanceId: id, armingId, pendingFireIds: [queued.id], queuedCount: 99 };
+		expect(await service.fire(fire)).toMatchObject({ ok: true });
+		expect(deps.pendingExternalSourceFires.listByInstance(other.id)).toEqual([queued]);
+		const [consumed] = deps.events.listByInstanceEventTypes(id, ["external_source_consumed"]);
+		expect(consumed.data).not.toHaveProperty("queuedCount");
 	});
 
 	it("serves repeated provider reads from reconciled armings without rescanning processes", async () => {
@@ -530,6 +563,88 @@ describe("ExternalSourceService", () => {
 		expect(deps.processes.getById(id)?.lifecycleStatus).toBe("completed");
 		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
 		expect(deps.events.listByInstanceEventTypes(id, ["external_source_consumed"])).toHaveLength(1);
+	});
+
+	it("drains every distinct group while the subscription stays armed", async () => {
+		const { deps, service } = createHarness({ repeatReview: true });
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { lifecycleStatus: "active" });
+		for (let i = 0; i < 21; i++) {
+			await service.fire({ instanceId: id, armingId: "review:file_done", mergeKey: String(i) });
+		}
+		deps.processes.update(id, { lifecycleStatus: "waiting" });
+		await service.drainQueued(id);
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
+		expect(deps.turnRecords.listByInstance(id)).toHaveLength(21);
+	});
+
+	it("reaches valid input after dropping twenty invalid groups", async () => {
+		const { deps, service } = createHarness();
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { lifecycleStatus: "active" });
+		for (let i = 0; i <= 20; i++) {
+			await service.fire({
+				instanceId: id,
+				armingId: "review:file_instruction",
+				mergeKey: String(i),
+				input: { instruction: i === 20 ? "Ready" : "" },
+			});
+		}
+		deps.processes.update(id, { lifecycleStatus: "waiting" });
+		await service.drainQueued(id);
+		expect(deps.turnRecords.listByInstance(id)).toMatchObject([{ turnResultMarkdown: "Ready" }]);
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
+	});
+
+	it.each([
+		"file",
+		undefined,
+	])("includes a fire queued while waiting for the lock with merge key %s", async (mergeKey) => {
+		const { deps, service } = createHarness();
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { lifecycleStatus: "active" });
+		const queue = (instruction: string) =>
+			service.fire({
+				instanceId: id,
+				armingId: "review:file_instruction",
+				mergeKey,
+				input: { instruction },
+			});
+		await queue("First");
+		const competing = queue("Second");
+		deps.processes.update(id, { lifecycleStatus: "waiting" });
+		await Promise.all([competing, service.drainQueued(id)]);
+		expect(deps.turnRecords.listByInstance(id)).toMatchObject([
+			{ turnResultMarkdown: "First\n\nSecond" },
+		]);
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
+	});
+
+	it("honors a new drain request at the retry limit", async () => {
+		const { deps, service } = createHarness();
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { lifecycleStatus: "active" });
+		await service.fire({
+			instanceId: id,
+			armingId: "review:file_instruction",
+			mergeKey: "file",
+			input: { instruction: "First" },
+		});
+		deps.processes.update(id, { lifecycleStatus: "waiting" });
+		const queue = deps.pendingExternalSourceFires;
+		const list = queue.listByInstance.bind(queue);
+		vi.spyOn(queue, "listByInstance").mockImplementation((instanceId) => {
+			const rows = list(instanceId);
+			const first = rows[0];
+			if (first && first.queuedCount <= 20) {
+				queue.update(first.id, { queuedCount: first.queuedCount + 1 });
+				if (first.queuedCount === 20) void service.drainQueued(id);
+			}
+			return rows;
+		});
+		await service.drainQueued(id);
+		expect(list(id)).toEqual([]);
+		expect(deps.turnRecords.listByInstance(id)).toHaveLength(1);
 	});
 
 	it("coalesces queued fires by merge key before draining", async () => {
