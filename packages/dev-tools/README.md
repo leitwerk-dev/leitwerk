@@ -90,8 +90,10 @@ the branch starts at that source commit. Otherwise it starts at the pin.
 An explicit `--revision <commit-or-tag>` selects that exact revision and
 works without a release lock.
 `--checkout PATH` and `--repository URL` select a different checkout and clone
-source. Existing checkouts retain their branch, commits and edits; the initial
-revision and repository arguments do not retarget an existing checkout.
+source. Use a Git credential helper or SSH for private repositories. Clone URLs
+must omit credentials, query strings and fragments. Existing checkouts retain
+their branch, commits and edits. The initial revision and repository arguments
+only apply to new checkouts.
 
 Keep released packages in the extension workspace. When migrating from `file:`
 dependencies, regenerate stale links in `package-lock.json` and verify `npm ci`

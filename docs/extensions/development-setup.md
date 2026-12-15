@@ -166,7 +166,9 @@ npm run core:status
 npm run dev
 ```
 
-If the source cannot be verified, the CLI uses the pinned release commit. To choose an exact commit or tag, or to start without a release lock, use `npm run core:use-local -- --revision <commit-or-tag>` on first use. Reusing an existing checkout preserves its branch and edits. Check the selected branch, commit and local changes with `npm run core:status`.
+If the source cannot be verified, the CLI uses the pinned release commit. To choose an exact commit or tag, or to start without a release lock, use `npm run core:use-local -- --revision <commit-or-tag>` on first use. To clone a fork, pass `--repository` with a credential-free URL. Use SSH or a Git credential helper for authentication.
+
+Reusing an existing checkout preserves its branch and edits. Check the selected branch, commit and local changes with `npm run core:status`.
 
 The CLI installs each repository's locked dependencies, builds core and links the workspace's `node_modules/@leitwerk-dev` to core's installed scope. All extensions must resolve the same core packages. If you change either lockfile or reinstall dependencies, rerun `npm run core:use-local`. The selected checkout runs `dev`, `build`, `typecheck` and `test:full`. Source launchers use the `source` export condition for Leitwerk and extensions and the published import entries for Pi.
 

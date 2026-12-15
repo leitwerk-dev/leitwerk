@@ -50,11 +50,17 @@ async function cloneCore(root: string, checkout: string, options: DevelopmentOpt
 		throw new Error(
 			"A new checkout requires --revision or a release lock containing public_git_sha",
 		);
+	const repository = options.repository ?? "https://github.com/leitwerk-dev/leitwerk.git";
+	// Git records the original URL in the retained checkout's config.
+	if (repository.includes("://")) {
+		const url = URL.parse(repository);
+		if (!url || url.password || (url.username && url.protocol !== "ssh:") || url.search || url.hash)
+			throw new Error("Use a credential-free repository URL and a Git credential helper");
+	}
 	// A failed fetch must not leave the remote's default branch as a retained checkout.
 	mkdirSync(path.dirname(checkout), { recursive: true });
 	const temp = mkdtempSync(`${checkout}.clone-`);
 	try {
-		const repository = options.repository ?? "https://github.com/leitwerk-dev/leitwerk.git";
 		await run("git", ["clone", "--no-checkout", "--filter=blob:none", "--", repository, temp], {
 			cwd: root,
 		});

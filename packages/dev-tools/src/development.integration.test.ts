@@ -243,6 +243,20 @@ describe("extension development commands", () => {
 		}
 	}, 30_000);
 
+	it.each([
+		"https://example-token@localhost/core",
+		"https://localhost/core?token=example-token",
+	])("rejects credentials before Git can record or print the clone URL (%#)", async (repository) => {
+		vi.stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		const { root } = fixture();
+		const attempt = prepareCheckout(root, path.join(root, "core"), {
+			repository,
+			revision: "main",
+		});
+		await expect(attempt).rejects.toThrow("credential-free");
+		await expect(attempt).rejects.not.toThrow("example-token");
+	});
+
 	it("leaves no retained checkout after a failed fetch", async () => {
 		const { root, options } = coreFixture();
 		await expect(
