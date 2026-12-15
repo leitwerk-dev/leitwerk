@@ -345,7 +345,7 @@ function terminal(process: ProcessInstance): boolean {
 
 // After-success hooks can re-enter a pass. Request another pass without waiting on ourselves.
 function coalesceByInstance(
-	run: (instanceId: string) => Promise<"consumed" | "again" | undefined>,
+	run: (instanceId: string) => Promise<"progress" | "again" | undefined>,
 ) {
 	const rerun = new Map<string, boolean>();
 	return async (instanceId: string) => {
@@ -358,7 +358,7 @@ function coalesceByInstance(
 			for (let retries = 0; retries < 20; ) {
 				rerun.set(instanceId, false);
 				const result = await run(instanceId);
-				if (result === "consumed") retries = 0;
+				if (result === "progress") retries = 0;
 				else if (result === "again" || rerun.get(instanceId)) retries++;
 				else return;
 			}
@@ -564,9 +564,24 @@ export function createExternalSourceService(
 		allArmingsReconciled = true;
 	}
 
-	// Only keyed rows can change in place. Check them under the same lock as the transition.
-	function changedWhileQueued(fire: PendingExternalSourceFire) {
-		if (!fire.mergeKey) return false;
+	function queuedGroup(
+		rows: readonly PendingExternalSourceFire[],
+		fire: PendingExternalSourceFire,
+	) {
+		return rows.filter((row) => row.armingId === fire.armingId && row.mergeKey === fire.mergeKey);
+	}
+
+	// Keyed fires update one row. Unkeyed fires append rows to the same group.
+	function groupChanged(group: readonly PendingExternalSourceFire[]) {
+		const fire = group[0];
+		if (!fire) return false;
+		if (!fire.mergeKey) {
+			const current = queuedGroup(
+				deps.pendingExternalSourceFires.listByInstance(fire.instanceId),
+				fire,
+			);
+			return current.length !== group.length || current.some((row, i) => row.id !== group[i]?.id);
+		}
 		const current = deps.pendingExternalSourceFires.getByMergeKey(
 			fire.instanceId,
 			fire.armingId,
@@ -578,7 +593,7 @@ export function createExternalSourceService(
 	const FireExternalSource: OperationSpec<ImmediateFire, Record<string, unknown>> = {
 		kind: "fire_external_source",
 		async decide(ctx, input) {
-			if (input.pending?.some(changedWhileQueued))
+			if (input.pending && groupChanged(input.pending))
 				return reject("external_source_superseded", "Queued events changed before consumption");
 			const arming = resolveArming(input.instanceId, input.armingId);
 			if (input.generation && (!arming || generationFor(arming) !== input.generation)) {
@@ -841,7 +856,7 @@ export function createExternalSourceService(
 		decide(ctx, fire) {
 			const mutation = new Mutation(ctx.process);
 			const { pending, code, message } = fire;
-			if (pending && changedWhileQueued(pending))
+			if (pending?.mergeKey && groupChanged([pending]))
 				return reject("external_source_superseded", "Queued events changed before removal");
 			if (pending)
 				mutation.write(({ repos }) => {
@@ -896,7 +911,7 @@ export function createExternalSourceService(
 		code: string,
 		message: string,
 	) {
-		let retry = false;
+		let outcome: "progress" | "again" | undefined;
 		for (const fire of fires) {
 			const result = await deps.commands.run(DropExternalSourceFire, {
 				...fire,
@@ -904,9 +919,10 @@ export function createExternalSourceService(
 				message,
 				pending: fire,
 			});
-			if (!result.ok && result.code === "external_source_superseded") retry = true;
+			if (result.ok || result.stage === "post_commit") outcome = "progress";
+			else if (result.code === "external_source_superseded") outcome ??= "again";
 		}
-		return retry ? ("again" as const) : undefined;
+		return outcome;
 	}
 
 	const drainQueued = coalesceByInstance(async (instanceId) => {
@@ -936,9 +952,7 @@ export function createExternalSourceService(
 			}
 			return;
 		}
-		const group = pending.filter(
-			(entry) => entry.armingId === drainable.armingId && entry.mergeKey === drainable.mergeKey,
-		);
+		const group = queuedGroup(pending, drainable);
 
 		const result = await fireImmediate({
 			instanceId,
@@ -947,7 +961,7 @@ export function createExternalSourceService(
 			pending: group,
 		});
 		// The committed fire removed its rows even if a hook failed before requesting a drain.
-		if (result.stage !== "pre_commit") return "consumed";
+		if (result.stage !== "pre_commit") return "progress";
 		if (result.code === "external_source_superseded") return "again";
 		return dropQueuedFires(group, result.code ?? "external_source_failed", result.error);
 	});

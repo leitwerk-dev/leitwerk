@@ -578,7 +578,28 @@ describe("ExternalSourceService", () => {
 		expect(deps.turnRecords.listByInstance(id)).toHaveLength(21);
 	});
 
-	it("includes a same-key fire queued while the drain waits for the process lock", async () => {
+	it("reaches valid input after dropping twenty invalid groups", async () => {
+		const { deps, service } = createHarness();
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { lifecycleStatus: "active" });
+		for (let i = 0; i <= 20; i++) {
+			await service.fire({
+				instanceId: id,
+				armingId: "review:file_instruction",
+				mergeKey: String(i),
+				input: { instruction: i === 20 ? "Ready" : "" },
+			});
+		}
+		deps.processes.update(id, { lifecycleStatus: "waiting" });
+		await service.drainQueued(id);
+		expect(deps.turnRecords.listByInstance(id)).toMatchObject([{ turnResultMarkdown: "Ready" }]);
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
+	});
+
+	it.each([
+		"file",
+		undefined,
+	])("includes a fire queued while waiting for the lock with merge key %s", async (mergeKey) => {
 		const { deps, service } = createHarness();
 		const { id } = createWaitingProcess(deps);
 		deps.processes.update(id, { lifecycleStatus: "active" });
@@ -586,7 +607,7 @@ describe("ExternalSourceService", () => {
 			service.fire({
 				instanceId: id,
 				armingId: "review:file_instruction",
-				mergeKey: "file",
+				mergeKey,
 				input: { instruction },
 			});
 		await queue("First");
