@@ -51,6 +51,7 @@ describe("deployment preflight", () => {
 		closeDatabase(createDatabase({ sqlitePath: config.storage.sqlite_path }));
 		const started = vi.fn();
 		const stopped = vi.fn();
+		const logs: string[] = [];
 		let ctx: AppContext | undefined;
 		try {
 			await runDeploymentPreflight({
@@ -60,7 +61,14 @@ describe("deployment preflight", () => {
 				async createContext(options) {
 					ctx = await createTestAppContext({
 						...options,
-						logger: false,
+						logger: {
+							...(typeof options?.logger === "object" && options.logger),
+							stream: {
+								write: (line: string) => {
+									logs.push(line);
+								},
+							},
+						},
 						extensionCatalog: buildExtensionCatalogFromModules([
 							{
 								manifest: { id: "preflight-lifecycle", version: "1.0.0" },
@@ -75,6 +83,8 @@ describe("deployment preflight", () => {
 				},
 			});
 			expect(started).not.toHaveBeenCalled();
+			expect(logs.length).toBeGreaterThan(0);
+			for (const line of logs) expect(JSON.parse(line).deploymentPreflight).toBe(true);
 			expect(stopped).toHaveBeenCalledTimes(1);
 			expect(ctx?.app.server.listening).toBe(false);
 			expect(ctx?.isReady()).toBe(false);

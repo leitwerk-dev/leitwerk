@@ -10,6 +10,7 @@ export interface AuthSessionRecord {
 	idHash: string;
 	actor: Actor;
 	oidcEvidence: OidcEvidence | null;
+	githubUserId: number | null;
 	createdAt: string;
 	expiresAt: string;
 }
@@ -28,6 +29,7 @@ function sessionRowToRecord(row: typeof s.authSessions.$inferSelect): AuthSessio
 	return {
 		idHash: row.idHash,
 		oidcEvidence: row.oidcEvidenceJson ?? null,
+		githubUserId: row.githubUserId,
 		actor: {
 			id: row.actorId,
 			kind: "user",
@@ -51,6 +53,8 @@ export function createAuthSessionRepo(db: LeitwerkDb) {
 			/** @internal */
 			oidcEvidence?: OidcEvidence | null;
 			/** @internal */
+			githubUserId?: number | null;
+			/** @internal */
 			expiresAt: string;
 		}): AuthSessionRecord {
 			const ts = now();
@@ -58,6 +62,7 @@ export function createAuthSessionRepo(db: LeitwerkDb) {
 				idHash: input.idHash,
 				actorId: input.actor.id,
 				oidcEvidenceJson: input.oidcEvidence ?? null,
+				githubUserId: input.githubUserId ?? null,
 				actorProvider: input.actor.provider,
 				displayName: input.actor.displayName ?? null,
 				createdAt: ts,

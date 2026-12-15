@@ -34,8 +34,8 @@ async function harness(
 		{ preHandler: async (req, reply) => requireApiActor(auth, req, reply) },
 		(req) => ({ actor: req.actor }),
 	);
-	app.get("/browser", (req, reply) => {
-		const actor = authenticateBrowserRequest(auth, req);
+	app.get("/browser", async (req, reply) => {
+		const actor = await authenticateBrowserRequest(auth, req);
 		return actor ?? reply.code(401).send({ error: "denied" });
 	});
 	async function expectStatus(status: number, options: InjectOptions) {
@@ -154,7 +154,7 @@ describe.each([true, false])("API token HTTP with auth enabled=%s", (enabled) =>
 			? { id: "identity:alice", provider: "identity", kind: "user" }
 			: ADMIN_ACTOR;
 		const { secret } = auth.apiTokens.create(
-			createTestSessionOwner(auth, repos, actor, testOidcEvidence()),
+			await createTestSessionOwner(auth, repos, actor, testOidcEvidence()),
 			"test",
 			null,
 		);

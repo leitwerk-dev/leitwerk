@@ -72,6 +72,8 @@ export async function runDeploymentPreflight(input: {
 	await checkPreflightApp(
 		await createContext({
 			config: deploymentPreflightConfig(input.config, scratchRoot, databaseCopyPath),
+			// Tag audit events from the scratch database separately from live writes.
+			logger: { mixin: () => ({ deploymentPreflight: true }) },
 			extensionLoadingStartDir: input.extensionLoadingStartDir,
 		}),
 	);

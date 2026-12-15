@@ -28,6 +28,44 @@ Open the public URL in a private browser window. Confirm Leitwerk shows **Sign i
 
 If the provider rejects the callback URL, compare its registration against `server.base_url` and the `/auth/callback` path. If Leitwerk rejects the login, check that the account's identity claim matches an entry in `access.users`. See [Configuration reference](configuration.md#server-authentication-and-transport) for claim and policy options.
 
+## Configure GitHub login
+
+Register a GitHub OAuth App with the callback URL `<server.base_url>/auth/callback`. Set `auth.enabled: true` and configure one GitHub provider. Supply the OAuth client secret through your protected server configuration. The OAuth App requests only `read:org`. By default, any active member of the configured organization can sign in, including members with private membership.
+
+### Include outside collaborators
+
+Use this option only if everyone collaborating on the selected repository should have **full application access**. A pending invitation, public read access or a contribution alone does not qualify.
+
+1. Register a separate [GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app). Grant read-only **Metadata** for repositories and read-only **Members** for the organization. Members access lets Leitwerk recheck private memberships without retaining user tokens. Leave other permissions unset.
+2. Set its webhook URL to `<server.base_url>/auth/github/webhook`. Generate a random secret, keep TLS verification enabled and subscribe to **Member** and **Organization** events. Forward the original request body and GitHub headers to the server.
+3. Install the App only on the chosen repository. Record the App ID and the installation ID. Generate a private key. Mount the PEM file and webhook secret read-only for the server. Keep both out of worker credentials and source control.
+4. Add `collaborators` to the OAuth provider. Use the repository name within the configured organization. Replace the sample IDs and OAuth credentials.
+
+```yaml
+auth:
+  enabled: true
+  providers:
+    - id: github
+      kind: oauth2
+      client_id: "oauth-client-id"
+      client_secret: "oauth-client-secret"
+      organization: leitwerk-dev
+      collaborators:
+        repository: leitwerk
+        app_id: 12345
+        installation_id: 67890
+        private_key_file: /etc/leitwerk/github-login/private-key.pem
+        webhook_secret_file: /etc/leitwerk/github-login/webhook-secret
+```
+
+For Helm, create a Secret with keys `private-key.pem` and `webhook-secret` in the server namespace. Set `server.githubLogin.existingSecret` to its name. The server and upgrade preflight mount those files at the paths above. Restart the server after rotating the files.
+
+**Before enabling**, deploy the updated server with organization-only login. Sign in again and issue replacement tokens from the new session. Each token inherits the numeric GitHub ID verified for its issuing session. Enabling this rule retires older, unverified sessions and their tokens, even tokens issued after a fresh sign-in in another browser.
+
+Verify sign-in with an active member, an accepted collaborator and an unrelated account. The last account should see **Access denied** with a retry link. If the App loses access to the repository, verification of repository access pauses. Affected users can retry when the installation recovers. Their credentials remain intact.
+
+**To roll back**, remove `collaborators` and restart the server. This revokes sessions and tokens whose last verified relationship was repository collaboration. Remove the App installation and secret mount once the server uses organization-only login again.
+
 ## Who can access what
 
 Authentication grants application-wide access. Leitwerk does not provide per-process permissions or tenant isolation. Workers and repository code are semi-trusted: credential routing is not isolation from code running as the same OS user. Configure network exposure and worker privileges accordingly.
@@ -50,7 +88,11 @@ Browser WebSockets enforce session and origin checks. Application API tokens, wo
 Authentication is disabled by default. Anonymous requests attribute actions to the built-in admin actor.
 
 - **OIDC**: Uses PKCE and the configured `access` policy (or deprecated `auth.allowlist`). Login requires a valid ID-token subject, and UserInfo must match that subject when returned; if UserInfo is unavailable, ID-token claims must still satisfy admission. Sessions and API tokens evaluate current policy against retained last-login claims, so provider-side membership changes require re-login and token replacement. SQLite stores claims separately from actors and retains no access, refresh, or raw ID tokens or client secrets; protect SQLite files and backups as personal information. `GET /api/auth/user-information` requires an OIDC session cookie, rejects Bearer tokens, and sends `Cache-Control: no-store`.
-- **GitHub**: Requires active membership in one configured organization (`read:org`). Membership is checked at login; sessions and API tokens do not re-poll GitHub on each request.
+- GitHub checks active organization membership only at login by default. Leitwerk stores the numeric GitHub ID and qualifying relationship, keeps actor names as `github:<login>` and discards the user token.
+- Enabling [collaborator access](#include-outside-collaborators) adds accepted collaborators and turns on continuing checks for both groups. The GitHub App verifies the numeric account ID behind a collaborator's username at sign-in and on later checks. Sessions and API tokens share the result for up to five minutes.
+- With that option enabled, a signed removal invalidates cached access for every username attached to the account. Leitwerk checks both relationships again before ending sessions and revoking tokens. A delayed sign-in denial alone cannot revoke a newer session. An inconclusive check blocks access until verification succeeds.
+
+Browser sign-in errors show a recovery page. Programmatic requests to login routes without an explicit HTML preference receive JSON errors. Application API endpoints continue to return JSON.
 
 ## API tokens {#api-tokens}
 
@@ -61,7 +103,7 @@ Personal (or anonymous, when `auth.enabled: false`) API tokens authenticate appl
 - **Binding**: User tokens bind to the issuing provider ID/kind and OIDC issuer/identity claim or GitHub organization; changing identity configuration invalidates existing tokens. Logout ends the browser session, not its API tokens.
 - **Anonymous mode**: All visitors share one anonymous owner. Every startup with `auth.enabled: true` permanently revokes anonymous tokens (even if `auth.api_tokens.enabled: false`); disabling auth later does not revive them.
 - **Storage**: SQLite stores public ID, prefix, SHA-256 hash of the 32-byte secret, binding, name, and lifecycle timestamps. The raw secret is returned once on creation and never stored in process state, worker inputs, or logs.
-- **Audit**: Structured `api_token_audit` records capture issuance, revocation, and request outcomes (request ID, timestamp, operation, actor/owner, known public token ID, status, and route identifiers), excluding headers, hashes, and secret bodies.
+- Structured `api_token_audit` records capture issuance, revocation and request outcomes. HTTP records include request ID, timestamp, operation, actor or owner, known public token ID, status and route identifiers. Automatic GitHub revocations record `source: github_admission`, timestamp, owner and public token ID. Records with `deploymentPreflight: true` describe the scratch database only. Audit records exclude headers, hashes and secret bodies.
 - **Disabling**: Set `auth.api_tokens.enabled: false` to block issuance and Bearer auth while retaining listing and revocation. Never roll back to an older database backup solely to disable tokens.
 
 ### Management HTTP API

@@ -73,6 +73,7 @@ const ALL_TABLES = [
 	schema.mappedLlmItems,
 	schema.apiTokens,
 	schema.authSessions,
+	schema.githubAdmissions,
 	schema.authLoginFlows,
 	schema.turnAnnotations,
 	schema.workerLeases,
@@ -364,6 +365,27 @@ function addTablesMigration(
 	};
 }
 
+function credentialEvidenceMigration(
+	id: string,
+	column: string,
+	type: "integer" | "text",
+): KnownMigration {
+	const tableNames = ["auth_sessions", "api_tokens"];
+	return {
+		id,
+		tableNames,
+		matches: (sqlite) =>
+			existingTableSql(sqlite, "auth_sessions") !== null &&
+			tableNames.some((table) => !tableHasColumn(sqlite, table, column)),
+		apply(sqlite) {
+			for (const table of tableNames) {
+				if (!tableHasColumn(sqlite, table, column))
+					sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+			}
+		},
+	};
+}
+
 const HISTORY_INDEXES = [
 	"idx_turn_records_page",
 	"idx_turn_annotations_created",
@@ -372,6 +394,11 @@ const HISTORY_INDEXES = [
 ] as const;
 
 const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
+	addTablesMigration(
+		"20261215_add_github_admissions",
+		[schema.githubAdmissions],
+		(sqlite) => hasExistingSchema(sqlite) && existingTableSql(sqlite, "github_admissions") === null,
+	),
 	addTablesMigration(
 		"20261009_add_watcher_checks",
 		[schema.watcherChecks],
@@ -472,20 +499,8 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 			existingTableSql(sqlite, "auth_sessions") !== null &&
 			existingTableSql(sqlite, "api_tokens") === null,
 	),
-	{
-		id: "20260909_add_oidc_evidence",
-		tableNames: ["auth_sessions", "api_tokens"],
-		matches: (sqlite) =>
-			existingTableSql(sqlite, "auth_sessions") !== null &&
-			(!tableHasColumn(sqlite, "auth_sessions", "oidc_evidence_json") ||
-				!tableHasColumn(sqlite, "api_tokens", "oidc_evidence_json")),
-		apply(sqlite) {
-			for (const table of ["auth_sessions", "api_tokens"]) {
-				if (!tableHasColumn(sqlite, table, "oidc_evidence_json"))
-					sqlite.exec(`ALTER TABLE ${table} ADD COLUMN oidc_evidence_json text`);
-			}
-		},
-	},
+	credentialEvidenceMigration("20260909_add_oidc_evidence", "oidc_evidence_json", "text"),
+	credentialEvidenceMigration("20261215_bind_github_credentials", "github_user_id", "integer"),
 	{
 		id: "20260901_add_session_transfers",
 		tableNames: ["session_transfer_grants", "session_transfer_attempts"],

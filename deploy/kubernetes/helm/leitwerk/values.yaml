@@ -23,6 +23,9 @@ server:
   # Mount an operator-managed Secret containing a `leitwerk.yaml` key instead
   # of the chart-generated ConfigMap when set.
   existingConfigSecret: ""
+  # Optional Secret containing private-key.pem and webhook-secret for GitHub login.
+  githubLogin:
+    existingSecret: ""
   credentialEncryption:
     # Secret containing the stable server credential-encryption key.
     existingSecret: ""

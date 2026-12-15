@@ -205,6 +205,15 @@ export const authGithubProviderSchema = v.object({
 	client_id: authNonEmptyString,
 	client_secret: authNonEmptyString,
 	organization: authNonEmptyString,
+	collaborators: v.optional(
+		v.strictObject({
+			repository: v.pipe(v.string(), v.regex(/^(?!\.{1,2}$)[a-zA-Z0-9._-]{1,100}$/)),
+			app_id: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+			installation_id: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+			private_key_file: v.pipe(v.string(), v.regex(/^\/\S/)),
+			webhook_secret_file: v.pipe(v.string(), v.regex(/^\/\S/)),
+		}),
+	),
 	redirect_uri: v.optional(authNonEmptyString),
 });
 
@@ -248,6 +257,15 @@ export const authConfigSchema = v.pipe(
 			});
 		}
 		for (const [index, provider] of (auth.providers ?? []).entries()) {
+			if (
+				provider.kind === "oauth2" &&
+				provider.collaborators &&
+				!/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(provider.organization)
+			) {
+				ctx.addIssue({
+					message: `auth.providers[${index}].organization must be a GitHub organization name`,
+				});
+			}
 			if (provider.kind === "oidc" && provider.access) {
 				for (const message of policyErrors(provider.access, auth.allowlist !== undefined)) {
 					ctx.addIssue({ message: `auth.providers[${index}].access: ${message}` });

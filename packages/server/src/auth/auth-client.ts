@@ -1,4 +1,5 @@
 import type { ResolvedAuthProvider } from "./auth-config.js";
+import type { GithubAccess } from "./github-access.js";
 import { createGithubOauthClient, type GithubOauthClient } from "./github-oauth-client.js";
 import { createOpenIdClient, type OidcClient } from "./oidc-client.js";
 import { actorFromClaims, interpretOidcLogin } from "./oidc-evidence.js";
@@ -18,7 +19,11 @@ export interface AuthCallbackRequest<P = ResolvedAuthProvider> {
 	pkceVerifier: string;
 }
 
-export function createAuthClient(input?: { oidc?: OidcClient; github?: GithubOauthClient }) {
+export function createAuthClient(input?: {
+	oidc?: OidcClient;
+	github?: GithubOauthClient;
+	githubAccess?: GithubAccess;
+}) {
 	const oidc = input?.oidc ?? createOpenIdClient();
 	const github = input?.github ?? createGithubOauthClient();
 	return {
@@ -33,8 +38,16 @@ export function createAuthClient(input?: { oidc?: OidcClient; github?: GithubOau
 					request.provider,
 					await oidc.exchangeCallback({ ...request, provider: request.provider }),
 				);
-			const { claims } = await github.exchangeCallback({ ...request, provider: request.provider });
-			return { actor: actorFromClaims(request.provider, claims), oidcEvidence: null };
+			if (!input?.githubAccess) throw new Error("Missing GitHub access policy");
+			const provider = request.provider;
+			const claims = await input.githubAccess.admit(() =>
+				github.exchangeCallback({ ...request, provider }),
+			);
+			return {
+				actor: actorFromClaims(request.provider, claims),
+				oidcEvidence: null,
+				githubUserId: claims.id,
+			};
 		},
 	};
 }

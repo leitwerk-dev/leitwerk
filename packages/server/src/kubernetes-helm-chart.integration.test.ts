@@ -399,6 +399,36 @@ describeIfHelm("Kubernetes Helm chart rendering", () => {
 		expect(rendered).not.toContain("broker_token");
 	});
 
+	it("mounts the optional GitHub login Secret only in the server and its preflight", () => {
+		const documents = renderChart({
+			"server.githubLogin.existingSecret": "login-credentials",
+			"server.preflight.enabled": true,
+			"server.storage.existingClaim": "server-data",
+			"server.existingConfigSecret": "runtime-config",
+			"gateway.enabled": true,
+		});
+		const consumers = documents.filter((doc) => JSON.stringify(doc).includes("login-credentials"));
+		expect(consumers).toHaveLength(2);
+		for (const [resource, name] of [
+			[namedDocument(consumers, "Deployment", "leitwerk-server"), "server"],
+			[namedDocument(consumers, "Job", "leitwerk-server-preflight"), "preflight"],
+		] as const) {
+			const pod = podSpec(resource);
+			const containers = pod.containers as { name: string; volumeMounts: JsonObject[] }[];
+			const volumes = pod.volumes as { name: string; secret?: JsonObject }[];
+			const container = containers.find((candidate) => candidate.name === name);
+			const mount = container?.volumeMounts.find(
+				(entry) => entry.mountPath === "/etc/leitwerk/github-login",
+			);
+			expect(mount?.readOnly).toBe(true);
+			const secret = volumes.find((volume) => volume.name === mount?.name)?.secret;
+			expect(secret?.secretName).toBe("login-credentials");
+			expect(secret?.items).toHaveLength(2);
+			expect(secret?.items).toContainEqual({ key: "private-key.pem", path: "private-key.pem" });
+			expect(secret?.items).toContainEqual({ key: "webhook-secret", path: "webhook-secret" });
+		}
+	});
+
 	it("mounts an external server PVC without rendering a chart-owned PVC", () => {
 		const documents = renderChart({ "server.storage.existingClaim": "leitwerk-server-data" });
 		const pvcs = findDocumentsByKind(documents, "PersistentVolumeClaim");
@@ -511,6 +541,9 @@ describeIfHelm("Kubernetes Helm chart rendering", () => {
 		expect(pod).not.toHaveProperty("securityContext");
 		expect(container).not.toHaveProperty("securityContext");
 		expect(container).not.toHaveProperty("envFrom");
+		expect(container.volumeMounts).not.toContainEqual(
+			expect.objectContaining({ mountPath: "/etc/leitwerk/github-login" }),
+		);
 	});
 
 	it("renders an opt-in pre-upgrade preflight and lifecycle-aware server probes", () => {

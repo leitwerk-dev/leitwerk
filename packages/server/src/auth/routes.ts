@@ -3,6 +3,9 @@ import type { FastifyInstance } from "fastify";
 import { registerApiTokenRoutes } from "./api-token-routes.js";
 import type { AuthService } from "./auth-service.js";
 import { authenticateRequest, hasAuthorization } from "./fastify-auth.js";
+import { registerGithubWebhook } from "./github-webhook.js";
+import { LoginError } from "./login-error.js";
+import { sendLoginError } from "./login-error-page.js";
 
 function cookieMaxAgeSeconds(expiresAt: string): number {
 	return Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
@@ -20,16 +23,19 @@ function cookieOptions(input: { secure: boolean; maxAge: number }) {
 
 export function registerAuthRoutes(app: FastifyInstance, auth: AuthService): void {
 	registerApiTokenRoutes(app, auth);
+	if (auth.githubAccess) registerGithubWebhook(app, auth.githubAccess);
 	app.get("/api/auth/user-information", async (request, reply) => {
 		reply.header("Cache-Control", "no-store");
 		if (hasAuthorization(request))
 			return reply.code(401).send({ error: "Session access required" });
-		const information = auth.userInformation(request.cookies?.[auth.config.sessionCookieName]);
+		const information = await auth.userInformation(
+			request.cookies?.[auth.config.sessionCookieName],
+		);
 		if (!information) return reply.code(401).send({ error: "OIDC session required" });
 		return reply.send(information);
 	});
 	app.get("/api/auth/me", async (request, reply) => {
-		const actor = authenticateRequest(auth, request);
+		const actor = await authenticateRequest(auth, request);
 		if (!actor) {
 			return reply
 				.code(401)
@@ -46,7 +52,7 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService): voi
 		} satisfies AuthMeResponseBody);
 	});
 
-	app.get("/auth/login", async (_request, reply) => {
+	app.get("/auth/login", async (request, reply) => {
 		if (!auth.config.enabled) {
 			return reply.redirect("/");
 		}
@@ -62,18 +68,19 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService): voi
 			);
 			return reply.redirect(login.redirectUrl);
 		} catch {
-			app.log.warn("Failed to start OIDC login");
-			return reply.code(503).send({ error: "Login is temporarily unavailable" });
+			app.log.warn("Failed to start login");
+			return sendLoginError(request, reply, 503, "Login is temporarily unavailable", "unavailable");
 		}
 	});
 
-	app.get("/auth/callback", async (request, reply) => {
+	// The default request log includes the URL with the OAuth code and state.
+	app.get("/auth/callback", { logLevel: "warn" }, async (request, reply) => {
 		if (!auth.config.enabled) {
 			return reply.redirect("/");
 		}
 		const loginCookieValue = request.cookies?.[auth.config.loginFlowCookieName];
 		if (!loginCookieValue) {
-			return reply.code(400).send({ error: "Missing login cookie" });
+			return sendLoginError(request, reply, 400, "Missing login cookie", "expired");
 		}
 		try {
 			const login = await auth.completeLogin({
@@ -90,10 +97,17 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService): voi
 				}),
 			);
 			return reply.redirect("/");
-		} catch {
-			app.log.warn("Failed to complete OIDC login");
+		} catch (error) {
+			const reason = error instanceof LoginError ? error.reason : "failed";
+			app.log.warn({ reason }, "Failed to complete login");
 			reply.clearCookie(auth.config.loginFlowCookieName, { path: "/" });
-			return reply.code(403).send({ error: "Login failed" });
+			return sendLoginError(
+				request,
+				reply,
+				reason === "unavailable" ? 503 : 403,
+				"Login failed",
+				reason,
+			);
 		}
 	});
 

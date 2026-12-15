@@ -24,6 +24,12 @@ external configuration. Restart the server Deployment after changing the
 Secret. Set `server.credentialEncryption.existingSecret` and `.key` to supply
 `LEITWERK_CREDENTIAL_ENCRYPTION_KEY` without storing it in Helm values.
 
+For [GitHub collaborator login](../../docs/admin/security.md#configure-github-login),
+set `server.githubLogin.existingSecret` to an existing Secret with keys
+`private-key.pem` and `webhook-secret`. The server and upgrade preflight mount
+these files read-only at `/etc/leitwerk/github-login`. Keep the Secret out of
+worker namespaces and restart the server after rotating it.
+
 Set `server.storage.existingClaim` to mount an operator-managed server PVC. The
 chart does not create or own a PVC when this value is set.
 

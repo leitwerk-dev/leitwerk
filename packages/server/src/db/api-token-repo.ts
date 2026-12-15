@@ -1,6 +1,6 @@
 import type { Actor } from "@leitwerk-dev/domain";
 import type { ApiTokenMetadata } from "@leitwerk-dev/protocol/http-contracts";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
 import type { OidcEvidence } from "../auth/oidc-evidence.js";
 import type { LeitwerkDb } from "./database.js";
 import { apiTokens } from "./schema.js";
@@ -32,6 +32,7 @@ export interface ApiTokenOwner {
 	actor: Actor;
 	providerBinding: TokenProviderBinding | null;
 	oidcEvidence?: OidcEvidence | null;
+	githubUserId?: number | null;
 }
 /** @internal */
 export interface ApiTokenRecord extends ApiTokenMetadata {
@@ -39,11 +40,20 @@ export interface ApiTokenRecord extends ApiTokenMetadata {
 	owner: ApiTokenOwner;
 }
 function record(row: typeof apiTokens.$inferSelect): ApiTokenRecord {
-	const { ownerKind, ownerId, actorJson, providerBindingJson, oidcEvidenceJson, ...fields } = row;
+	const {
+		ownerKind,
+		ownerId,
+		actorJson,
+		providerBindingJson,
+		oidcEvidenceJson,
+		githubUserId,
+		...fields
+	} = row;
 	return {
 		...fields,
 		owner: {
 			oidcEvidence: oidcEvidenceJson ?? null,
+			githubUserId,
 			kind: ownerKind,
 			id: ownerId,
 			actor: actorJson,
@@ -66,6 +76,7 @@ export function createApiTokenRepo(db: LeitwerkDb) {
 					ownerId: owner.id,
 					actorJson: owner.actor,
 					oidcEvidenceJson: owner.oidcEvidence ?? null,
+					githubUserId: owner.githubUserId ?? null,
 					providerBindingJson: owner.providerBinding ?? null,
 				})
 				.run();
@@ -114,8 +125,19 @@ export function createApiTokenRepo(db: LeitwerkDb) {
 			return Number(result.changes);
 		},
 		/** @internal */
-		touch(id: string, at: string): void {
-			db.update(apiTokens).set({ lastUsedAt: at }).where(eq(apiTokens.id, id)).run();
+		touchIfActive(id: string, at: string): boolean {
+			const result = db
+				.update(apiTokens)
+				.set({ lastUsedAt: at })
+				.where(
+					and(
+						eq(apiTokens.id, id),
+						isNull(apiTokens.revokedAt),
+						or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, at)),
+					),
+				)
+				.run();
+			return result.changes > 0;
 		},
 	};
 }

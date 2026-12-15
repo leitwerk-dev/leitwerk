@@ -33,7 +33,7 @@ export function registerApiTokenRoutes(app: FastifyInstance, auth: AuthService):
 				};
 			const owner = hasAuthorization(request)
 				? null
-				: auth.tokenOwnerForSession(request.cookies?.[auth.config.sessionCookieName]);
+				: await auth.tokenOwnerForSession(request.cookies?.[auth.config.sessionCookieName]);
 			if (!owner) return reply.code(401).send({ error: "Browser access required" });
 			owners.set(request, owner);
 			request.actor = owner.actor;

@@ -14,6 +14,7 @@ import {
 	type ResolvedAuthProvider,
 } from "./auth-config.js";
 import { generateOpaqueToken, hashOpaqueToken } from "./auth-tokens.js";
+import type { GithubAccess } from "./github-access.js";
 
 /** @internal */
 export function tokenProviderBinding(provider: ResolvedAuthProvider): TokenProviderBinding {
@@ -41,6 +42,7 @@ export function createApiTokenService(input: {
 	auth: ResolvedAuthConfig;
 	policy: ApiTokenPolicy;
 	repo: RepositoryBundle["apiTokens"];
+	githubAccess?: GithubAccess;
 }) {
 	const { auth, policy, repo } = input;
 	// This permanent transition runs even when token issuance/authentication is disabled.
@@ -73,7 +75,7 @@ export function createApiTokenService(input: {
 			}
 			return { token: tokenMetadata(token), secret };
 		},
-		resolve(secret: string): { actor: Actor | null; token: ApiTokenRecord | null } {
+		async resolve(secret: string): Promise<{ actor: Actor | null; token: ApiTokenRecord | null }> {
 			if (!/^lwk_pat_[A-Za-z0-9_-]{43}$/.test(secret)) return { actor: null, token: null };
 			let token: ApiTokenRecord | null;
 			try {
@@ -106,7 +108,10 @@ export function createApiTokenService(input: {
 				)
 					return denied;
 			}
-			repo.touch(token.id, now);
+			if (input.githubAccess?.collaborators && !(await input.githubAccess.allows(token.owner.id)))
+				return denied;
+			// A token can expire or be revoked during the GitHub request.
+			if (!repo.touchIfActive(token.id, new Date().toISOString())) return denied;
 			return { actor: token.owner.kind === "anonymous" ? ADMIN_ACTOR : token.owner.actor, token };
 		},
 		list: (owner: ApiTokenOwner) => repo.list(owner).map(tokenMetadata),

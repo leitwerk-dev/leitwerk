@@ -58,7 +58,7 @@ describe("API token ownership and lifecycle", () => {
 	it.each([
 		"oidc",
 		"oauth2",
-	] as const)("issues from evidence-bearing %s sessions; logout does not revoke", (kind) => {
+	] as const)("issues from evidence-bearing %s sessions; logout does not revoke", async (kind) => {
 		const config =
 			kind === "oidc"
 				? testAuthConfig()
@@ -66,24 +66,24 @@ describe("API token ownership and lifecycle", () => {
 		const actor = kind === "oidc" ? alice : { ...alice, id: "github:alice", provider: "github" };
 		const { auth, repos, service } = harness(config);
 		const session = createTestSession(repos, actor, kind === "oidc" ? testOidcEvidence() : null);
-		const owner = auth.tokenOwnerForSession(session);
+		const owner = await auth.tokenOwnerForSession(session);
 		assert(owner, "Expected the session token owner");
 		const { token, secret } = service.create(owner, "automation", undefined);
 		expect(secret).toMatch(/^lwk_pat_[A-Za-z0-9_-]{43}$/);
-		expect(service.resolve(secret).actor).toEqual(actor);
+		expect((await service.resolve(secret)).actor).toEqual(actor);
 		auth.logout(session);
-		expect(auth.resolveSession(session)).toBeNull();
-		expect(service.resolve(secret).actor).toEqual(actor);
+		expect(await auth.resolveSession(session)).toBeNull();
+		expect((await service.resolve(secret)).actor).toEqual(actor);
 		expect(service.list(owner)[0].lastUsedAt).not.toBeNull();
 		expect(JSON.stringify(service.list(owner))).not.toContain(secret);
 		expect(service.list(owner)[0]).not.toHaveProperty("secretHash");
 		expect(service.revoke(owner, token.id)).toBe(true);
-		expect(service.resolve(secret).actor).toBeNull();
+		expect((await service.resolve(secret)).actor).toBeNull();
 	});
-	it("binds OIDC issuer, identity claim and provider, and checks the current allowlist", () => {
+	it("binds OIDC issuer, identity claim and provider, and checks the current allowlist", async () => {
 		const { auth, repos, service } = harness();
 		const { secret } = service.create(
-			createTestSessionOwner(auth, repos, alice, testOidcEvidence()),
+			await createTestSessionOwner(auth, repos, alice, testOidcEvidence()),
 			"test",
 			null,
 		);
@@ -95,32 +95,39 @@ describe("API token ownership and lifecycle", () => {
 			testAuthConfig({ auth: { enabled: false } }),
 			testAuthConfig({ auth: { api_tokens: { enabled: false } } }),
 		]) {
-			expect(harness(config, repos).service.resolve(secret).actor).toBeNull();
+			expect((await harness(config, repos).service.resolve(secret)).actor).toBeNull();
 		}
 		expect(
-			harness(testAuthConfig({ provider: { client_secret: "rotated" } }), repos).service.resolve(
-				secret,
+			(
+				await harness(
+					testAuthConfig({ provider: { client_secret: "rotated" } }),
+					repos,
+				).service.resolve(secret)
 			).actor,
 		).toEqual(alice);
 	});
-	it("binds GitHub organization without adding membership requests", () => {
+	it("binds GitHub organization without adding membership requests", async () => {
 		const config = testAuthConfig({ auth: { providers: [githubProvider] } });
 		const { auth, service, repos } = harness(config);
 		const { secret } = service.create(
-			createTestSessionOwner(auth, repos, { ...alice, id: "github:alice", provider: "github" }),
+			await createTestSessionOwner(auth, repos, {
+				...alice,
+				id: "github:alice",
+				provider: "github",
+			}),
 			"test",
 			null,
 		);
 		assert(config.auth, "Expected configured authentication");
 		config.auth.providers = [{ ...githubProvider, organization: "other" }];
-		expect(harness(config, repos).service.resolve(secret).actor).toBeNull();
+		expect((await harness(config, repos).service.resolve(secret)).actor).toBeNull();
 	});
-	it("isolates users and supports owner-wide revocation", () => {
+	it("isolates users and supports owner-wide revocation", async () => {
 		const { auth, repos, service } = harness(
 			testAuthConfig({ auth: { allowlist: ["alice", "bob"] } }),
 		);
-		const a = createTestSessionOwner(auth, repos, alice, testOidcEvidence()),
-			b = createTestSessionOwner(
+		const a = await createTestSessionOwner(auth, repos, alice, testOidcEvidence()),
+			b = await createTestSessionOwner(
 				auth,
 				repos,
 				{ ...alice, id: "identity:bob" },
@@ -131,22 +138,22 @@ describe("API token ownership and lifecycle", () => {
 		expect(service.list(b).map((t) => t.id)).toEqual([two.token.id]);
 		expect(service.revoke(b, one.token.id)).toBe(false);
 		expect(service.revokeAll(a)).toBe(1);
-		expect(service.resolve(one.secret).actor).toBeNull();
-		expect(service.resolve(two.secret).actor?.id).toBe(b.id);
+		expect((await service.resolve(one.secret)).actor).toBeNull();
+		expect((await service.resolve(two.secret)).actor?.id).toBe(b.id);
 	});
-	it("expires exactly at expiry and never revives revoked anonymous tokens across auth toggles", () => {
+	it("expires exactly at expiry and never revives revoked anonymous tokens across auth toggles", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
 		onTestFinished(() => vi.useRealTimers());
 		const config = testAuthConfig({ auth: { enabled: false } });
 		const { auth, service, repos } = harness(config);
-		const owner = auth.tokenOwnerForSession(undefined);
+		const owner = await auth.tokenOwnerForSession(undefined);
 		assert(owner, "Expected anonymous token owner");
 		const { secret } = service.create(owner, "anonymous", null);
 		expect(owner.kind).toBe("anonymous");
-		expect(service.resolve(secret).actor).toEqual(ADMIN_ACTOR);
+		expect((await service.resolve(secret)).actor).toEqual(ADMIN_ACTOR);
 		harness(testAuthConfig({ auth: { api_tokens: { enabled: false } } }), repos);
-		expect(harness(config, repos).service.resolve(secret).actor).toBeNull();
+		expect((await harness(config, repos).service.resolve(secret)).actor).toBeNull();
 		expect(harness(config, repos).service.list(owner)[0].revokedAt).not.toBeNull();
 		const record = repos.apiTokens.findByHash(hashOpaqueToken(secret));
 		assert(record, "Expected the revoked token to remain stored");
@@ -158,8 +165,8 @@ describe("API token ownership and lifecycle", () => {
 			expiresAt: new Date().toISOString(),
 		});
 		vi.setSystemTime(new Date("2025-12-31T23:59:59.999Z"));
-		expect(service.resolve(`lwk_pat_${"a".repeat(43)}`).actor).toEqual(ADMIN_ACTOR);
+		expect((await service.resolve(`lwk_pat_${"a".repeat(43)}`)).actor).toEqual(ADMIN_ACTOR);
 		vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
-		expect(service.resolve(`lwk_pat_${"a".repeat(43)}`).actor).toBeNull();
+		expect((await service.resolve(`lwk_pat_${"a".repeat(43)}`)).actor).toBeNull();
 	});
 });
