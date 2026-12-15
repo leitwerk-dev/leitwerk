@@ -168,7 +168,9 @@ To restart a waiting process with updated revision data, call `deps.commands.sta
 
 External subscriptions (`deps.externalSources`) reflect committed process changes before extension event handlers run. A handler can issue another command for the same process because the server has already released its lock.
 
-Use distinct `mergeKey` values to keep queued events separate within a process subscription. Events without a key form one group. If another event joins the group before the process lock is acquired, the server retries with the merged input. It consumes the group and records the transition in one transaction. If a later handler fails, the group stays consumed. Retrying the external action could repeat its effects.
+To keep queued events separate within a process subscription, use `mergeKey` values that differ after trimming. The server groups `"file"` and `" file "` together. Missing, empty and whitespace-only keys form one group.
+
+If another event joins the group before the process lock is acquired, the server retries with the merged input. It consumes the group and records the transition in one transaction. If a later handler fails, the group stays consumed. Retrying the external action could repeat its effects.
 
 - **Fenced firing:** Pass the captured `generation` from `listArmed` to `fire`. If state changed in the meantime, the server returns `external_source_superseded` without queuing an event or recording a turn.
 - **Observations:** Report current external status with `deps.externalSources.observe` using the captured `generation`, an observation (`summary`, credential-free HTTPS `links`, valid `observedAt`, opaque `subject`/`revision`), or `refreshError`. Observations never fire transitions; rejected reports keep the last known facts.

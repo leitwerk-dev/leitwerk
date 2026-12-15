@@ -354,12 +354,12 @@ function coalesceByInstance(
 			return;
 		}
 		try {
-			// Bound re-entry without limiting the number of groups a subscription can consume.
+			// Bound retries of stale work. A new request gets its own pass even at the limit.
 			for (let retries = 0; retries < 20; ) {
 				rerun.set(instanceId, false);
 				const result = await run(instanceId);
-				if (result === "progress") retries = 0;
-				else if (result === "again" || rerun.get(instanceId)) retries++;
+				if (result === "progress" || rerun.get(instanceId)) retries = 0;
+				else if (result === "again") retries++;
 				else return;
 			}
 		} finally {

@@ -620,6 +620,33 @@ describe("ExternalSourceService", () => {
 		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
 	});
 
+	it("honors a new drain request at the retry limit", async () => {
+		const { deps, service } = createHarness();
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { lifecycleStatus: "active" });
+		await service.fire({
+			instanceId: id,
+			armingId: "review:file_instruction",
+			mergeKey: "file",
+			input: { instruction: "First" },
+		});
+		deps.processes.update(id, { lifecycleStatus: "waiting" });
+		const queue = deps.pendingExternalSourceFires;
+		const list = queue.listByInstance.bind(queue);
+		vi.spyOn(queue, "listByInstance").mockImplementation((instanceId) => {
+			const rows = list(instanceId);
+			const first = rows[0];
+			if (first && first.queuedCount <= 20) {
+				queue.update(first.id, { queuedCount: first.queuedCount + 1 });
+				if (first.queuedCount === 20) void service.drainQueued(id);
+			}
+			return rows;
+		});
+		await service.drainQueued(id);
+		expect(list(id)).toEqual([]);
+		expect(deps.turnRecords.listByInstance(id)).toHaveLength(1);
+	});
+
 	it("coalesces queued fires by merge key before draining", async () => {
 		const { deps, service } = createHarness();
 		const process = createWaitingProcess(deps);
