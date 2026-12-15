@@ -127,7 +127,9 @@ for (const watcher of watchers) {
 }
 ```
 
-Import `runProcessWatcherCheck` and `emptyPollResult` from `@leitwerk-dev/process-sdk`. Use unique poller IDs. The server starts enabled pollers after extension setup and coalesces overlapping calls. If `pollOnce` throws or rejects, the server logs the scheduled failure and tries again at the next interval. Tests can run a pass with `poll()` on the registration. For a shared timer, use `runDueProcessWatcherChecks` from the SDK with the bindings, schedule and discovery callback. It runs one reported pass per enabled, due binding using its configured `pollInterval`. Keep external-action polling outside it.
+Import `runProcessWatcherCheck` and `emptyPollResult` from `@leitwerk-dev/process-sdk`. Use unique poller IDs. The server starts enabled pollers after extension setup. Timer ticks skip an active pass. If a scheduled `pollOnce` throws or rejects, the server logs the failure once and retries at the next interval. Calling `poll()` on the registration starts a pass or returns the active pass’s result.
+
+For a shared timer, use `runDueProcessWatcherChecks` from the SDK with the bindings, schedule and discovery callback. It runs one reported pass per enabled, due binding using its configured `pollInterval`. Keep external-action polling outside it.
 
 Report each eligible item before deduplication. `check.launch` tracks new commits separately from matches and replays, including commits followed by startup errors, and returns the result for acknowledgement. If the poller only needs to record the launch in its poll diagnostics, use `check.launchAndRecord` instead. Report caught source failures with `check.sourceFailed(error)` so incomplete match counts are unavailable. Thrown errors and reported pass errors fail only that watcher's check; operator-facing errors must not expose provider payloads or credentials.
 
@@ -139,7 +141,7 @@ A watcher can set `defaultModelProfileId` in the launch config from trusted even
 
 ### Deduplication
 
-Pass a stable `idempotencyKey` across retries. An uncommitted failed Launch Run releases the key for retry; once a process commits, later polls with the same key return that existing process.
+Pass a stable `idempotencyKey` across retries. A failed launch releases the key if it never committed a process. After a commit, later polls with the same key return the existing process. Watcher launches use the system actor by default.
 
 ## External action sources
 

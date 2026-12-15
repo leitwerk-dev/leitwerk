@@ -39,6 +39,7 @@ export function createPollingCoordinator(logger: PollingLogger): PollingCoordina
 			}
 
 			function pollScheduled() {
+				if (running) return;
 				const startedAt = Date.now();
 				const context = () => ({ pollerId: id, durationMs: Date.now() - startedAt });
 				void poll().then(

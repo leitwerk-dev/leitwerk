@@ -1,13 +1,12 @@
 import type { Actor, LaunchRun, ProcessInstance } from "@leitwerk-dev/domain";
-import { isUnknownRecord as isMetadataRecord } from "@leitwerk-dev/domain";
+import { isUnknownRecord as isMetadataRecord, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import type {
-	LaunchPreparationCheck,
+	CoreServerSetupDeps,
 	ProcessLauncherService,
 	ProcessLaunchPlan,
-	ProgrammaticLaunchRequestLike,
 	ProgrammaticLaunchResultLike,
-	RegisteredProcessWatcherLike,
 	ResolvedProcessLauncher,
+	WatcherLaunchResultLike,
 } from "@leitwerk-dev/process-sdk";
 import type { ParsedLauncherRequestBody } from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "./db/repositories.js";
@@ -102,48 +101,15 @@ export interface PreparedPlanLaunchRequest {
 	relation?: ProcessLaunchRelationInput;
 }
 
+type LaunchRunService = CoreServerSetupDeps["launchRuns"];
+
 /** @internal */
-export interface LaunchCoordinator {
+export interface LaunchCoordinator extends LaunchRunService {
 	start(request: StartLaunchRequest): Promise<{
 		/** @internal */
 		launchRunId: string;
 	}>;
-	startPreparedPlan(request: PreparedPlanLaunchRequest): Promise<{
-		/** @internal */
-		launchRunId: string;
-		/** @internal */
-		process: ProcessInstance | null;
-		/** @internal */
-		error: string | null;
-	}>;
-	startProgrammatic(
-		request: ProgrammaticLaunchRequestLike,
-		opts: {
-			/** @internal */
-			idempotencyKey: string;
-			/** @internal */
-			actor: Actor;
-		},
-	): Promise<ProgrammaticLaunchResultLike>;
-	startWatcher<TConfig, TEvent>(
-		watcher: RegisteredProcessWatcherLike<TConfig, TEvent>,
-		event: TEvent,
-		request: {
-			/** @internal */
-			idempotencyKey: string;
-			/** @internal */
-			actor: Actor;
-		},
-	): Promise<{
-		/** @internal */
-		launchRunId: string;
-		/** @internal */
-		process: ProcessInstance | null;
-		/** @internal */
-		error: string | null;
-		/** @internal */
-		committedNewProcess: boolean;
-	}>;
+	startPreparedPlan(request: PreparedPlanLaunchRequest): Promise<ProgrammaticLaunchResultLike>;
 	retryStartup(
 		instanceId: string,
 		actor: Actor,
@@ -532,7 +498,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 					schedule: { mode: "now" },
 					scheduleProvided: true,
 				},
-				actor: opts.actor,
+				actor: opts.actor ?? SYSTEM_ACTOR,
 				...(request.processMetadata ? { processMetadata: request.processMetadata } : {}),
 			};
 			const opened = deps.launchPipeline.open({
@@ -544,8 +510,9 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 			return execute(opened.launchRunId, input);
 		},
 
-		async startWatcher(watcher, event, request) {
+		async startWatcher(watcher, event, request): Promise<Required<WatcherLaunchResultLike>> {
 			const admissionKey = watcherAdmissionKey(request.idempotencyKey);
+			const actor = request.actor ?? SYSTEM_ACTOR;
 			const existing = deps.launchRuns.getByIdempotencyKey(admissionKey);
 			if (existing && (existing.instanceId || !["failed", "cancelled"].includes(existing.status))) {
 				const presented = existingLaunchResult(existing);
@@ -561,16 +528,11 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				idempotencyKey: admissionKey,
 				origin: "watcher",
 			});
-			type WatcherAttempt = {
-				launchConfig: Parameters<LaunchPreparationCheck["run"]>[0]["launchConfig"];
-				launchPlan: ProcessLaunchPlan;
-				preparationChecks: readonly LaunchPreparationCheck[];
-			};
-			type WatcherResult = ProcessLaunchExecutionResult;
+			type WatcherAttempt = NonNullable<Awaited<ReturnType<typeof watcher.resolveLaunchAttempt>>>;
 			const result = await deps.launchPipeline.run<
 				WatcherAttempt,
 				ProcessLaunchPlan,
-				WatcherResult,
+				ProcessLaunchExecutionResult,
 				unknown
 			>(opened.launchRunId, {
 				async resolve() {
@@ -606,10 +568,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 								),
 							};
 				},
-				commit: (launchPlan, ctx) =>
-					commitLaunchPlan(launchPlan, ctx.launchRunId, {
-						actor: request.actor,
-					}),
+				commit: (launchPlan, ctx) => commitLaunchPlan(launchPlan, ctx.launchRunId, { actor }),
 			});
 			if (result.kind === "skipped" || result.kind === "failed")
 				return {

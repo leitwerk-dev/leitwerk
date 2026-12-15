@@ -1,5 +1,4 @@
 import path from "node:path";
-import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import {
 	coreHostCapabilities,
 	createCapabilityAccessor,
@@ -27,6 +26,7 @@ import type { ProcessEngine } from "../process-engine/types.js";
 import type { ProjectMutationService } from "../project-mutation-service.js";
 import type { ResultImageStore } from "../result-image-store.js";
 
+/** @internal */
 export function buildHostCapabilities(input: {
 	config: LeitwerkConfig;
 	baseDeps: RepositoryBundle;
@@ -99,18 +99,8 @@ export function buildHostCapabilities(input: {
 		processWatchers: input.processWatcherService,
 		watcherChecks: input.watcherChecks,
 		launchRuns: {
-			startProgrammatic(request, opts) {
-				return input.launchCoordinator.startProgrammatic(request, {
-					idempotencyKey: opts.idempotencyKey,
-					actor: opts.actor ?? SYSTEM_ACTOR,
-				});
-			},
-			startWatcher(watcher, event, opts) {
-				return input.launchCoordinator.startWatcher(watcher, event, {
-					idempotencyKey: opts.idempotencyKey,
-					actor: opts.actor ?? SYSTEM_ACTOR,
-				});
-			},
+			startProgrammatic: input.launchCoordinator.startProgrammatic,
+			startWatcher: input.launchCoordinator.startWatcher,
 		},
 		polling: input.polling,
 		repositoryCredentials: input.repositoryCredentials,
