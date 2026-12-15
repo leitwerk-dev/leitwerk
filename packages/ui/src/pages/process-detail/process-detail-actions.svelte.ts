@@ -197,7 +197,10 @@ export function createProcessDetailActions(args: {
 				(scheduledActionDetail?.id === editingId &&
 					scheduledActionDetail.action.id === actionFormState.actionId);
 			if (editIsValid && actions.some((action) => action.id === actionFormState.actionId)) return;
-			if (editingId) mutations.clearErrors(["cancel-scheduled-action"]);
+			if (editingId) {
+				drafts.reset();
+				mutations.clearErrors(["cancel-scheduled-action"]);
+			}
 		}
 
 		const fallbackId = preferredActionId(actions);
@@ -438,12 +441,12 @@ export function createProcessDetailActions(args: {
 			return;
 		}
 		mutations.clearErrors();
-		snapshotActionModelPreview(scheduledAction.action);
 		actionFormState = selectedActionFormState(
 			scheduledAction.action.id,
 			"expanded",
 			scheduledAction.id,
 		);
+		snapshotActionModelPreview(scheduledAction.action);
 	}
 
 	async function cancelScheduledAction() {

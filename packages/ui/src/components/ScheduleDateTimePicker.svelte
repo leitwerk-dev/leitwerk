@@ -1,8 +1,8 @@
 <script lang="ts">
 import {
-	buildLauncherScheduleHourOptions,
-	buildLauncherScheduleMinuteOptions,
 	type ScheduleDateTime,
+	scheduleHourOptions,
+	scheduleMinuteOptions,
 } from "./launcher-schedule.js";
 
 interface Props {
@@ -29,8 +29,6 @@ let {
 	onChange,
 }: Props = $props();
 
-const scheduleHourOptions = buildLauncherScheduleHourOptions();
-const scheduleMinuteOptions = buildLauncherScheduleMinuteOptions();
 const markerAttrs = $derived(
 	marker === "action"
 		? { "data-action-form-field": true }
@@ -56,8 +54,8 @@ const markerAttrs = $derived(
 			onchange={(event) => onChange({ ...value, hour: event.currentTarget.value })}
 		>
 			<option value="">HH</option>
-			{#each scheduleHourOptions as option (option.value)}
-				<option value={option.value}>{option.label}</option>
+			{#each scheduleHourOptions as option (option)}
+				<option value={option}>{option}</option>
 			{/each}
 		</select>
 		<span class="schedule-time-separator" aria-hidden="true">:</span>
@@ -68,8 +66,8 @@ const markerAttrs = $derived(
 			onchange={(event) => onChange({ ...value, minute: event.currentTarget.value })}
 		>
 			<option value="">MM</option>
-			{#each scheduleMinuteOptions as option (option.value)}
-				<option value={option.value}>{option.label}</option>
+			{#each scheduleMinuteOptions as option (option)}
+				<option value={option}>{option}</option>
 			{/each}
 		</select>
 	</div>

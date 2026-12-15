@@ -13,7 +13,7 @@ interface ActionDraft {
 	fields?: Record<string, string | number | boolean>;
 	nextTurnModelProfileId?: string;
 	schedule?: {
-		mode?: "now" | "once";
+		mode: "now" | "once";
 		localParts: ScheduleDateTime;
 	};
 }
@@ -132,8 +132,7 @@ export function createProcessDetailActionDrafts(args: {
 	function getActionScheduledAtLocalParts(actionId: string): ScheduleDateTime {
 		const draft = getDraft(actionId).schedule;
 		if (draft) return draft.localParts;
-		const scheduled = scheduledActionDefault(actionId);
-		return localScheduleDateTime(scheduled ? new Date(scheduled.nextRunAt) : undefined);
+		return localScheduleDateTime(scheduledActionDefault(actionId)?.nextRunAt);
 	}
 
 	function setActionScheduleMode(actionId: string, mode: "now" | "once") {
@@ -143,7 +142,7 @@ export function createProcessDetailActionDrafts(args: {
 	}
 
 	function setActionScheduledAtLocalParts(actionId: string, localParts: ScheduleDateTime) {
-		setDraft(actionId, (draft) => ({ ...draft, schedule: { ...draft.schedule, localParts } }));
+		setDraft(actionId, (draft) => ({ ...draft, schedule: { mode: "once", localParts } }));
 	}
 
 	return {

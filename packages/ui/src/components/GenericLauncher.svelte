@@ -675,7 +675,7 @@ async function loadDefaults() {
 			: null;
 		scheduleMode = initialSchedule?.mode ?? "now";
 		if (initialSchedule?.mode === "once" && initialSchedule.runAt) {
-			scheduledAt = localScheduleDateTime(new Date(initialSchedule.runAt));
+			scheduledAt = localScheduleDateTime(initialSchedule.runAt);
 		}
 		if (initialSchedule?.mode === "cron") cronExpression = initialSchedule.cronExpression ?? "";
 		void loadModelConfigPreview(nextValues, mergedModelConfig);

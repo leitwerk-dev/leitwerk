@@ -1154,6 +1154,8 @@ describe("GenericLauncher", () => {
 		expect(hourSelect.options[0]?.value).toBe("");
 		expect(hourSelect.options[1]?.value).toBe("00");
 		expect(hourSelect.options[24]?.value).toBe("23");
+		expect(minuteSelect.options[1]?.value).toBe("00");
+		expect(minuteSelect.options[60]?.value).toBe("59");
 
 		setControlValue(dateInput, "2026-04-24");
 		setControlValue(hourSelect, "18");

@@ -3963,7 +3963,12 @@ describe("ProcessDetailPage", () => {
 
 	it("prefills and submits the shared 24-hour picker when editing a scheduled action", async () => {
 		const existingRunDate = new Date("2026-01-01T01:00:00Z");
-		const { target } = await mountSubject(createScheduledActionRailDetail());
+		const detail = createScheduledActionRailDetail();
+		if (!detail.scheduledAction) throw new Error("Expected a schedule");
+		setSingleTextareaActionForm(detail.scheduledAction.action, "Message");
+		const input = { message: "Saved instructions" };
+		detail.scheduledAction.input = input;
+		const { target } = await mountSubject(detail);
 		await flushUi();
 
 		const editButton = Array.from(target.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -3986,6 +3991,11 @@ describe("ProcessDetailPage", () => {
 			"#process-action-approve_patch-__schedule-run-at-minute",
 		);
 
+		expect(mockFetchProcessActionModelPreview).toHaveBeenCalledWith(
+			"agt_1",
+			"approve_patch",
+			input,
+		);
 		expect(picker?.dataset.timeFormat).toBe("24-hour");
 		expect(target.querySelector('input[type="datetime-local"]')).toBeNull();
 		const expectedExistingRunDate = `${existingRunDate.getFullYear()}-${String(
@@ -4015,8 +4025,9 @@ describe("ProcessDetailPage", () => {
 
 		expect(mockUpdateScheduledAction).toHaveBeenCalledWith(
 			"fut_1",
-			{},
+			input,
 			expect.objectContaining({
+				nextTurnModelProfileId: "gpt-5-mini",
 				schedule: {
 					mode: "once",
 					runAt: new Date(2026, 3, 24, 18, 45, 0, 0).toISOString(),
@@ -4030,6 +4041,11 @@ describe("ProcessDetailPage", () => {
 		await flushUi();
 		target.querySelector<HTMLButtonElement>('[data-section="scheduled-action"] button')?.click();
 		await flushUi();
+		const modes = target.querySelectorAll<HTMLInputElement>('input[name="schedule-approve_patch"]');
+		for (const mode of modes) {
+			mode.click();
+			await flushUi();
+		}
 		const minute = target.querySelector<HTMLSelectElement>('select[aria-label="Minute"]');
 		if (!minute) throw new Error("Expected the scheduled action editor");
 		minute.value = "37";
