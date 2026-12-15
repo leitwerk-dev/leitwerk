@@ -11,7 +11,6 @@ import {
 	type TurnDefinition,
 	validateOutcomeParameters,
 } from "@leitwerk-dev/process-sdk";
-import { isTurnAvailableForProcessGraph, type ProcessGraphRegistry } from "../process-graph.js";
 
 interface OutcomeToolValidationContract {
 	kind: "outcome_tool";
@@ -89,39 +88,6 @@ function resolveOutcomeValidationContract(
 		"outcome_not_registered",
 		`'${outcome}' is not registered for turn '${turnId}'`,
 	);
-}
-
-export function isTurnAvailableForSelectedTurn(
-	selectedTurnId: string | null | undefined,
-	turnId: string,
-): boolean {
-	return selectedTurnId === turnId;
-}
-
-export function checkTurnOutcomeAvailability(
-	registry: ProcessGraphRegistry,
-	turnDefinition: TurnDefinition | undefined,
-	turnId: string,
-	outcome: string,
-	processId: string,
-	selectedTurnId: string | null | undefined,
-): OutcomeValidationFailure | null {
-	if (!isTurnAvailableForProcessGraph(registry, processId, turnId)) {
-		return validationFailure(
-			"turn_not_in_definition",
-			`'${turnId}' is not available for process '${processId}'`,
-		);
-	}
-
-	if (!isTurnAvailableForSelectedTurn(selectedTurnId, turnId)) {
-		return validationFailure(
-			"turn_unavailable_for_selected_turn",
-			`'${turnId}' is not the currently selected turn`,
-		);
-	}
-
-	const contract = resolveOutcomeValidationContract(turnDefinition, turnId, outcome);
-	return "ok" in contract ? contract : null;
 }
 
 export function validateChangedProjects(

@@ -1,6 +1,5 @@
 import type { WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
 import type { LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
-import { getProcessTurnGraph } from "../../process-graph.js";
 import { accept, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 
@@ -88,24 +87,17 @@ export const AcceptWorkerTurnStart: OperationSpec<
 		}
 		if (start.state.kind !== "starting")
 			return reject("turn_start_not_starting", "Worker start is not awaiting acceptance");
-		const definition = getProcessTurnGraph(
-			ctx.deps.processGraphs,
-			ctx.process.processId,
-			start.turnId,
-		);
-		if (!definition || definition.turnType !== start.turnType)
+		const definition = ctx.deps.processGraphs
+			.get(ctx.process.processId)
+			?.turns.get(start.turnId)?.definition;
+		if (definition?.kind !== start.turnType)
 			return reject("turn_start_invalid", "Current process definition rejects this worker start");
-		if (start.turnType === "llm") {
-			const authoredDefinition = ctx.deps.processGraphs
-				.get(ctx.process.processId)
-				?.turns.get(start.turnId)?.definition;
+		if (definition.kind === "llm") {
 			if (
 				lease.bootstrapReceipt.kind !== "llm" ||
 				start.state.start.kind !== "llm" ||
 				!lease.bootstrapReceipt.preparedStart ||
-				!authoredDefinition ||
-				authoredDefinition.kind !== "llm" ||
-				!preparedStartMatchesDefinition(lease.bootstrapReceipt.preparedStart, authoredDefinition) ||
+				!preparedStartMatchesDefinition(lease.bootstrapReceipt.preparedStart, definition) ||
 				lease.bootstrapReceipt.verifiedResourceSnapshotDigest !==
 					start.state.start.piResourceSnapshotDigest ||
 				lease.bootstrapReceipt.resolvedModel.providerId !== start.state.start.model.providerId ||

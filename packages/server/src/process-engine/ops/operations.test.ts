@@ -141,6 +141,35 @@ describe("turn outcome admission", () => {
 		expect(deps.processes.getById(id)?.lifecycleStatus).toBe("active");
 	});
 
+	it.each([
+		[{ turnRecordId: "" }, "missing_turn_record_id"],
+		[{ turnRecordId: "older" }, "stale_turn_record"],
+		[{ turnType: "automatic" }, "stale_turn"],
+		[{ turnId: "other" }, "stale_turn"],
+		[{ outcome: "unknown" }, "outcome_not_registered"],
+	] as const)("rejects an outcome with %j before writing", async (fields, code) => {
+		const { deps, id, engine, payload, running } = setup();
+		const turn = running();
+		const result = await engine.recordTurnOutcome(id, { ...payload, ...fields });
+		expect(result).toMatchObject({ ok: false, code, stage: "pre_commit" });
+		expect(deps.turnRecords.getById(turn.id)).toEqual(turn);
+	});
+
+	it("keeps the first terminal report when another arrives for the failed start", async () => {
+		const { deps, id, engine, payload, running } = setup();
+		const turn = running();
+		const fail = (errorSummary: string) =>
+			engine.recordTurnFailed(id, { ...payload, errorSummary });
+		expect((await fail("Original failure")).ok).toBe(true);
+		expect((await fail("Late failure")).ok).toBe(false);
+		expect((await engine.recordTurnOutcome(id, payload)).ok).toBe(false);
+		expect(deps.turnRecords.getById(turn.id)).toMatchObject({
+			status: "failed",
+			errorSummary: "Original failure",
+		});
+		expect(deps.processes.getById(id)?.lifecycleStatus).toBe("error");
+	});
+
 	it("requires the authored result markdown and both external receipt fields before completing", async () => {
 		const { deps, engine, id, payload, running } = setup();
 		const turn = running();

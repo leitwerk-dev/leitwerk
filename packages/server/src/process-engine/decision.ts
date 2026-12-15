@@ -1,3 +1,4 @@
+import type { TurnFailedPayload, TurnOutcomePayload } from "@leitwerk-dev/domain";
 import type { DecisionMetadata, Mutation } from "./mutation.js";
 import type { DecideContext, EngineErrorCode } from "./types.js";
 
@@ -58,15 +59,28 @@ export function reject<TData = never>(
 }
 
 /** @internal */
-export function validateTurnCorrelation(
-	kind: "outcome" | "failure",
-	turnRecordId: string,
-	expected: string | null,
-): RejectedDecision<never> | null {
-	if (kind === "outcome" && (typeof turnRecordId !== "string" || !turnRecordId.trim())) {
-		return reject("missing_turn_record_id", "turnRecordId is required for turn outcomes");
-	}
-	return expected === turnRecordId
-		? null
-		: reject("stale_turn_record", `Ignoring turn ${kind} for stale turnRecordId '${turnRecordId}'`);
+export function admitTerminalReport(
+	{ process, deps }: DecideContext,
+	{ turnId, turnRecordId, turnType }: TurnOutcomePayload | TurnFailedPayload,
+) {
+	if (typeof turnRecordId !== "string" || !turnRecordId.trim())
+		return reject("missing_turn_record_id", "turnRecordId is required for terminal reports");
+	const start = process.currentExecution && deps.turnStarts.getById(process.currentExecution.id);
+	if (start?.state.kind !== "accepted" || start.state.turnRecordId !== turnRecordId)
+		return reject("stale_turn_record", `Ignoring stale turnRecordId '${turnRecordId}'`);
+	const record = deps.turnRecords.getById(turnRecordId);
+	if (
+		!record ||
+		record.instanceId !== process.id ||
+		record.status !== "running" ||
+		record.turnStartRecordId !== start.id
+	)
+		return reject("stale_turn_record", "The accepted attempt is missing or no longer running");
+	if (
+		turnId !== process.selectedTurnId ||
+		turnId !== record.turnId ||
+		(turnType !== undefined && turnType !== record.turnType)
+	)
+		return reject("stale_turn", "Terminal report does not match the selected turn");
+	return { ok: true as const, start, record };
 }

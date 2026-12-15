@@ -174,8 +174,11 @@ export async function prepareCreatedTurnStarts(
 		return { ok: true } as const;
 	};
 
+	const priorState = start.state;
+	const captured = automaticRetrySelection(priorState);
+	const reuseStart = captured && priorState.kind === "starting";
 	let outcomeContract: Record<string, unknown> | undefined;
-	if (deps.processActionRegistry) {
+	if (!reuseStart && deps.processActionRegistry) {
 		try {
 			const registry = deps.processActionRegistry;
 			const turn = registry.getTurnDefinition(nextProcess.processId, start.turnId);
@@ -214,8 +217,6 @@ export async function prepareCreatedTurnStarts(
 
 	// Resolve the model and required settings without yielding. An edit while the
 	// resource bundle is assembled belongs to the next start, not this snapshot.
-	const priorState = start.state;
-	const captured = automaticRetrySelection(priorState);
 	const evaluated = captured
 		? deps.processModelPolicy.evaluate({
 				kind: "runtime_selection",
@@ -258,7 +259,7 @@ export async function prepareCreatedTurnStarts(
 		Object.assign(mutation.patch, patch);
 	}
 	// Automatic bootstrap recovery reuses the complete prepared execution, not current settings.
-	if (captured && priorState.kind === "starting") return { ok: true };
+	if (reuseStart) return { ok: true };
 	const provenance =
 		nextProcess.selectedTurnModelKind && nextProcess.selectedTurnModelSource
 			? {

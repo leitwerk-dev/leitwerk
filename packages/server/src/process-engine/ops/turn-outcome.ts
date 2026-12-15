@@ -17,10 +17,7 @@ import {
 	SafeOutcomePlanningError,
 	type TurnDefinition,
 } from "@leitwerk-dev/process-sdk";
-import {
-	checkTurnOutcomeAvailability,
-	validateTurnOutcome,
-} from "../../domain-logic/outcome-tools.js";
+import { validateTurnOutcome } from "../../domain-logic/outcome-tools.js";
 import { findOutcomeTransition } from "../../domain-logic/process-state-machine.js";
 import { captureLeafOutcomeSnapshot } from "../../leaf-outcome-snapshot-capture.js";
 import type { ProcessActionRegistry } from "../../process-action-registry.js";
@@ -34,10 +31,10 @@ import {
 } from "../../semantic-entry-ref-state.js";
 import {
 	accept,
+	admitTerminalReport,
 	type OperationSpec,
 	type RejectedDecision,
 	reject,
-	validateTurnCorrelation,
 } from "../decision.js";
 import { applyMappedItemOutcome, mappedIteration } from "../mapped-turns.js";
 import { createDeferredExtensionEvent, Mutation } from "../mutation.js";
@@ -75,50 +72,43 @@ function resolveDefinition(
 	return applyOutcomeContract(definition, snapshot);
 }
 
-function resolvePublication(payload: TurnOutcomePayload, definition: TurnDefinition | undefined) {
-	const llm = definition?.kind === "llm" ? definition : undefined;
-	const outcome = (definition?.kind === "automatic" ? definition : llm)?.outcomes?.[
-		payload.outcome
-	];
+function resolvePublication(payload: TurnOutcomePayload, definition: TurnDefinition) {
+	const llm = definition.kind === "llm" ? definition : undefined;
+	const outcome = (definition.kind === "automatic" ? definition : llm)?.outcomes?.[payload.outcome];
 	const publishedProduct = outcome?.publishedProduct ?? llm?.publishedProduct ?? null;
-	const effective = { ...payload };
 	const summary =
 		outcome?.resultSummaryParameter && payload.params?.[outcome.resultSummaryParameter];
-	if (typeof summary === "string") effective.resultSummary = summary;
-	if (!trimString(effective.turnResultMarkdown) && outcome?.turnResultMarkdownParameter) {
+	if (typeof summary === "string") payload.resultSummary = summary;
+	if (!trimString(payload.turnResultMarkdown) && outcome?.turnResultMarkdownParameter) {
 		const value = payload.params?.[outcome.turnResultMarkdownParameter];
-		if (typeof value === "string" && value.trim()) effective.turnResultMarkdown = value;
+		if (typeof value === "string" && value.trim()) payload.turnResultMarkdown = value;
 	}
-	if (
-		publishedProduct &&
-		payload.turnType === "automatic" &&
-		!trimString(effective.resultPiEntryId)
-	)
-		effective.resultPiEntryId = `automatic:${payload.turnRecordId}:${publishedProduct}`;
+	if (publishedProduct && payload.turnType === "automatic" && !trimString(payload.resultPiEntryId))
+		payload.resultPiEntryId = `automatic:${payload.turnRecordId}:${publishedProduct}`;
 	const markdown = llm?.turnResultMarkdown;
 	if (
 		markdown &&
 		"required" in markdown &&
 		markdown.required &&
-		!trimString(effective.turnResultMarkdown)
+		!trimString(payload.turnResultMarkdown)
 	)
 		return reject(
 			"turn_result_markdown_missing",
 			`Turn '${payload.turnId}' requires non-empty turn-result markdown`,
 		);
-	if (publishedProduct && !trimString(effective.resultPiEntryId))
+	if (publishedProduct && !trimString(payload.resultPiEntryId))
 		return reject(
 			"published_product_result_entry_missing",
 			`Turn '${payload.turnId}' publishes product '${publishedProduct}' but did not report a result entry`,
 		);
-	if (publishedProduct && !trimString(effective.turnResultMarkdown))
+	if (publishedProduct && !trimString(payload.turnResultMarkdown))
 		return reject(
 			"published_product_markdown_missing",
 			`Turn '${payload.turnId}' publishes product '${publishedProduct}' but did not report non-empty turn-result markdown`,
 		);
 	return {
 		ok: true as const,
-		payload: effective,
+		payload,
 		publishedProduct,
 		resultSemanticRef: llm?.resultSemanticRef ?? null,
 	};
@@ -333,22 +323,13 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 	afterRecord(input) {
 		input.onRecorded?.();
 	},
-	async decide({ process, deps }, input) {
-		const { currentExecution, processId } = process;
-		const start =
-			currentExecution?.kind === "worker_start"
-				? deps.turnStarts.getById(currentExecution.id)
-				: null;
-		const expected = start?.state.kind === "accepted" ? start.state.turnRecordId : null;
+	async decide(ctx, input) {
+		const admission = admitTerminalReport(ctx, input.payload);
+		if (!admission.ok) return admission;
+		const { process, deps } = ctx;
+		const { start, record } = admission;
+		const { processId } = process;
 		const { turnId, turnRecordId } = input.payload;
-		const correlation = validateTurnCorrelation("outcome", turnRecordId, expected);
-		if (correlation) return correlation;
-		const record = deps.turnRecords.getById(turnRecordId);
-		if (!start || !record || record.instanceId !== process.id)
-			return reject(
-				"stale_turn_record",
-				"Accepted worker turn record is missing and cannot be completed",
-			);
 		const leitwerkMetadata = process.metadata?._leitwerk as Record<string, unknown> | undefined;
 		if (
 			leitwerkMetadata?.requiresExternalReceipt === true &&
@@ -377,23 +358,26 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 				error instanceof Error ? error.message : "Invalid outcome contract",
 			);
 		}
-		const publication = resolvePublication(input.payload, definition);
+		if (!definition)
+			return reject(
+				"turn_not_in_definition",
+				`'${turnId}' is not available for process '${processId}'`,
+			);
+		const publication = resolvePublication(
+			{
+				...input.payload,
+				turnType: record.turnType,
+				pathType: input.payload.pathType ?? record.pathType,
+			},
+			definition,
+		);
 		if (!publication.ok) return publication;
 		const { payload, resultSemanticRef, publishedProduct } = publication;
 		const projects = deps.projects.listByInstance(process.id);
-		const invalid =
-			checkTurnOutcomeAvailability(
-				deps.processGraphs,
-				definition,
-				turnId,
-				payload.outcome,
-				processId,
-				process.selectedTurnId,
-			) ?? validateTurnOutcome(payload, definition, new Set(projects.map((p) => p.key)));
+		const invalid = validateTurnOutcome(payload, definition, new Set(projects.map((p) => p.key)));
 		if (invalid) return invalid;
 
 		const completion = {
-			turnType: payload.turnType ?? record.turnType,
 			status: "succeeded" as const,
 			resultPiEntryId: payload.resultPiEntryId ?? null,
 			turnResultMarkdown: payload.turnResultMarkdown ?? null,

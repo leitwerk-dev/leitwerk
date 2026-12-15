@@ -23,6 +23,16 @@ import type { EngineFailure, EngineResult, EngineSuccess, ProcessEngineDeps } fr
 // changes separately from the durable lock, preempting that shutdown on restart.
 const workerOperations = new WeakMap<WorkerSupervisor, ProcessOperationCoordinator>();
 
+// An extension listener may have committed a retry while notifications were in flight.
+function stillCurrent(deps: ProcessEngineDeps, process: ProcessInstance) {
+	const current = deps.processes.getById(process.id);
+	return (
+		current?.selectedTurnId === process.selectedTurnId &&
+		current.lifecycleStatus === process.lifecycleStatus &&
+		current.currentExecution?.id === process.currentExecution?.id
+	);
+}
+
 async function reconcileWorker(
 	deps: ProcessEngineDeps,
 	process: ProcessInstance,
@@ -44,6 +54,7 @@ async function reconcileWorker(
 	return operations.runExclusive(
 		id,
 		async () => {
+			if (!stillCurrent(deps, process)) return false;
 			if (intent?.kind === "stop_with_reason") {
 				await supervisor.stopWorker(id, intent.reason);
 				return false;
@@ -59,12 +70,17 @@ async function reconcileWorker(
 					? "restart_worker"
 					: (process.selectedTurnId ?? process.lifecycleStatus);
 				await supervisor.stopWorker(id, `turn_changed:${reason}`);
+				if (!stillCurrent(deps, process)) return false;
 			}
 			if (!restart && !selectedTurnRequiresWorker(deps.processGraphs, process)) return false;
 			await supervisor.spawnWorker(id);
 			return true;
 		},
-		restart ? () => supervisor.getWorker(id)?.kill("SIGKILL") : undefined,
+		restart
+			? () => {
+					if (stillCurrent(deps, process)) supervisor.getWorker(id)?.kill("SIGKILL");
+				}
+			: undefined,
 	);
 }
 
@@ -100,7 +116,7 @@ async function dispatch<Input extends { instanceId: string }, Data>(
 		};
 	}
 	// A newly spawned worker reads the persisted queue during startup.
-	if (inputs.length && !started) {
+	if (inputs.length && !started && stillCurrent(deps, process)) {
 		try {
 			await dispatchProcessInputs({ supervisor: deps.getSupervisor() }, process.id, inputs, {
 				spawnIfMissing: selectedTurnRequiresWorker(deps.processGraphs, process),

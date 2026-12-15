@@ -3,8 +3,7 @@ import {
 	type ProcessTurnRecord,
 	type TurnFailedPayload,
 } from "@leitwerk-dev/domain";
-import { resolveCurrentExecutionTurnRecordId } from "../../process-execution.js";
-import { accept, type OperationSpec, reject, validateTurnCorrelation } from "../decision.js";
+import { accept, admitTerminalReport, type OperationSpec } from "../decision.js";
 import { Mutation } from "../mutation.js";
 
 /** @internal */
@@ -68,24 +67,10 @@ export const TurnFailed: OperationSpec<TurnFailedInput> = {
 		input.onRecorded?.();
 	},
 	decide(ctx, { payload }) {
-		const expected = resolveCurrentExecutionTurnRecordId(ctx.process, ctx.deps.turnStarts);
-		const error = validateTurnCorrelation("failure", payload.turnRecordId, expected);
-		if (error) return error;
-		const record = ctx.deps.turnRecords.getById(payload.turnRecordId);
-		if (!record || record.instanceId !== ctx.process.id) {
-			return reject(
-				"stale_turn_record",
-				"Accepted worker turn record is missing and cannot be failed",
-			);
-		}
-		if (
-			payload.turnId !== ctx.process.selectedTurnId ||
-			payload.turnId !== record.turnId ||
-			(payload.turnType !== undefined && payload.turnType !== record.turnType)
-		)
-			return reject("stale_turn", "Failure does not match the selected turn");
+		const admission = admitTerminalReport(ctx, payload);
+		if (!admission.ok) return admission;
 		const mutation = new Mutation(ctx.process);
-		failTurn(mutation, record, payload);
+		failTurn(mutation, admission.record, payload);
 		return accept({ mutation });
 	},
 };

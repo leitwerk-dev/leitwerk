@@ -214,7 +214,7 @@ describe("scoped settings at the turn preparation boundary", () => {
 		]);
 	});
 	it("captures model and settings together, retains recovery snapshots, and resolves edits for a new operator retry", async () => {
-		const { repos, write, prepare, deps, policy } = await setup();
+		const { repos, write, prepare, deps, policy, catalog } = await setup();
 		const process = repos.processes.create({
 			processId: "settings_process",
 			selectedTurnId: "run",
@@ -250,7 +250,13 @@ describe("scoped settings at the turn preparation boundary", () => {
 				automaticRetry: { episodeStartRecordId: retained.id, starts: 2, nextRetryAt: null },
 			},
 		});
-		expect(await prepareCreatedTurnStarts(deps, recovery)).toEqual({ ok: true });
+		const processActionRegistry = buildProcessActionRegistry(catalog);
+		processActionRegistry.resolveContextData = () => {
+			throw new Error("The replacement must reuse its prepared outcome contract");
+		};
+		expect(await prepareCreatedTurnStarts({ ...deps, processActionRegistry }, recovery)).toEqual({
+			ok: true,
+		});
 		expect(recovery.start.state).toMatchObject(retained.state);
 		const currentStart = repos.turnStarts.getById(retained.id);
 		if (!currentStart) throw new Error("Missing retained start");

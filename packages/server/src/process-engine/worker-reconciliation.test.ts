@@ -90,6 +90,28 @@ describe("worker reconciliation after commit", () => {
 		expect(supervisor.spawnCalls).toEqual([]);
 	});
 
+	it("keeps the replacement worker when a failure listener retries immediately", async () => {
+		const { deps, id, engine, supervisor, extensionHost } = setup();
+		deps.turnRecords.create({
+			instanceId: id,
+			turnId: "automatic_turn",
+			turnType: "automatic",
+			status: "running",
+		});
+		extensionHost.on("turn_failed", async () => {
+			await engine.retryProcess(id);
+		});
+		const result = await engine.recordWorkerFailure(id, {
+			errorCode: "process_exited",
+			message: "Worker exited",
+			errorClass: "infrastructure",
+		});
+		expect(result.ok).toBe(true);
+		expect(deps.processes.getById(id)?.lifecycleStatus).toBe("active");
+		expect(supervisor.spawnCalls).toEqual([id]);
+		expect(supervisor.getWorker(id)).toBeDefined();
+	});
+
 	it("preempts a graceful stop and waits for it to finish before restarting on retry", async () => {
 		const { deps, id, engine, supervisor } = setup();
 		const turn = deps.turnRecords.create({
