@@ -339,7 +339,7 @@ describe("worker runtime reducer", () => {
 			error: new Error("upload failed"),
 		});
 
-		expect(failed.state.work.publication).toEqual({ kind: "none" });
+		expect(deriveReportedWorkerState(failed.state)).toBe("busy");
 		expect(failed.outputs).toContainEqual(
 			expect.objectContaining({
 				type: "worker.turn_failed",
@@ -355,7 +355,10 @@ describe("worker runtime reducer", () => {
 		expect(protocolTypes(failed.outputs)).not.toContain("worker.turn_outcome");
 	});
 
-	it("keeps draining precedence while a terminal publication finishes", () => {
+	it.each([
+		["snapshot_succeeded", "worker.turn_outcome"],
+		["snapshot_failed", "worker.turn_failed"],
+	] as const)("retries the terminal report during shutdown after %s", (kind, report) => {
 		const completed = reduceWorkerRuntime(activeLlmState(), {
 			kind: "turn_completed",
 			turnRecordId: "record_1",
@@ -370,16 +373,24 @@ describe("worker runtime reducer", () => {
 		expect(deriveReportedWorkerState(stopped.state)).toBe("draining");
 
 		const published = reduceWorkerRuntime(stopped.state, {
-			kind: "snapshot_succeeded",
+			kind,
+			error: new Error("upload failed"),
 			point: "before_turn_outcome",
 			turnRecordId: "record_1",
 		});
 		expect(published.state.phase.kind).toBe("draining");
 		expect(published.state.work.publication.kind).toBe("terminal_pending_ack");
-		expect(protocolTypes(published.outputs)).toContain("worker.turn_outcome");
+		expect(protocolTypes(published.outputs)).toContain(report);
 		expect(protocolTypes(published.outputs)).not.toContain("worker.cleanup_started");
 
-		const acknowledged = reduceWorkerRuntime(published.state, {
+		const retry = reduceWorkerRuntime(published.state, {
+			kind: "timer_fired",
+			name: "terminal_ack",
+			correlation: "record_1",
+		});
+		expect(protocolTypes(retry.outputs)).toContain(report);
+
+		const acknowledged = reduceWorkerRuntime(retry.state, {
 			kind: "server_message",
 			message: {
 				type: "worker.turn_terminal_recorded",

@@ -16,17 +16,7 @@ import type {
 import { normalizeWorkerFailure, type WorkerFailure } from "./failure-policy.js";
 import type { AppliedTargetedInput, SelectedTurnExecutionResult } from "./turn-execution.js";
 
-export type WorkerRuntimeStateName =
-	| "init"
-	| "waiting_for_start"
-	| "bootstrapping"
-	| "idle"
-	| "busy"
-	| "draining"
-	| "cleanup"
-	| "exited";
-/** Compatibility type used by pure failure normalization. */
-export type WorkerRuntimeState = WorkerRuntimeStateName;
+export type WorkerRuntimeState = ReturnType<typeof currentStateName>;
 export type ReportedWorkerState = "idle" | "busy" | "draining";
 export type WorkerTimerName = "heartbeat" | "acceptance_retry" | "credential_poll" | "terminal_ack";
 
@@ -319,7 +309,7 @@ function protocol<T extends WorkerToServerMessage["type"]>(
 	return { kind: "protocol", type, payload } as unknown as WorkerProtocolFact<T>;
 }
 
-function currentStateName(state: WorkerRuntimeStateMachine): WorkerRuntimeStateName {
+function currentStateName(state: WorkerRuntimeStateMachine) {
 	switch (state.phase.kind) {
 		case "parked":
 		case "readying":
@@ -328,11 +318,7 @@ function currentStateName(state: WorkerRuntimeStateMachine): WorkerRuntimeStateN
 		case "activating":
 			return "busy";
 		case "active":
-			return state.phase.turnStatus === "executing" ||
-				state.work.publication.kind === "before_turn_outcome" ||
-				state.work.publication.kind === "before_turn_failed"
-				? "busy"
-				: "idle";
+			return deriveReportedWorkerState(state);
 		case "cleaning":
 			return "cleanup";
 		default:
@@ -429,7 +415,11 @@ function failureOutputs(
 	let next = state;
 	switch (disposition.terminal.kind) {
 		case "turn_failed":
-			outputs.push(protocol("worker.turn_failed", disposition.terminal.payload));
+			next = publishTerminalAndAwaitAcknowledgement(
+				state,
+				protocol("worker.turn_failed", disposition.terminal.payload),
+				outputs,
+			);
 			break;
 		case "park":
 			outputs.push(protocol("worker.lifecycle_parked", disposition.terminal.payload));
@@ -1153,11 +1143,7 @@ export function reduceWorkerRuntime(
 						next = publishTerminalAndAwaitAcknowledgement(state, publication.terminal, outputs);
 						break;
 					}
-					const cleared = {
-						...state,
-						work: { ...state.work, publication: { kind: "none" } as const },
-					};
-					const failed = failureOutputs(cleared, {
+					const failed = failureOutputs(state, {
 						kind: "mandatory_snapshot",
 						error: event.error,
 						point: event.point,
