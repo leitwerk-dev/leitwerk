@@ -30,7 +30,7 @@ it("preserves the token owner's durable attribution on accepted application muta
 		const repos = createAllRepos(ctx.db);
 		const auth = createAuthService({ config, repos });
 		const actor: Actor = { id: "identity:alice", provider: "identity", kind: "user" };
-		const owner = createTestSessionOwner(auth, repos, actor, testOidcEvidence());
+		const owner = await createTestSessionOwner(auth, repos, actor, testOidcEvidence());
 		const { secret, token } = auth.apiTokens.create(owner, "application", null);
 		const headers = { authorization: `Bearer ${secret}` };
 		const instance = repos.processes.create({

@@ -602,7 +602,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		const resultImages = new ResultImageStore({
 			rootDir: path.join(config.storage.tree_files_dir, "result-images"),
 		});
-		const authService = createAuthService({ config, repos });
+		const authService = createAuthService({ config, repos, logger: app.log });
 		await registerWebsocket(app, broadcaster, workerWebSocketIpc, authService);
 		const extensionHost = createExtensionHost<ServerExtensionEventMap>();
 		let launchCoordinator: LaunchCoordinator | undefined;
@@ -720,12 +720,12 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			modelStatusRefreshTimer = null;
 			await Promise.all(modelRefreshWork);
 		});
-		let stopAuthSweep: (() => void) | null = null;
+		let stopAuthSweep: (() => Promise<void>) | null = null;
 		startHooks.push(() => {
 			stopAuthSweep = authService.startExpiredAuthStateSweep();
 		});
-		stopHooks.push(() => {
-			stopAuthSweep?.();
+		stopHooks.push(async () => {
+			await stopAuthSweep?.();
 			stopAuthSweep = null;
 		});
 

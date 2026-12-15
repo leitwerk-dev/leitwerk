@@ -596,6 +596,15 @@ export const turnStartRecords = sqliteTable(
 	],
 );
 
+export const githubAdmissions = sqliteTable("github_admissions", {
+	actorId: text("actor_id").primaryKey(),
+	userId: integer("user_id").notNull(),
+	boundAt: text("bound_at").notNull(),
+	organization: text("organization").notNull(),
+	repository: text("repository"),
+	source: text("source", { enum: ["organization", "collaborator"] }).notNull(),
+});
+
 export const authSessions = sqliteTable(
 	"auth_sessions",
 	{

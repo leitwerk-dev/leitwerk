@@ -34,16 +34,19 @@ function resolved(request: FastifyRequest, actor: Actor): Actor {
 	request.actor = actor;
 	return actor;
 }
-export function authenticateBrowserRequest(
+export async function authenticateBrowserRequest(
 	auth: AuthService,
 	request: FastifyRequest,
-): Actor | null {
+): Promise<Actor | null> {
 	if (hasAuthorization(request)) return null;
 	if (!auth.config.enabled) return resolved(request, ADMIN_ACTOR);
-	const actor = auth.resolveSession(request.cookies?.[auth.config.sessionCookieName]);
+	const actor = await auth.resolveSession(request.cookies?.[auth.config.sessionCookieName]);
 	return actor ? resolved(request, actor) : null;
 }
-export function authenticateRequest(auth: AuthService, request: FastifyRequest): Actor | null {
+export async function authenticateRequest(
+	auth: AuthService,
+	request: FastifyRequest,
+): Promise<Actor | null> {
 	if (!hasAuthorization(request)) return authenticateBrowserRequest(auth, request);
 	request.tokenAudit = { operation: "bearer_request" };
 	const headerCount = request.raw.rawHeaders.filter(
@@ -58,7 +61,7 @@ export function authenticateRequest(auth: AuthService, request: FastifyRequest):
 		return null;
 	const match = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(header);
 	if (!match) return null;
-	const result = auth.apiTokens.resolve(match[1]);
+	const result = await auth.apiTokens.resolve(match[1]);
 	if (result.token) {
 		request.tokenAudit = {
 			/** @internal */
@@ -73,11 +76,11 @@ export function authenticateRequest(auth: AuthService, request: FastifyRequest):
 	}
 	return result.actor && result.token ? resolved(request, result.actor) : null;
 }
-export function requireApiActor(
+export async function requireApiActor(
 	auth: AuthService,
 	request: FastifyRequest,
 	reply: FastifyReply,
-): void {
-	if (!authenticateRequest(auth, request))
+): Promise<void> {
+	if (!(await authenticateRequest(auth, request)))
 		reply.code(401).send({ error: "Authentication required" });
 }

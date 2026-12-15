@@ -111,30 +111,30 @@ describe("OIDC admission", () => {
 			isActorAllowedByConfig({ ...actor, id: "identity:bob" }, auth, testOidcEvidence("bob")),
 		).toBe(false);
 	});
-	it("reevaluates both sessions and tokens against current policy, without leaking claims into actors", () => {
+	it("reevaluates both sessions and tokens against current policy, without leaking claims into actors", async () => {
 		const repos = createAllRepos(createOwnedInMemoryDatabase());
 		const evidence = testOidcEvidence("alice", claims);
 		const initial = createAuthService({ config: config(policy), repos });
 		const session = createTestSession(repos, actor, evidence);
-		const owner = initial.tokenOwnerForSession(session);
+		const owner = await initial.tokenOwnerForSession(session);
 		if (!owner) throw new Error("Expected session token owner");
 		const { secret } = initial.apiTokens.create(owner, "test", null);
-		expect(initial.resolveSession(session)).toEqual(actor);
-		expect(initial.apiTokens.resolve(secret).actor).toEqual(actor);
+		expect(await initial.resolveSession(session)).toEqual(actor);
+		expect((await initial.apiTokens.resolve(secret)).actor).toEqual(actor);
 		const any = createAuthService({
 			config: config({ ...policy, groups: ["missing"], match: "any" }),
 			repos,
 		});
-		expect(any.resolveSession(session)).toEqual(actor);
-		expect(any.apiTokens.resolve(secret).actor).toEqual(actor);
+		expect(await any.resolveSession(session)).toEqual(actor);
+		expect((await any.apiTokens.resolve(secret)).actor).toEqual(actor);
 		const all = createAuthService({
 			config: config({ ...policy, groups: ["missing"], match: "all" }),
 			repos,
 		});
-		expect(all.resolveSession(session)).toBeNull();
-		expect(all.apiTokens.resolve(secret).actor).toBeNull();
+		expect(await all.resolveSession(session)).toBeNull();
+		expect((await all.apiTokens.resolve(secret)).actor).toBeNull();
 	});
-	it("fails closed for existing tokens and sessions without evidence", () => {
+	it("fails closed for existing tokens and sessions without evidence", async () => {
 		const repos = createAllRepos(createOwnedInMemoryDatabase());
 		const auth = createAuthService({ config: config({ mode: "all" }), repos });
 		repos.authSessions.create({
@@ -142,9 +142,9 @@ describe("OIDC admission", () => {
 			actor,
 			expiresAt: new Date(Date.now() + 60000).toISOString(),
 		});
-		expect(auth.resolveSession("old")).toBeNull();
+		expect(await auth.resolveSession("old")).toBeNull();
 		const issued = auth.apiTokens.create(
-			createTestSessionOwner(auth, repos, actor, testOidcEvidence()),
+			await createTestSessionOwner(auth, repos, actor, testOidcEvidence()),
 			"test",
 			null,
 		);
@@ -157,7 +157,7 @@ describe("OIDC admission", () => {
 			secretHash: hashOpaqueToken(legacySecret),
 			owner: { ...stored.owner, oidcEvidence: null },
 		});
-		expect(auth.apiTokens.resolve(legacySecret).actor).toBeNull();
+		expect((await auth.apiTokens.resolve(legacySecret)).actor).toBeNull();
 	});
 	it.each([
 		{ idTokenClaims: { preferred_username: "alice" }, userInfoClaims: null },
@@ -190,7 +190,7 @@ describe("OIDC admission", () => {
 			else {
 				const login = await completion;
 				expect(login.actor).toEqual({ ...actor, displayName: "Alice" });
-				const information = auth.userInformation(login.sessionCookieValue);
+				const information = await auth.userInformation(login.sessionCookieValue);
 				expect(information).toMatchObject({
 					idTokenClaims: { sub: "subject-alice", nested: { roles: ["a"] } },
 					userInfoClaims: null,
@@ -221,12 +221,12 @@ describe("OIDC admission", () => {
 		}
 		const login = await completeLogin();
 		expect(login.actor).toEqual({ ...actor, displayName: "UserInfo name" });
-		expect(auth.userInformation(login.sessionCookieValue)).toMatchObject({
+		expect(await auth.userInformation(login.sessionCookieValue)).toMatchObject({
 			idTokenClaims: { preferred_username: "alice-id", groups: ["a"] },
 			userInfoClaims: { preferred_username: "alice", groups: ["b"] },
 			facts: { identity: "alice", groups: ["b"] },
 		});
-		expect(auth.resolveSession(login.sessionCookieValue)).toEqual(login.actor);
+		expect(await auth.resolveSession(login.sessionCookieValue)).toEqual(login.actor);
 	});
 	it.each([
 		"",
@@ -247,6 +247,6 @@ describe("OIDC admission", () => {
 		});
 		const login = await completeLogin();
 		expect(login.actor.displayName).toBe("alice");
-		expect(auth.resolveSession(login.sessionCookieValue)).toEqual(login.actor);
+		expect(await auth.resolveSession(login.sessionCookieValue)).toEqual(login.actor);
 	});
 });

@@ -26,4 +26,4 @@ To replace a token, create a new one, update the tool that uses it, and verify a
 
 To revoke every active token you own, use **Revoke all tokens**, then **Confirm revoke all**. Revocation takes effect immediately. Work already accepted and schedules already saved still run.
 
-Tokens remain active when you log out. For details on token policy and the management API, see [Security](../admin/security.md).
+Tokens remain active when you log out. If your installation uses GitHub collaborator access, losing both organization membership and repository access revokes your tokens. If you regain access, sign in and create a new token. For details on token policy and the management API, see [Security](../admin/security.md).

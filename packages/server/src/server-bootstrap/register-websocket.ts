@@ -15,6 +15,7 @@ const SERVER_HEARTBEAT_INTERVAL_MS = 30_000;
 // liveness without depending on the `ws` type declarations.
 interface LivenessSocket {
 	isAlive?: boolean;
+	authenticate?: () => Promise<boolean>;
 	readyState: number;
 	ping(): void;
 	terminate(): void;
@@ -26,12 +27,12 @@ export interface RegisterWebsocketOptions {
 	heartbeatIntervalMs?: number;
 }
 
-function authenticateClientWebSocket(
+async function authenticateClientWebSocket(
 	auth: AuthService,
 	request: FastifyRequest,
 	reply: FastifyReply,
-): void {
-	const actor = authenticateBrowserRequest(auth, request);
+): Promise<void> {
+	const actor = await authenticateBrowserRequest(auth, request);
 	if (!actor) {
 		reply.code(401).send({ error: "Authentication required" });
 		return;
@@ -67,6 +68,14 @@ export async function registerWebsocket(
 				continue;
 			}
 			client.isAlive = false;
+			if (client.authenticate) {
+				void client.authenticate().then(
+					(allowed) => {
+						if (!allowed) client.terminate();
+					},
+					() => client.terminate(),
+				);
+			}
 			try {
 				client.ping();
 			} catch {
@@ -108,13 +117,22 @@ export async function registerWebsocket(
 				? async (request, reply) => authenticateClientWebSocket(authService, request, reply)
 				: undefined,
 		},
-		(socket) => {
+		(socket, request) => {
 			broadcaster.addClient(socket);
 
 			// Register for the server-side heartbeat and mark alive on the
 			// underlying ws protocol pong (distinct from the app-level {type:pong}
 			// frame the client also receives).
 			const liveSocket = socket as unknown as LivenessSocket;
+			if (authService?.githubAccess?.collaborators) {
+				const session = request.cookies?.[authService.config.sessionCookieName];
+				const actor = request.actor?.id;
+				liveSocket.authenticate = async () => Boolean(await authService.resolveSession(session));
+				const detach = authService.githubAccess.onInvalidated((actorId) => {
+					if (actorId === actor) socket.terminate();
+				});
+				socket.once("close", detach);
+			}
 			liveSocket.isAlive = true;
 			liveClients.add(liveSocket);
 			liveSocket.on("pong", () => {

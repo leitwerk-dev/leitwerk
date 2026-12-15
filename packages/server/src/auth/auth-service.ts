@@ -14,7 +14,9 @@ import {
 	resolveAuthConfig,
 } from "./auth-config.js";
 import { generateOpaqueToken, hashOpaqueToken, isoFromNow } from "./auth-tokens.js";
+import { createGithubAccess, type GithubAccess } from "./github-access.js";
 import type { GithubOauthClient } from "./github-oauth-client.js";
+import { LoginError } from "./login-error.js";
 import type { OidcClient } from "./oidc-client.js";
 import type { OidcEvidence } from "./oidc-evidence.js";
 
@@ -38,47 +40,73 @@ export interface AuthSweepResult {
 export interface AuthService {
 	readonly config: ResolvedAuthConfig;
 	readonly apiTokens: ApiTokenService;
+	readonly githubAccess?: GithubAccess;
 	startLogin(): Promise<CreatedLoginFlow>;
 	completeLogin(input: { loginCookieValue: string; callbackUrl: URL }): Promise<CompletedLogin>;
-	resolveSession(cookieValue: string | undefined): Actor | null;
+	resolveSession(cookieValue: string | undefined): Promise<Actor | null>;
 	/** @internal */
-	tokenOwnerForSession(cookieValue: string | undefined): ApiTokenOwner | null;
-	userInformation(cookieValue: string | undefined): OidcEvidence | null;
+	tokenOwnerForSession(cookieValue: string | undefined): Promise<ApiTokenOwner | null>;
+	userInformation(cookieValue: string | undefined): Promise<OidcEvidence | null>;
 	logout(cookieValue: string | undefined): void;
 	sweepExpiredAuthState(): AuthSweepResult;
-	startExpiredAuthStateSweep(intervalMs?: number): () => void;
+	startExpiredAuthStateSweep(intervalMs?: number): () => Promise<void>;
 }
 
 const DEFAULT_AUTH_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 
 export function createAuthService(input: {
 	config: LeitwerkConfig;
-	repos: Pick<RepositoryBundle, "authSessions" | "authLoginFlows" | "apiTokens">;
+	repos: Pick<
+		RepositoryBundle,
+		"authSessions" | "authLoginFlows" | "apiTokens" | "githubAdmissions"
+	>;
 	oidcClient?: OidcClient;
 	githubClient?: GithubOauthClient;
+	githubAppFetch?: typeof fetch;
+	logger?: { warn(message: string): void };
 }): AuthService {
 	const auth = resolveAuthConfig(input.config);
-	const authClient = createAuthClient({ oidc: input.oidcClient, github: input.githubClient });
+	const provider = auth.providers[0];
+	const githubAccess =
+		auth.enabled && provider?.kind === "oauth2"
+			? createGithubAccess(
+					provider,
+					input.repos.githubAdmissions,
+					input.githubAppFetch,
+					input.logger,
+				)
+			: undefined;
+	const authClient = createAuthClient({
+		oidc: input.oidcClient,
+		github: input.githubClient,
+		githubAccess,
+	});
 	const sweepExpiredAuthState = (): AuthSweepResult => ({
 		sessions: input.repos.authSessions.deleteExpired(),
 		loginFlows: input.repos.authLoginFlows.deleteExpired(),
 	});
 	sweepExpiredAuthState();
 
-	function resolveSessionRecord(cookieValue: string | undefined) {
+	async function resolveSessionRecord(cookieValue: string | undefined) {
 		if (!auth.enabled || !cookieValue) return null;
 		const idHash = hashOpaqueToken(cookieValue);
 		const session = input.repos.authSessions.getValid(idHash);
 		if (!session) return null;
-		if (isActorAllowedByConfig(session.actor, auth, session.oidcEvidence)) return session;
-		input.repos.authSessions.delete(idHash);
-		return null;
+		if (!isActorAllowedByConfig(session.actor, auth, session.oidcEvidence)) {
+			input.repos.authSessions.delete(idHash);
+			return null;
+		}
+		if (!githubAccess?.collaborators) return session;
+		if (!(await githubAccess.allows(session.actor.id))) return null;
+		return input.repos.authSessions.getValid(idHash);
 	}
 
 	return {
 		config: auth,
+		githubAccess,
 		apiTokens: createApiTokenService({
 			auth,
+			githubAccess,
 			policy: resolveApiTokenPolicy(input.config.auth?.api_tokens),
 			repo: input.repos.apiTokens,
 		}),
@@ -109,7 +137,7 @@ export function createAuthService(input: {
 			const flowHash = hashOpaqueToken(loginCookieValue);
 			const flow = input.repos.authLoginFlows.getValid(flowHash);
 			if (!flow) {
-				throw new Error("Login flow expired or was not found");
+				throw new LoginError("expired", "Login flow expired or was not found");
 			}
 			input.repos.authLoginFlows.delete(flowHash);
 			const provider = auth.providers.find((p) => p.id === flow.providerId) ?? null;
@@ -117,7 +145,12 @@ export function createAuthService(input: {
 				throw new Error("Login provider is no longer configured");
 			}
 			if (callbackUrl.searchParams.get("state") !== flow.state) {
-				throw new Error("Invalid authentication state");
+				throw new LoginError("expired", "Invalid authentication state");
+			}
+			if (callbackUrl.searchParams.has("error")) {
+				throw new LoginError(
+					callbackUrl.searchParams.get("error") === "access_denied" ? "cancelled" : "unavailable",
+				);
 			}
 			const { actor, oidcEvidence } = await authClient.exchangeCallback({
 				provider,
@@ -126,7 +159,7 @@ export function createAuthService(input: {
 				pkceVerifier: flow.pkceVerifier,
 			});
 			if (!isActorAllowedByConfig(actor, auth, oidcEvidence)) {
-				throw new Error("Authenticated user does not satisfy admission policy");
+				throw new LoginError("denied", "Authenticated user does not satisfy admission policy");
 			}
 			const sessionCookieValue = generateOpaqueToken();
 			const expiresAt = isoFromNow(auth.sessionTtlMs);
@@ -139,14 +172,14 @@ export function createAuthService(input: {
 			return { sessionCookieValue, actor, expiresAt };
 		},
 
-		resolveSession(cookieValue) {
-			return resolveSessionRecord(cookieValue)?.actor ?? null;
+		async resolveSession(cookieValue) {
+			return (await resolveSessionRecord(cookieValue))?.actor ?? null;
 		},
 
-		tokenOwnerForSession(cookieValue) {
+		async tokenOwnerForSession(cookieValue) {
 			if (!auth.enabled)
 				return { kind: "anonymous", id: "anonymous", actor: ADMIN_ACTOR, providerBinding: null };
-			const session = resolveSessionRecord(cookieValue);
+			const session = await resolveSessionRecord(cookieValue);
 			if (!session) return null;
 			const provider = auth.providers.find((p) => p.id === session.actor.provider);
 			if (!provider) return null;
@@ -159,8 +192,8 @@ export function createAuthService(input: {
 			};
 		},
 
-		userInformation(cookieValue) {
-			return resolveSessionRecord(cookieValue)?.oidcEvidence ?? null;
+		async userInformation(cookieValue) {
+			return (await resolveSessionRecord(cookieValue))?.oidcEvidence ?? null;
 		},
 
 		logout(cookieValue) {
@@ -172,9 +205,30 @@ export function createAuthService(input: {
 		sweepExpiredAuthState,
 
 		startExpiredAuthStateSweep(intervalMs = DEFAULT_AUTH_SWEEP_INTERVAL_MS) {
-			const timer = setInterval(sweepExpiredAuthState, intervalMs);
+			let running: Promise<void> | undefined;
+			const controller = new AbortController();
+			function refreshGithub() {
+				if (!githubAccess?.collaborators || running) return;
+				running = githubAccess
+					.sweep(controller.signal)
+					.catch(() => {
+						input.logger?.warn("Failed to refresh GitHub admissions");
+					})
+					.finally(() => {
+						running = undefined;
+					});
+			}
+			refreshGithub();
+			const timer = setInterval(() => {
+				sweepExpiredAuthState();
+				refreshGithub();
+			}, intervalMs);
 			timer.unref?.();
-			return () => clearInterval(timer);
+			return async () => {
+				clearInterval(timer);
+				controller.abort();
+				await running;
+			};
 		},
 	};
 }

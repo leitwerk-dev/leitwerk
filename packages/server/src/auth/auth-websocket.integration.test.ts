@@ -119,7 +119,7 @@ describe("auth WebSocket guard", () => {
 			? { id: "identity:alice", kind: "user", provider: "identity" }
 			: ADMIN_ACTOR;
 		const { secret } = auth.apiTokens.create(
-			createTestSessionOwner(auth, repos, actor, testOidcEvidence()),
+			await createTestSessionOwner(auth, repos, actor, testOidcEvidence()),
 			"ws-denial",
 			null,
 		);

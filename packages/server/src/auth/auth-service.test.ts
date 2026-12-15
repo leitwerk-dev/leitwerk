@@ -95,7 +95,7 @@ describe("auth service login flow", () => {
 				};
 			},
 			async exchangeCallback() {
-				return { claims: { login: "alice", name: "Alice" } };
+				return { claims: { id: 21, login: "alice", name: "Alice" }, organizationMember: true };
 			},
 		};
 		const repos = createAllRepos(createInMemoryDatabase());
@@ -112,8 +112,8 @@ describe("auth service login flow", () => {
 			provider: "github",
 			displayName: "Alice",
 		});
-		expect(service.resolveSession(completed.sessionCookieValue)).toEqual(completed.actor);
-		expect(service.userInformation(completed.sessionCookieValue)).toBeNull();
+		expect(await service.resolveSession(completed.sessionCookieValue)).toEqual(completed.actor);
+		expect(await service.userInformation(completed.sessionCookieValue)).toBeNull();
 	});
 
 	it("creates a session for an allowlisted OIDC identity and resolves it from the opaque cookie", async () => {
@@ -123,14 +123,14 @@ describe("auth service login flow", () => {
 		const completed = await completeLogin();
 
 		expect(completed.actor.id).toBe("identity:alice");
-		expect(auth.resolveSession(completed.sessionCookieValue)).toMatchObject({
+		expect(await auth.resolveSession(completed.sessionCookieValue)).toMatchObject({
 			id: "identity:alice",
 			displayName: "Alice",
 		});
 		expect(repos.authSessions.getValid(completed.sessionCookieValue)).toBeNull();
 	});
 
-	it("rejects sessions for providers that are no longer configured", () => {
+	it("rejects sessions for providers that are no longer configured", async () => {
 		const repos = createAllRepos(createInMemoryDatabase());
 		const service = createAuthService({ config: testAuthConfig(), repos });
 		const rawSession = createTestSession(repos, {
@@ -139,7 +139,7 @@ describe("auth service login flow", () => {
 			provider: "codehost",
 		});
 
-		expect(service.resolveSession(rawSession)).toBeNull();
+		expect(await service.resolveSession(rawSession)).toBeNull();
 		expect(repos.authSessions.getValid(hashOpaqueToken(rawSession))).toBeNull();
 	});
 

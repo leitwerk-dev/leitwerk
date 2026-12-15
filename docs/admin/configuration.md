@@ -45,6 +45,18 @@ Non-loopback auth and session-transfer origins require HTTPS.
 - **OIDC provider fields**: `id`, `kind: oidc`, `issuer`, `client_id`, `client_secret`, and optional `redirect_uri` (default `<server.base_url>/auth/callback`), `scopes` (default `[openid, profile, email]`), `identity_claim` (default `preferred_username`), and `access`. OIDC `client_secret` accepts `${ENV_VAR}` placeholders expanded once, non-recursively at startup (missing or empty variables fail startup). `${ENV_VAR}` expansion applies only to OIDC `client_secret`, not GitHub `client_secret` or other fields.
 - **GitHub provider fields**: `id: github`, `kind: oauth2`, `client_id`, `client_secret` (literal value; `${ENV_VAR}` placeholders are not expanded), `organization`, optional `redirect_uri` (default `<server.base_url>/auth/callback`). Register `<server.base_url>/auth/callback` with `read:org`.
 
+### GitHub `collaborators` policy
+
+Omit `auth.providers[].collaborators` for organization-only access. When present, all fields below are required. Follow the [GitHub App setup and rollout steps](security.md#include-outside-collaborators) before enabling it.
+
+| Key | Value |
+| --- | --- |
+| `repository` | One repository name under `organization`, without an owner prefix. |
+| `app_id` | Positive numeric ID of the dedicated GitHub App. |
+| `installation_id` | Positive numeric ID of the installation on the organization. |
+| `private_key_file` | Absolute server path to the App's RSA private key in PEM format. |
+| `webhook_secret_file` | Absolute server path to the shared webhook secret. |
+
 ### OIDC `access` policy
 
 Without `access`, OIDC uses `auth.allowlist` (omitted or empty admits nobody). Combining `access` and `auth.allowlist` fails validation.

@@ -40,7 +40,7 @@ describe("GitHub OAuth client", () => {
 		const fetchMock = vi
 			.fn<typeof fetch>()
 			.mockResolvedValueOnce(jsonResponse({ access_token: "access-token" }))
-			.mockResolvedValueOnce(jsonResponse({ login: "Alice", name: "Alice A." }))
+			.mockResolvedValueOnce(jsonResponse({ id: 21, login: "Alice", name: "Alice A." }))
 			.mockResolvedValueOnce(jsonResponse({ state: "active", role: "member" }));
 		const client = createGithubOauthClient(fetchMock);
 
@@ -77,7 +77,7 @@ describe("GitHub OAuth client", () => {
 		const fetchMock = vi
 			.fn<typeof fetch>()
 			.mockResolvedValueOnce(jsonResponse({ access_token: "access-token" }))
-			.mockResolvedValueOnce(jsonResponse({ login: "alice" }))
+			.mockResolvedValueOnce(jsonResponse({ id: 21, login: "alice" }))
 			.mockResolvedValueOnce(membershipResponse);
 		const client = createGithubOauthClient(fetchMock);
 

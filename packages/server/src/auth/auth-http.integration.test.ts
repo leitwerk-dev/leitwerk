@@ -74,7 +74,7 @@ describe("auth HTTP guard", () => {
 		expect(bootstrap.body).not.toContain("operators");
 		expect(bootstrap.body).not.toContain("idTokenClaims");
 		const auth = createAuthService({ config: testAuthConfig(), repos });
-		const owner = auth.tokenOwnerForSession(session);
+		const owner = await auth.tokenOwnerForSession(session);
 		if (!owner) throw new Error("Expected session token owner");
 		const { secret } = auth.apiTokens.create(owner, "test", null);
 		for (const deniedHeaders of [
@@ -169,6 +169,54 @@ describe("auth HTTP guard", () => {
 		expect(response.statusCode).toBe(503);
 		expect(response.body).not.toContain("private-provider-discovery-detail");
 		expect(response.json()).toMatchObject({ error: expect.any(String) });
+	});
+
+	it.each([
+		["code=private-code&state=state", "Access denied"],
+		["code=private-code&state=bad", "Start a new sign-in"],
+		["error=access_denied&error_description=private-code&state=state", "Sign-in cancelled"],
+	])("shows a safe recovery page for browser callbacks with %s", async (params, title) => {
+		const { app } = await createAuthRouteHarness({
+			oidcClient: createOidcClient({
+				idTokenClaims: { sub: "private-id", preferred_username: "private-user" },
+			}),
+		});
+		const start = await app.inject("/auth/login");
+		const cookie = setCookieValues(start.headers["set-cookie"])[0].split(";")[0];
+		const response = await app.inject({
+			url: `/auth/callback?${params}`,
+			headers: { cookie, accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+		});
+		expect(response.statusCode).toBe(403);
+		expect(response.headers["content-type"]).toContain("text/html");
+		expect(response.headers["cache-control"]).toBe("no-store");
+		expect(response.headers["referrer-policy"]).toBe("no-referrer");
+		expect(response.headers["content-security-policy"]).toContain("default-src 'none'");
+		expect(response.body).toContain(`<h1>${title}</h1>`);
+		expect(response.body).toContain('href="/auth/login"');
+		expect(response.body).not.toContain("private-");
+		expect(setCookieValues(response.headers["set-cookie"])).toEqual([
+			expect.stringContaining("orch_test_session_login=;"),
+		]);
+	});
+
+	it("offers recovery for missing cookies and outages while preserving JSON for API clients", async () => {
+		const { app } = await createAuthRouteHarness({
+			oidcClient: createOidcClient({ startError: new Error("private-cause") }),
+		});
+		const headers = { accept: "text/html" };
+		const missing = await app.inject({ url: "/auth/callback", headers });
+		expect(missing.statusCode).toBe(400);
+		expect(missing.body).toContain("Start a new sign-in");
+		const unavailable = await app.inject({ url: "/auth/login", headers });
+		expect(unavailable.statusCode).toBe(503);
+		expect(unavailable.body).toContain("Sign-in is unavailable");
+		expect(unavailable.body).not.toContain("private-cause");
+		const json = await app.inject({
+			url: "/auth/callback",
+			headers: { accept: "application/json, text/html;q=0" },
+		});
+		expect(json.json()).toEqual({ error: "Missing login cookie" });
 	});
 
 	it("exchanges the callback for a session cookie and clears the login cookie", async () => {

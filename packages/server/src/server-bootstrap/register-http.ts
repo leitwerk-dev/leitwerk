@@ -70,7 +70,7 @@ export function registerHttp(input: {
 		) {
 			return;
 		}
-		requireApiActor(input.authService, request, reply);
+		await requireApiActor(input.authService, request, reply);
 	});
 	registerResultImageRoutes({
 		app: input.app,

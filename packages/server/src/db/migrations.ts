@@ -73,6 +73,7 @@ const ALL_TABLES = [
 	schema.mappedLlmItems,
 	schema.apiTokens,
 	schema.authSessions,
+	schema.githubAdmissions,
 	schema.authLoginFlows,
 	schema.turnAnnotations,
 	schema.workerLeases,
@@ -372,6 +373,11 @@ const HISTORY_INDEXES = [
 ] as const;
 
 const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
+	addTablesMigration(
+		"20261215_add_github_admissions",
+		[schema.githubAdmissions],
+		(sqlite) => hasExistingSchema(sqlite) && existingTableSql(sqlite, "github_admissions") === null,
+	),
 	addTablesMigration(
 		"20261009_add_watcher_checks",
 		[schema.watcherChecks],

@@ -399,6 +399,39 @@ describeIfHelm("Kubernetes Helm chart rendering", () => {
 		expect(rendered).not.toContain("broker_token");
 	});
 
+	it("mounts the optional GitHub login Secret only in the server and its preflight", () => {
+		const documents = renderChart({
+			"server.githubLogin.existingSecret": "login-credentials",
+			"server.preflight.enabled": true,
+			"server.storage.existingClaim": "server-data",
+			"server.existingConfigSecret": "runtime-config",
+			"gateway.enabled": true,
+		});
+		const consumers = documents.filter((doc) => JSON.stringify(doc).includes("login-credentials"));
+		expect(consumers).toHaveLength(2);
+		for (const resource of [
+			namedDocument(documents, "Deployment", "leitwerk-server"),
+			namedDocument(documents, "Job", "leitwerk-server-preflight"),
+		]) {
+			const pod = podSpec(resource);
+			expect(pod.volumes).toContainEqual({
+				name: "github-login",
+				secret: {
+					secretName: "login-credentials",
+					items: [
+						{ key: "private-key.pem", path: "private-key.pem" },
+						{ key: "webhook-secret", path: "webhook-secret" },
+					],
+				},
+			});
+			expect((pod.containers as JsonObject[])[0].volumeMounts).toContainEqual({
+				name: "github-login",
+				mountPath: "/etc/leitwerk/github-login",
+				readOnly: true,
+			});
+		}
+	});
+
 	it("mounts an external server PVC without rendering a chart-owned PVC", () => {
 		const documents = renderChart({ "server.storage.existingClaim": "leitwerk-server-data" });
 		const pvcs = findDocumentsByKind(documents, "PersistentVolumeClaim");

@@ -5,6 +5,7 @@ import type { LeitwerkDb } from "./database.js";
 import { createExecutionInspectionRepo } from "./execution-inspection-repo.js";
 import { createExternalWriteLogRepo } from "./external-write-log-repo.js";
 import { createFutureExecutionRepo } from "./future-execution-repo.js";
+import { createGithubAdmissionRepo } from "./github-admission-repo.js";
 import { createLaunchRunRepo } from "./launch-run-repo.js";
 import { createLauncherRecentValueRepo } from "./launcher-recent-value-repo.js";
 import { createMappedLlmRunRepo } from "./mapped-llm-run-repo.js";
@@ -126,6 +127,8 @@ export interface RepositoryBundle {
 	/** @internal */
 	apiTokens: ReturnType<typeof createApiTokenRepo>;
 	/** @internal */
+	githubAdmissions: ReturnType<typeof createGithubAdmissionRepo>;
+	/** @internal */
 	authSessions: ReturnType<typeof createAuthSessionRepo>;
 	/** @internal */
 	authLoginFlows: ReturnType<typeof createAuthLoginFlowRepo>;
@@ -184,6 +187,7 @@ export function createAllRepos(
 		skills: () => createSkillRepo(db),
 		processSkills: () => createProcessSkillRepo(db),
 		apiTokens: () => createApiTokenRepo(db),
+		githubAdmissions: () => createGithubAdmissionRepo(db),
 		authSessions: () => createAuthSessionRepo(db),
 		authLoginFlows: () => createAuthLoginFlowRepo(db),
 	};

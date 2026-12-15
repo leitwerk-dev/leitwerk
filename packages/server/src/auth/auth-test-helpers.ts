@@ -129,11 +129,11 @@ export function createTestSession(
 }
 
 /** @internal */
-export function createTestSessionOwner(
+export async function createTestSessionOwner(
 	auth: AuthService,
 	...session: Parameters<typeof createTestSession>
 ) {
-	const owner = auth.tokenOwnerForSession(createTestSession(...session));
+	const owner = await auth.tokenOwnerForSession(createTestSession(...session));
 	if (!owner) throw new Error("Expected session token owner");
 	return owner;
 }

@@ -17,7 +17,7 @@ import { createAllRepos } from "./repositories.js";
 
 const { createDatabase, closeOwnedSqlite, openOwnedSqlite } = createOwnedDatabaseScope();
 
-it("migrates legacy storage with sessions, processes and encrypted credentials; preserves token revocation after restart", () => {
+it("migrates legacy storage with sessions, processes and encrypted credentials; preserves token revocation after restart", async () => {
 	const root = mkdtempSync(join(tmpdir(), "leitwerk-api-token-migration-"));
 	const sqlitePath = join(root, "state.sqlite");
 	const cipher = createAes256GcmCredentialCipher(randomBytes(32));
@@ -50,8 +50,8 @@ it("migrates legacy storage with sessions, processes and encrypted credentials; 
 		expect(repos.providerCredentials.get("example")?.payload).toBe("encrypted-provider-secret");
 		expect(repos.processes.getById("existing")?.id).toBe("existing");
 		const auth = createAuthService({ config, repos });
-		expect(auth.resolveSession("old-session")).toBeNull();
-		const owner = createTestSessionOwner(auth, repos, actor, testOidcEvidence());
+		expect(await auth.resolveSession("old-session")).toBeNull();
+		const owner = await createTestSessionOwner(auth, repos, actor, testOidcEvidence());
 		const created = auth.apiTokens.create(owner, "restart", null);
 		expect(readFileSync(sqlitePath).includes(Buffer.from(created.secret))).toBe(false);
 		expect(JSON.stringify(db.$client.prepare("SELECT * FROM api_tokens").all())).not.toContain(
@@ -64,8 +64,8 @@ it("migrates legacy storage with sessions, processes and encrypted credentials; 
 			config,
 			repos: createAllRepos(db, { credentialCipher: cipher }),
 		});
-		expect(restarted.resolveSession("old-session")).toBeNull();
-		expect(restarted.apiTokens.resolve(created.secret).actor).toBeNull();
+		expect(await restarted.resolveSession("old-session")).toBeNull();
+		expect((await restarted.apiTokens.resolve(created.secret)).actor).toBeNull();
 		expect(restarted.apiTokens.list(owner)[0].revokedAt).not.toBeNull();
 		closeDatabase(db);
 	} finally {

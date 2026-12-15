@@ -83,7 +83,7 @@ export function isActorAllowedByConfig(
 	const provider = auth.providers.find((candidate) => candidate.id === actor.provider);
 	if (!provider || !actor.id.startsWith(`${actor.provider}:`)) return false;
 	return (
-		provider.kind === "oauth2" ||
+		(provider.kind === "oauth2" && !evidence) ||
 		(provider.kind === "oidc" && evidenceAllows(actor, provider, evidence, auth.allowlist))
 	);
 }

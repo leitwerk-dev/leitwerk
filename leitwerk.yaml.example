@@ -52,6 +52,22 @@ session_transfer:
 #   # Deprecated compatibility path: allowlist: [alice, bob]
 #   # Do not combine allowlist with provider access policies.
 
+# To use GitHub, replace the OIDC provider above with this provider.
+# Omit collaborators for organization-only login. See docs/admin/security.md
+# before enabling full application access for repository collaborators.
+#   providers:
+#     - id: github
+#       kind: oauth2
+#       client_id: "oauth-client-id"
+#       client_secret: "oauth-client-secret"
+#       organization: leitwerk-dev
+#       collaborators:
+#         repository: leitwerk
+#         app_id: 12345
+#         installation_id: 67890
+#         private_key_file: /etc/leitwerk/github-login/private-key.pem
+#         webhook_secret_file: /etc/leitwerk/github-login/webhook-secret
+
 components: {}
 
 # Optional server-owned formatting rules for plan-derived Git commit messages.

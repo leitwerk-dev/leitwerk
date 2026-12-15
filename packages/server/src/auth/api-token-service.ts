@@ -14,6 +14,7 @@ import {
 	type ResolvedAuthProvider,
 } from "./auth-config.js";
 import { generateOpaqueToken, hashOpaqueToken } from "./auth-tokens.js";
+import type { GithubAccess } from "./github-access.js";
 
 /** @internal */
 export function tokenProviderBinding(provider: ResolvedAuthProvider): TokenProviderBinding {
@@ -41,6 +42,7 @@ export function createApiTokenService(input: {
 	auth: ResolvedAuthConfig;
 	policy: ApiTokenPolicy;
 	repo: RepositoryBundle["apiTokens"];
+	githubAccess?: GithubAccess;
 }) {
 	const { auth, policy, repo } = input;
 	// This permanent transition runs even when token issuance/authentication is disabled.
@@ -73,7 +75,7 @@ export function createApiTokenService(input: {
 			}
 			return { token: tokenMetadata(token), secret };
 		},
-		resolve(secret: string): { actor: Actor | null; token: ApiTokenRecord | null } {
+		async resolve(secret: string): Promise<{ actor: Actor | null; token: ApiTokenRecord | null }> {
 			if (!/^lwk_pat_[A-Za-z0-9_-]{43}$/.test(secret)) return { actor: null, token: null };
 			let token: ApiTokenRecord | null;
 			try {
@@ -103,6 +105,17 @@ export function createApiTokenService(input: {
 					!provider ||
 					JSON.stringify(tokenProviderBinding(provider)) !==
 						JSON.stringify(token.owner.providerBinding)
+				)
+					return denied;
+			}
+			if (input.githubAccess?.collaborators) {
+				if (!(await input.githubAccess.allows(token.owner.id))) return denied;
+				// Recheck after network I/O in case this token expired or was revoked.
+				const current = repo.findByHash(token.secretHash);
+				if (
+					!current ||
+					current.revokedAt ||
+					(current.expiresAt !== null && current.expiresAt <= new Date().toISOString())
 				)
 					return denied;
 			}

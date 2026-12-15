@@ -15,7 +15,7 @@ import { createAllRepos } from "./repositories.js";
 
 const { createDatabase, closeOwnedSqlite, openOwnedSqlite } = createOwnedDatabaseScope();
 
-it("migrates file-backed sessions and tokens without evidence, preserves data and requires reauthentication", () => {
+it("migrates file-backed sessions and tokens without evidence, preserves data and requires reauthentication", async () => {
 	const root = mkdtempSync(join(tmpdir(), "leitwerk-oidc-evidence-"));
 	const sqlitePath = join(root, "state.sqlite");
 	try {
@@ -25,7 +25,7 @@ it("migrates file-backed sessions and tokens without evidence, preserves data an
 		const actor = { id: "identity:alice", kind: "user" as const, provider: "identity" };
 		const auth = createAuthService({ config, repos });
 		const token = auth.apiTokens.create(
-			createTestSessionOwner(auth, repos, actor, testOidcEvidence()),
+			await createTestSessionOwner(auth, repos, actor, testOidcEvidence()),
 			"legacy token",
 			null,
 		);
@@ -53,8 +53,8 @@ it("migrates file-backed sessions and tokens without evidence, preserves data an
 			repos.apiTokens.list({ kind: "user", id: actor.id, actor, providerBinding: null })[0].name,
 		).toBe("legacy token");
 		const restarted = createAuthService({ config, repos });
-		expect(restarted.resolveSession("legacy")).toBeNull();
-		expect(restarted.apiTokens.resolve(token.secret).actor).toBeNull();
+		expect(await restarted.resolveSession("legacy")).toBeNull();
+		expect((await restarted.apiTokens.resolve(token.secret)).actor).toBeNull();
 		closeDatabase(db);
 	} finally {
 		closeOwnedSqlite();
