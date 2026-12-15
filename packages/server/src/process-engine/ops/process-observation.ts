@@ -1,5 +1,4 @@
 import type { ProcessObservationUpdate } from "@leitwerk-dev/process-sdk";
-import { planCancelScheduledAction } from "../../future-execution/transition-planner.js";
 import { accept, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { reserveSelectedTurnStart } from "../transitions.js";
@@ -55,13 +54,6 @@ export const ApplyProcessObservation: OperationSpec<
 			if (input.interrupt && !definition.turns.has(input.interrupt.turnId))
 				return reject("invalid_transition", "Maintenance recovery turn is unavailable");
 			supersedeExecution(mutation, deps);
-			for (const execution of deps.futureExecutions.listByInstance(process.id)) {
-				const plan = planCancelScheduledAction(execution, process.id);
-				if (plan)
-					mutation.write((tx) => {
-						tx.applyFuture(plan);
-					});
-			}
 			writeTurnWait(mutation, null);
 			mutation.patch.currentExecution = null;
 			mutation.patch.selectedTurnId = input.lifecycleStatus

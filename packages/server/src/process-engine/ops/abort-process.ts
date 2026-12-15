@@ -1,6 +1,5 @@
 import { type Actor, SYSTEM_ACTOR, toErrorMessage } from "@leitwerk-dev/domain";
 import { canAbort } from "../../domain-logic/process-state-machine.js";
-import { futureUpdatedFrame } from "../../future-execution/support.js";
 import { planCancelScheduledAction } from "../../future-execution/transition-planner.js";
 import { accept, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
@@ -21,6 +20,10 @@ export function supersedeExecution(
 		return reject("stale_turn_record", "The approval's turn is no longer active");
 	mutation.write((tx) => {
 		tx.repos.mappedRuns.abortActiveByInstance(id);
+		for (const execution of tx.repos.futureExecutions.listByInstance(id)) {
+			const plan = planCancelScheduledAction(execution, id);
+			if (plan) tx.applyFuture(plan);
+		}
 		if (start?.state.kind === "starting") {
 			tx.changeStart({
 				id: start.id,
@@ -106,14 +109,6 @@ export const AbortProcess: OperationSpec<AbortProcessInput> = {
 				},
 				actor,
 			);
-		}
-		for (const execution of deps.futureExecutions.listByInstance(process.id)) {
-			const plan = planCancelScheduledAction(execution, process.id);
-			if (!plan) continue;
-			mutation.write((tx) => {
-				tx.applyFuture(plan);
-			});
-			mutation.broadcasts.push(futureUpdatedFrame(execution, "deleted"));
 		}
 		return accept({ mutation });
 	},

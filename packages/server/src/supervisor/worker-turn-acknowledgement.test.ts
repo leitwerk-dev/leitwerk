@@ -226,7 +226,14 @@ describe("worker turn acknowledgements through durable recording", () => {
 		);
 		expect(s.deps.turnRecords.getById("turn")?.status).toBe("running");
 		expect(s.deps.processes.getById(s.process.id)?.lifecycleStatus).toBe("active");
-		expect(s.send).toHaveBeenCalledTimes(1);
+		expect(s.send).toHaveBeenLastCalledWith(
+			s.process.id,
+			s.lease.workerId,
+			expect.objectContaining({
+				type: "worker.turn_terminal_rejected",
+				payload: { turnRecordId: "turn" },
+			}),
+		);
 	});
 
 	it("keeps a retry authoritative over an old worker outcome queued behind it", async () => {

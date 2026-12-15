@@ -140,6 +140,8 @@ describe("ipc-decode", () => {
 		});
 		expect(decodeServerToWorkerMessage(accepted)).toEqual({ ok: true, message: accepted });
 		expect(decodeServerToWorkerMessage(terminal)).toEqual({ ok: true, message: terminal });
+		const rejection = { ...terminal, type: "worker.turn_terminal_rejected" };
+		expect(decodeServerToWorkerMessage(rejection)).toEqual({ ok: true, message: rejection });
 		expect(decodeWorkerToServerMessage(update)).toEqual({ ok: true, message: update });
 	});
 

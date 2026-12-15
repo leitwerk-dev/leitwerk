@@ -230,7 +230,7 @@ Set `askQuestions: true` to enable the durable `ask_questions` tool. An optional
 
 Use `turnEnd: { outcome, to }` for one fixed result or `outcomes` for named choices. Declare exactly one of these. A static route selects `to`, `complete: true`, or `lifecycleStatus: "completed" | "aborted"`. An outcome without a target keeps the current turn selected.
 
-Routing back to the same worker turn normally starts a new execution. To wait for an external action first, return `{ processPatch: { lifecycleStatus: "waiting" } }` from the outcome effect. The server honors this wait for both static and branch routes without reserving another worker start.
+The declared outcome route still applies when a handler reselects its active turn. Routing back to the same worker turn normally starts a new execution. To wait for an external action first, return `{ processPatch: { lifecycleStatus: "waiting" } }` from the outcome effect. The server honors this wait for both static and branch routes without reserving another worker start.
 
 An outcome's `effect({ ctx, event })` can return a new `state`, a `processPatch`, or `queueInput`. For a state-dependent route, supply `branches` and `choose` together. The server applies the effect before choosing a branch and persists the resulting state and route together.
 

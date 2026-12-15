@@ -32,6 +32,7 @@ import type {
 	UpdateProcessTurnRecordInput,
 } from "../db/process-turn-record-repo.js";
 import type { RepositoryBundle } from "../db/repositories.js";
+import { futureUpdatedFrame } from "../future-execution/support.js";
 import {
 	applyRequiredFutureExecutionTransitionPlan,
 	type FutureExecutionTransitionPlan,
@@ -244,7 +245,11 @@ export class MutationContext {
 	}
 
 	applyFuture(plan: FutureExecutionTransitionPlan) {
-		applyRequiredFutureExecutionTransitionPlan(this.repos.futureExecutions, plan);
+		const { previous, execution } = applyRequiredFutureExecutionTransitionPlan(
+			this.repos.futureExecutions,
+			plan,
+		);
+		this.frames.push(futureUpdatedFrame(execution ?? previous, execution ? "updated" : "deleted"));
 	}
 
 	private patchProcess(before: ProcessInstance, mutation: Mutation) {
@@ -256,10 +261,10 @@ export class MutationContext {
 		});
 		if (!process) throw new Error(`Process '${this.instanceId}' disappeared during commit`);
 		const patch = Object.fromEntries(Object.entries(process).filter(changed));
-		const changedFields = Object.keys(patch);
-		if (!changedFields.length && !mutation.refreshExecution) return process;
-		patch.updatedAt = process.updatedAt;
 		if (mutation.refreshExecution) patch.currentExecution = process.currentExecution;
+		const changedFields = Object.keys(patch);
+		if (!changedFields.length) return process;
+		patch.updatedAt = process.updatedAt;
 		this.frames.push({
 			type: "process.updated",
 			instanceId: this.instanceId,

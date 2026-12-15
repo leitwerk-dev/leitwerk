@@ -1,9 +1,10 @@
 import {
 	buildFailedTurnRecoveryMetadata,
+	isWorkerErrorClass,
 	type ProcessTurnRecord,
 	type TurnFailedPayload,
 } from "@leitwerk-dev/domain";
-import { accept, admitTerminalReport, type OperationSpec } from "../decision.js";
+import { accept, admitTerminalReport, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 
 /** @internal */
@@ -69,6 +70,8 @@ export const TurnFailed: OperationSpec<TurnFailedInput> = {
 	decide(ctx, { payload }) {
 		const admission = admitTerminalReport(ctx, payload);
 		if (!admission.ok) return admission;
+		if (payload.errorClass !== undefined && !isWorkerErrorClass(payload.errorClass))
+			return reject("invalid_error_class", "Invalid worker error class");
 		const mutation = new Mutation(ctx.process);
 		failTurn(mutation, admission.record, payload);
 		return accept({ mutation });

@@ -7,7 +7,6 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { generateId, now } from "../../db/repo-helpers.js";
 import { evaluateScheduledActionLock } from "../../domain-logic/scheduled-action-lock.js";
-import { futureUpdatedFrame } from "../../future-execution/support.js";
 import { planConsumeFutureExecution } from "../../future-execution/transition-planner.js";
 import { planProcessAction } from "../../process-action-planner.js";
 import { presentProcessModelPolicyFailure } from "../../process-model-policy/index.js";
@@ -327,7 +326,6 @@ export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unk
 			mutation.write((tx) => {
 				tx.applyFuture(plan);
 			});
-			mutation.broadcasts.push(futureUpdatedFrame(scheduledAction, "deleted"));
 		}
 		return accept<Record<string, unknown>>({
 			mutation,

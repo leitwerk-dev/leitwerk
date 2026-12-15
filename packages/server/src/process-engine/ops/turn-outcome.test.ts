@@ -285,38 +285,34 @@ describe("turn outcomes", () => {
 		expect(supervisor.spawnCalls).toEqual([]);
 	});
 
-	it.each(["active", "waiting"])("honors an automatic self-route ending %s", async (status) => {
+	it.each([
+		true,
+		false,
+	])("applies the declared automatic route after reselection (complete=%s)", async (complete) => {
+		const deliver = createFixtureAutomaticTurn();
+		deliver.turnEnd = { outcome: "done", complete };
 		const { submit, deps, id, supervisor } = fixture(
 			{
-				...createFixtureProcess({
-					id: "delivery",
-					entry: "deliver",
-					turns: { deliver: createFixtureAutomaticTurn() },
-				}),
+				...createFixtureProcess({ id: "delivery", entry: "deliver", turns: { deliver } }),
 				server: {
 					turnOutcomeHandlers: {
-						deliver: async (_event, ctx) => {
-							await ctx.transition({ turnId: "deliver" });
-							if (status === "waiting")
-								ctx.applyLifecycleEffects?.({ processPatch: { lifecycleStatus: "waiting" } });
-						},
+						deliver: (_event, ctx) => ctx.transition({ turnId: "deliver" }),
 					},
 				},
 			},
 			"deliver",
 		);
-		const active = status === "active";
 		expect(await submit("done", {})).toMatchObject({
 			ok: true,
 			process: {
-				selectedTurnId: "deliver",
-				lifecycleStatus: status,
-				currentExecution: active ? { kind: "worker_start" } : null,
+				selectedTurnId: complete ? null : "deliver",
+				lifecycleStatus: complete ? "completed" : "active",
+				currentExecution: complete ? null : { kind: "worker_start" },
 			},
 		});
-		expect(deps.turnStarts.listByInstance(id)).toHaveLength(active ? 2 : 1);
+		expect(deps.turnStarts.listByInstance(id)).toHaveLength(complete ? 1 : 2);
 		expect(supervisor.stopCalls).toHaveLength(1);
-		expect(supervisor.spawnCalls).toEqual(active ? [id] : []);
+		expect(supervisor.spawnCalls).toEqual(complete ? [] : [id]);
 	});
 
 	it("links the milestone to the start reached after skipping an empty mapped turn", async () => {

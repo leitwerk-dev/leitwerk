@@ -210,6 +210,12 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 					payload: { turnRecordId },
 				});
 			},
+			onTurnTerminalRejected: (instanceId, workerId, turnRecordId) => {
+				sendToWorker(instanceId, workerId, {
+					type: "worker.turn_terminal_rejected",
+					payload: { turnRecordId },
+				});
+			},
 			onTurnFailedRecorded: callbacks.onTurnFailedRecorded,
 			onTurnTerminalRecordingFailed: callbacks.onTurnTerminalRecordingFailed,
 		},

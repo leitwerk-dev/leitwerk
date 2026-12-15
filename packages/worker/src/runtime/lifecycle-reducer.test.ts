@@ -287,6 +287,22 @@ describe("worker runtime reducer", () => {
 		});
 		expect(protocolTypes(retried.outputs)).toContain("worker.turn_outcome");
 
+		const reject = (turnRecordId: string) =>
+			reduceWorkerRuntime(retried.state, {
+				kind: "server_message",
+				message: {
+					type: "worker.turn_terminal_rejected",
+					payload: { turnRecordId },
+				} as ServerToWorkerMessage,
+			});
+		expect(reject("old").state).toEqual(retried.state);
+		const rejected = reject("record_1");
+		expect(protocolTypes(rejected.outputs)).toContain("worker.cleanup_started");
+		expect(rejected.state.timers.terminal_ack).toBeNull();
+		expect(
+			protocolTypes(reduceWorkerRuntime(rejected.state, { kind: "transport_connected" }).outputs),
+		).not.toContain("worker.turn_outcome");
+
 		const reconnected = reduceWorkerRuntime(retried.state, { kind: "transport_connected" });
 		expect(protocolTypes(reconnected.outputs)).toContain("worker.turn_outcome");
 
@@ -317,7 +333,7 @@ describe("worker runtime reducer", () => {
 
 		expect(failed.state.work.publication).toEqual({ kind: "none" });
 		expect(protocolTypes(failed.outputs)).toContain("worker.turn_failed");
-		expect(protocolTypes(failed.outputs)).toContain("worker.lifecycle_parked");
+		expect(protocolTypes(failed.outputs)).not.toContain("worker.lifecycle_parked");
 		expect(protocolTypes(failed.outputs)).not.toContain("worker.turn_outcome");
 	});
 

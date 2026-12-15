@@ -1,5 +1,6 @@
 import { ADMIN_ACTOR } from "@leitwerk-dev/domain";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createExtensionHost } from "../extensions/extension-host.js";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { createFakeWorkerSupervisor } from "../test-helpers/fake-worker-supervisor.js";
 import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
@@ -25,6 +26,7 @@ function setup(kind: "bootstrap_failed" | "preparation_failed" = "bootstrap_fail
 	const engineDeps = {
 		...deps,
 		processGraphs,
+		extensionHost: createExtensionHost(),
 		processOperations,
 		getSupervisor: () => supervisor,
 	};
@@ -201,10 +203,19 @@ describe("automatic startup recovery", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-10-14T12:00:00Z"));
 		const s = setup();
+		const broadcast = vi.spyOn(s.deps.broadcaster, "broadcast");
+		const updated = vi.fn();
+		s.engineDeps.extensionHost.on("process_updated", updated);
 		const recover = () => s.engine.retryStartupAutomatically(s.process.id, s.currentStart().id);
 		expect(await recover()).toMatchObject({
 			ok: true,
 			data: { status: "waiting", starts: 1, nextRetryAt: "2026-10-14T12:00:30.000Z" },
+		});
+		const changedFields = expect.arrayContaining(["currentExecution"]);
+		expect(updated).toHaveBeenCalledWith(expect.objectContaining({ changedFields }));
+		expect(broadcast.mock.calls[0][0]).toMatchObject({
+			type: "process.updated",
+			payload: { changedFields },
 		});
 		vi.setSystemTime(new Date("2026-10-14T12:00:20Z"));
 		s.engine = createProcessEngine(s.engineDeps);

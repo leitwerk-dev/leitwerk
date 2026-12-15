@@ -185,11 +185,7 @@ async function applyOutcome(
 			if (failure) return failure;
 		}
 		const candidate = mutation.process;
-		if (
-			mutation.start?.turnType !== "automatic" &&
-			candidate.selectedTurnId === turnId &&
-			candidate.lifecycleStatus === "active"
-		) {
+		if (candidate.selectedTurnId === turnId && candidate.lifecycleStatus === "active") {
 			const route = findOutcomeTransition(processGraphs, process.processId, turnId, outcome);
 			if (route && (!mutation.start || route.toTurnId !== turnId)) {
 				// A same-turn handler reservation is provisional until the declared route is applied.
@@ -369,7 +365,7 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 			{
 				...input.payload,
 				turnType: record.turnType,
-				pathType: input.payload.pathType ?? record.pathType,
+				pathType: record.pathType,
 			},
 			definition,
 		);
