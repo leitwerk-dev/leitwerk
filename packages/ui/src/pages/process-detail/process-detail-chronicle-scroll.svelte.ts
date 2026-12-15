@@ -158,6 +158,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 	let observedViewportLayout: {
 		viewport: HTMLDivElement;
 		width: number;
+		height: number;
 		scrollTop: number;
 	} | null = null;
 	let reflowScrollTop: number | null = null;
@@ -560,9 +561,16 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 
 	function observeViewportLayout(viewport: HTMLDivElement) {
 		const previous = observedViewportLayout;
+		// Hiding the return button after a reflow grows the viewport. The browser
+		// can clamp scrollTop to the new end in a separate scroll event.
+		const clampedAfterGrowth =
+			previous &&
+			previous.height < viewport.clientHeight &&
+			previous.scrollTop > viewport.scrollTop &&
+			viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1;
 		if (
 			previous?.viewport === viewport &&
-			previous.width !== viewport.clientWidth &&
+			(previous.width !== viewport.clientWidth || clampedAfterGrowth) &&
 			!isInitializingToBottom &&
 			!shouldFollowLiveTail
 		) {
@@ -575,6 +583,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		observedViewportLayout = {
 			viewport,
 			width: viewport.clientWidth,
+			height: viewport.clientHeight,
 			scrollTop: viewport.scrollTop,
 		};
 	}

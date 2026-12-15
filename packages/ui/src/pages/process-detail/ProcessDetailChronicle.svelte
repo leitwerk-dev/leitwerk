@@ -136,7 +136,7 @@ const showCompactActionComposer = $derived(
 	chronicleScroll.showJumpToLatest &&
 		(actionsController.actionSectionActions.length > 0 ||
 			Boolean(actionsController.actionConfirmation)) &&
-		!detail?.questionRequests.some((request) => request.status === "open"),
+		!detail?.questionRequests?.some((request) => request.status === "open"),
 );
 
 function openFocusedReasoningDetails() {

@@ -80,11 +80,6 @@ const step = $derived(
 		(node) => node.turnId === (target.scope === "step" ? target.turnId : execution?.turnId),
 	),
 );
-const source = $derived(
-	data.summary?.origin.conversation.state === "recorded"
-		? data.summary.origin.conversation.value
-		: null,
-);
 const renderers = $derived(createToolRendererIndex(detail?.toolRenderers ?? []));
 const sections = $derived(
 	target.scope === "execution"
@@ -116,7 +111,7 @@ const sections = $derived(
       <p class="execution-facts"><code>{target.turnRecordId}</code>{#if execution}<span>{execution.turnType} · {execution.status}</span><time datetime={execution.startedAt}>{formatLocalDateTime24Hour(execution.startedAt)}</time>{#if execution.endedAt}<span>{Math.max(0, Math.round((Date.parse(execution.endedAt) - Date.parse(execution.startedAt))/1000))}s</span>{/if}{/if}
       {#if data.summary?.model.state === "recorded"}<span>{data.summary.model.value.provider} / {data.summary.model.value.id}</span>{/if}
       {#if data.summary?.usage}<ChronicleUsageStats usage={data.summary.usage} />{/if}</p>
-      <div class="context-summary"><p>{data.summary?.origin.summary ?? data.summaryError ?? "Loading context origin…"}</p><div>{#if source?.turnRecordId}<button class="breadcrumb" onclick={() => onNavigate({scope:"execution", turnRecordId:source.turnRecordId ?? "", section:"trace", entryId:source.entryId, boundaryFor:target.turnRecordId})}>Open source boundary</button>{/if}<button class="breadcrumb" onclick={() => onNavigate({scope:"process", section:"context-map", turnRecordId:target.turnRecordId})}>View in context map</button></div></div>
+      <p class="context-summary">{data.summary?.origin.summary ?? data.summaryError ?? "Loading context origin…"}</p>
       </details>
     {/if}
   </header>
@@ -129,7 +124,7 @@ const sections = $derived(
     {#if error && detail}<p role="status">Couldn't refresh process details: {error}. Showing the last loaded details.</p>{/if}
     {#if target.scope === "invalid"}<p role="status">{target.reason}</p>
     {:else if target.scope === "execution"}
-      <ExecutionDetails {target} {data} toolRendererIndex={renderers} questions={detail?.questionRequests.filter(request => request.turnRecordId === target.turnRecordId) ?? []} {onNavigate} onChronicle={() => onChronicle({turnRecordId:target.turnRecordId})} {onReady} />
+      <ExecutionDetails {target} {data} toolRendererIndex={renderers} questions={detail?.questionRequests?.filter(request => request.turnRecordId === target.turnRecordId) ?? []} {onNavigate} onChronicle={() => onChronicle({turnRecordId:target.turnRecordId})} {onReady} />
     {:else if !detail}<p role="status">{error ?? "Loading process…"}</p>
     {:else}<ProcessReference {detail} {target} {onNavigate} {onChronicle} {onShowSummary} {onReady} />{/if}
   </div>
@@ -139,7 +134,7 @@ const sections = $derived(
 .breadcrumb {border:0; padding:0; background:transparent; color:var(--chronicle-accent); font:inherit; cursor:pointer; text-decoration:underline; text-underline-offset:3px;}
 .identity-row {display:flex; justify-content:space-between; align-items:start; gap:var(--space-md); flex-wrap:wrap;} .execution-nav {display:flex; gap:var(--space-xs);}
 .execution-facts {display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-xs) var(--space-md); margin:0 0 var(--space-xs); font-size:var(--type-caption); color:var(--chronicle-text-muted); font-variant-numeric:tabular-nums;}
-.context-summary {display:flex; gap:var(--space-sm) var(--space-md); align-items:baseline; justify-content:space-between; flex-wrap:wrap; padding:var(--space-sm) var(--space-md); background:var(--chronicle-panel-muted); border-radius:var(--radius-sm); font-size:var(--type-body-sm); margin-top:var(--space-sm);} .context-summary p {margin:0; overflow-wrap:anywhere;} .context-summary > div {display:flex; gap:var(--space-md); flex-wrap:wrap;}
+.context-summary {margin:var(--space-sm) 0 0; overflow-wrap:anywhere; padding:var(--space-sm) var(--space-md); background:var(--chronicle-panel-muted); border-radius:var(--radius-sm); font-size:var(--type-body-sm);}
 .inspector {display:flex; flex-direction:column; height:100%; min-height:0; min-width:0; background:var(--chronicle-card-surface); color:var(--chronicle-text);}
 .inspector-header {
   flex: none;
@@ -191,7 +186,7 @@ nav a:focus-visible { outline-offset: -2px; }
   .identity-row { gap: var(--space-2xs) 10px; }
   h1 { font-size: var(--type-title-sm); }
   .execution-facts { gap: var(--space-2xs) var(--space-sm); }
-  .context-summary { padding: var(--space-xs) 10px; gap: 5px; }
+  .context-summary { padding: var(--space-xs) 10px; }
   nav { padding-inline: var(--space-xs); gap: var(--space-sm); }
   nav a { min-height: 44px; display: flex; align-items: center; }
   .inspector-scroll { padding: var(--space-sm) var(--space-xs); }
