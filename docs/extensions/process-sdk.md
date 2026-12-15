@@ -117,6 +117,8 @@ Each factory returns a turn definition. You can also supply a plain definition w
 | `humanTurn` | Waits for an operator action or a declared external action. |
 | `externalTurn` | Waits for an external source without allocating a worker. |
 
+Let TypeScript infer the type arguments to `llmTurn` from the declaration when using `prepare` or named products. Passing only `<Params, State>` defaults the prepared value to `unknown` and product names to `string`.
+
 Set `happyPath` to the expected sequence of successful turns for navigation. Workflow inspection reads static routes, tools, and products without executing prompts, item selectors, or tool resolvers. A multi-repository process still has one durable instance and one execution tree.
 
 ## Products
@@ -130,6 +132,8 @@ A product is a named Markdown result. Its name must match `^[a-z][a-z0-9-]*$`. T
 | `publishedProduct: "plan"` | Publish the captured result as `plan`. |
 | `consumedProducts: ["plan"]` | Require nonblank Markdown and expose it as `ctx.input.plan`. |
 | `optionalConsumedProducts: ["plan"]` | Expose `ctx.input.plan` when present. |
+
+A turn that publishes a product must capture Markdown on every publishing route. Declare `turnResultMarkdown` on the turn or name a required string parameter on each outcome.
 
 Every consumed product, including an optional one, needs a publisher in the same process. To publish from just one outcome, put `publishedProduct` and `turnResultMarkdownParameter` on that outcome and declare the named parameter as a required string. See [Outcome tools](agent-tools.md#outcome-tools).
 

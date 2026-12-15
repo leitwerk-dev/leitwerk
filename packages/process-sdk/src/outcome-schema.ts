@@ -3,6 +3,7 @@ import type {
 	OutcomeToolArrayItemSpec,
 	OutcomeToolParameterSpec,
 	OutcomeToolSpec,
+	TurnResultMarkdownBehavior,
 } from "./types.js";
 
 /** A structural error relative to the submitted tool arguments. @public */
@@ -21,14 +22,25 @@ export function requiredString(description = ""): OutcomeToolParameterSpec {
 }
 
 /** Check the declared field again after dynamic parameters are resolved. @internal */
-export function outcomePublicationError(spec: OutcomeToolSpec): string | undefined {
-	if (spec.publishedProduct === undefined) return;
+export function outcomeMarkdownError(
+	spec: OutcomeToolSpec,
+	turn?: { turnResultMarkdown?: TurnResultMarkdownBehavior; publishedProduct?: string },
+): string | undefined {
+	const capture = turn?.turnResultMarkdown;
+	if (capture?.mode === "outcome_tool_argument") {
+		const name = capture.parameterName.trim();
+		if (Object.hasOwn(spec.parameters, name))
+			return `cannot declare reserved markdown parameter '${name}'`;
+	}
+	const product =
+		spec.publishedProduct ??
+		(!capture || capture.mode === "none" ? turn?.publishedProduct : undefined);
+	if (product === undefined) return;
 	const name = spec.turnResultMarkdownParameter;
-	if (!name)
-		return `must declare turnResultMarkdownParameter to publish '${spec.publishedProduct}'`;
+	if (!name) return `must declare turnResultMarkdownParameter to publish '${product}'`;
 	const parameter = spec.parameters[name];
 	if (parameter?.type !== "string" || !parameter.required)
-		return `parameter '${name}' must be a required string to publish '${spec.publishedProduct}'`;
+		return `parameter '${name}' must be a required string to publish '${product}'`;
 }
 
 /** Convert the parameter DSL to a native JSON Schema value declaration. @internal */

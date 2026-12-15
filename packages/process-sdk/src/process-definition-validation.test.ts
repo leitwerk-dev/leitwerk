@@ -77,10 +77,14 @@ describe("process definition validation", () => {
 	});
 
 	it.each([
-		["a static target", { to: "review", choose: () => "finish" }],
-		["no chooser", { choose: undefined as never }],
+		[
+			"a static target",
+			{ to: "review", choose: (): string => "finish", branches: { finish: { complete: true } } },
+		],
+		["no chooser", { branches: { finish: { complete: true } } }],
+		["no branches", { choose: (): string => "finish", complete: true }],
 	] as const)("rejects branching actions and outcomes with %s", (_, route) => {
-		const routing = { ...route, branches: { finish: { complete: true } } };
+		const routing: object = route;
 		const input = declaration({
 			draft: llmTurn({
 				description: "Draft",
@@ -117,6 +121,31 @@ describe("process definition validation", () => {
 			}),
 		});
 		expect(() => compileProcess(input)).toThrow(/done.*body.*string/i);
+	});
+
+	it.each([
+		undefined,
+		{ mode: "none" } as const,
+	])("rejects a product without Markdown capture (%j)", (turnResultMarkdown) => {
+		const producer = { ...draft, publishedProduct: "report", turnResultMarkdown };
+		expect(() => compileProcess(declaration({ producer }))).toThrow(/report.*[Mm]arkdown/);
+	});
+
+	it("rejects dynamic parameters on automatic outcomes", () => {
+		const turn = automaticTurn<Data, Data>({
+			description: "Check",
+			run: () => ({ outcome: "done" }),
+			outcomes: {
+				done: {
+					description: "Done",
+					parameters: {},
+					complete: true,
+					// @ts-expect-error Only LLM turns resolve parameters.
+					resolveParameters: () => ({}),
+				},
+			},
+		});
+		expect(() => compileProcess(declaration({ turn }))).toThrow(/done.*resolveParameters/);
 	});
 
 	it("validates model requirements independently for the process and each LLM turn", () => {

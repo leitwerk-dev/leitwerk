@@ -77,6 +77,8 @@ type MaybePromise<T> = T | Promise<T>;
 
 /** @public */
 type StaticRouteTarget = {
+	choose?: never;
+	branches?: never;
 	to?: TurnId;
 	complete?: boolean;
 	lifecycleStatus?: ProcessTurnTerminalLifecycleStatus;
@@ -407,7 +409,9 @@ export interface AutomaticTurnDefinition<
 	integrationTools?: readonly string[];
 	/** External events armed while this automatic turn is selected and waiting. @public */
 	externalActions?: Record<string, ProcessHumanTurnExternalActionSpec<TParams, TState>>;
-	outcomes?: Partial<Record<TOutcome, ProcessToolOutcomeSpec<TParams, TState>>>;
+	outcomes?: Partial<
+		Record<TOutcome, ProcessToolOutcomeSpec<TParams, TState> & { resolveParameters?: never }>
+	>;
 	turnEnd?: ProcessTurnEndSpec<TParams, TState, TOutcome>;
 	/** @internal */
 	reviewSemanticRef?: ProcessSemanticEntryRefKey;
@@ -522,7 +526,7 @@ function buildOutcomeTransition<TParams, TState>(
 	target: ProcessToolOutcomeSpec<TParams, TState> | ProcessTurnEndSpec<TParams, TState>,
 	knownTurnIds: ReadonlySet<TurnId>,
 ): NormalizedRouteTarget {
-	if ("branches" in target) {
+	if ("branches" in target || "choose" in target) {
 		throw new Error(
 			`Turn '${turnId}' outcome '${outcome}' must compile state routing before a static transition`,
 		);
@@ -537,6 +541,15 @@ type CompiledOutcomeRouting<TParams, TState> = {
 	routes: Readonly<Record<string, NormalizedActionRoute>>;
 	choose: ProcessOutcomeBranchSelector<TParams, TState>;
 };
+
+function hasBranches<T extends object>(
+	spec: T,
+	context: string,
+): spec is Extract<T, { branches: unknown }> {
+	if ("branches" in spec) return true;
+	if ("choose" in spec) throw new Error(`${context} must declare branches with choose`);
+	return false;
+}
 
 function compileBranchRoutes(
 	context: string,
@@ -576,7 +589,7 @@ function resolveActionRouting<TParams, TState>(input: {
 	transitions: readonly NormalizedActionRoute[];
 } {
 	const context = `Action '${input.actionId}' on turn '${input.turnId}'`;
-	if ("branches" in input.spec) {
+	if (hasBranches(input.spec, context)) {
 		const routes = compileBranchRoutes(context, input.spec, input.knownTurnIds);
 		return {
 			routing: {
@@ -842,15 +855,9 @@ function compileTurnOutcomeDefinitions<TParams, TState>(input: {
 	const effects = new Map<string, ProcessOutcomeEffect<TParams, TState>>();
 	const routings = new Map<string, CompiledOutcomeRouting<TParams, TState>>();
 	compileDeclarations(outcomeEntries, ([outcome, spec]) => {
-		if (outcome.trim() === "") {
-			throw new Error(`Turn '${input.turnId}' declares an empty outcome id`);
-		}
-		if ("branches" in spec) {
-			const routes = compileBranchRoutes(
-				`Turn '${input.turnId}' outcome '${outcome}'`,
-				spec,
-				input.knownTurnIds,
-			);
+		const context = `Turn '${input.turnId}' outcome '${outcome}'`;
+		if (hasBranches(spec, context)) {
+			const routes = compileBranchRoutes(context, spec, input.knownTurnIds);
 			routings.set(outcome, { routes, choose: spec.choose });
 			for (const route of Object.values(routes)) {
 				transitions.push({ ...route, outcome });
@@ -863,9 +870,6 @@ function compileTurnOutcomeDefinitions<TParams, TState>(input: {
 	});
 
 	if (input.turnEnd) {
-		if (input.turnEnd.outcome.trim() === "") {
-			throw new Error(`Turn '${input.turnId}' declares an empty turnEnd outcome id`);
-		}
 		const target = buildOutcomeTransition(
 			input.turnId,
 			input.turnEnd.outcome,
@@ -1006,9 +1010,6 @@ function compileHumanTurn<TParams, TState>(input: {
 	const transitions: ProcessTurnTransition[] = [];
 	const actionIdByTrigger = new Map<string, string>();
 	compileDeclarations(Object.entries(input.spec.actions), ([actionId, actionSpec]) => {
-		if (actionId.trim() === "") {
-			throw new Error(`Human turn '${input.turnId}' declares an empty action id`);
-		}
 		validateActionPrimaryPrompt(input.turnId, actionId, actionSpec);
 		const resolved = resolveActionRouting({
 			turnId: input.turnId,

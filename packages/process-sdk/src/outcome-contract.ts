@@ -8,7 +8,7 @@ import type { MappedTurnIteration } from "./mapped-turn.js";
 import {
 	compileOutcomeParameters,
 	outcomeCallParameters,
-	outcomePublicationError,
+	outcomeMarkdownError,
 } from "./outcome-schema.js";
 import type { OutcomeToolSpec, TurnResultMarkdownBehavior } from "./types.js";
 
@@ -78,7 +78,7 @@ export function resolveOutcomeContract<TParams, TState>(
 			turnResultMarkdownParameter: spec.turnResultMarkdownParameter || undefined,
 			resultSummaryParameter: spec.resultSummaryParameter || undefined,
 		};
-		const error = outcomePublicationError(contract);
+		const error = outcomeMarkdownError(contract, turn);
 		if (error) throw new Error(`Outcome '${name}' ${error}`);
 		validateContractOutcome(contract, turn.turnResultMarkdown);
 		outcomes[name] = contract;
@@ -103,7 +103,8 @@ export function applyOutcomeContract<TOutcome extends string, TParams, TState>(
 	const contract = snapshot as unknown as ResolvedOutcomeContract;
 	const outcomes: Record<string, ProcessToolOutcomeSpec<TParams, TState>> = {};
 	for (const [name, spec] of Object.entries(contract.outcomes)) {
-		const current = turn.outcomes?.[name as TOutcome];
+		const current: ProcessToolOutcomeSpec<TParams, TState> | undefined =
+			turn.outcomes?.[name as TOutcome];
 		if (!current) throw new Error(`Frozen outcome '${name}' no longer has an executable handler`);
 		validateContractOutcome(spec, contract.turnResultMarkdown);
 		const {

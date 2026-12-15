@@ -12,7 +12,7 @@ import type {
 	TurnDefinition,
 } from "./define-process.js";
 import { validateMappedTurn } from "./mapped-turn.js";
-import { compileOutcomeParameters, outcomePublicationError } from "./outcome-schema.js";
+import { compileOutcomeParameters, outcomeMarkdownError } from "./outcome-schema.js";
 import { validatePiBuiltInToolArray } from "./pi-config.js";
 import {
 	type ProcessActionPreviewDefinition,
@@ -133,6 +133,7 @@ function validateOutcomeToolParameters<TParams = unknown, TState = unknown>(
 	turnKindLabel: string,
 	turnId: string,
 	outcomes: Partial<Record<string, ProcessToolOutcomeSpec<TParams, TState>>> | undefined,
+	turn?: Pick<LlmTurnDefinition, "turnResultMarkdown" | "publishedProduct">,
 ): string[] {
 	const errors: string[] = [];
 	for (const [outcome, outcomeSpec] of Object.entries(outcomes ?? {}) as Array<
@@ -144,9 +145,11 @@ function validateOutcomeToolParameters<TParams = unknown, TState = unknown>(
 			errors.push(`${outcomeContext} must declare a description`);
 		if (outcomeSpec.publishedProduct !== undefined) {
 			errors.push(...validateProcessProductName(outcomeSpec.publishedProduct));
-			const error = outcomePublicationError(outcomeSpec);
-			if (error) errors.push(`${outcomeContext} ${error}`);
 		}
+		if (!turn && outcomeSpec.resolveParameters !== undefined)
+			errors.push(`${outcomeContext} cannot declare resolveParameters`);
+		const error = outcomeMarkdownError(outcomeSpec, turn);
+		if (error) errors.push(`${outcomeContext} ${error}`);
 		for (const [paramName, paramSpec] of Object.entries(outcomeSpec.parameters)) {
 			const context = `${outcomeContext} parameter '${paramName}'`;
 			if (!paramName.trim()) errors.push(`${outcomeContext} has an empty parameter name`);
@@ -274,29 +277,27 @@ export function validateLlmTurnDefinition<
 	}
 	if (turnDef.turnResultMarkdown?.mode === "outcome_tool_argument") {
 		const parameterName = turnDef.turnResultMarkdown.parameterName.trim();
-		const outcomeEntries = Object.entries(declaredOutcomes ?? {}) as Array<
-			[string, ProcessToolOutcomeSpec<TParams, TState>]
-		>;
 		if (parameterName === "") {
 			errors.push(
 				`LLM turn '${turnId}' outcome-tool turnResultMarkdown must use a non-empty parameterName`,
 			);
 		}
-		if (outcomeEntries.length === 0) {
+		if (!Object.keys(declaredOutcomes ?? {}).length) {
 			errors.push(
 				`LLM turn '${turnId}' outcome-tool turnResultMarkdown requires at least one outcome tool`,
 			);
 		}
-		for (const [outcomeId, spec] of outcomeEntries) {
-			if (parameterName in spec.parameters) {
-				errors.push(
-					`LLM turn '${turnId}' outcome tool '${outcomeId}' cannot declare reserved markdown parameter '${parameterName}'`,
-				);
-			}
-		}
 	}
+	if (
+		declaredTurnEnd &&
+		turnDef.publishedProduct &&
+		(!turnDef.turnResultMarkdown || turnDef.turnResultMarkdown.mode === "none")
+	)
+		errors.push(
+			`LLM turn '${turnId}' must capture '${turnDef.publishedProduct}' with turnResultMarkdown`,
+		);
 
-	errors.push(...validateOutcomeToolParameters("LLM", turnId, declaredOutcomes));
+	errors.push(...validateOutcomeToolParameters("LLM", turnId, declaredOutcomes, turnDef));
 	errors.push(...validateMappedTurn(turnId, turnDef));
 	errors.push(...validateExternalActions("LLM", turnId, turnDef.externalActions));
 	if (Object.keys(turnDef.externalActions ?? {}).length && !turnDef.waitFor)

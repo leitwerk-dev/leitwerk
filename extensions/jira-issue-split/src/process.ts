@@ -78,10 +78,7 @@ function publicationState(state: SplitState, input: unknown): SplitState {
 	};
 }
 
-function recordPublication(
-	description: string,
-	to: string,
-): ProcessToolOutcomeSpec<SplitParams, SplitState> {
+function recordPublication(description: string, to: string) {
 	return {
 		description,
 		to,
@@ -89,7 +86,7 @@ function recordPublication(
 			results: { type: "array", description: "Publication receipts", items: { type: "object" } },
 		},
 		effect: ({ ctx, event }) => ({ state: publicationState(ctx.state, event.params.results) }),
-	};
+	} satisfies ProcessToolOutcomeSpec<SplitParams, SplitState>;
 }
 
 /** @internal */

@@ -28,6 +28,12 @@ function checkTurns(itemCodec: Codec<Item>, resultCodec: Codec<Result>) {
 	batch.collect = () => ({ wrong: true });
 
 	const assessed = { description: "Assessed", parameters: {} };
+	llmTurn({
+		description: "Assess",
+		prompt: "Assess",
+		// @ts-expect-error A chooser needs a set of branches.
+		outcomes: { assessed: { ...assessed, choose: () => "next" } },
+	});
 	mappedLlmTurn({
 		description: "Assess one item",
 		forEach: batch,

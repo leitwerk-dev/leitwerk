@@ -1122,16 +1122,17 @@ export function createRepositoryChangePublication<P>(
 			if (kind === "feedback" || kind === "conflict") operatorActions[action.id] = action;
 		}
 	}
-	const deliveryOutcome = (
-		description: string,
-	): ProcessToolOutcomeSpec<P, RepositoryChangeState> => ({
-		description,
-		parameters: { nextState: { type: "object", description: "" } },
-		effect: ({ event, outcome }) => ({
-			state: event.params.nextState as RepositoryChangeState,
-			...(outcome === "awaiting" ? { processPatch: { lifecycleStatus: "waiting" as const } } : {}),
-		}),
-	});
+	const deliveryOutcome = (description: string) =>
+		({
+			description,
+			parameters: { nextState: { type: "object", description: "" } },
+			effect: ({ event, outcome }) => ({
+				state: event.params.nextState as RepositoryChangeState,
+				...(outcome === "awaiting"
+					? { processPatch: { lifecycleStatus: "waiting" as const } }
+					: {}),
+			}),
+		}) satisfies ProcessToolOutcomeSpec<P, RepositoryChangeState>;
 	const routed = (to: string, description = "Route observed delivery evidence") => ({
 		...deliveryOutcome(description),
 		to,

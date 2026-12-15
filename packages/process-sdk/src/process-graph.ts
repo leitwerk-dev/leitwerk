@@ -122,7 +122,7 @@ function toTurnView<TParams, TState>(
 				(definition.kind === "llm" || definition.kind === "automatic") && transition.outcome
 					? definition.outcomes?.[transition.outcome]
 					: undefined;
-			if (!outcome || !("branches" in outcome) || !transition.trigger) return transition;
+			if (!outcome?.branches || !transition.trigger) return transition;
 			const branch = Object.entries(outcome.branches).find(
 				([id, spec]) => (spec.trigger ?? id) === transition.trigger,
 			)?.[1];

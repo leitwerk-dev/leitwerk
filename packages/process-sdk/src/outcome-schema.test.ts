@@ -128,6 +128,25 @@ describe("shared outcome schemas", () => {
 	});
 });
 
+it("rejects resolvers that redeclare the worker's Markdown argument", () => {
+	const turn = llmTurn({
+		description: "Publish",
+		prompt: "Publish the report.",
+		turnResultMarkdown: requiredOutcomeMarkdown,
+		outcomes: {
+			done: {
+				description: "Save",
+				parameters: {},
+				resolveParameters: () => ({ markdown: requiredString() }),
+				complete: true,
+			},
+		},
+	});
+	expect(() => resolveOutcomeContract(turn, { params: {}, state: {} })).toThrow(
+		/reserved.*markdown/,
+	);
+});
+
 it("rejects a resolved schema that invalidates a published Markdown field", () => {
 	const turn = llmTurn({
 		description: "Publish",
