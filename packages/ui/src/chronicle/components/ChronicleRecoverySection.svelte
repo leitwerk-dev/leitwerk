@@ -153,9 +153,12 @@ let optionsExpanded = $state(false);
  .recovery-note { flex: 1 1 260px; min-width: 0; }
  .recovery-note p { margin: 0; font-size: var(--type-body-sm); line-height: 1.55; color: var(--chronicle-text); }
  .recovery-note .recovery-guidance { color: var(--chronicle-text-muted); }
- .recovery-actions { display: flex; align-items: center; gap: 10px; }
+ .recovery-note p + p { margin-top: var(--space-2xs); }
+ .recovery-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
  .recovery-button { display: inline-flex; align-items: center; justify-content: center; gap: 16px; min-height: 44px; padding: 8px 20px; border: 1px solid var(--chronicle-border-strong); border-radius: 999px; background: var(--chronicle-card-surface); color: var(--chronicle-text); font: inherit; font-size: var(--type-body-sm); font-weight: 650; white-space: nowrap; cursor: pointer; }
  .recovery-button:hover:not(:disabled) { background: var(--chronicle-panel-muted); border-color: var(--chronicle-text-muted); }
+ .recovery-section:not(:has(.continue-editor)) [data-action="retry-failed-turn"] { background: var(--chronicle-text); border-color: var(--chronicle-text); color: var(--chronicle-text-on-accent); }
+ .recovery-section:not(:has(.continue-editor)) [data-action="retry-failed-turn"]:hover:not(:disabled) { background: var(--chronicle-text-muted); }
  .recovery-button:focus-visible { outline: 2px solid var(--chronicle-accent); outline-offset: 3px; }
  .recovery-button:disabled { opacity: .6; cursor: default; }
  .retry-options { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--chronicle-border); border-radius: 8px; background: var(--chronicle-card-surface); }

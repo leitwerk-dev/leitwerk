@@ -103,11 +103,12 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 				required: true,
 			},
 		],
-		commentary: "Approve this plan or request a revision with comments.",
+		commentary:
+			"Approval starts implementation and can publish the change without another review. Request a revision to change the plan.",
 		actions: {
 			[codingActionIds.approvePlan]: {
 				label: "Approve plan",
-				description: "Accept the current plan and continue into implementation.",
+				description: "Start implementation. The change can be published without another review.",
 				acceptanceState: "accepted",
 				to: "implement",
 				effect: ({ ctx }) => {
@@ -128,7 +129,7 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 			},
 			[codingActionIds.requestRevision]: revisionAction({
 				label: "Request revision",
-				description: "Send the plan back for another draft revision.",
+				description: "Send your notes back to planning. Implementation stays on hold.",
 				acceptanceState: "requires_changes",
 				form: requestRevisionForm,
 				schedulable: true,

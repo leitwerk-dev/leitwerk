@@ -47,7 +47,7 @@ function getHtmlSanitizer(): ReturnType<typeof createDOMPurify> {
 	return cachedHtmlSanitizer;
 }
 
-function sanitizeRenderedHtml(renderedHtml: string): string {
+function sanitizeRenderedHtml(renderedHtml: string, firstHeading?: number): string {
 	const htmlSanitizer = getHtmlSanitizer();
 	if (!htmlSanitizer.isSupported || typeof htmlSanitizer.sanitize !== "function") {
 		throw new Error("renderMarkdownToHtml requires a DOM-capable environment for DOMPurify");
@@ -72,6 +72,21 @@ function sanitizeRenderedHtml(renderedHtml: string): string {
 	for (const link of template.content.querySelectorAll<HTMLAnchorElement>("a[href]")) {
 		normalizeLinkNavigation(link);
 	}
+	if (firstHeading) {
+		// Embedded Markdown lives below a section heading. Keep relative levels
+		// even when a result starts with ## or a raw HTML heading.
+		const headings = Array.from(template.content.querySelectorAll("h1,h2,h3,h4,h5,h6"));
+		const level = (node: Element) => Number(node.localName.slice(1));
+		const shallowest = headings.reduce((min, node) => Math.min(min, level(node)), 6);
+		for (const node of headings) {
+			const depth = level(node) - shallowest;
+			const heading = document.createElement(`h${Math.min(6, firstHeading + depth)}`);
+			if (node.id) heading.id = node.id;
+			heading.dataset.depth = String(depth);
+			while (node.firstChild) heading.append(node.firstChild);
+			node.replaceWith(heading);
+		}
+	}
 	return template.innerHTML;
 }
 
@@ -79,9 +94,10 @@ export function renderMarkdownToHtml(markdown: string): string {
 	return sanitizeRenderedHtml(markdownRenderer.render(normalizeMarkdownLineEndings(markdown), {}));
 }
 
-export function renderRichMarkdownToHtml(markdown: string): string {
+export function renderRichMarkdownToHtml(markdown: string, firstHeading?: 3 | 4 | 5): string {
 	return sanitizeRenderedHtml(
 		richMarkdownRenderer.render(normalizeMarkdownLineEndings(markdown), {}),
+		firstHeading,
 	);
 }
 

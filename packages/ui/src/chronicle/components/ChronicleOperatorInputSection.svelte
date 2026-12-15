@@ -18,7 +18,7 @@ let { section }: Props = $props();
 >
 	<ChronicleEntryHeader title={section.sourceLabel} kind="operator" timestamp={section.receivedAt} />
 
-	<ChronicleMarkdown markdown={section.bodyMarkdown} className="operator-input-markdown" />
+	<ChronicleMarkdown firstHeading={4} markdown={section.bodyMarkdown} className="operator-input-markdown" />
 </section>
 
 <style>

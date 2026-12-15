@@ -46,6 +46,11 @@ const currentFieldError = $derived(
 const needsDetailedForm = $derived(
 	Boolean(selectedAction?.destructive || (selectedAction?.form?.fields.length && !quickField)),
 );
+const split = $derived(
+	selectedAction &&
+		actionPresentation(selectedAction, Boolean(actionBindings.editingScheduledActionId)) ===
+			"split",
+);
 const hasAdvancedOptions = $derived(
 	Boolean(
 		selectedAction &&
@@ -97,9 +102,7 @@ async function submitSelectedAction(event: SubmitEvent) {
 	if (!selectedAction || needsDetailedForm || !validateQuickField(selectedAction)) {
 		return;
 	}
-	if (
-		actionPresentation(selectedAction, Boolean(actionBindings.editingScheduledActionId)) === "split"
-	) {
+	if (split) {
 		await actionBindings.submitActionDecision(selectedAction, "defaults");
 	} else {
 		await actionBindings.submitActionDecision(selectedAction);
@@ -150,7 +153,7 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 		</div>
 		<form
 			class="composer-form"
-			class:without-options={!hasAdvancedOptions}
+			class:without-options={!hasAdvancedOptions || split}
 			aria-busy={actionBindings.actionBusyId !== null}
 			onsubmit={submitSelectedAction}
 		>
@@ -195,7 +198,7 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 				</div>
 			{/if}
 
-			{#if hasAdvancedOptions}
+			{#if hasAdvancedOptions && !split}
 				<button
 					type="button"
 					class="options-button"
@@ -208,15 +211,27 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 			{/if}
 
 			{#if !needsDetailedForm}
-				<button
-					type="submit"
-					class="submit-button"
-					data-pressable="true"
-					disabled={actionBindings.actionBusyId !== null}
-					aria-label={actionBindings.actionBusyId === selectedAction.id ? submitLabel(selectedAction) : submitAccessibleLabel(selectedAction)}
-				>
-					{submitLabel(selectedAction)}
-				</button>
+				<div class="submit-group" class:split>
+					<button
+						type="submit"
+						class="submit-button"
+						data-pressable="true"
+						disabled={actionBindings.actionBusyId !== null}
+						aria-label={actionBindings.actionBusyId === selectedAction.id ? submitLabel(selectedAction) : submitAccessibleLabel(selectedAction)}
+					>
+						{submitLabel(selectedAction)}
+					</button>
+					{#if split}
+						<button type="button" class="options-caret"
+							aria-label={`Options for ${selectedAction.label}`}
+							title={`Options for ${selectedAction.label}`}
+							disabled={actionBindings.actionBusyId !== null}
+							onclick={openDetails}
+						>
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+						</button>
+					{/if}
+				</div>
 			{/if}
 		</form>
 
@@ -366,7 +381,8 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 	}
 
 	.options-button,
-	.submit-button {
+	.submit-button,
+	.options-caret {
 		min-height: 48px;
 		padding: 0 var(--space-md);
 		border-radius: 10px;
@@ -384,9 +400,28 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 		color: var(--chronicle-text-muted);
 	}
 
-	.submit-button {
+	.submit-group {
+		display: flex;
 		grid-column: 3;
 		grid-row: 2;
+	}
+
+	.split .submit-button {
+		border-start-end-radius: 0;
+		border-end-end-radius: 0;
+	}
+
+	.split .options-caret {
+		width: 44px;
+		padding: 0;
+		border-inline-start-color: var(--chronicle-border-strong);
+		border-start-start-radius: 0;
+		border-end-start-radius: 0;
+	}
+
+	.submit-button,
+	.options-caret {
+		flex: auto;
 		border: 1px solid var(--chronicle-text);
 		background: var(--chronicle-text);
 		color: var(--chronicle-text-on-accent);
@@ -397,8 +432,8 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 		color: var(--chronicle-text);
 	}
 
-	.submit-button:hover:not(:disabled) {
-		transform: translateY(-1px);
+	.submit-button:hover:not(:disabled),
+	.options-caret:hover:not(:disabled) {
 		background: color-mix(in srgb, var(--chronicle-text) 88%, var(--chronicle-accent) 12%);
 	}
 
@@ -409,6 +444,7 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 
 	.options-button:disabled,
 	.submit-button:disabled,
+	.options-caret:disabled,
 	.action-picker select:disabled,
 	.feedback-field textarea:disabled {
 		cursor: not-allowed;
@@ -419,14 +455,53 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 		grid-column: 1 / -1;
 	}
 
+	@container (max-width: 400px) {
+		.composer-heading .decision-title {
+			display: none;
+		}
+
+		.action-context {
+			padding: 0;
+			border: 0;
+			background: transparent;
+			font-size: var(--type-body-sm);
+			min-height: 0;
+			line-height: 1.4;
+		}
+
+		.composer-form.without-options .action-picker {
+			grid-column: 1 / -1;
+		}
+
+		.composer-form:has(.split) .action-context,
+		.submit-group.split {
+			grid-column: 1 / -1;
+			grid-row: auto;
+		}
+
+		.submit-group.split .options-caret {
+			flex: none;
+		}
+	}
+
+	@media (max-height: 650px) {
+		.compact-action-composer {
+			padding: 6px var(--space-xs) max(6px, env(safe-area-inset-bottom));
+			max-height: 45dvh;
+			overflow-y: auto;
+		}
+		.composer-heading { margin-bottom: var(--space-2xs); }
+		.action-picker select, .options-button, .submit-button, .options-caret { min-height: 44px; }
+	}
+
 	@container (min-width: 620px) {
 		.composer-form {
-			grid-template-columns: minmax(100px, 120px) minmax(180px, 1fr) auto auto;
+			grid-template-columns: minmax(164px, 24%) minmax(0, 1fr) auto auto;
 		}
 
 		.feedback-field,
 		.action-context,
-		.submit-button {
+		.submit-group {
 			grid-column: auto;
 			grid-row: auto;
 		}
@@ -435,6 +510,10 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 		.options-button {
 			grid-column: auto;
 			grid-row: auto;
+		}
+
+		.composer-form.without-options {
+			grid-template-columns: minmax(164px, 24%) minmax(0, 1fr) auto;
 		}
 
 		.composer-form.without-options .action-picker {

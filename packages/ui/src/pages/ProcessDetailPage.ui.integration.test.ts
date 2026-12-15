@@ -5632,6 +5632,28 @@ describe("browser-local process summary", () => {
 	beforeEach(() => window.localStorage.removeItem(preferenceKey));
 	afterEach(() => window.localStorage.removeItem(preferenceKey));
 
+	it("shows progress evidence separately and links to the reporting execution", async () => {
+		const detail = summaryDetail();
+		const turn = detail.timeline.turns[0];
+		const branch = { id: "branch", label: "Work branch", url: "https://example.test/branch" };
+		const mergeRequest = { id: "mr", label: "Review change", url: "https://example.test/merge/2" };
+		turn.resources = [branch];
+		turn.progress = { title: "Delivery", steps: [], links: [branch, mergeRequest] };
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		target.querySelector<HTMLButtonElement>(".process-info-trigger")?.click();
+		await flushUi();
+		const inspector = target.querySelector('[data-section="process-inspector"]');
+		expect(inspector?.querySelectorAll(`a[href="${branch.url}"]`)).toHaveLength(1);
+		const progress = inspector?.querySelector(`a[href="${mergeRequest.url}"]`)?.closest("ul");
+		expect(inspector?.textContent).toContain("Reported in progress");
+		expect(progress?.querySelector(`a[href="${branch.url}"]`)).toBeNull();
+		progress?.querySelector("button")?.click();
+		await flushUi();
+		expect(window.location.search).toContain(`turnRecordId=${turn.id}`);
+		expect(window.location.search).toContain("section=trace");
+	});
+
 	it("dismisses through reload and restores from Process info", async () => {
 		const detail = summaryDetail();
 		let { target } = await mountSubject(detail);

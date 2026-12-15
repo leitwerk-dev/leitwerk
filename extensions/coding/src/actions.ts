@@ -36,7 +36,7 @@ export const requestRevisionForm = notesForm(
 	codingActionIds.requestRevision,
 	"Request revision",
 	"Revision notes",
-	"Instructions for the next implementation pass.",
+	"What should change in the next plan?",
 );
 /** @internal */
 export const requestReviewChangesForm = notesForm(

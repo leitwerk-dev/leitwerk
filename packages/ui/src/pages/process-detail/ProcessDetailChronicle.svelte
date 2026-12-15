@@ -628,11 +628,9 @@ function handleWindowKeydown(event: KeyboardEvent) {
 	}
 
 	.return-to-current-button {
-		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: var(--space-md);
-		margin-inline: auto;
+		flex: none;
+		margin: 6px auto 0;
+		max-width: 100%;
 		width: fit-content;
 		min-height: 44px;
 		padding: var(--space-xs) var(--space-md);
@@ -644,7 +642,6 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		font-size: var(--type-body-sm);
 		font-weight: 620;
 		cursor: pointer;
-		box-shadow: 0 10px 24px rgba(24, 33, 43, 0.08);
 	}
 
 	@media (max-width: 1024px) {
@@ -676,7 +673,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 			align-items: center;
 			gap: var(--space-xs);
 			width: 100%;
-			min-height: 42px;
+			min-height: 44px;
 			padding: 0 var(--space-sm);
 			border: 1px solid color-mix(in srgb, var(--chronicle-accent) 22%, var(--chronicle-border) 78%);
 			border-radius: var(--radius-md);
@@ -847,13 +844,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
 			width: 100%;
 		}
 
-		.return-to-current-button {
-			position: fixed;
-			left: var(--space-sm);
-			right: var(--space-sm);
-			bottom: var(--space-sm);
-			z-index: var(--z-sticky-control);
-			max-width: calc(100% - (2 * var(--space-sm)));
+		.chronicle-scroll {
+			padding-bottom: 14px;
 		}
 	}
 

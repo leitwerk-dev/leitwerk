@@ -15,6 +15,7 @@ import {
 import type { AppContext } from "@leitwerk-dev/server";
 import showcaseProcesses from "@leitwerk-dev/showcase-processes";
 import { fixtureModelProviders, postImmediateLaunch } from "@leitwerk-dev/test-support";
+import { createTestQuestion } from "@leitwerk-dev/test-support/fixtures";
 import type { Locator, Page } from "@playwright/test";
 import { createAcceptedLlmTurn as createFixtureAcceptedLlmTurn } from "../helpers/accepted-llm-turn.ts";
 import { expect, test } from "./fixtures.js";
@@ -1115,6 +1116,38 @@ async function expectChronicleOverflow(chronicleScroll: Locator) {
 	return metrics;
 }
 
+test("reveals the unanswered question on a short phone and respects reading history", async ({
+	page,
+}) => {
+	if (!ctx) throw new Error("Server context not initialized");
+	const { process, runningTurnId } = createActivePoemProcess("QUESTION-READING");
+	ctx.deps.questionRequests.createIdempotent({
+		instanceId: process.id,
+		turnRecordId: runningTurnId,
+		toolCallId: "tool-questions",
+		questions: [
+			createTestQuestion({
+				question: "Which garden should the poem describe?",
+				options: [
+					{ id: "question_1_option_1", label: "Rooftop", details: "Planters at sunset" },
+					{ id: "question_1_option_2", label: "Courtyard", details: "Lilacs in spring" },
+				],
+			}),
+		],
+	});
+	await page.setViewportSize({ width: 320, height: 568 });
+	await page.goto(`/processes/${process.id}`);
+	const question = page.getByText("Which garden should the poem describe?", { exact: true });
+	await expect(question).toBeInViewport({ ratio: 1 });
+	await expect(page.getByText("Courtyard", { exact: true })).toBeInViewport({ ratio: 1 });
+	const scroll = page.locator('[data-role="chronicle-scroll"]');
+	await wheelToBoundary(page, scroll, "top", 50, "top");
+	await expectScrollPositionStable(scroll, 0);
+	await expect(question).not.toBeInViewport();
+	await page.keyboard.press(".");
+	await expect(question).toBeInViewport({ ratio: 1 });
+});
+
 for (const width of [1440, 390]) {
 	test(`keeps approval options keyboard accessible and inline at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
@@ -1174,6 +1207,8 @@ for (const width of [1440, 390]) {
 		await expect(caret).toBeFocused();
 		await expect(caret).toHaveAttribute("aria-expanded", "false");
 		expect(submissions).toBe(0);
+		await approval.click();
+		await expect.poll(() => submissions).toBe(1);
 	});
 }
 

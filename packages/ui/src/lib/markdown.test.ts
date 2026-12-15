@@ -23,6 +23,21 @@ describe("renderMarkdownToHtml", () => {
 		expect(html).toContain("<p>Ready to merge.</p>");
 	});
 
+	it("keeps Markdown and HTML headings below the containing result", () => {
+		const container = document.createElement("section");
+		container.innerHTML = renderRichMarkdownToHtml(
+			"## Plan\n\n### Checks\n\n<h4>More</h4>\n\n## Delivery",
+			5,
+		);
+		expect(Array.from(container.children, (node) => node.tagName)).toEqual([
+			"H5",
+			"H6",
+			"H6",
+			"H5",
+		]);
+		expect(container.textContent).toContain("Delivery");
+	});
+
 	it("lets markdown-it render raw html and lets DOMPurify sanitize it", () => {
 		const html = normalizeHtml(
 			renderMarkdownToHtml("Hello <script>alert(1)</script> **done** [link](https://example.com)"),

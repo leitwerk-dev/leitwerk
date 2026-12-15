@@ -249,6 +249,7 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 			anchorId={CHRONICLE_ACTION_SECTION_ANCHOR_ID}
 			isFocused={activeAnchorId === CHRONICLE_ACTION_SECTION_ANCHOR_ID}
 			actionSectionController={actionsController}
+			projects={detail.launchConfiguration.projects}
 			{externalTriggers}
 			externalTriggerSignals={detail.timeline.externalTriggerSignals ?? []}
 			{selectedTurn}

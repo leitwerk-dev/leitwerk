@@ -21,6 +21,8 @@ In **All processes**, choose a status or process type to update the results. Sel
 2. Open a result. The header shows the run's current status. Read the Chronicle for results and any decision that needs you.
 3. To revisit an earlier turn, choose it in the step list beside the Chronicle. On mobile, open **Quick nav**. For longer histories, **Load earlier steps** retrieves older entries.
 
+If a turn asks for input, the Chronicle opens at the first unanswered question. You can scroll back to read earlier steps. Press **.** outside a text field to return to the question or the latest activity.
+
 ### Check how a turn produced a result
 
 1. Find the turn in the Chronicle. If only a summary is visible, choose **Read full result** or **Expand result**.
@@ -29,6 +31,8 @@ In **All processes**, choose a status or process type to update the results. Sel
 4. Choose **Show in chronicle** to jump back to that turn, or **Return to process** to close the inspector.
 
 For the original request and launch settings, open **Inspect process** and choose **Inputs & configuration**. You can browse earlier turns and inspect their details while the current turn runs. To interrupt it, use [Stop turn](#stop-restart-or-delete-a-process) in the Chronicle.
+
+In the process overview, **Deliverables and evidence** lists recorded links from the loaded steps. **Reported in progress** identifies links supplied by progress updates. Open the linked resource to check its current status before assuming a change was published or merged.
 
 ## Choose an action
 

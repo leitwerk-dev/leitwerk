@@ -4,6 +4,7 @@ import type {
 	ProcessActionFieldDefinition,
 	ProcessActionSummary,
 	ProcessExternalTriggerSummary,
+	ProcessLaunchConfigurationProjectView,
 	ProcessModelConfigurationView,
 	ProcessSelectedTurnSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
@@ -26,6 +27,7 @@ interface Props {
 	externalTriggerSignals: readonly ProcessExternalTriggerSignal[];
 	selectedTurn?: ProcessSelectedTurnSummary | null;
 	modelConfiguration: ProcessModelConfigurationView;
+	projects?: readonly ProcessLaunchConfigurationProjectView[];
 	embedded?: boolean;
 }
 
@@ -37,6 +39,7 @@ let {
 	externalTriggerSignals = [],
 	selectedTurn = null,
 	modelConfiguration,
+	projects = [],
 	embedded = false,
 }: Props = $props();
 
@@ -53,6 +56,21 @@ const openAction = $derived(
 	actions.find((action) => action.id === actionBindings.openActionFormId) ?? null,
 );
 const hasSplitAction = $derived(actions.some(isSplitAction));
+const nextTurn = $derived.by(() => {
+	const choices = actions.filter(isSplitAction);
+	const next = choices.length === 1 ? choices[0].preview : null;
+	return next?.turnKind === "llm"
+		? modelConfiguration.turns.find((turn) => turn.turnId === next.turnId)
+		: undefined;
+});
+
+function repositoryName(project: ProcessLaunchConfigurationProjectView) {
+	const path = project.repoLocator
+		.split(/[?#]/)[0]
+		.replace(/\/+$/, "")
+		.replace(/\.git$/, "");
+	return path.split("/").pop() || project.key;
+}
 const splitOptionsOpen = $derived(Boolean(openAction && isSplitAction(openAction)));
 const sectionTitle = $derived.by(() => {
 	if (openAction && !hasSplitAction) {
@@ -350,6 +368,16 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		<div class="action-header-copy">
 			<h3>{sectionTitle}</h3>
 			<p class="action-description">{sectionDescription}</p>
+			{#if hasSplitAction}
+				<div class="action-scope">
+					{#each projects as project (project.key)}
+						<span>{repositoryName(project)} → {project.baseBranch}</span>
+					{/each}
+					{#if nextTurn?.effectiveModelProfileId}
+						<span>{nextTurn.description} · {nextTurn.effectiveModelProfileId}</span>
+					{/if}
+				</div>
+			{/if}
 		</div>
 		{#if openAction && !hasSplitAction}
 			<div class="action-header-controls">{@render hideFormButton()}</div>
@@ -379,7 +407,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 						>{actionBindings.actionBusyId === action.id && actionBindings.actionSubmissionMode === "defaults" ? "Running action…" : action.label}</button>
 						<button type="button" class="is-primary-choice options-caret"
 							id={`${optionsPanelId(action)}-toggle`}
-							aria-label={`Options for ${action.label}`} aria-expanded={openAction?.id === action.id}
+							aria-label={`Options for ${action.label}`} title={`Options for ${action.label}`} aria-expanded={openAction?.id === action.id}
 							aria-controls={optionsPanelId(action)} disabled={actionBindings.actionBusyId !== null}
 							onclick={() => openAction?.id === action.id ? actionBindings.collapseActionForm() : actionBindings.expandActionForm(action.id)}
 						><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></button>
@@ -515,7 +543,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 								)}
 						>
 							<option value="">
-								{actionModelDisplay?.blankOptionLabel ?? "Use selected/default model"}
+								{actionModelDisplay?.blankOptionLabel ?? "Default model"}
 							</option>
 							<ModelProfileOptions profiles={modelConfiguration.profilesByTurn?.[actionBindings.openActionModelPreview?.turnId ?? ""] ?? modelConfiguration.availableProfiles} selectedId={actionBindings.getActionModelOverrideValue(openAction.id)} />
 						</select>
@@ -644,6 +672,8 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	.action-section[data-action-state="required"] {
 		border-color: #c3cedd;
 		background: #f6f8fc;
+		padding: 18px;
+		gap: var(--space-sm);
 	}
 
 	.action-section.is-focused:focus-visible {
@@ -698,6 +728,17 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		line-height: 1.5;
 		color: var(--chronicle-text);
 	}
+
+	.action-scope {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2xs) var(--space-md);
+		font-size: var(--type-body-sm);
+		font-weight: 600;
+		overflow-wrap: anywhere;
+	}
+
+	.action-scope:empty { display: none; }
 
 	.action-row {
 		display: grid;
@@ -784,7 +825,6 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		border-color: color-mix(in srgb, var(--chronicle-accent) 36%, var(--chronicle-text) 64%);
 		background: color-mix(in srgb, var(--chronicle-text) 88%, var(--chronicle-accent) 12%);
 		color: var(--chronicle-text-on-accent);
-		box-shadow: 0 6px 14px color-mix(in srgb, var(--chronicle-accent) 8%, transparent 92%);
 	}
 
 	.action-row button.is-primary-choice.active {
@@ -923,8 +963,29 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 
 	@media (max-width: 720px) {
 		.external-trigger-heading { min-height: 44px; }
-		.action-section {
-			padding: var(--space-lg);
+		.action-section:not(.is-embedded) {
+			padding: 14px;
+		}
+
+		.action-row.has-split {
+			gap: var(--space-xs);
+		}
+
+		.action-row.has-split button:not(.options-caret) {
+			padding-inline: var(--space-sm);
+		}
+
+		.action-form {
+			padding: var(--space-sm);
+		}
+
+		.action-form-footer {
+			flex-wrap: wrap;
+		}
+
+		.action-form-footer button {
+			flex: 1 1 auto;
+			width: auto;
 		}
 
 		.action-header {

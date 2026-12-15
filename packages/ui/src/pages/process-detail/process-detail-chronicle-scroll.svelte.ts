@@ -162,6 +162,10 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 	} | null = null;
 	let reflowScrollTop: number | null = null;
 	let isNearBottom = $state(true);
+	let questionVisible = $state(false);
+	const hasOpenQuestion = $derived(
+		args.detail?.questionRequests?.some((request) => request.status === "open"),
+	);
 	let isViewportAboveOpenActionForm = $state(false);
 	let observedProcessId = $state<string | null>(null);
 	let hasObservedManualChronicleScroll = $state(false);
@@ -192,6 +196,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		if (!args.detail || args.projection.timelineItems.length === 0) {
 			return false;
 		}
+		if (hasOpenQuestion && questionVisible) return false;
 		if (args.openActionFormId && !isViewportAboveOpenActionForm) {
 			return false;
 		}
@@ -348,7 +353,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			return;
 		}
 		if (focusRequest.target.kind === "question_request") {
-			const request = args.detail.questionRequests.find(
+			const request = args.detail.questionRequests?.find(
 				(candidate) => candidate.id === focusRequest.target.requestId,
 			);
 			if (!request) return;
@@ -358,12 +363,12 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			}
 			args.onCloseBlockingDetailOverlays();
 			void tick().then(() => {
-				if (args.projection.liveTail) jumpToAnchor(args.projection.liveTail.anchorId);
+				jumpToLatest();
 				document
 					.querySelector<HTMLElement>(
-						`#question-request-${request.id} input:not(:disabled), #question-request-${request.id} textarea:not(:disabled)`,
+						`#question-request-${request.id} [data-unanswered="true"] :is(input, textarea):not(:disabled)`,
 					)
-					?.focus();
+					?.focus({ preventScroll: true });
 				clearPendingProcessToastFocus();
 			});
 			return;
@@ -460,9 +465,9 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			return;
 		}
 		const stableHeight = initialBottomPinLastScrollHeight === metrics.scrollHeight;
-		const atBottom = isAtChronicleBottom(metrics, 1);
+		const atTarget = Math.abs(metrics.scrollTop - latestScrollTop(args.viewport)) <= 1;
 		initialBottomPinStableFrameCount =
-			stableHeight && atBottom ? initialBottomPinStableFrameCount + 1 : 0;
+			stableHeight && atTarget ? initialBottomPinStableFrameCount + 1 : 0;
 		initialBottomPinLastScrollHeight = metrics.scrollHeight;
 		if (hasObservedManualChronicleScroll || initialBottomPinStableFrameCount >= 2) {
 			stopInitialBottomPin();
@@ -476,6 +481,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		if (isInitializingToBottom) {
 			return true;
 		}
+		if (hasOpenQuestion && hasObservedManualChronicleScroll) return false;
 		if (args.projection.liveTail && (shouldFollowLiveTail || isNearBottom)) {
 			return true;
 		}
@@ -587,6 +593,12 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			scrollHeight: viewport.scrollHeight,
 		};
 		const nextAnchorLayouts = collectAnchorLayouts(viewport);
+		const question = firstUnansweredQuestion(viewport);
+		questionVisible = Boolean(
+			question &&
+				question.top >= viewport.scrollTop - 1 &&
+				question.top + question.height <= viewport.scrollTop + viewport.clientHeight + 1,
+		);
 		isNearBottom = isNearChronicleBottom(viewportMetrics);
 		updateOpenActionFormViewportPosition(viewportMetrics);
 		const viewportActiveAnchorId = resolveActiveAnchorIdFromViewport(
@@ -616,17 +628,31 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		if (!args.viewport) {
 			return;
 		}
-		scrollChronicleToBottom("auto");
+		scrollToLatest();
 		isNearBottom = true;
 		syncActiveAnchorFromViewportNow();
 	}
 
-	function scrollChronicleToBottom(behavior: ScrollBehavior = "auto") {
+	function firstUnansweredQuestion(viewport: HTMLElement) {
+		if (!hasOpenQuestion) return null;
+		const legend = viewport.querySelector<HTMLElement>('[data-unanswered="true"] legend');
+		return legend && readScrollableElementLayout(viewport, legend);
+	}
+
+	// A tall form can put its submit button a whole screen below its question.
+	// Keep the end of the Chronicle in view whenever both fit.
+	function latestScrollTop(viewport: HTMLElement) {
+		const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+		const question = firstUnansweredQuestion(viewport);
+		return question ? Math.min(bottom, Math.max(0, question.top - 8)) : bottom;
+	}
+
+	function scrollToLatest(behavior: ScrollBehavior = "auto") {
 		const viewport = args.viewport;
 		if (!viewport) {
 			return false;
 		}
-		const targetTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+		const targetTop = latestScrollTop(viewport);
 		const shouldScroll = Math.abs(viewport.scrollTop - targetTop) > 1;
 		if (shouldScroll) {
 			markProgrammaticChronicleScroll(targetTop);
@@ -643,7 +669,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		shouldFollowLiveTail = args.projection.liveTail !== null;
 		hasObservedManualChronicleScroll = false;
 		startInitialBottomPin();
-		scrollChronicleToBottom("auto");
+		scrollToLatest();
 		isNearBottom = true;
 		syncActiveAnchorFromViewportNow();
 		scheduleActiveAnchorSync({ force: true });
@@ -727,7 +753,8 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
 			ancestor = ancestor.parentElement;
 		}
-		scrollToAnchor(targetAnchorId, "auto");
+		if (shouldFollowLiveTail && hasOpenQuestion) scrollToLatest();
+		else scrollToAnchor(targetAnchorId, "auto");
 		syncActiveAnchorFromViewportNow();
 		scheduleActiveAnchorSync({ force: true });
 	}

@@ -63,13 +63,13 @@ async function submit() {
 <section class="question-request" id={`${mode === "trace" ? "question-trace" : "question-request"}-${request.id}`} data-question-request-id={request.id}>
 	<div class="question-heading">
 		<h4>{request.status === "open" ? "Waiting for your answers" : request.status === "answered" ? "Questions answered" : "Question request interrupted"}</h4>
-		<p>{request.status === "open" ? "The active turn will continue here after you send the complete set." : "This durable record belongs to the turn’s reasoning history."}</p>
+		<p>{request.status === "open" ? "The active turn will continue here after you send the complete set." : "These questions are saved with this turn."}</p>
 	</div>
 
 	{#if request.status === "open" && mode === "interactive"}
 	<form onsubmit={(event) => { event.preventDefault(); void submit(); }} novalidate>
 		{#each request.questions as question, questionIndex (question.id)}
-			<fieldset data-question-index={questionIndex} aria-describedby={`question-help-${question.id}`}>
+			<fieldset data-question-index={questionIndex} data-unanswered={unanswered[questionIndex]} aria-describedby={`question-help-${question.id}`}>
 				<legend>
 					{#if request.questions.length > 1}<span>{questionIndex + 1}.</span>{/if}
 					{question.question}
@@ -137,7 +137,7 @@ async function submit() {
 		</div>
 	{:else}
 		<div class="answer-summary" role="status">
-			<p>{request.status === "answered" ? "Answers sent. The turn is continuing." : "This request can no longer be answered."}</p>
+			<p>{request.status === "answered" ? "Answers sent." : "This request can no longer be answered."}</p>
 			{#each request.questions as question, index (question.id)}
 				<div>
 					<strong>{question.question}</strong>
@@ -179,6 +179,11 @@ async function submit() {
 	.submit-button:disabled { cursor: default; opacity: .45; }
 	@media (max-width: 640px) {
 		.submit-button { width: 100%; }
-		.option-row { padding: 11px 10px; }
+		.question-request, form { gap: var(--space-sm); }
+		fieldset { padding-bottom: var(--space-sm); }
+		.option-row { padding: var(--space-xs); }
+		.text-field { margin-top: var(--space-xs); gap: var(--space-2xs); }
+		.submit-row { gap: var(--space-2xs); }
+		textarea { field-sizing: content; min-height: 48px; max-height: 10rem; padding-block: 6px; font-size: 1rem; }
 	}
 </style>

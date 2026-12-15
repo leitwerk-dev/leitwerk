@@ -6,6 +6,7 @@ import ConversationTreeDiagram from "../../../components/ConversationTreeDiagram
 import ExternalLink from "../../../components/ExternalLink.svelte";
 import ProcessSettings from "../../../components/ProcessSettings.svelte";
 import type { ProcessDetailData } from "../../../lib/api.js";
+import { formatLocalDateTime24Hour } from "../../../lib/format.js";
 import { buildInspectorPath, type InspectorTarget } from "../../../lib/router-logic.js";
 import ProcessFlowDiagram from "../../ProcessFlowDiagram.svelte";
 import InspectionEvidence from "./InspectionEvidence.svelte";
@@ -42,6 +43,13 @@ const usage = $derived(detail.usageEstimate);
 const resources = $derived(
 	detail.timeline.turns.flatMap((turn) =>
 		(turn.resources ?? []).map((link) => ({ ...link, turnRecordId: turn.id })),
+	),
+);
+const progressLinks = $derived(
+	detail.timeline.turns.flatMap((turn) =>
+		(turn.progress?.links ?? [])
+			.filter((link) => !turn.resources?.some((resource) => resource.url === link.url))
+			.map((link) => ({ ...link, turnRecordId: turn.id, turn: turn.displayTurn })),
 	),
 );
 const request = $derived(detail.timeline.prompt.text);
@@ -111,12 +119,38 @@ function selectExecution(turnRecordId: string) {
       <section><h2>Possible transitions</h2><ul class="transition-list">{#each transitions as edge}<li><span>{edge.label ?? edge.kind}</span>{#if edge.to}<button class="text-link" onclick={() => selectStep(edge.to ?? "")}>{detail.processFlow.nodes.find(node => node.turnId === edge.to)?.description ?? edge.to}</button>{:else}<span>{edge.lifecycleStatus}</span>{/if}</li>{:else}<li>No static transitions declared.</li>{/each}</ul></section>
     {/if}
   {:else if target.section === "overview"}
-    <section><h2>Run overview</h2><dl class="fact-grid"><div><dt>Status</dt><dd>{detail.process.lifecycleStatus}</dd></div><div><dt>Process</dt><dd>{detail.processDisplayName ?? detail.process.processId}</dd></div><div><dt>Created</dt><dd><time datetime={detail.process.createdAt}>{new Date(detail.process.createdAt).toLocaleString()}</time></dd></div><div><dt>Last updated</dt><dd><time datetime={detail.process.updatedAt}>{new Date(detail.process.updatedAt).toLocaleString()}</time></dd></div><div><dt>Run ID</dt><dd><code>{detail.process.id}</code></dd></div><div><dt>Source</dt><dd>{#if detail.process.externalUrl}<ExternalLink href={detail.process.externalUrl} label={source} />{:else}{detail.process.externalId ?? detail.launchConfiguration.launcherLabel ?? "Not recorded"}{/if}</dd></div></dl>
+    <section><h2>Run overview</h2><dl class="fact-grid"><div><dt>Status</dt><dd>{detail.process.lifecycleStatus}</dd></div><div><dt>Process</dt><dd>{detail.processDisplayName ?? detail.process.processId}</dd></div><div><dt>Created</dt><dd><time datetime={detail.process.createdAt}>{formatLocalDateTime24Hour(detail.process.createdAt)}</time></dd></div><div><dt>Last updated</dt><dd><time datetime={detail.process.updatedAt}>{formatLocalDateTime24Hour(detail.process.updatedAt)}</time></dd></div><div><dt>Run ID</dt><dd><code>{detail.process.id}</code></dd></div><div><dt>Source</dt><dd>{#if detail.process.externalUrl}<ExternalLink href={detail.process.externalUrl} label={source} />{:else}{detail.process.externalId ?? detail.launchConfiguration.launcherLabel ?? "Not recorded"}{/if}</dd></div></dl>
       {#if onShowSummary}<button class="ui-button" onclick={onShowSummary}>Show process summary</button>{/if}
     </section>
     <section><h2>Usage and cost</h2>{#if detail.usageEstimate?.historyLimited}<p class="note">Totals cover the most recent steps loaded with this process.</p>{/if}{#if usage}<ChronicleUsageStats usage={usage.usage} size="md" /><p class="note">{usage.coveredTurnCount}/{usage.totalLlmTurnCount} model executions with usage · {usage.missingUsageTurnCount} missing usage · {usage.missingCostTurnCount} missing cost{usage.isPartial ? " · Partial totals" : ""}</p>{:else}<p class="note">No usage recorded.</p>{/if}</section>
     {#if detail.launchConfiguration.projects.length}<section><h2>Recorded repositories and branches</h2><p class="note">Repository configuration does not prove a repository was changed.</p>{#each detail.launchConfiguration.projects as project (project.key)}<div class="repository"><div class="repository-identity"><h3>{#if project.externalUrl}<ExternalLink href={project.externalUrl} label={project.key} resourceType="project" />{:else}{project.key}{/if}</h3><p><code>{project.repoLocator}</code></p></div><dl class="repository-branches"><div><dt>Base branch</dt><dd>{project.baseBranch}</dd></div><div><dt>Work branch</dt><dd>{project.workBranch ?? "Not recorded"}</dd></div></dl></div>{/each}</section>{/if}
-    <section><h2>Deliverables and evidence</h2>{#if resources.length}<ul class="resource-list">{#each resources as resource (`${resource.turnRecordId}:${resource.id}`)}<li><ExternalLink href={resource.url} label={resource.label} /><button class="text-link" onclick={() => onNavigate({scope:"execution", turnRecordId:resource.turnRecordId, section:"trace"})}>Recorded by execution</button></li>{/each}</ul>{:else}<p class="note">No deliverable links were recorded. Results and decisions remain in the chronicle.</p>{/if}</section>
+    <section>
+      <h2>Deliverables and evidence</h2>
+      {#if resources.length}
+        <ul class="resource-list">
+          {#each resources as resource (`${resource.turnRecordId}:${resource.id}`)}
+            <li>
+              <ExternalLink href={resource.url} label={resource.label} />
+              <button class="text-link" onclick={() => onNavigate({scope:"execution", turnRecordId:resource.turnRecordId, section:"trace"})}>Recorded by execution</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if progressLinks.length}
+        <h3>Reported in progress</h3>
+        <p class="note">These links come from progress updates. Check the linked resource for its current status.</p>
+        <ul class="resource-list">
+          {#each progressLinks as link (`${link.turnRecordId}:${link.id}`)}
+            <li>
+              <ExternalLink href={link.url} label={link.label} resourceType={link.kind && link.kind !== "other" ? link.kind : "external_resource"} />
+              <button class="text-link" onclick={() => onNavigate({scope:"execution", turnRecordId:link.turnRecordId, section:"trace"})}>View {link.turn} trace</button>
+            </li>
+          {/each}
+        </ul>
+      {:else if !resources.length}
+        <p class="note">No links in the loaded steps. Read the Chronicle for results and decisions.</p>
+      {/if}
+    </section>
   {:else if target.section === "workflow"}
     <section><h2>Workflow</h2><p class="reference-note">Current definition · A launch-time graph snapshot was not retained.</p><ProcessFlowDiagram flow={detail.processFlow} mode="full" onSelectTurn={selectStep} />
     <nav class="step-list" aria-label="Workflow steps">{#each detail.processFlow.nodes as step (step.turnId)}<a href={buildInspectorPath(detail.process.id, {scope:"step", turnId:step.turnId})} onclick={event => {if (!event.metaKey && !event.ctrlKey) {event.preventDefault(); selectStep(step.turnId);}}}><span>{step.description}</span><span class="note">{step.turnType}</span></a>{/each}</nav></section>
