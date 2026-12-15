@@ -39,7 +39,6 @@ import {
 } from "./process-graph.js";
 import type { ServerExtensionEventMap } from "./server-events.js";
 import {
-	validateExternalActions,
 	validateProcessActionPreviewDefinition,
 	validateProcessActionSchedulingDefinition,
 	validateTurnDefinition,
@@ -1171,10 +1170,6 @@ function compileExternalActionTransitions<TParams, TState>(
 ): readonly ProcessTurnTransition[] {
 	const entries = Object.entries(input.spec.externalActions ?? {});
 	return compileDeclarations(entries, ([externalActionId, actionSpec]) => {
-		const [error] = validateExternalActions("Human", input.turnId, {
-			[externalActionId]: actionSpec,
-		});
-		if (error) throw new Error(error);
 		const route = { ...input, externalActionId, spec: actionSpec };
 		validateExternalActionPublishedInputTarget(route);
 		const transition = resolveExternalActionRoute(route);

@@ -320,52 +320,33 @@ export function validateAutomaticTurnDefinition<
 	];
 }
 
-/** Intrinsic checks shared by standalone turn validation and route compilation. @internal */
-export function validateExternalActions<TParams, TState>(
+function validateExternalActions<TParams, TState>(
 	kind: string,
 	turnId: string,
 	actions: HumanTurnDefinition<TParams, TState>["externalActions"],
 ): string[] {
 	const errors: string[] = [];
 	for (const [externalActionId, externalAction] of Object.entries(actions ?? {})) {
-		if (externalActionId.trim() === "") {
-			errors.push(
-				kind === "Human"
-					? `Human turn '${turnId}' declares an empty external action id`
-					: `${kind} turn '${turnId}' contains an external action with an empty id`,
-			);
-		}
-		if (externalAction.id !== externalActionId) {
-			errors.push(
-				`${kind} turn '${turnId}' external action '${externalActionId}' has mismatched ${kind === "Human" ? "spec " : ""}id '${externalAction.id}'`,
-			);
-		}
-		if (externalAction.source.kind.trim() === "") {
-			errors.push(
-				`${kind} turn '${turnId}' external action '${externalActionId}' must declare a non-empty source kind`,
-			);
-		}
+		const context = `${kind} turn '${turnId}' external action '${externalActionId}'`;
+		if (!externalActionId.trim()) errors.push(`${context} must have a non-empty id`);
+		if (externalAction.id !== externalActionId)
+			errors.push(`${context} has mismatched id '${externalAction.id}'`);
+		if (!externalAction.source.kind.trim())
+			errors.push(`${context} must declare a non-empty source kind`);
 		const targetCount =
 			(externalAction.to !== undefined ? 1 : 0) +
 			(externalAction.complete === true ? 1 : 0) +
 			(externalAction.lifecycleStatus !== undefined ? 1 : 0);
-		if (targetCount !== 1) {
+		if (targetCount !== 1)
 			errors.push(
-				`${kind} turn '${turnId}' external action '${externalActionId}' must declare exactly one target${kind === "Human" ? " via 'to', 'complete', or 'lifecycleStatus'" : ""}`,
+				`${context} must declare exactly one target via 'to', 'complete', or 'lifecycleStatus'`,
 			);
-		}
 		if (externalAction.publishInput) {
 			errors.push(...validateProcessProductName(externalAction.publishInput.productName));
-			if (externalAction.publishInput.inputField.trim() === "") {
-				errors.push(
-					`${kind} turn '${turnId}' external action '${externalActionId}' publishInput must declare a non-empty inputField`,
-				);
-			}
-			if (externalAction.complete === true || externalAction.lifecycleStatus !== undefined) {
-				errors.push(
-					`${kind} turn '${turnId}' external action '${externalActionId}' cannot publish input on a terminal route`,
-				);
-			}
+			if (!externalAction.publishInput.inputField.trim())
+				errors.push(`${context} publishInput must declare a non-empty inputField`);
+			if (externalAction.complete === true || externalAction.lifecycleStatus !== undefined)
+				errors.push(`${context} cannot publish input on a terminal route`);
 		}
 	}
 
@@ -421,6 +402,7 @@ export function validateHumanTurnDefinition<TParams = unknown, TState = unknown>
 		}
 	}
 
+	errors.push(...validateExternalActions("Human", turnId, turnDef.externalActions));
 	const duplicateNote = findDuplicateBy(turnDef.notesFields ?? [], (field) => field.id);
 	if (duplicateNote !== undefined) {
 		errors.push(`Human turn '${turnId}' contains duplicate notes field id '${duplicateNote.id}'`);
