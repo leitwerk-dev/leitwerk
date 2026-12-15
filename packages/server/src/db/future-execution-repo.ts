@@ -6,6 +6,7 @@ import type {
 	FutureExecutionScheduleKind,
 } from "@leitwerk-dev/domain";
 import type {
+	ProcessBrowseFacets,
 	ProcessSidebarBucket,
 	ProcessSidebarInstance,
 	ProcessSidebarInstancesResponseBody,
@@ -52,7 +53,7 @@ export interface CreateFutureExecutionInput extends FutureExecutionWritableField
 export interface FutureExecutionOverviewQuery {
 	query?: string;
 	processType?: string;
-	status?: "all" | "running" | "scheduled" | "needs_attention" | "completed" | "aborted";
+	status?: keyof ProcessBrowseFacets["statusCounts"];
 	matchingLauncherIdsByTerm?: readonly (readonly string[])[];
 }
 

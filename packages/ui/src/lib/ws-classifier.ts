@@ -22,6 +22,8 @@ const DETAIL_RELOAD_EVENTS = new Set([
 	"session_transfer.updated",
 ]);
 
+const BROWSE_EVENTS = new Set(["question_requested", "question_answered", "tool_approval_updated"]);
+
 const PRIMARY_PATH_FRAME_TYPES = new Set(Object.values(WS_PRIMARY_PATH_TYPES));
 
 function isPrimaryPathFrame(frame: WsFrame): frame is PrimaryPathWsFrame {
@@ -71,6 +73,15 @@ export function classifyWsEvent(
 				? { kind: "reload_detail", instanceId }
 				: undefined,
 		);
+	}
+
+	if (type === "process.event" && instanceId && BROWSE_EVENTS.has(frame.payload.eventType)) {
+		return [
+			{ kind: "refresh_active_browse" },
+			...(instanceId === currentDetailInstanceId
+				? [{ kind: "reload_detail" as const, instanceId }]
+				: []),
+		];
 	}
 
 	if (type === "process.updated" && instanceId) {

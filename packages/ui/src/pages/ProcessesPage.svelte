@@ -1,4 +1,5 @@
 <script lang="ts">
+import { untrack } from "svelte";
 import PageHeader from "../components/PageHeader.svelte";
 import ProcessActionsMenu from "../components/ProcessActionsMenu.svelte";
 import { getBrowserStorage } from "../lib/browser-storage.js";
@@ -8,28 +9,39 @@ import {
 	buildProcessBrowserItems,
 	EMPTY_PROCESS_BROWSER_STATUS_COUNTS,
 	hasActiveFilters,
+	initialProcessBrowserView,
 	PROCESS_BROWSER_PAGE_SIZE,
 	type ProcessBrowserItem,
 	type ProcessBrowserSort,
 	type ProcessBrowserSortKey,
 	type ProcessBrowserStatusFilter,
-	readProcessBrowserView,
 	writeProcessBrowserView,
 } from "../lib/process-browser.js";
 import { browseItems, browseState, loadProcessBrowse } from "../lib/processes.svelte";
-import { buildFutureLaunchPath, buildProcessPath, followLink } from "../lib/router.svelte";
+import {
+	buildFutureLaunchPath,
+	buildProcessesPath,
+	buildProcessPath,
+	followLink,
+	navigate,
+} from "../lib/router.svelte";
 
 type StatusFilterOption = { value: ProcessBrowserStatusFilter; label: string };
 const statusFilters: StatusFilterOption[] = [
 	{ value: "all", label: "All" },
+	{ value: "needs_attention", label: "Needs attention" },
+	{ value: "waiting_on_others", label: "Waiting on others" },
 	{ value: "running", label: "Running" },
 	{ value: "scheduled", label: "Scheduled" },
-	{ value: "needs_attention", label: "Needs attention" },
 	{ value: "completed", label: "Completed" },
 	{ value: "aborted", label: "Aborted" },
 ];
 const browserViewStorage = getBrowserStorage();
-const initialView = readProcessBrowserView(browserViewStorage);
+let { initialStatus }: { initialStatus?: string } = $props();
+const initialView = initialProcessBrowserView(
+	browserViewStorage,
+	untrack(() => initialStatus),
+);
 
 let searchInputRef = $state<HTMLInputElement | null>(null);
 let query = $state("");
@@ -94,15 +106,22 @@ function updateQuery(event: Event) {
 	query = (event.currentTarget as HTMLInputElement).value;
 }
 
+function clearQueueLink() {
+	if (initialStatus) navigate(buildProcessesPath(), { replace: true });
+}
+
 function setStatusFilter(next: ProcessBrowserStatusFilter) {
+	clearQueueLink();
 	statusFilter = next;
 }
 
 function updateProcessType(event: Event) {
+	clearQueueLink();
 	processTypeFilter = (event.currentTarget as HTMLSelectElement).value;
 }
 
 function clearFilters() {
+	clearQueueLink();
 	query = "";
 	statusFilter = "all";
 	processTypeFilter = "";
@@ -127,8 +146,10 @@ function statusMark(item: ProcessBrowserItem): string {
 			return "R";
 		case "scheduled":
 			return "S";
-		case "needs_attention":
+		case "waiting_on_others":
 			return "W";
+		case "needs_attention":
+			return item.attention?.kind === "question" ? "?" : "→";
 		case "completed":
 			return getProcessTerminalIcon("completed");
 		case "aborted":
@@ -146,7 +167,7 @@ function timestampLabel(item: ProcessBrowserItem): string {
 	if (item.kind === "future" && item.needsRecovery) {
 		return `Scheduled for ${formatted}`;
 	}
-	if (item.statusFilter === "scheduled") {
+	if (item.kind === "future" && item.statusFilter === "scheduled") {
 		return `Runs ${formatted}`;
 	}
 	if (item.statusFilter === "completed" || item.statusFilter === "aborted") {
@@ -666,6 +687,12 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		box-shadow: inset 0 0 0 2px var(--chronicle-accent);
 	}
 
+	.status-mark.waiting_on_others {
+		background: var(--chronicle-panel-muted);
+		color: var(--chronicle-text-muted);
+		box-shadow: inset 0 0 0 1px var(--chronicle-border-strong);
+	}
+
 	.status-mark.scheduled {
 		background: var(--chronicle-attention);
 	}
@@ -693,6 +720,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 	.row-process,
 	.prompt-cell,
 	.time-cell {
+		overflow-wrap: anywhere;
 		min-width: 0;
 	}
 
@@ -863,12 +891,13 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		}
 
 		.filter-chip {
-			padding: 0 5px;
-			gap: 4px;
+			padding: 0 3px;
+			gap: 3px;
 		}
 
 		.filter-chip .chip-count {
-			padding: 0 3px;
+			padding: 0 2px;
+			min-width: 1.25em;
 		}
 
 		.process-table-heading {

@@ -31,6 +31,7 @@ describe("matchRoute", () => {
 		["/?launcher=launcher-a", "home", { launcher: "launcher-a" }],
 		["/?launcher=launcher%20with%20space#setup", "home", { launcher: "launcher with space" }],
 		["/processes", "processes", {}],
+		["/processes?status=waiting_on_others", "processes", { status: "waiting_on_others" }],
 		["/processes/", "processes", {}],
 		["/processes/agt_abc123", "process-detail", { instanceId: "agt_abc123" }],
 		["/future-launches/fut_abc123", "future-launch-detail", { futureExecutionId: "fut_abc123" }],

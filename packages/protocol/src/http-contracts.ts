@@ -777,7 +777,23 @@ export type ProcessesListResponseBody = {
 };
 
 /** @internal */
+export type ProcessAttentionKind =
+	| "question"
+	| "tool_approval"
+	| "decision"
+	| "error"
+	| "blocked_action"
+	| "scheduled_action"
+	| "external_wait";
+
+/** @internal */
 export interface ProcessOverviewItem extends ProcessRowSlot {
+	/** Independent of lifecycle. A running turn may already need an answer. @internal */
+	attention?: {
+		kind: ProcessAttentionKind;
+		group: "needs_attention" | "waiting_on_others" | "scheduled";
+		label: string;
+	} | null;
 	processDisplayName: string | null;
 	/** Nullable durable title before external-id/instance-id display fallback. @internal */
 	processTitle: string | null;
@@ -874,7 +890,13 @@ export interface ProcessBrowsePagination {
 /** @internal */
 export interface ProcessBrowseFacets {
 	statusCounts: Record<
-		"all" | "running" | "scheduled" | "needs_attention" | "completed" | "aborted",
+		| "all"
+		| "running"
+		| "scheduled"
+		| "needs_attention"
+		| "waiting_on_others"
+		| "completed"
+		| "aborted",
 		number
 	>;
 	processTypes: Array<{

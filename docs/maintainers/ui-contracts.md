@@ -6,7 +6,7 @@ The Svelte 5 SPA (`packages/ui`) renders server-owned state from HTTP snapshots 
 
 | Route | View |
 | --- | --- |
-| `/` | Dashboard (`GET /api/dashboard`: definitions, watchers, skills, retained process counts combining `Discovered` + `Active` as Running and excluding future/deleted records, estimated USD costs showing partial or unavailable instead of `0` when telemetry is missing, and cached model configuration issues; refreshes on entry, reconnect, tab return, manual refresh, and every 30s while visible). |
+| `/` | Dashboard with a five-row **Needs attention** preview from `GET /api/processes/browse`. The separate `GET /api/dashboard` snapshot covers definitions, watchers, skills, retained process counts, estimated costs and cached model configuration issues. |
 | `/processes/new` | Process gallery and `GenericLauncher` (`/config`, `/system`, and `/?launcher=…` forward here). |
 | `/processes` | Searchable, filterable, sortable table of current, scheduled, and terminal records. |
 | `/processes/:instanceId` | Process detail (Turn Rail, Chronicle, and optional `?inspect=…` Process Inspector). |
@@ -16,6 +16,12 @@ The Svelte 5 SPA (`packages/ui`) renders server-owned state from HTTP snapshots 
 | `/skills`, `/skills/installed/:id`, `/skills/available/:repo/:id` | Installed, Bundled, and Remote skill catalog. |
 | `/watchers` | Read-only configured watcher registrations. |
 | `/account/api-tokens` | Personal (or shared anonymous) API token management. |
+
+The dashboard refreshes both snapshots on entry, reconnect, tab return, manual refresh and every 30 seconds while visible. A failed refresh retains the last successful snapshot for that section. Dashboard lifecycle counts combine active and discovered instances as Running and exclude future and deleted records. Missing cost telemetry yields partial or unavailable estimates.
+
+The attention preview and **All processes** use the same server query. Explicit `?status=all`, `?status=needs_attention` and `?status=waiting_on_others` links override the saved type and status, keeping the sort. Live process and schedule changes refresh both views. Question and tool approval events refresh them even without a lifecycle change.
+
+The server projects attention before filtering and pagination. A running process with a current open question or tool approval belongs to both **Running** and **Needs attention**. Requests must match the selected turn and its accepted, running record. Questions also require the current worker lease. Waiting steps with visible human choices count as decisions unless marked passive. Other waits appear under **Waiting on others**. A scheduled action replaces the decision on its existing row. Blocked schedules and errors need attention. These groups leave the lifecycle and process tree intact.
 
 The **Processes** sidebar groups nonterminal and scheduled work by definition ID. Its counts cover the full dataset: blocked schedules share **Err** with process errors, and delayed actions replace their owner in both counts and results. **All processes** keeps its own browse semantics. Instance pages load only for the open type, apply search and status before pagination, and refresh the open query on live updates or reconnect. Current runs and delayed actions link to process detail; scheduled starts and cron jobs link to scheduled-launch detail.
 

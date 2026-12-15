@@ -11,6 +11,7 @@ const processBrowserStatusFilterSchema = v.picklist([
 	"running",
 	"scheduled",
 	"needs_attention",
+	"waiting_on_others",
 	"completed",
 	"aborted",
 ]);
@@ -47,6 +48,7 @@ export const EMPTY_PROCESS_BROWSER_STATUS_COUNTS: Record<ProcessBrowserStatusFil
 	running: 0,
 	scheduled: 0,
 	needs_attention: 0,
+	waiting_on_others: 0,
 	completed: 0,
 	aborted: 0,
 };
@@ -59,6 +61,16 @@ export function readProcessBrowserView(storage: StorageLike | null): ProcessBrow
 	} catch {
 		return DEFAULT_PROCESS_BROWSER_VIEW;
 	}
+}
+
+/** A direct dashboard link opens its full queue even when a type filter was saved. @internal */
+export function initialProcessBrowserView(
+	storage: StorageLike | null,
+	status?: string,
+): ProcessBrowserViewPreference {
+	const saved = readProcessBrowserView(storage);
+	const result = v.safeParse(processBrowserStatusFilterSchema, status);
+	return result.success ? { ...saved, status: result.output, processType: "" } : saved;
 }
 
 export function writeProcessBrowserView(
@@ -80,6 +92,7 @@ interface ProcessBrowserItemBase {
 	processDisplayName: string;
 	statusFilter: Exclude<ProcessBrowserStatusFilter, "all">;
 	statusDetail: string;
+	attention: ProcessOverviewItem["attention"];
 	needsRecovery: boolean;
 	initialPrompt: string | null;
 	createdAt: string | null;
@@ -109,6 +122,7 @@ function statusFilterForProcess(
 	if (item.lifecycleStatus === "completed" || item.lifecycleStatus === "aborted") {
 		return item.lifecycleStatus;
 	}
+	if (item.attention) return item.attention.group;
 	return item.lifecycleStatus === "error" || item.lifecycleStatus === "waiting"
 		? "needs_attention"
 		: "running";
@@ -116,12 +130,22 @@ function statusFilterForProcess(
 
 function statusLine(item: ProcessOverviewItem): string {
 	const status = formatStatus(item.lifecycleStatus);
+	if (item.attention) {
+		const { label, kind } = item.attention;
+		if (kind === "decision" || kind === "question" || kind === "tool_approval")
+			return `${label} · ${status}`;
+		if (kind !== "error")
+			return item.selectedTurnId ? `${label} · ${formatTurnId(item.selectedTurnId)}` : label;
+	}
 	return item.selectedTurnId ? `${status} · ${formatTurnId(item.selectedTurnId)}` : status;
 }
 
 export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowserItem {
 	if (entry.kind === "process") {
 		const item = entry.item;
+		const prompt = item.initialPromptPreview;
+		// Imported requests can start with the entire issue heading shown beside them.
+		const repeatedTitle = item.externalId && prompt?.startsWith(`${item.title} `);
 		return {
 			id: item.instanceId,
 			kind: "process",
@@ -133,8 +157,9 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 			processDisplayName: item.processDisplayName?.trim() || formatDefinition(item.processId),
 			statusFilter: statusFilterForProcess(item),
 			statusDetail: statusLine(item),
-			needsRecovery: item.lifecycleStatus === "error",
-			initialPrompt: item.initialPromptPreview,
+			attention: item.attention,
+			initialPrompt: repeatedTitle && prompt ? prompt.slice(item.title.length).trimStart() : prompt,
+			needsRecovery: item.lifecycleStatus === "error" || item.attention?.kind === "blocked_action",
 			createdAt: item.createdAt,
 			updatedAt: item.updatedAt,
 			sortAt:
@@ -166,6 +191,7 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 				: formatDefinition(item.processId),
 		statusFilter: blocked ? "needs_attention" : "scheduled",
 		statusDetail: detail,
+		attention: null,
 		needsRecovery: blocked,
 		initialPrompt: item.initialPromptPreview,
 		createdAt: null,

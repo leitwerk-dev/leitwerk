@@ -1,8 +1,10 @@
 <script lang="ts">
+import type { ProcessBrowseResponseBody } from "@leitwerk-dev/protocol/http-contracts";
 import { onMount } from "svelte";
 import PageHeader from "../components/PageHeader.svelte";
-import { fetchDashboard } from "../lib/api.js";
+import { fetchDashboard, fetchProcessBrowse } from "../lib/api.js";
 import { createDashboardRefresh, type DashboardLoadState } from "../lib/dashboard-refresh.js";
+import { onProcessBrowseRefresh } from "../lib/processes.svelte.js";
 import {
 	buildCreateProcessPath,
 	buildProcessesPath,
@@ -11,11 +13,33 @@ import {
 	followLink,
 } from "../lib/router.svelte.js";
 import { wsStore } from "../lib/ws.svelte.js";
+import AttentionQueue from "./AttentionQueue.svelte";
 
 let snapshot = $state<DashboardLoadState>({ data: null, loading: true, error: null });
 const loader = createDashboardRefresh(fetchDashboard, (state) => {
 	snapshot = state;
 });
+let queue = $state.raw<DashboardLoadState<ProcessBrowseResponseBody>>({
+	data: null,
+	loading: true,
+	error: null,
+});
+const attention = createDashboardRefresh(
+	(signal) =>
+		fetchProcessBrowse(
+			{ status: "needs_attention", limit: 5, sortKey: "timeline", sortDirection: "desc" },
+			signal,
+		),
+	(state) => {
+		queue = state;
+	},
+	"Couldn't refresh the attention list.",
+);
+function refresh() {
+	void loader.refresh();
+	void attention.refresh();
+}
+
 let grouping = $state<"status" | "definition">("status");
 let allModels = $state(false);
 let allIssues = $state(false);
@@ -38,15 +62,21 @@ function statusLabel(status: string) {
 }
 
 onMount(() => {
-	void loader.refresh();
+	refresh();
+	const stopAttention = onProcessBrowseRefresh(() => {
+		if (document.visibilityState !== "visible") return;
+		// If the event arrived during a request, refresh once after its snapshot.
+		if (queue.loading) {
+			void attention.refresh().then(() => attention.refresh());
+		} else void attention.refresh();
+	});
 	let reconnectCount: number | null = null;
 	const unsubscribe = wsStore.subscribe((connection) => {
-		if (reconnectCount !== null && connection.reconnectCount > reconnectCount)
-			void loader.refresh();
+		if (reconnectCount !== null && connection.reconnectCount > reconnectCount) refresh();
 		reconnectCount = connection.reconnectCount;
 	});
 	const visible = () => {
-		if (document.visibilityState === "visible") void loader.refresh();
+		if (document.visibilityState === "visible") refresh();
 	};
 	document.addEventListener("visibilitychange", visible);
 	const timer = setInterval(visible, 30_000);
@@ -54,18 +84,23 @@ onMount(() => {
 		clearInterval(timer);
 		document.removeEventListener("visibilitychange", visible);
 		unsubscribe();
+		stopAttention();
+		attention.dispose();
 		loader.dispose();
 	};
 });
 </script>
 
 <div class="dashboard" data-page="dashboard">
- <PageHeader title="Dashboard" subtitle="An overview of your processes, resources, and model readiness.">
+ <PageHeader title="Dashboard">
   {#snippet actions()}
+   <div class="dashboard-actions">
    <a class="ui-button" data-variant="primary" href={buildCreateProcessPath()} onclick={(event) => followLink(event, buildCreateProcessPath())}>Start a process</a>
-   <button type="button" class="ui-button" disabled={snapshot.loading} onclick={() => void loader.refresh()}>{snapshot.loading ? "Refreshing…" : "Refresh"}</button>
+   <button type="button" class="ui-button" disabled={snapshot.loading || queue.loading} onclick={refresh}>{snapshot.loading ? "Refreshing…" : "Refresh"}</button>
+   </div>
   {/snippet}
  </PageHeader>
+ <AttentionQueue snapshot={queue} retry={() => void attention.refresh()} />
  {#if snapshot.error}
   <div class="refresh-error" role="alert"><p>{snapshot.error} {data ? "Showing the last loaded overview." : ""}</p><button type="button" class="ui-button" disabled={snapshot.loading} onclick={() => void loader.refresh()}>Retry</button></div>
  {/if}
@@ -128,6 +163,8 @@ onMount(() => {
 </div>
 
 <style>
+ .dashboard-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+ @media (max-width: 720px) { .dashboard-actions a { flex: 1 1 auto; } }
  .dashboard { display: grid; gap: var(--space-lg); min-width: 0; padding: var(--space-2xs) 2px var(--space-xl); color: var(--chronicle-text); font-size: var(--type-body); }
  .catalogs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-md); }
  .catalog { display: block; padding: var(--space-md) var(--space-lg); border-radius: 14px; background: var(--chronicle-panel-muted); color: inherit; text-decoration: none; transition: background 150ms ease-out; }

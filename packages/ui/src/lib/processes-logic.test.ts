@@ -111,6 +111,23 @@ describe("classifyWsEvent", () => {
 		]);
 	});
 
+	it.each([
+		"question_requested",
+		"question_answered",
+		"tool_approval_updated",
+	])("refreshes the queue when %s arrives without changing the process lifecycle", (eventType) => {
+		const frame = durableFrame({
+			type: "process.event",
+			instanceId: "agt_2",
+			payload: { eventType, level: "info", message: "Operator response" },
+		});
+		expect(classifyWsEvent(frame, null)).toEqual([{ kind: "refresh_active_browse" }]);
+		expect(classifyWsEvent(frame, "agt_2")).toContainEqual({
+			kind: "reload_detail",
+			instanceId: "agt_2",
+		});
+	});
+
 	it("does not reload detail for a different process", () => {
 		const actions = classifyWsEvent(
 			durableFrame({

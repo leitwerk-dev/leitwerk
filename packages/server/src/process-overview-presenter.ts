@@ -10,22 +10,70 @@ import {
 	type ProcessOverviewItem,
 	projectFutureExecutionOverview,
 } from "@leitwerk-dev/protocol";
-import type { ProcessOverviewStatusFilter } from "./db/process-instance-repo.js";
-import { buildFutureExecutionSummaries } from "./future-execution-presenter.js";
+import {
+	attentionGroup,
+	type OverviewProcess,
+	type ProcessOverviewStatusFilter,
+} from "./db/process-instance-repo.js";
+import type { DecisionTurn } from "./db/process-overview-attention.js";
+import {
+	buildFutureExecutionSummaries,
+	type FutureExecutionPresenterDeps,
+} from "./future-execution-presenter.js";
 import { getProcessDisplayName } from "./process-operator-attention.js";
 import type { RouteDeps } from "./routes/process-route-helpers.js";
+
+type OverviewDeps = FutureExecutionPresenterDeps &
+	Pick<RouteDeps, "processGraphs" | "processActionRegistry" | "projects">;
 
 export const PROCESS_OVERVIEW_SIDEBAR_LIMIT = 100;
 export const PROCESS_BROWSE_MAX_PAGE_SIZE = 100;
 
+function operatorDecisions(deps: OverviewDeps): DecisionTurn[] {
+	const turns: DecisionTurn[] = [];
+	for (const process of deps.processGraphs.values()) {
+		for (const [id, turn] of process.turns) {
+			if (turn.definition.kind !== "human" || turn.definition.operatorAttention === "passive")
+				continue;
+			if (turn.humanView?.actions.some(({ actionId }) => process.server.actions.has(actionId))) {
+				turns.push([process.id, id]);
+			}
+		}
+	}
+	return turns;
+}
+
+function presentAttention(
+	deps: OverviewDeps,
+	process: OverviewProcess,
+): ProcessOverviewItem["attention"] {
+	const kind = process.attentionKind;
+	if (!kind) return null;
+	const turn = process.selectedTurnId
+		? deps.processGraphs.get(process.processId)?.turns.get(process.selectedTurnId)
+		: undefined;
+	const label = {
+		question: "Answer question",
+		tool_approval: "Review tool request",
+		decision: turn?.definition.description?.trim() || "Review decision",
+		error: "Resolve error",
+		blocked_action: "Unblock scheduled action",
+		scheduled_action: "Action scheduled",
+		external_wait: "Waiting on others",
+	}[kind];
+	return { kind, group: attentionGroup[kind], label };
+}
+
 export function buildProcessOverviewItem(input: {
 	process: ProcessInstance;
+	attention: ProcessOverviewItem["attention"];
 	projects: readonly ProcessProject[];
 	processDisplayName: string | null;
 }): ProcessOverviewItem {
 	const row = buildProcessRowSlot(input.process, input.projects);
 	return {
 		...row,
+		attention: input.attention,
 		processDisplayName: input.processDisplayName,
 		processTitle: input.process.title,
 		initialPromptPreview: extractInitialPromptPreviewFromParamsJson(input.process.paramsJson),
@@ -36,16 +84,13 @@ export function buildProcessOverviewItem(input: {
 }
 
 export function buildFutureExecutionOverviewItems(
-	deps: Pick<
-		RouteDeps,
-		"futureExecutions" | "processes" | "launcherService" | "processActionRegistry"
-	>,
+	deps: FutureExecutionPresenterDeps,
 	executions: readonly FutureExecution[],
 ): FutureExecutionOverviewItem[] {
 	return buildFutureExecutionSummaries(deps, executions).map(projectFutureExecutionOverview);
 }
 
-function buildOverviewItems(deps: RouteDeps, processes: readonly ProcessInstance[]) {
+function buildOverviewItems(deps: OverviewDeps, processes: readonly OverviewProcess[]) {
 	const instanceIds = processes.map((process) => process.id);
 	const projectsByInstanceId = Map.groupBy(
 		deps.projects.listByInstances(instanceIds),
@@ -54,15 +99,19 @@ function buildOverviewItems(deps: RouteDeps, processes: readonly ProcessInstance
 	return processes.map((process) =>
 		buildProcessOverviewItem({
 			process,
+			attention: presentAttention(deps, process),
 			projects: projectsByInstanceId.get(process.id) ?? [],
 			processDisplayName: getProcessDisplayName(deps, process.processId),
 		}),
 	);
 }
 
-export function buildProcessesOverview(deps: RouteDeps) {
+export function buildProcessesOverview(deps: OverviewDeps) {
 	const processTotal = deps.processes.countCurrent();
-	const processes = deps.processes.listCurrent(PROCESS_OVERVIEW_SIDEBAR_LIMIT);
+	const processes = deps.processes.listCurrent(
+		PROCESS_OVERVIEW_SIDEBAR_LIMIT,
+		operatorDecisions(deps),
+	);
 	const futureExecutionPage = deps.futureExecutions.listOverviewPage({
 		limit: PROCESS_OVERVIEW_SIDEBAR_LIMIT,
 		offset: 0,
@@ -94,7 +143,7 @@ function boundedNonNegativeInteger(value: number | undefined, fallback: number):
 	return Number.isSafeInteger(value) && (value ?? -1) >= 0 ? (value as number) : fallback;
 }
 
-function launcherBrowseMetadata(deps: RouteDeps, query: string | undefined) {
+function launcherBrowseMetadata(deps: OverviewDeps, query: string | undefined) {
 	const launchers = deps.launcherService.listUiLaunchers();
 	const terms = query?.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean) ?? [];
 	return {
@@ -125,7 +174,7 @@ function timestamp(value: string | null | undefined): number {
 	return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
-export function buildProcessBrowse(deps: RouteDeps, input: ProcessBrowseQuery) {
+export function buildProcessBrowse(deps: OverviewDeps, input: ProcessBrowseQuery) {
 	const limit = Math.min(
 		PROCESS_BROWSE_MAX_PAGE_SIZE,
 		Math.max(1, boundedNonNegativeInteger(input.limit, PROCESS_BROWSE_MAX_PAGE_SIZE)),
@@ -135,6 +184,7 @@ export function buildProcessBrowse(deps: RouteDeps, input: ProcessBrowseQuery) {
 		input.sortKey === "status" || input.sortKey === "title" ? input.sortKey : "timeline";
 	const sortDirection: ProcessBrowseSortDirection = input.sortDirection === "asc" ? "asc" : "desc";
 	const launcherMetadata = launcherBrowseMetadata(deps, input.query);
+	const decisionTurns = operatorDecisions(deps);
 	const sharedQuery = {
 		query: input.query,
 		processType: input.processType,
@@ -144,6 +194,7 @@ export function buildProcessBrowse(deps: RouteDeps, input: ProcessBrowseQuery) {
 	// sufficient to construct that same window from their globally sorted merge.
 	const windowLimit = offset + limit;
 	const processWindow = deps.processes.listOverviewWindow({
+		decisionTurns,
 		...sharedQuery,
 		limit: windowLimit,
 		sortKey,
@@ -200,12 +251,14 @@ export function buildProcessBrowse(deps: RouteDeps, input: ProcessBrowseQuery) {
 		if (!item) throw new Error(`Missing overview projection for process '${row.id}'`);
 		return { kind: "process" as const, item };
 	});
-	const processTotal = deps.processes.countOverview(sharedQuery);
-	const lifecycleCounts = Object.fromEntries(
-		deps.processes
-			.countOverviewByLifecycle({ query: input.query, processType: input.processType })
-			.map((row) => [row.lifecycleStatus, row.value]),
-	) as Record<string, number>;
+	const processCounts = deps.processes.countOverviewByStatus({
+		query: input.query,
+		processType: input.processType,
+		decisionTurns,
+	});
+	const processTotal = Object.hasOwn(processCounts, sharedQuery.status)
+		? processCounts[sharedQuery.status]
+		: processCounts.all;
 	const countFutureExecutions = (status: ProcessOverviewStatusFilter) =>
 		deps.futureExecutions.countOverview({
 			query: input.query,
@@ -225,7 +278,11 @@ export function buildProcessBrowse(deps: RouteDeps, input: ProcessBrowseQuery) {
 	const total = processTotal + futureExecutionTotal;
 	const processTypeCounts = new Map<string, number>();
 	for (const row of [
-		...deps.processes.listOverviewProcessTypes({ query: input.query, status: sharedQuery.status }),
+		...deps.processes.listOverviewProcessTypes({
+			query: input.query,
+			status: sharedQuery.status,
+			decisionTurns,
+		}),
 		...deps.futureExecutions.listOverviewProcessTypes({
 			query: input.query,
 			status: sharedQuery.status,
@@ -234,10 +291,6 @@ export function buildProcessBrowse(deps: RouteDeps, input: ProcessBrowseQuery) {
 	]) {
 		processTypeCounts.set(row.processId, (processTypeCounts.get(row.processId) ?? 0) + row.value);
 	}
-	const runningCount = (lifecycleCounts.discovered ?? 0) + (lifecycleCounts.active ?? 0);
-	const needsAttentionCount =
-		(lifecycleCounts.waiting ?? 0) + (lifecycleCounts.error ?? 0) + blockedFutureCount;
-	const processCount = Object.values(lifecycleCounts).reduce((total, value) => total + value, 0);
 	return {
 		items,
 		pagination: {
@@ -250,12 +303,10 @@ export function buildProcessBrowse(deps: RouteDeps, input: ProcessBrowseQuery) {
 		},
 		facets: {
 			statusCounts: {
-				all: processCount + allFutureCount,
-				running: runningCount,
-				scheduled: scheduledCount,
-				needs_attention: needsAttentionCount,
-				completed: lifecycleCounts.completed ?? 0,
-				aborted: lifecycleCounts.aborted ?? 0,
+				...processCounts,
+				all: processCounts.all + allFutureCount,
+				scheduled: processCounts.scheduled + scheduledCount,
+				needs_attention: processCounts.needs_attention + blockedFutureCount,
 			},
 			processTypes: [...processTypeCounts.entries()].map(([value, count]) => ({
 				value,

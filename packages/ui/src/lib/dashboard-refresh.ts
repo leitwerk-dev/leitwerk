@@ -1,18 +1,19 @@
 import type { DashboardResponseBody } from "@leitwerk-dev/protocol/http-contracts";
 
 /** Snapshot state retained across refresh failures. @internal */
-export interface DashboardLoadState {
-	data: DashboardResponseBody | null;
+export interface DashboardLoadState<T = DashboardResponseBody> {
+	data: T | null;
 	loading: boolean;
 	error: string | null;
 }
 
 /** Coalesces refresh triggers and invalidates responses after disposal. @internal */
-export function createDashboardRefresh(
-	fetchSnapshot: (signal: AbortSignal) => Promise<DashboardResponseBody>,
-	publish: (state: DashboardLoadState) => void,
+export function createDashboardRefresh<T = DashboardResponseBody>(
+	fetchSnapshot: (signal: AbortSignal) => Promise<T>,
+	publish: (state: DashboardLoadState<T>) => void,
+	failure = "Couldn't refresh the dashboard. Try again.",
 ) {
-	let state: DashboardLoadState = { data: null, loading: false, error: null };
+	let state: DashboardLoadState<T> = { data: null, loading: false, error: null };
 	let active: Promise<void> | null = null;
 	let disposed = false;
 	let controller: AbortController | null = null;
@@ -28,7 +29,7 @@ export function createDashboardRefresh(
 				.then(() => fetchSnapshot(signal))
 				.then(
 					(data) => ({ data, error: null }),
-					() => ({ data: state.data, error: "Couldn't refresh the dashboard. Try again." }),
+					() => ({ data: state.data, error: failure }),
 				)
 				.then((next) => {
 					active = null;

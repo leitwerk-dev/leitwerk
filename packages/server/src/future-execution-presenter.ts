@@ -16,7 +16,7 @@ import {
 
 export interface FutureExecutionPresenterDeps
 	extends Pick<RepositoryBundle, "futureExecutions" | "processes"> {
-	launcherService: ProcessLauncherService;
+	launcherService: Pick<ProcessLauncherService, "listUiLaunchers">;
 }
 
 function futureSummaryState(execution: FutureExecution) {

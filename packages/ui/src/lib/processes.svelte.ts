@@ -77,6 +77,7 @@ let activeSidebarQuery: ProcessSidebarQuery | null = null;
 let failedSidebarRequest: { offset: number; windowEnd: number } | null = null;
 let refreshSidebarAfterPage = false;
 const browseReload = createReloadScheduler();
+const browseRefreshListeners = new Set<() => void>();
 let detailInstanceId: string | null = null;
 const detailReload = createReloadScheduler();
 const pendingPrimaryPathFramesByInstanceId = new Map<
@@ -303,9 +304,18 @@ export async function loadProcessBrowse(
 	}
 }
 
+/** Dashboard previews follow the same batched updates as the process browser. @internal */
+export function onProcessBrowseRefresh(listener: () => void) {
+	browseRefreshListeners.add(listener);
+	return () => {
+		browseRefreshListeners.delete(listener);
+	};
+}
+
 function scheduleActiveProcessBrowseReload(delayMs = PROCESS_BROWSE_WS_REFRESH_DELAY_MS) {
-	if (!browseActive || !activeBrowseRequest) return;
+	if (browseRefreshListeners.size === 0 && (!browseActive || !activeBrowseRequest)) return;
 	browseReload.schedule(() => {
+		for (const listener of browseRefreshListeners) listener();
 		if (browseActive && activeBrowseRequest) void loadProcessBrowse(activeBrowseRequest);
 	}, delayMs);
 }

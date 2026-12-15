@@ -45,8 +45,10 @@ export function buildFutureLaunchPath(futureExecutionId: string): string {
 	return `/future-launches/${encodeURIComponent(futureExecutionId)}`;
 }
 
-export function buildProcessesPath(): string {
-	return "/processes";
+export function buildProcessesPath(
+	status?: "all" | "needs_attention" | "waiting_on_others",
+): string {
+	return status ? `/processes?status=${status}` : "/processes";
 }
 
 export function buildProcessPath(instanceId: string): string {
@@ -157,7 +159,8 @@ export function matchRoute(pathnameWithSearch: string): Route {
 	}
 
 	if (pathname === "/processes" || pathname === "/processes/") {
-		return { page: "processes", params: {} };
+		const status = readSearchParams(pathnameWithSearch).get("status");
+		return { page: "processes", params: status ? { status } : {} };
 	}
 
 	if (pathname === "/" || pathname === "/config" || pathname === "/system") {

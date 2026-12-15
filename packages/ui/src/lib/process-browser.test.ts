@@ -84,6 +84,18 @@ describe("process browser helpers", () => {
 		]);
 	});
 
+	it("keeps the description visible when an imported prompt begins with the issue title", () => {
+		const [item] = buildProcessBrowserItems([
+			processItem({
+				title: "ATLAS-1: Align dates",
+				externalId: "ATLAS-1",
+				initialPromptPreview: "ATLAS-1: Align dates Show the same range in checkout and the API.",
+			}),
+		]);
+		expect(item.title).toBe("ATLAS-1: Align dates");
+		expect(item.initialPrompt).toBe("Show the same range in checkout and the API.");
+	});
+
 	it("reports active controls", () => {
 		expect(hasActiveFilters(defaultFilters)).toBe(false);
 		expect(hasActiveFilters({ ...defaultFilters, query: "history" })).toBe(true);

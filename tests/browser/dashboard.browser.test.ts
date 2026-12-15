@@ -115,3 +115,39 @@ test("legacy launcher links replace the root URL with the creation URL", async (
 	await expect(page.locator('[data-page="home"]')).toBeVisible();
 	await expect(page.locator('[data-section="launcher-form"]')).toBeVisible();
 });
+
+test("dashboard links open the entire queue even with a saved type and status filter", async ({
+	page,
+	leitwerk,
+}) => {
+	await page.setViewportSize({ width: 320, height: 640 });
+	for (const [title, lifecycleStatus] of [
+		["Check incoming files", "waiting"],
+		["Generate a summary", "active"],
+	] as const) {
+		leitwerk.ctx.deps.processes.create({
+			processId: "single_prompt_process",
+			selectedTurnId: "run_single_prompt",
+			lifecycleStatus,
+			title,
+		});
+	}
+	await page.goto("/processes");
+	await page
+		.getByRole("combobox", { name: "Process type", exact: true })
+		.selectOption("single_prompt_process");
+	await page.locator('[data-filter-status="completed"]').click();
+	await page.goto("/");
+	const queue = page.getByRole("region", { name: /Needs attention/ });
+	await queue.getByRole("link", { name: /Waiting on others\s*1/ }).click();
+	await expect(page.getByRole("combobox", { name: "Process type", exact: true })).toHaveValue("");
+	await expect(page.locator("[data-process-browser-row]")).toHaveCount(1);
+	await expect(page.locator("[data-process-browser-row]")).toContainText("Check incoming files");
+	await expectNoPageOverflow(page);
+	await page.locator('[data-filter-status="running"]').click();
+	await expect(page.locator("[data-process-browser-row]")).toContainText("Generate a summary");
+	await page.goto("/");
+	await queue.getByRole("link", { name: /All processes\s*2/ }).click();
+	await expect(page.locator("[data-process-browser-row]")).toHaveCount(2);
+	await expectNoPageOverflow(page);
+});

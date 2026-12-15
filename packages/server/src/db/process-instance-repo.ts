@@ -10,10 +10,15 @@ import {
 	type ProcessSelectedTurnModelSource,
 	type TurnId,
 } from "@leitwerk-dev/domain";
+import type {
+	ProcessAttentionKind,
+	ProcessBrowseFacets,
+} from "@leitwerk-dev/protocol/http-contracts";
 import { and, asc, count, desc, eq, inArray, notInArray, or, type SQL, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import { normalizeProcessTitleInput } from "../process-launch-plan.js";
 import type { LeitwerkDb } from "./database.js";
+import { type DecisionTurn, overviewAttention } from "./process-overview-attention.js";
 import { generateId, now, sqliteLikePatterns } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
@@ -41,19 +46,28 @@ export interface CreateProcessInstanceInput extends ProcessCustomizableFields {
 }
 
 /** @internal */
-export type ProcessOverviewStatusFilter =
-	| "all"
-	| "running"
-	| "needs_attention"
-	| "completed"
-	| "aborted"
-	| "scheduled";
+export type ProcessOverviewStatusFilter = keyof ProcessBrowseFacets["statusCounts"];
+
+/** @internal */
+export type OverviewProcess = ProcessInstance & { attentionKind: ProcessAttentionKind | null };
+
+/** @internal */
+export const attentionGroup = {
+	question: "needs_attention",
+	tool_approval: "needs_attention",
+	decision: "needs_attention",
+	error: "needs_attention",
+	blocked_action: "needs_attention",
+	scheduled_action: "scheduled",
+	external_wait: "waiting_on_others",
+} as const satisfies Record<ProcessAttentionKind, ProcessOverviewStatusFilter>;
 
 /** @internal */
 export interface ProcessOverviewQuery {
 	query?: string;
 	processType?: string;
 	status?: ProcessOverviewStatusFilter;
+	decisionTurns?: readonly DecisionTurn[];
 }
 
 /** @internal */
@@ -92,22 +106,29 @@ function overviewPredicates(input: ProcessOverviewQuery): SQL[] {
 	if (processType) {
 		predicates.push(eq(s.processInstances.processId, processType));
 	}
-	switch (input.status ?? "all") {
+	const status = input.status ?? "all";
+	switch (status) {
 		case "running":
 			predicates.push(inArray(s.processInstances.lifecycleStatus, ["discovered", "active"]));
 			break;
 		case "needs_attention":
-			predicates.push(inArray(s.processInstances.lifecycleStatus, ["waiting", "error"]));
+		case "scheduled":
+		case "waiting_on_others":
+			predicates.push(
+				inArray(
+					overviewAttention(input.decisionTurns ?? []),
+					Object.entries(attentionGroup)
+						.filter(([, group]) => group === status)
+						.map(([kind]) => kind),
+				),
+			);
+
 			break;
 		case "completed":
 			predicates.push(eq(s.processInstances.lifecycleStatus, "completed"));
 			break;
 		case "aborted":
 			predicates.push(eq(s.processInstances.lifecycleStatus, "aborted"));
-			break;
-		case "scheduled":
-			// Scheduled rows are future executions, not process instances.
-			predicates.push(sql`0 = 1`);
 			break;
 		case "all":
 			break;
@@ -265,15 +286,15 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listCurrent(limit: number): ProcessInstance[] {
+		listCurrent(limit: number, decisionTurns: readonly DecisionTurn[]): OverviewProcess[] {
 			return db
-				.select()
+				.select({ process: s.processInstances, attentionKind: overviewAttention(decisionTurns) })
 				.from(s.processInstances)
 				.where(notInArray(s.processInstances.lifecycleStatus, ["completed", "aborted"]))
 				.orderBy(desc(s.processInstances.updatedAt), asc(s.processInstances.id))
 				.limit(limit)
 				.all()
-				.map(rowToProcessInstance);
+				.map(({ process, attentionKind }) => ({ ...rowToProcessInstance(process), attentionKind }));
 		},
 
 		/** @internal */
@@ -288,11 +309,38 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		countOverview(input: ProcessOverviewQuery): number {
-			return (
-				db.select({ value: count() }).from(s.processInstances).where(overviewWhere(input)).get()
-					?.value ?? 0
-			);
+		countOverviewByStatus(
+			input: Pick<ProcessOverviewQuery, "query" | "processType" | "decisionTurns">,
+		) {
+			const reason = overviewAttention(input.decisionTurns ?? []);
+			const rows = db
+				.select({
+					lifecycleStatus: s.processInstances.lifecycleStatus,
+					attentionKind: reason,
+					value: count(),
+				})
+				.from(s.processInstances)
+				.where(overviewWhere(input))
+				.groupBy(s.processInstances.lifecycleStatus, reason)
+				.all();
+			const counts: ProcessBrowseFacets["statusCounts"] = {
+				all: 0,
+				running: 0,
+				scheduled: 0,
+				needs_attention: 0,
+				waiting_on_others: 0,
+				completed: 0,
+				aborted: 0,
+			};
+			for (const { lifecycleStatus, attentionKind, value } of rows) {
+				counts.all += value;
+				if (lifecycleStatus === "completed" || lifecycleStatus === "aborted")
+					counts[lifecycleStatus] += value;
+				if (lifecycleStatus === "discovered" || lifecycleStatus === "active")
+					counts.running += value;
+				if (attentionKind) counts[attentionGroup[attentionKind]] += value;
+			}
+			return counts;
 		},
 
 		/** @internal */
@@ -311,7 +359,9 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listOverviewProcessTypes(input: Pick<ProcessOverviewQuery, "query" | "status">) {
+		listOverviewProcessTypes(
+			input: Pick<ProcessOverviewQuery, "query" | "status" | "decisionTurns">,
+		) {
 			return db
 				.select({
 					/** @internal */
@@ -327,7 +377,7 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listOverviewWindow(input: ProcessOverviewWindowQuery): ProcessInstance[] {
+		listOverviewWindow(input: ProcessOverviewWindowQuery): OverviewProcess[] {
 			const title = sql<string>`coalesce(${s.processInstances.title}, ${s.processInstances.externalId}, ${s.processInstances.id})`;
 			const status = sql<number>`case
 				when ${s.processInstances.lifecycleStatus} in ('waiting', 'error') then 0
@@ -341,7 +391,10 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 			const primary =
 				input.sortKey === "status" ? status : input.sortKey === "title" ? title : timeline;
 			return db
-				.select()
+				.select({
+					process: s.processInstances,
+					attentionKind: overviewAttention(input.decisionTurns ?? []),
+				})
 				.from(s.processInstances)
 				.where(overviewWhere(input))
 				.orderBy(
@@ -351,7 +404,7 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 				)
 				.limit(input.limit)
 				.all()
-				.map(rowToProcessInstance);
+				.map(({ process, attentionKind }) => ({ ...rowToProcessInstance(process), attentionKind }));
 		},
 
 		/** @internal */
