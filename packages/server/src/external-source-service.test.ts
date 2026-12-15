@@ -254,6 +254,22 @@ describe("ExternalSourceService", () => {
 		).toBe(false);
 	});
 
+	it("queues an action on another turn without evaluating its condition or resolver", async () => {
+		const when = vi.fn(() => true);
+		const resolve = vi.fn();
+		const { deps, service } = createHarness({
+			fileDoneWhen: when,
+			fileDoneSource: source({ resolve }),
+		});
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { selectedTurnId: "draft" });
+
+		const result = await service.fire({ instanceId: id, armingId: "review:file_done" });
+		expect(result).toMatchObject({ ok: true, data: { queued: true } });
+		expect(when).not.toHaveBeenCalled();
+		expect(resolve).not.toHaveBeenCalled();
+	});
+
 	it("lists selected-turn external action armings and completes them", async () => {
 		const { deps, service } = createHarness();
 		const process = createWaitingProcess(deps);
@@ -346,6 +362,22 @@ describe("ExternalSourceService", () => {
 			selectedTurnId: null,
 			lifecycleStatus: "completed",
 		});
+	});
+
+	it("ignores queue bookkeeping supplied by a provider", async () => {
+		const { deps, service } = createHarness();
+		const other = createWaitingProcess(deps);
+		const armingId = "review:file_done";
+		deps.processes.update(other.id, { lifecycleStatus: "active" });
+		await service.fire({ instanceId: other.id, armingId });
+		const [queued] = deps.pendingExternalSourceFires.listByInstance(other.id);
+
+		const { id } = createWaitingProcess(deps);
+		const fire = { instanceId: id, armingId, pendingFireIds: [queued.id], queuedCount: 99 };
+		expect(await service.fire(fire)).toMatchObject({ ok: true });
+		expect(deps.pendingExternalSourceFires.listByInstance(other.id)).toEqual([queued]);
+		const [consumed] = deps.events.listByInstanceEventTypes(id, ["external_source_consumed"]);
+		expect(consumed.data).not.toHaveProperty("queuedCount");
 	});
 
 	it("serves repeated provider reads from reconciled armings without rescanning processes", async () => {

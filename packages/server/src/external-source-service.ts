@@ -17,12 +17,12 @@ import type {
 	ProcessEffectPlan,
 	ProcessHumanTurnExternalActionSpec,
 	ServerTransitionRequest,
+	TurnDefinition,
 } from "@leitwerk-dev/process-sdk";
 import {
 	getExternalActionArmingId,
 	getExternalActionTransitionTrigger,
 	getExternalSourceTransitionId,
-	isExternalTurnDefinition,
 } from "@leitwerk-dev/process-sdk";
 import { generateId, now } from "./db/repo-helpers.js";
 import type { PendingExternalSourceFire, RepositoryBundle } from "./db/repositories.js";
@@ -37,12 +37,17 @@ import { applyTransition, transitionStartReferences } from "./process-engine/tra
 import type { EngineFailure, ProcessEngine } from "./process-engine/types.js";
 import { mergeProductRefPatchIntoStateJson } from "./product-ref-state.js";
 
-interface ExternalTransitionRuntime<TParams = unknown, TState = unknown> {
-	to?: TurnId;
-	complete?: boolean;
-	lifecycleStatus?: "completed" | "aborted";
-	effect?: ExternalSourceTransition<TParams, TState>["effect"];
-	publishInput?: ProcessHumanTurnExternalActionSpec<TParams, TState>["publishInput"];
+type ExternalTransitionRuntime = ExternalSourceTransition &
+	Pick<ProcessHumanTurnExternalActionSpec, "publishInput">;
+
+interface SourceFire extends ExternalSourceFireInput {
+	input: Record<string, unknown>;
+	event: Record<string, unknown>;
+}
+
+interface ImmediateFire extends SourceFire {
+	queuedCount?: number;
+	pendingFireIds?: readonly string[];
 }
 
 interface ResolvedExternalSourceArming extends ExternalSourceArmingLike {
@@ -61,6 +66,8 @@ interface KnownExternalArming {
 	externalActionId: string;
 	sourceKind: string;
 }
+
+type KnownFire = SourceFire & KnownExternalArming;
 
 export interface ExternalSourceServiceDeps
 	extends Pick<
@@ -90,14 +97,37 @@ export interface ExternalSourceService extends ExternalSourceServiceLike {
 	reconcileAllArmings(): Promise<void>;
 }
 
+const TERMINAL_FIRE_MESSAGE = "External source fired after the process reached a terminal state";
 const TERMINAL_STATUSES = new Set(["completed", "aborted"]);
 
 function normalizeRecord(value: unknown): Record<string, unknown> {
 	return { ...asUnknownRecord(value) };
 }
 
-function isSelectedWaitingTurn(process: ProcessInstance): boolean {
-	return process.selectedTurnId !== null && process.lifecycleStatus === "waiting";
+// A queued fire may target another turn. Only resolve callbacks on a selected, waiting turn.
+function* declaredArmings(turnId: TurnId, turn: TurnDefinition) {
+	if (turn.kind === "external") {
+		for (const [index, transition] of turn.routes.entries()) {
+			const id = getExternalSourceTransitionId({ turnId, source: transition.source, index });
+			yield {
+				id,
+				externalActionId: `${transition.source.kind}:${index}`,
+				transition,
+				transitionTrigger: id,
+				action: undefined,
+			};
+		}
+		return;
+	}
+	for (const [externalActionId, action] of Object.entries(turn.externalActions ?? {})) {
+		yield {
+			id: getExternalActionArmingId({ turnId, externalActionId }),
+			externalActionId,
+			transition: action,
+			transitionTrigger: getExternalActionTransitionTrigger({ externalActionId }),
+			action,
+		};
+	}
 }
 
 function transitionTarget(input: {
@@ -195,6 +225,20 @@ function armingEventData(arming: ResolvedExternalSourceArming) {
 		sourceKind: arming.source.kind,
 		label: arming.label,
 		description: arming.description,
+	};
+}
+
+function unarmedEventData(fire: KnownFire) {
+	return {
+		instanceId: fire.instanceId,
+		armingId: fire.armingId,
+		turnId: fire.turnId,
+		externalActionId: fire.externalActionId,
+		sourceKind: fire.sourceKind,
+		label: null,
+		description: null,
+		provider: fire.event,
+		fireInput: fire.input,
 	};
 }
 
@@ -299,6 +343,26 @@ function terminal(process: ProcessInstance): boolean {
 	return TERMINAL_STATUSES.has(process.lifecycleStatus);
 }
 
+// After-success hooks can re-enter a pass. Request another pass without waiting on ourselves.
+function coalesceByInstance(run: (instanceId: string) => Promise<"again" | undefined>) {
+	const rerun = new Map<string, boolean>();
+	return async (instanceId: string) => {
+		if (rerun.has(instanceId)) {
+			rerun.set(instanceId, true);
+			return;
+		}
+		try {
+			for (let pass = 0; pass < 20; pass++) {
+				rerun.set(instanceId, false);
+				const result = await run(instanceId);
+				if (result !== "again" && !rerun.get(instanceId)) return;
+			}
+		} finally {
+			rerun.delete(instanceId);
+		}
+	};
+}
+
 export function createExternalSourceService(
 	deps: ExternalSourceServiceDeps,
 ): ExternalSourceService {
@@ -308,17 +372,10 @@ export function createExternalSourceService(
 	const currentArmingsByInstance = new Map<string, readonly ResolvedExternalSourceArming[]>();
 	const invalidatedArmingInstances = new Set<string>();
 	let allArmingsReconciled = false;
-	const reconcilingArmingInstances = new Set<string>();
-	const reconcileArmingsAgain = new Set<string>();
-	const drainingInstances = new Set<string>();
-	const drainAgain = new Set<string>();
 
 	function listArmingsForProcess(process: ProcessInstance): ResolvedExternalSourceArming[] {
-		if (!isSelectedWaitingTurn(process)) {
-			return [];
-		}
-		const armed: ResolvedExternalSourceArming[] = [];
-		const turnId = process.selectedTurnId as TurnId;
+		const turnId = process.selectedTurnId;
+		if (turnId === null || process.lifecycleStatus !== "waiting") return [];
 		const turnDef = deps.processActionRegistry.getTurnDefinition(process.processId, turnId);
 		if (!turnDef) {
 			return [];
@@ -330,48 +387,19 @@ export function createExternalSourceService(
 		const projects = deps.projects.listByInstance(process.id);
 		const context = { process, projects, params, state };
 
-		if (isExternalTurnDefinition(turnDef)) {
-			turnDef.routes.forEach((transition, transitionIndex) => {
-				const id = getExternalSourceTransitionId({
-					turnId,
-					source: transition.source,
-					index: transitionIndex,
-				});
-				armed.push({
-					id,
-					instanceId: process.id,
-					processId: process.processId,
-					turnId,
-					externalActionId: `${transition.source.kind}:${transitionIndex}`,
-					source: transition.source,
-					resolved: transition.source.resolve?.({ ...context }),
-					transition,
-					transitionTrigger: id,
-					label: readNonBlankString(transition.source.label),
-					description: readNonBlankString(transition.source.description),
-					...context,
-				});
-			});
-			return armed;
-		}
-
-		for (const [externalActionId, action] of Object.entries(turnDef.externalActions ?? {})) {
-			if (action.when && !action.when({ ...context })) {
-				continue;
-			}
-			const id = getExternalActionArmingId({ turnId, externalActionId });
+		const armed: ResolvedExternalSourceArming[] = [];
+		for (const { action, ...arming } of declaredArmings(turnId, turnDef)) {
+			if (action?.when && !action.when({ ...context })) continue;
+			const { source } = arming.transition;
 			armed.push({
-				id,
+				...arming,
 				instanceId: process.id,
 				processId: process.processId,
 				turnId,
-				externalActionId,
-				source: action.source,
-				resolved: action.source.resolve?.({ ...context }),
-				transition: action,
-				transitionTrigger: getExternalActionTransitionTrigger({ externalActionId }),
-				label: action.label ?? readNonBlankString(action.source.label),
-				description: action.description ?? readNonBlankString(action.source.description),
+				source,
+				resolved: source.resolve?.({ ...context }),
+				label: action?.label ?? readNonBlankString(source.label),
+				description: action?.description ?? readNonBlankString(source.description),
 				...context,
 			});
 		}
@@ -438,29 +466,10 @@ export function createExternalSourceService(
 		if (!processDef) {
 			return null;
 		}
-		for (const [turnId, binding] of processDef.turns) {
-			const turnDef = binding.definition;
-			if (turnDef.kind !== "external") {
-				for (const [externalActionId, action] of Object.entries(turnDef.externalActions ?? {})) {
-					if (getExternalActionArmingId({ turnId, externalActionId }) === armingId) {
-						return { turnId, externalActionId, sourceKind: action.source.kind };
-					}
-				}
-			} else {
-				for (const [index, transition] of turnDef.routes.entries()) {
-					const id = getExternalSourceTransitionId({
-						turnId,
-						source: transition.source,
-						index,
-					});
-					if (id === armingId) {
-						return {
-							turnId,
-							externalActionId: `${transition.source.kind}:${index}`,
-							sourceKind: transition.source.kind,
-						};
-					}
-				}
+		for (const [turnId, { definition }] of processDef.turns) {
+			for (const { id, externalActionId, transition } of declaredArmings(turnId, definition)) {
+				if (id === armingId)
+					return { turnId, externalActionId, sourceKind: transition.source.kind };
 			}
 		}
 		return null;
@@ -504,10 +513,9 @@ export function createExternalSourceService(
 		},
 	};
 
-	async function reconcileInstanceArmings(
-		instanceId: string,
-		currentArmings: readonly ResolvedExternalSourceArming[],
-	): Promise<void> {
+	const reconcileArmings = coalesceByInstance(async (instanceId) => {
+		const process = deps.processes.getById(instanceId);
+		const currentArmings = process ? listArmingsForProcess(process) : [];
 		cacheCurrentArmings(instanceId, currentArmings);
 
 		const registeredArmingIds = armedIdsByInstance.get(instanceId) ?? new Set<string>();
@@ -525,30 +533,7 @@ export function createExternalSourceService(
 			setRegisteredArmings(instanceId, result.data);
 		}
 		if (!result.ok) throw new Error(result.message);
-	}
-
-	async function reconcileArmings(instanceId: string): Promise<void> {
-		if (reconcilingArmingInstances.has(instanceId)) {
-			reconcileArmingsAgain.add(instanceId);
-			return;
-		}
-		reconcilingArmingInstances.add(instanceId);
-		try {
-			let iterations = 0;
-			do {
-				reconcileArmingsAgain.delete(instanceId);
-				iterations += 1;
-				if (iterations > 20) {
-					return;
-				}
-				const process = deps.processes.getById(instanceId);
-				await reconcileInstanceArmings(instanceId, process ? listArmingsForProcess(process) : []);
-			} while (reconcileArmingsAgain.has(instanceId));
-		} finally {
-			reconcilingArmingInstances.delete(instanceId);
-			reconcileArmingsAgain.delete(instanceId);
-		}
-	}
+	});
 
 	async function reconcileAllArmings(): Promise<void> {
 		const currentProcesses = deps.processes.listAll();
@@ -574,18 +559,7 @@ export function createExternalSourceService(
 		allArmingsReconciled = true;
 	}
 
-	const FireExternalSource: OperationSpec<
-		{
-			instanceId: string;
-			armingId: string;
-			generation?: string;
-			input: Record<string, unknown>;
-			event: Record<string, unknown>;
-			queuedCount?: number;
-			pendingFireIds?: readonly string[];
-		},
-		Record<string, unknown>
-	> = {
+	const FireExternalSource: OperationSpec<ImmediateFire, Record<string, unknown>> = {
 		kind: "fire_external_source",
 		async decide(ctx, input) {
 			const arming = resolveArming(input.instanceId, input.armingId);
@@ -816,138 +790,50 @@ export function createExternalSourceService(
 	};
 
 	const QueueExternalSourceFire: OperationSpec<
-		{
-			instanceId: string;
-			armingId: string;
-			known: KnownExternalArming;
-			fireInput: Record<string, unknown>;
-			fireEvent: Record<string, unknown>;
-			mergeKey?: string | null;
-		},
+		KnownFire,
 		{ queued: true; armingId: string; queuedCount: number }
 	> = {
 		kind: "queue_external_source_fire",
-		decide(ctx, input) {
+		decide(ctx, fire) {
 			if (terminal(ctx.process)) {
-				return reject(
-					"external_source_terminal",
-					"External source fired after the process reached a terminal state",
-				);
+				return reject("external_source_terminal", TERMINAL_FIRE_MESSAGE);
 			}
 			const mutation = new Mutation(ctx.process);
-			const { instanceId, armingId, known, fireInput, fireEvent } = input;
-			const mergeKey = trimToNull(input.mergeKey);
+			const { instanceId, armingId, input, event } = fire;
+			const mergeKey = trimToNull(fire.mergeKey);
 			const existing = mergeKey
 				? ctx.deps.pendingExternalSourceFires.getByMergeKey(instanceId, armingId, mergeKey)
 				: null;
-			const fire = { input: fireInput, event: fireEvent, queuedCount: 1 };
-			const pending = existing ? mergePendingFires([existing, fire]) : fire;
+			const next = { input, event, queuedCount: 1 };
+			const pending = existing ? mergePendingFires([existing, next]) : next;
 			mutation.write(({ repos: { pendingExternalSourceFires } }) => {
 				if (existing) pendingExternalSourceFires.update(existing.id, pending);
-				else
-					pendingExternalSourceFires.create({
-						instanceId,
-						armingId,
-						...known,
-						...pending,
-						mergeKey,
-					});
+				else pendingExternalSourceFires.create({ ...fire, ...pending, mergeKey });
 			});
 			const { queuedCount } = pending;
-			appendExternalSourceEvent(mutation, "queued", {
-				instanceId,
-				armingId,
-				...known,
-				label: null,
-				description: null,
-				provider: fireEvent,
-				fireInput,
-				queuedCount,
-			});
+			appendExternalSourceEvent(mutation, "queued", { ...unarmedEventData(fire), queuedCount });
 			return accept({ mutation, data: { queued: true, armingId, queuedCount } });
 		},
 	};
 
-	const DropExternalSourceFire: OperationSpec<{
-		instanceId: string;
-		armingId: string;
-		known: KnownExternalArming;
-		code: string;
-		message: string;
-		fireInput?: Record<string, unknown>;
-		fireEvent?: Record<string, unknown>;
-		pendingFireId?: string;
-	}> = {
+	const DropExternalSourceFire: OperationSpec<
+		KnownFire & { code: string; message: string; pendingFireId?: string }
+	> = {
 		kind: "drop_external_source_fire",
-		decide(ctx, input) {
+		decide(ctx, fire) {
 			const mutation = new Mutation(ctx.process);
-			const {
-				pendingFireId,
-				known: { turnId, externalActionId, sourceKind },
-			} = input;
+			const { pendingFireId, code, message } = fire;
 			if (pendingFireId)
 				mutation.write(({ repos }) => {
 					repos.pendingExternalSourceFires.delete(pendingFireId);
 				});
-			appendExternalSourceEvent(mutation, "dropped", {
-				armingId: input.armingId,
-				instanceId: input.instanceId,
-				turnId,
-				externalActionId,
-				sourceKind,
-				label: null,
-				description: null,
-				provider: input.fireEvent,
-				fireInput: input.fireInput,
-				code: input.code,
-				message: input.message,
-			});
+			appendExternalSourceEvent(mutation, "dropped", { ...unarmedEventData(fire), code, message });
 			return accept({ mutation });
 		},
 	};
 
-	async function queueFire(input: {
-		process: ProcessInstance;
-		known: KnownExternalArming;
-		armingId: string;
-		fireInput: Record<string, unknown>;
-		fireEvent: Record<string, unknown>;
-		mergeKey?: string | null;
-	}): Promise<ActionExecutionResultLike> {
-		const result = await deps.commands.run(QueueExternalSourceFire, {
-			instanceId: input.process.id,
-			armingId: input.armingId,
-			known: input.known,
-			fireInput: input.fireInput,
-			fireEvent: input.fireEvent,
-			mergeKey: input.mergeKey ?? null,
-		});
-		if (!result.ok) return externalSourceFailure(result);
-		return {
-			ok: true,
-			process: result.process,
-			data: normalizeRecord(result.data),
-		};
-	}
-
-	async function fireImmediate(input: {
-		instanceId: string;
-		armingId: string;
-		generation?: string;
-		fireInput: Record<string, unknown>;
-		fireEvent: Record<string, unknown>;
-		queuedCount?: number;
-		pendingFireIds?: readonly string[];
-	}): Promise<ActionExecutionResultLike> {
-		const result = await deps.commands.run(FireExternalSource, {
-			instanceId: input.instanceId,
-			armingId: input.armingId,
-			generation: input.generation,
-			input: input.fireInput,
-			event: input.fireEvent,
-			queuedCount: input.queuedCount,
-			pendingFireIds: input.pendingFireIds,
-		});
+	async function fireImmediate(input: ImmediateFire): Promise<ActionExecutionResultLike> {
+		const result = await deps.commands.run(FireExternalSource, input);
 		// A diagnostic can commit even though the fire itself was rejected.
 		if (result.data?.ok === false) {
 			return {
@@ -961,71 +847,38 @@ export function createExternalSourceService(
 		return { ok: true, process: result.process, data: normalizeRecord(result.data) };
 	}
 
-	async function queueOrDrop(input: {
-		instanceId: string;
-		armingId: string;
-		fireInput: Record<string, unknown>;
-		fireEvent: Record<string, unknown>;
-		mergeKey?: string | null;
-	}): Promise<ActionExecutionResultLike> {
+	function notArmed(error: string): ActionExecutionResultLike {
+		return { ok: false, stage: "pre_commit", code: "external_source_not_armed", error };
+	}
+
+	async function queueOrDrop(input: SourceFire): Promise<ActionExecutionResultLike> {
 		const process = deps.processes.getById(input.instanceId);
-		if (!process) {
-			return {
-				ok: false,
-				stage: "pre_commit",
-				code: "external_source_not_armed",
-				error: `External source '${input.armingId}' is not armed`,
-			};
-		}
+		if (!process) return notArmed(`External source '${input.armingId}' is not armed`);
 		const known = findKnownArming(process.processId, input.armingId);
-		if (!known) {
-			return {
-				ok: false,
-				stage: "pre_commit",
-				code: "external_source_not_armed",
-				error: `External source '${input.armingId}' is not armed for this process`,
-			};
-		}
+		if (!known)
+			return notArmed(`External source '${input.armingId}' is not armed for this process`);
+		const fire = { ...input, ...known };
 		if (terminal(process)) {
 			await deps.commands.run(DropExternalSourceFire, {
-				instanceId: input.instanceId,
-				armingId: input.armingId,
-				known,
-				fireInput: input.fireInput,
-				fireEvent: input.fireEvent,
+				...fire,
 				code: "external_source_terminal",
-				message: "External source fired after the process reached a terminal state",
+				message: TERMINAL_FIRE_MESSAGE,
 			});
-			return {
-				ok: false,
-				stage: "pre_commit",
-				code: "external_source_not_armed",
-				error: "External source fired after the process reached a terminal state",
-			};
+			return notArmed(TERMINAL_FIRE_MESSAGE);
 		}
-		return queueFire({
-			process,
-			known,
-			armingId: input.armingId,
-			fireInput: input.fireInput,
-			fireEvent: input.fireEvent,
-			mergeKey: input.mergeKey,
-		});
+		const result = await deps.commands.run(QueueExternalSourceFire, fire);
+		if (!result.ok) return externalSourceFailure(result);
+		return { ok: true, process: result.process, data: normalizeRecord(result.data) };
 	}
 
 	async function dropQueuedFires(
-		instanceId: string,
 		fires: readonly PendingExternalSourceFire[],
 		code: string,
 		message: string,
 	): Promise<void> {
 		for (const fire of fires) {
 			await deps.commands.run(DropExternalSourceFire, {
-				instanceId,
-				armingId: fire.armingId,
-				known: fire,
-				fireInput: fire.input,
-				fireEvent: fire.event,
+				...fire,
 				code,
 				message,
 				pendingFireId: fire.id,
@@ -1033,78 +886,48 @@ export function createExternalSourceService(
 		}
 	}
 
-	async function drainQueued(instanceId: string): Promise<void> {
-		if (drainingInstances.has(instanceId)) {
-			drainAgain.add(instanceId);
+	const drainQueued = coalesceByInstance(async (instanceId) => {
+		const process = deps.processes.getById(instanceId);
+		const pending = deps.pendingExternalSourceFires.listByInstance(instanceId);
+		if (!process || pending.length === 0) {
 			return;
 		}
-		drainingInstances.add(instanceId);
-		try {
-			let iterations = 0;
-			do {
-				drainAgain.delete(instanceId);
-				iterations += 1;
-				if (iterations > 20) {
-					return;
-				}
-				const process = deps.processes.getById(instanceId);
-				const pending = deps.pendingExternalSourceFires.listByInstance(instanceId);
-				if (!process || pending.length === 0) {
-					continue;
-				}
-				if (terminal(process)) {
-					await dropQueuedFires(
-						instanceId,
-						pending,
-						"external_source_terminal",
-						"Queued external source was dropped because the process is terminal",
-					);
-					continue;
-				}
-				await reconcileArmings(instanceId);
-				const active = listArmingsForProcess(process);
-				const activeIds = new Set(active.map((entry) => entry.id));
-				const drainable = pending.find((entry) => activeIds.has(entry.armingId));
-				if (!drainable) {
-					if (process.lifecycleStatus === "waiting") {
-						await dropQueuedFires(
-							instanceId,
-							pending,
-							"external_source_no_longer_exposed",
-							"Queued external source was dropped because the selected turn no longer exposes that external action",
-						);
-					}
-					continue;
-				}
-				const group = pending.filter(
-					(entry) => entry.armingId === drainable.armingId && entry.mergeKey === drainable.mergeKey,
-				);
-				const merged = mergePendingFires(group);
-				const result = await fireImmediate({
-					instanceId,
-					armingId: drainable.armingId,
-					fireInput: merged.input,
-					fireEvent: merged.event,
-					queuedCount: merged.queuedCount,
-					pendingFireIds: group.map((pendingFire) => pendingFire.id),
-				});
-				if (result.stage === "pre_commit") {
-					await dropQueuedFires(
-						instanceId,
-						group,
-						result.code ?? "external_source_failed",
-						result.error,
-					);
-				} else {
-					// The committed fire removed its rows even if a hook failed before requesting a drain.
-					drainAgain.add(instanceId);
-				}
-			} while (drainAgain.has(instanceId));
-		} finally {
-			drainingInstances.delete(instanceId);
-			drainAgain.delete(instanceId);
+		if (terminal(process)) {
+			await dropQueuedFires(
+				pending,
+				"external_source_terminal",
+				"Queued external source was dropped because the process is terminal",
+			);
+			return;
 		}
-	}
+		await reconcileArmings(instanceId);
+		const active = listArmingsForProcess(process);
+		const activeIds = new Set(active.map((entry) => entry.id));
+		const drainable = pending.find((entry) => activeIds.has(entry.armingId));
+		if (!drainable) {
+			if (process.lifecycleStatus === "waiting") {
+				await dropQueuedFires(
+					pending,
+					"external_source_no_longer_exposed",
+					"Queued external source was dropped because the selected turn no longer exposes that external action",
+				);
+			}
+			return;
+		}
+		const group = pending.filter(
+			(entry) => entry.armingId === drainable.armingId && entry.mergeKey === drainable.mergeKey,
+		);
+
+		const result = await fireImmediate({
+			instanceId,
+			armingId: drainable.armingId,
+			...mergePendingFires(group),
+			pendingFireIds: group.map((pendingFire) => pendingFire.id),
+		});
+		// The committed fire removed its rows even if a hook failed before requesting a drain.
+		if (result.stage !== "pre_commit") return "again";
+		await dropQueuedFires(group, result.code ?? "external_source_failed", result.error);
+	});
 
 	return {
 		currentGenerations(instanceId) {
@@ -1115,28 +938,18 @@ export function createExternalSourceService(
 			}));
 		},
 		listArmed(kind: string) {
-			const armed = listAllArmed();
-			return armed
+			return listAllArmed()
 				.filter((entry) => entry.source.kind === kind)
-				.map(
-					({
-						transition: _transition,
-						transitionTrigger: _transitionTrigger,
-						label: _label,
-						description: _description,
-						process: _process,
-						projects: _projects,
-						params: _params,
-						state: _state,
-						...entry
-					}) => ({
-						...entry,
-						generation: generationFor({
-							...entry,
-							process: _process,
-						} as ResolvedExternalSourceArming),
-					}),
-				);
+				.map((entry) => ({
+					id: entry.id,
+					instanceId: entry.instanceId,
+					processId: entry.processId,
+					turnId: entry.turnId,
+					externalActionId: entry.externalActionId,
+					source: entry.source,
+					resolved: entry.resolved,
+					generation: generationFor(entry),
+				}));
 		},
 		async observe(input: ExternalObservationInput): Promise<ActionExecutionResultLike> {
 			const result = await deps.commands.run(ObserveExternalSource, input);
@@ -1144,26 +957,25 @@ export function createExternalSourceService(
 			return { ok: true, process: result.process };
 		},
 		async fire(input: ExternalSourceFireInput): Promise<ActionExecutionResultLike> {
-			const fire = {
+			// Keep queue bookkeeping private to the drain, even for untyped providers.
+			const fire: SourceFire = {
 				instanceId: input.instanceId,
 				armingId: input.armingId,
 				generation: input.generation,
-				fireInput: normalizeRecord(input.input),
-				fireEvent: normalizeRecord(input.event),
+				input: normalizeRecord(input.input),
+				event: normalizeRecord(input.event),
+				mergeKey: input.mergeKey,
 			};
-			if (input.generation) return fireImmediate(fire);
-			const active = resolveArming(input.instanceId, input.armingId);
-			const result = active ? await fireImmediate(fire) : null;
+			if (fire.generation) return fireImmediate(fire);
+			if (!resolveArming(fire.instanceId, fire.armingId)) return queueOrDrop(fire);
+			const result = await fireImmediate(fire);
 			if (
-				!result ||
-				(!result.ok &&
-					(result.code === "external_source_stale" || result.code === "external_source_not_armed"))
+				!result.ok &&
+				(result.code === "external_source_stale" || result.code === "external_source_not_armed")
 			) {
-				return queueOrDrop({ ...fire, mergeKey: input.mergeKey });
+				return queueOrDrop(fire);
 			}
-			if (result.ok) {
-				await drainQueued(input.instanceId);
-			}
+			if (result.ok) await drainQueued(fire.instanceId);
 			return result;
 		},
 		drainQueued,
