@@ -26,6 +26,7 @@ export function createFixtureLlmTurn(
 		branchType: "primary",
 		context: "fresh",
 		prompt: async () => description,
+		turnResultMarkdown: overrides.publishedProduct ? { mode: "assistant_output" } : undefined,
 		turnEnd: { outcome: "done", params: {}, complete: true },
 		...overrides,
 	});

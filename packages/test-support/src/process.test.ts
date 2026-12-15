@@ -1,8 +1,11 @@
 import {
+	automaticTurn,
 	coreHostCapabilities,
+	defineProcess,
 	emptyParamsCodec,
-	flow,
 	type LeitwerkExtensionModule,
+	llmTurn,
+	requiredOutcomeMarkdown,
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { createExtensionTestHarness } from "./process.js";
@@ -12,27 +15,28 @@ import {
 	createQuestionRequestFixture,
 } from "./supported-question-fixtures.js";
 
-const codec = { parse: () => ({}), serialize: (value: Record<string, never>) => value };
 function definition() {
-	return flow
-		.process("harness_process")
-		.displayName("Harness process")
-		.entry("analyze")
-		.codecs({ params: emptyParamsCodec, state: codec })
-		.initialState(() => ({}))
-		.turn(
-			flow
-				.llm("analyze")
-				.description("Analyze")
-				.integrationTools("snapshot")
-				.prepare(async (ctx) => {
+	return defineProcess({
+		id: "harness_process",
+		displayName: "Harness process",
+		entry: "analyze",
+		paramsCodec: emptyParamsCodec,
+		stateCodec: emptyParamsCodec,
+		initialState: () => ({}),
+		turns: {
+			analyze: llmTurn({
+				description: "Analyze",
+				integrationTools: ["snapshot"],
+				prepare(ctx) {
 					ctx.reportProgress({ title: "Preparing", steps: [] });
-					return await ctx.callIntegrationTool("snapshot", {});
-				})
-				.buildPrompt((ctx) => `Analyze ${JSON.stringify(ctx.prepared)}`)
-				.outcomeTool("done", (tool) => tool.description("Finish").complete()),
-		)
-		.define();
+					return ctx.callIntegrationTool("snapshot", {});
+				},
+				prompt: ({ prepared }) => `Analyze ${JSON.stringify(prepared)}`,
+				turnResultMarkdown: requiredOutcomeMarkdown,
+				outcomes: { done: { description: "Finish", parameters: {}, complete: true } },
+			}),
+		},
+	});
 }
 
 describe("supported process harness", () => {
@@ -148,31 +152,31 @@ describe("supported process harness", () => {
 	});
 
 	it("runs automatic handlers and starts each evaluation from the fixture", async () => {
-		const processDefinition = flow
-			.process("automatic_fixture")
-			.displayName("Automatic")
-			.entry("finish")
-			.codecs({
-				params: emptyParamsCodec,
-				state: { parse: (value) => value as { count: number }, serialize: (value) => value },
-			})
-			.initialState(() => ({ count: 0 }))
-			.turn(
-				flow
-					.automatic<Record<string, never>, { count: number }>("finish")
-					.description("Finish")
-					.run(() => ({ outcome: "done", markdown: "Result" }))
-					.outcome("done", (outcome) =>
-						outcome
-							.description("Done")
-							.complete()
-							.state(({ ctx }) => {
+		const processDefinition = defineProcess<Record<string, never>, { count: number }>({
+			id: "automatic_fixture",
+			displayName: "Automatic",
+			entry: "finish",
+			paramsCodec: emptyParamsCodec,
+			stateCodec: { parse: (value) => value as { count: number }, serialize: (value) => value },
+			initialState: () => ({ count: 0 }),
+			turns: {
+				finish: automaticTurn({
+					description: "Finish",
+					run: () => ({ outcome: "done", markdown: "Result" }),
+					outcomes: {
+						done: {
+							description: "Done",
+							parameters: {},
+							complete: true,
+							effect: ({ ctx }) => {
 								ctx.state.count += 1;
-								return ctx.state;
-							}),
-					),
-			)
-			.define();
+								return { state: ctx.state };
+							},
+						},
+					},
+				}),
+			},
+		});
 		const test = await createExtensionTestHarness();
 		try {
 			const fixture = { state: { count: 4 } };

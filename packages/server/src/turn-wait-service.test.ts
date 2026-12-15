@@ -1,8 +1,10 @@
 import {
+	automaticTurn,
 	type ExtensionProcessDefinition,
 	emptyParamsCodec,
-	flow,
+	mappedLlmTurn,
 	RetryableWaitError,
+	requiredOutcomeMarkdown,
 	type TurnWaitContext,
 	type TurnWaitPredicate,
 } from "@leitwerk-dev/process-sdk";
@@ -263,37 +265,32 @@ describe("server-owned turn readiness", () => {
 			parse: (value: unknown) => Number(value),
 			serialize: (value: number) => value,
 		};
-		const definition = flow
-			.process<Record<string, never>, Record<string, never>>("wait_fixture")
-			.displayName("Mapped readiness")
-			.entry("work")
-			.codecs({ params: emptyParamsCodec, state: emptyParamsCodec })
-			.initialState(() => ({}))
-			.turn(
-				flow
-					.mappedLlm<Record<string, never>, Record<string, never>, number, number>("work", {
+		const s = setup(predicate, "llm", {
+			turns: {
+				work: mappedLlmTurn<Record<string, never>, Record<string, never>, number, number>({
+					description: "Map",
+					waitFor: predicate,
+					prompt: "Review the item",
+					turnResultMarkdown: requiredOutcomeMarkdown,
+					outcomes: { done: { description: "Done", parameters: {} } },
+					forEach: {
 						items,
 						itemCodec: numberCodec,
 						resultCodec: numberCodec,
 						key: ({ item }) => String(item),
-					})
-					.description("Map")
-					.waitFor(predicate)
-					.buildPrompt(() => "Review the item")
-					.outcomeTool("done", (o) => o.description("Done").yield(({ ctx }) => ctx.item))
-					.collect(({ state }) => state)
-					.to("follow"),
-			)
-			.turn(
-				flow
-					.automatic<Record<string, never>, Record<string, never>>("follow")
-					.description("Follow")
-					.waitFor(() => false)
-					.run(() => ({ outcome: "done" }))
-					.outcome("done", (o) => o.description("Done").complete()),
-			)
-			.define();
-		const s = setup(predicate, "llm", definition);
+						yields: { done: ({ ctx }) => ctx.item },
+						collect: ({ state }) => state,
+						routing: { kind: "static", to: "follow" },
+					},
+				}),
+				follow: automaticTurn({
+					description: "Follow",
+					waitFor: () => false,
+					run: () => ({ outcome: "done" }),
+					outcomes: { done: { description: "Done", parameters: {}, complete: true } },
+				}),
+			},
+		});
 		await s.start();
 		const service = s.service();
 		await service.poll();

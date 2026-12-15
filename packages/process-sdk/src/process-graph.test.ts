@@ -1,78 +1,124 @@
 import { describe, expect, it } from "vitest";
-import { automaticTurn, compileProcess, llmTurn } from "./define-process.js";
-import { emptyParamsCodec } from "./extension-api.js";
-import { validateProcessGraphProducts } from "./process-graph.js";
+import {
+	automaticTurn,
+	compileProcess,
+	emptyParamsCodec,
+	humanTurn,
+	llmTurn,
+	requiredAssistantMarkdown,
+	type TurnDefinitionRecord,
+} from "./index.js";
 
-const stateCodec = {
-	parse(value: unknown): Record<string, unknown> {
-		return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-	},
-	serialize(value: Record<string, unknown>): unknown {
-		return value;
-	},
-};
+function graph(turns: TurnDefinitionRecord) {
+	return compileProcess<unknown, unknown>({
+		id: "products",
+		displayName: "Products",
+		entry: Object.keys(turns)[0],
+		paramsCodec: emptyParamsCodec,
+		stateCodec: emptyParamsCodec,
+		initialState: () => ({}),
+		turns,
+	}).graph;
+}
+
+const consumer = llmTurn({
+	description: "Consume",
+	prompt: ({ input }) => input.message ?? "",
+	consumedProducts: ["message"],
+	waitFor: () => true,
+	turnEnd: { outcome: "done", complete: true },
+});
 
 describe("process graph product validation", () => {
-	it("validates optional consumed products against declared publishers", () => {
-		expect(() =>
-			compileProcess({
-				id: "optional_product_process",
-				displayName: "Optional Product Process",
-				entry: "consumer",
-				paramsCodec: emptyParamsCodec,
-				stateCodec,
-				initialState: () => ({}),
-				turns: {
-					consumer: llmTurn({
-						availableTools: [],
-						description: "Consumer",
-						branchType: "primary",
-						context: "fresh",
-						prompt: async () => "Consume optional product",
-						optionalConsumedProducts: ["message"],
-						turnEnd: { outcome: "done", params: {}, complete: true },
-					}),
-				},
-			}),
-		).toThrow(/'consumer'.*'message'.*never published/);
+	it.each([
+		"consumedProducts",
+		"optionalConsumedProducts",
+	])("requires a publisher for %s", (key) => {
+		const turn = { ...consumer, consumedProducts: [], [key]: ["message"] };
+		expect(() => graph({ consumer: turn })).toThrow(/'consumer'.*'message'.*never published/);
 	});
 
-	it("treats automatic outcome-level product publication as a graph publisher", () => {
-		const process = compileProcess({
-			id: "automatic_product_process",
-			displayName: "Automatic Product Process",
-			entry: "producer",
-			paramsCodec: emptyParamsCodec,
-			stateCodec,
-			initialState: () => ({}),
-			turns: {
-				producer: automaticTurn({
-					description: "Produce",
-					run: async () => ({ outcome: "published", params: { message: "Published" } }),
-					outcomes: {
-						published: {
-							description: "Published",
-							parameters: {
-								message: { type: "string", description: "Message", required: true },
-							},
-							publishedProduct: "message",
-							turnResultMarkdownParameter: "message",
-							to: "consumer",
-						},
-					},
-				}),
-				consumer: llmTurn({
-					availableTools: [],
-					description: "Consumer",
-					branchType: "primary",
-					context: "fresh",
-					prompt: async () => "Consume message",
-					consumedProducts: ["message"],
-					turnEnd: { outcome: "done", params: {}, complete: true },
-				}),
+	it("rejects invalid names on both sides of a publication", () => {
+		expect(() => graph({ consumer: { ...consumer, consumedProducts: ["Invalid Name"] } })).toThrow(
+			/consumes invalid product/,
+		);
+		expect(() =>
+			graph({ producer: { ...consumer, consumedProducts: [], publishedProduct: "bad_name" } }),
+		).toThrow(/publishes invalid product/);
+	});
+
+	it("keeps product publication, semantic references, and required markdown in the graph", () => {
+		const producer = llmTurn({
+			description: "Write a plan",
+			prompt: "Plan the change",
+			turnResultMarkdown: requiredAssistantMarkdown,
+			publishedProduct: "plan",
+			resultSemanticRef: "plan",
+			turnEnd: { outcome: "ready", to: "review" },
+		});
+		const view = graph({ producer, review: { ...consumer, consumedProducts: ["plan"] } });
+		expect(view.turns.get("producer")).toMatchObject({
+			publishedProduct: "plan",
+			resultSemanticRef: "plan",
+			turnResultMarkdownRequired: true,
+			transitions: [{ outcome: "ready", nextTurnId: "review" }],
+		});
+	});
+
+	it("treats an automatic outcome's markdown parameter as a product publisher", () => {
+		const producer = automaticTurn({
+			description: "Produce",
+			run: () => ({ outcome: "published", params: { message: "Published" } }),
+			outcomes: {
+				published: {
+					description: "Published",
+					parameters: { message: { type: "string", description: "Message", required: true } },
+					publishedProduct: "message",
+					turnResultMarkdownParameter: "message",
+					to: "consumer",
+				},
 			},
 		});
+		expect(graph({ producer, consumer }).turns.get("producer")?.publishedProducts).toEqual([
+			"message",
+		]);
+	});
 
-		expect(validateProcessGraphProducts(process.graph)).toEqual([]);
+	function review(route: { to: string } | { complete: true }) {
+		return humanTurn({
+			description: "Review",
+			actions: { finish: { label: "Finish", acceptanceState: "accepted", complete: true } },
+			externalActions: {
+				file: {
+					id: "file",
+					source: { kind: "example.file", config: {}, inputMode: "instruction" },
+					publishInput: { productName: "message", inputField: "instruction" },
+					...route,
+				},
+			},
+		});
+	}
+
+	it("allows an external action to publish input consumed by its target", () => {
+		const view = graph({
+			review: review({ to: "consumer" }),
+			consumer: { ...consumer, consumedProducts: [], optionalConsumedProducts: ["message"] },
+		});
+		expect(view.turns.get("review")?.publishedProducts).toEqual(["message"]);
+	});
+
+	it("rejects external publications without a consuming LLM target", () => {
+		expect(() => graph({ review: review({ complete: true }) })).toThrow(
+			/cannot publish input on a terminal route/,
+		);
+		expect(() => graph({ review: review({ to: "review" }) })).toThrow(
+			/target turn 'review' is not an LLM turn/,
+		);
+		expect(() =>
+			graph({
+				review: review({ to: "consumer" }),
+				consumer: { ...consumer, consumedProducts: [] },
+			}),
+		).toThrow(/target turn 'consumer' does not consume it/);
 	});
 });

@@ -7,8 +7,8 @@ description: Add or change an automatic trigger that starts a new Leitwerk proce
 
 ## Reuse a typed source first
 
-1. Find the source that already discovers the event. For example, [Jira GitLab Change](../../../extensions/jira-gitlab-change/src/index.ts) binds `jiraIssueWatcherSource` with `.watcher(...)`; Jira owns the poller.
-2. Bind that source with `.watcher(...)` and map its typed event to launch parameters. Keep the watcher ID stable and the name independent of configurable labels. Use preparation checks for conditions that must still hold at admission.
+1. Find the source that already discovers the event. For example, [Jira GitLab Change](../../../extensions/jira-gitlab-change/src/index.ts) includes `jiraIssueWatcherSource` in its `watchers` array. Jira owns the poller.
+2. Add a watcher definition to the process’s `watchers` array and map the typed source event to launch parameters in `resolveLaunchConfig`. Keep the watcher ID stable and the name independent of configurable labels. Use preparation checks for conditions that must still hold at admission.
 3. Configure the binding under `process_configs.<processId>.watchers.<watcherId>` using the source's keys. Do not add another poller for an existing source.
 
 ## Add a source only for a new trigger

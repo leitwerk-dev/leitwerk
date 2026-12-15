@@ -1,8 +1,14 @@
 import {
+	automaticTurn,
 	createEmptyStructuralProcessState,
+	defineProcess,
 	type ExternalActionSource,
 	type ExternalSourceResolveContext,
-	flow,
+	emptyParamsCodec,
+	humanTurn,
+	llmTurn,
+	requiredAssistantMarkdown,
+	requiredOutcomeMarkdown,
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
@@ -56,50 +62,46 @@ function createHarness(
 		fileDoneWhen?: (ctx: ExternalSourceResolveContext) => boolean;
 	} = {},
 ) {
-	const processDef = flow
-		.process<Record<string, never>, Record<string, unknown>>("external_source_process")
-		.displayName("External Source Process")
-		.entry("review")
-		.codecs({
-			params: { parse: () => ({}), serialize: (value) => value },
-			state: stateCodec,
-		})
-		.initialState(() => ({
-			...createEmptyStructuralProcessState(),
-		}))
-		.turn(
-			flow
-				.human<Record<string, never>, Record<string, unknown>>("review")
-				.description("Review")
-				.action("accept", (action) => action.label("Accept").acceptanceState("accepted").complete())
-				.externalAction("file_done", options.fileDoneSource ?? source(), (external) => {
-					external.label("File done").description("Complete from file");
-					if (options.fileDoneWhen) external.when(options.fileDoneWhen);
-					return external.complete();
-				})
-				.externalAction(
-					"file_instruction",
-					source({ kind: "example.file.instruction", inputMode: "instruction" }),
-					(external) =>
-						external
-							.label("File instruction")
-							.description("Revise from file")
-							.publishInput("message", { inputField: "instruction" })
-							.to("draft"),
-				),
-		)
-		.turn(
-			flow
-				.llm<Record<string, never>, Record<string, unknown>>("draft")
-				.description("Draft")
-				.waitFor(({ state }) => !!state.productRefs)
-				.optionalConsume("message")
-				.tools()
-				.buildPrompt((ctx) => ctx.input.message ?? "draft")
-				.end("drafted")
-				.to("review"),
-		)
-		.define();
+	const processDef = defineProcess<Record<string, never>, Record<string, unknown>>({
+		id: "external_source_process",
+		displayName: "External Source Process",
+		entry: "review",
+		paramsCodec: emptyParamsCodec,
+		stateCodec,
+		initialState: () => ({ ...createEmptyStructuralProcessState() }),
+		turns: {
+			review: humanTurn({
+				description: "Review",
+				actions: { accept: { label: "Accept", acceptanceState: "accepted", complete: true } },
+				externalActions: {
+					file_done: {
+						id: "file_done",
+						source: options.fileDoneSource ?? source(),
+						label: "File done",
+						description: "Complete from file",
+						when: options.fileDoneWhen,
+						complete: true,
+					},
+					file_instruction: {
+						id: "file_instruction",
+						source: source({ kind: "example.file.instruction", inputMode: "instruction" }),
+						label: "File instruction",
+						description: "Revise from file",
+						publishInput: { productName: "message", inputField: "instruction" },
+						to: "draft",
+					},
+				},
+			}),
+			draft: llmTurn({
+				description: "Draft",
+				waitFor: ({ state }) => !!state.productRefs,
+				optionalConsumedProducts: ["message"],
+				prompt: ({ input }) => input.message ?? "draft",
+				turnResultMarkdown: requiredAssistantMarkdown,
+				turnEnd: { outcome: "drafted", to: "review" },
+			}),
+		},
+	});
 	const deps = createTestDeps();
 	const processGraphs = createProcessGraphRegistry([processDef]);
 	const processActionRegistry = buildProcessActionRegistry({
@@ -142,28 +144,41 @@ describe("ExternalSourceService", () => {
 		"llm",
 	] as const)("treats %s external events as readiness wakeups without starts, leases or turn records", async (kind) => {
 		const predicate = vi.fn(() => false);
+		const work = {
+			description: "Work",
+			waitFor: predicate,
+			externalActions: {
+				changed: { id: "changed", source: source(), label: "Fix MR", to: "work" },
+			},
+		};
 		const turn =
 			kind === "automatic"
-				? flow
-						.automatic("work")
-						.description("Work")
-						.waitFor(predicate)
-						.run(() => ({ outcome: "done", params: {} }))
-						.outcome("done", (o) => o.description("Wait").wait())
-				: flow
-						.llm("work")
-						.description("Work")
-						.waitFor(predicate)
-						.prompt("Work")
-						.outcomeTool("done", (o) => o.description("Done").complete());
-		const definition = flow
-			.process("observed_worker")
-			.displayName("Observed worker")
-			.entry("work")
-			.codecs({ params: stateCodec, state: stateCodec })
-			.initialState(() => ({}))
-			.turn(turn.externalAction("changed", source(), (edge) => edge.label("Fix MR").to("work")))
-			.define();
+				? automaticTurn({
+						...work,
+						run: () => ({ outcome: "done", params: {} }),
+						outcomes: {
+							done: {
+								description: "Wait",
+								parameters: {},
+								effect: () => ({ processPatch: { lifecycleStatus: "waiting" } }),
+							},
+						},
+					})
+				: llmTurn({
+						...work,
+						prompt: "Work",
+						turnResultMarkdown: requiredOutcomeMarkdown,
+						outcomes: { done: { description: "Done", parameters: {}, complete: true } },
+					});
+		const definition = defineProcess({
+			id: "observed_worker",
+			displayName: "Observed worker",
+			entry: "work",
+			paramsCodec: stateCodec,
+			stateCodec,
+			initialState: () => ({}),
+			turns: { work: turn },
+		});
 		const deps = createTestDeps();
 		const processGraphs = createProcessGraphRegistry([definition]);
 		const registry = buildProcessActionRegistry({ processes: processGraphs });

@@ -3,6 +3,7 @@ import type {
 	OutcomeToolArrayItemSpec,
 	OutcomeToolParameterSpec,
 	OutcomeToolSpec,
+	TurnResultMarkdownBehavior,
 } from "./types.js";
 
 /** A structural error relative to the submitted tool arguments. @public */
@@ -13,6 +14,38 @@ export interface OutcomeSchemaIssue {
 	code: string;
 	/** @public */
 	message: string;
+}
+
+/** A required, non-blank string in an outcome tool's arguments. @public */
+export function requiredString(description = ""): OutcomeToolParameterSpec {
+	return { type: "string", required: true, description };
+}
+
+/** Check the declared field again after dynamic parameters are resolved. @internal */
+export function outcomeMarkdownError(
+	spec: OutcomeToolSpec,
+	turn?: {
+		turnResultMarkdown?: TurnResultMarkdownBehavior | null;
+		publishedProduct?: string | null;
+	},
+): string | undefined {
+	const capture = turn?.turnResultMarkdown;
+	if (capture?.mode === "outcome_tool_argument") {
+		const name = capture.parameterName.trim();
+		if (Object.hasOwn(spec.parameters, name))
+			return `cannot declare reserved markdown parameter '${name}'`;
+	}
+	const name = spec.turnResultMarkdownParameter;
+	if (name !== undefined) {
+		const parameter = spec.parameters[name];
+		if (!name.trim() || parameter?.type !== "string" || !parameter.required)
+			return `parameter '${name}' must be a required string for Markdown`;
+		return;
+	}
+	const product =
+		spec.publishedProduct ??
+		(!capture || capture.mode === "none" ? turn?.publishedProduct : undefined);
+	if (product != null) return `must declare turnResultMarkdownParameter to publish '${product}'`;
 }
 
 /** Convert the parameter DSL to a native JSON Schema value declaration. @internal */
@@ -105,8 +138,7 @@ export function assertOutcomeSchema(
 	)
 		fail("enum must contain strings on a string schema");
 	if (schema.type === "array") {
-		if (!schema.items) fail("array must declare items");
-		assertOutcomeSchema(schema.items!, strict, `${path}[]`);
+		assertOutcomeSchema(schema.items ?? fail("array must declare items"), strict, `${path}[]`);
 	} else if (schema.items !== undefined) fail("items requires an array");
 	if (schema.type === "object") {
 		const properties = schema.properties ?? {};
@@ -158,7 +190,7 @@ export function validateOutcomeValue(
 					variant.required?.includes(key) &&
 					variant.properties?.[key]?.type === "string" &&
 					variant.properties[key].enum?.length === 1
-						? variant.properties[key].enum![0]
+						? variant.properties[key].enum?.[0]
 						: undefined,
 				);
 				if (tags.some((tag) => tag === undefined) || new Set(tags).size !== tags.length) continue;

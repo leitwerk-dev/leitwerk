@@ -1,35 +1,40 @@
 import {
+	automaticTurn,
 	coreHostCapabilities,
+	defineProcess,
 	emptyParamsCodec,
-	flow,
 	type LeitwerkExtensionModule,
+	llmTurn,
+	requiredOutcomeMarkdown,
 } from "@leitwerk-dev/process-sdk";
 import { expect, it } from "vitest";
 import { createExtensionIntegrationHarness } from "./extension-integration-harness.js";
 import { fixtureModelProviders } from "./model-provider-fixtures.js";
 
-const stateCodec = { parse: () => ({}), serialize: (value: Record<string, never>) => value };
-const definition = flow
-	.process("integration_fixture")
-	.displayName("Integration fixture")
-	.entry("first")
-	.codecs({ params: emptyParamsCodec, state: stateCodec })
-	.initialState(() => ({}))
-	.turn(
-		flow
-			.automatic("first")
-			.description("First")
-			.run(() => ({ outcome: "done", markdown: "First result" }))
-			.outcome("done", (outcome) => outcome.description("Next").to("second")),
-	)
-	.turn(
-		flow
-			.automatic("second")
-			.description("Second")
-			.run(() => ({ outcome: "done", markdown: "Second result" }))
-			.outcome("done", (outcome) => outcome.description("Finish").complete()),
-	)
-	.define();
+const emptyProcess = {
+	paramsCodec: emptyParamsCodec,
+	stateCodec: emptyParamsCodec,
+	initialState: () => ({}),
+};
+const finish = { done: { description: "Finish", parameters: {}, complete: true as const } };
+const definition = defineProcess({
+	...emptyProcess,
+	id: "integration_fixture",
+	displayName: "Integration fixture",
+	entry: "first",
+	turns: {
+		first: automaticTurn({
+			description: "First",
+			run: () => ({ outcome: "done", markdown: "First result" }),
+			outcomes: { done: { description: "Next", parameters: {}, to: "second" } },
+		}),
+		second: automaticTurn({
+			description: "Second",
+			run: () => ({ outcome: "done", markdown: "Second result" }),
+			outcomes: finish,
+		}),
+	},
+});
 const extension: LeitwerkExtensionModule = {
 	manifest: { id: "integration-fixture", version: "1.0.0" },
 	setupCatalog(api) {
@@ -125,23 +130,22 @@ it("seeds historical accepted results without changing position or partially wri
 
 it("records accepted automatic failure without moving position and retries with a new attempt", async () => {
 	let attempts = 0;
-	const failing = flow
-		.process("retry_fixture")
-		.displayName("Retry fixture")
-		.entry("work")
-		.codecs({ params: emptyParamsCodec, state: stateCodec })
-		.initialState(() => ({}))
-		.turn(
-			flow
-				.automatic("work")
-				.description("Work")
-				.run(() => {
+	const failing = defineProcess({
+		...emptyProcess,
+		id: "retry_fixture",
+		displayName: "Retry fixture",
+		entry: "work",
+		turns: {
+			work: automaticTurn({
+				description: "Work",
+				run() {
 					if (++attempts === 1) throw new Error("Temporary boundary failure");
 					return { outcome: "done", markdown: "Recovered" };
-				})
-				.outcome("done", (outcome) => outcome.description("Finish").complete()),
-		)
-		.define();
+				},
+				outcomes: finish,
+			}),
+		},
+	});
 	const test = await createExtensionIntegrationHarness({
 		execution: "manual",
 		extensions: [
@@ -173,20 +177,20 @@ it("records accepted automatic failure without moving position and retries with 
 }, 30000);
 
 it("executes scripted LLM outcomes and reports script exhaustion as a durable failure", async () => {
-	const llm = flow
-		.process("llm_fixture")
-		.displayName("LLM fixture")
-		.entry("work")
-		.codecs({ params: emptyParamsCodec, state: stateCodec })
-		.initialState(() => ({}))
-		.turn(
-			flow
-				.llm("work")
-				.description("Work")
-				.prompt(() => "Produce a test result")
-				.outcomeTool("done", (outcome) => outcome.description("Finish").complete()),
-		)
-		.define();
+	const llm = defineProcess({
+		...emptyProcess,
+		id: "llm_fixture",
+		displayName: "LLM fixture",
+		entry: "work",
+		turns: {
+			work: llmTurn({
+				description: "Work",
+				prompt: "Produce a test result",
+				turnResultMarkdown: requiredOutcomeMarkdown,
+				outcomes: finish,
+			}),
+		},
+	});
 	const test = await createExtensionIntegrationHarness({
 		execution: "manual",
 		extensions: [

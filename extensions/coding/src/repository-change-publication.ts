@@ -1,13 +1,18 @@
 import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
-	type AutomaticOutcomeBuilder,
+	automaticTurn,
 	COMMIT_MESSAGE_PROJECT_METADATA_KEY,
 	type ExtensionProcessDefinition,
 	type ExternalActionSource,
 	type FlowAutomaticRunContext,
-	flow,
+	humanTurn,
+	llmTurn,
+	mergeTurns,
 	type OutcomeToolArrayItemSpec,
 	type OutcomeToolParameterSpec,
+	type ProcessHumanTurnExternalActionSpec,
+	type ProcessToolOutcomeSpec,
+	requiredOutcomeMarkdown,
 	type ServerExtensionAPI,
 } from "@leitwerk-dev/process-sdk";
 import {
@@ -718,7 +723,6 @@ export function createRepositoryChangePublication<P>(
 	adapter: RepositoryChangePublicationAdapter<P>,
 ) {
 	const ids = adapter.ids;
-	const publication = flow.fragment<P, RepositoryChangeState>(`${adapter.namespace}-publication`);
 	const { activeKey, select } = createPublicationSelection(() => adapter.namespace);
 	const namespace = (state: RepositoryChangeState) =>
 		adapter.repositories ? `${adapter.namespace}:${activeKey(state)}` : adapter.namespace;
@@ -1038,10 +1042,109 @@ export function createRepositoryChangePublication<P>(
 		ctx.reportProgress(deliveryProgress(current, adapter.label, "await_evidence"));
 		return result("awaiting");
 	};
-	const delivery = flow
-		.automatic<P, RepositoryChangeState>(ids.deliver)
-		.description("Deliver")
-		.waitFor(({ state, params }) => {
+	type ExternalAction<Event = unknown> = ProcessHumanTurnExternalActionSpec<
+		P,
+		RepositoryChangeState,
+		Event
+	>;
+	const deliveryActions: Record<string, ExternalAction> = Object.create(null);
+	const operatorActions: Record<string, ExternalAction> = {};
+	function addDeliveryAction<Event>(action: ExternalAction<Event>) {
+		if (Object.hasOwn(deliveryActions, action.id))
+			throw new Error(`Duplicate external action '${action.id}' on '${ids.deliver}'`);
+		deliveryActions[action.id] = action as ExternalAction;
+		return deliveryActions[action.id];
+	}
+	for (const source of adapter.sources) {
+		if (adapter.maintenance && source.kind === "observation") continue;
+		const attach = (id: string, operator: boolean) => {
+			const action: ExternalAction = {
+				id,
+				label: source.label,
+				source: source.source,
+				when: ({ params, state }) =>
+					(!source.enabled || source.enabled(params, state)) &&
+					(source.kind === "cancelled" ||
+						(adapter.repositories
+							? adapter.repositories(params).map(({ key }) => remote(select(state, key)))
+							: [remote(state)]
+						).every(
+							(current) =>
+								current.noChanges ||
+								current.delivery.terminalPullRequest ||
+								!!(current.headSha && current.prNumber && current.prUrl),
+						)) &&
+					(source.kind !== "failure" || remote(state).ciRecoveryCycles >= 3 === operator),
+			};
+			if (source.kind === "cancelled")
+				return addDeliveryAction({ ...action, lifecycleStatus: "aborted" });
+			addDeliveryAction({
+				...action,
+				to:
+					source.kind === "conflict"
+						? ids.feedback
+						: source.kind === "failure"
+							? operator
+								? ids.operator
+								: ids.ciRepair
+							: ids.deliver,
+				effect: (input) => {
+					const evidence = source.read(input);
+					const state =
+						adapter.repositories && evidence.projectKey
+							? select(input.state, evidence.projectKey)
+							: input.state;
+					const current = remote(state);
+					return {
+						state: patchRemote(
+							state,
+							source.kind === "observation"
+								? { pendingEvidence: evidence }
+								: applyPublicationEvidence(input.params, current, evidence, !operator),
+						),
+					};
+				},
+			});
+		};
+		attach(source.id, false);
+		if (source.kind === "failure") attach(source.operatorId ?? `${source.id}_operator`, true);
+	}
+	if (adapter.maintenance) {
+		for (const [kind, to] of [
+			["feedback", ids.feedback],
+			["conflict", ids.feedback],
+			["ci", ids.ciRepair],
+			["operator", ids.operator],
+		] as const) {
+			const action = addDeliveryAction({
+				id: `maintenance_${kind}`,
+				label: "Maintain MR",
+				source: adapter.maintenance.source,
+				to,
+				effect: ({ event }) => ({ state: event.state }),
+			});
+			if (kind === "feedback" || kind === "conflict") operatorActions[action.id] = action;
+		}
+	}
+	const deliveryOutcome = (description: string) =>
+		({
+			description,
+			parameters: { nextState: { type: "object", description: "" } },
+			effect: ({ event, outcome }) => ({
+				state: event.params.nextState as RepositoryChangeState,
+				...(outcome === "awaiting"
+					? { processPatch: { lifecycleStatus: "waiting" as const } }
+					: {}),
+			}),
+		}) satisfies ProcessToolOutcomeSpec<P, RepositoryChangeState>;
+	const routed = (to: string, description = "Route observed delivery evidence") => ({
+		...deliveryOutcome(description),
+		to,
+	});
+	const delivery = automaticTurn<P, RepositoryChangeState>({
+		description: "Deliver",
+		externalActions: Object.keys(deliveryActions).length ? deliveryActions : undefined,
+		waitFor: ({ state, params }) => {
 			const states = adapter.repositories
 				? adapter.repositories(params).map(({ key }) => select(state, key))
 				: [state];
@@ -1062,9 +1165,9 @@ export function createRepositoryChangePublication<P>(
 					!!current.delivery.terminalPullRequest
 				);
 			});
-		})
-		.integrationTools(...adapter.tools.delivery)
-		.run(async (ctx) => {
+		},
+		integrationTools: adapter.tools.delivery,
+		run: async (ctx) => {
 			if (!adapter.repositories) return runRepository(ctx);
 			let state = ctx.state;
 			const repositories = adapter.repositories(ctx.params);
@@ -1119,95 +1222,27 @@ export function createRepositoryChangePublication<P>(
 				};
 			}
 			return { outcome: "awaiting", params: { nextState: state } };
-		});
-	const outcome = (o: AutomaticOutcomeBuilder<P, RepositoryChangeState>, description: string) =>
-		o
-			.description(description)
-			.object("nextState")
-			.state(({ event }) => event.params.nextState as RepositoryChangeState);
-	delivery
-		.outcome("awaiting", (o) => outcome(o, "Delivery is waiting for external evidence").wait())
-		.outcome("completed", (o) => outcome(o, "Merged pull request was reconciled").complete())
-		.outcome("aborted", (o) =>
-			outcome(o, "Closed pull request was reconciled").lifecycleStatus("aborted"),
-		);
-	if (!adapter.maintenance)
-		delivery.outcome("feedback_ready", (o) =>
-			outcome(o, "Pull request feedback is acknowledged and ready for revision").to(ids.feedback),
-		);
-	for (const [name, target] of [
-		["ci_ready", ids.ciRepair],
-		["conflict_ready", ids.feedback],
-		["operator_action", ids.operator],
-	] as const) {
-		delivery.outcome(name, (o) => outcome(o, "Route observed delivery evidence").to(target));
-	}
-	for (const source of adapter.sources) {
-		if (adapter.maintenance && source.kind === "observation") continue;
-		const attach = (id: string, operator: boolean) =>
-			delivery.externalAction(id, source.source, (external) => {
-				external
-					.label(source.label)
-					.when(
-						({ params, state }) =>
-							(!source.enabled || source.enabled(params, state)) &&
-							(source.kind === "cancelled" ||
-								(adapter.repositories
-									? adapter.repositories(params).map(({ key }) => remote(select(state, key)))
-									: [remote(state)]
-								).every(
-									(current) =>
-										current.noChanges ||
-										current.delivery.terminalPullRequest ||
-										!!(current.headSha && current.prNumber && current.prUrl),
-								)) &&
-							(source.kind !== "failure" || remote(state).ciRecoveryCycles >= 3 === operator),
-					);
-				if (source.kind === "cancelled") return external.lifecycleStatus("aborted");
-				external.to(
-					source.kind === "conflict"
-						? ids.feedback
-						: source.kind === "failure"
-							? operator
-								? ids.operator
-								: ids.ciRepair
-							: ids.deliver,
-				);
-				return external.effect((input) => {
-					const evidence = source.read(input);
-					const state =
-						adapter.repositories && evidence.projectKey
-							? select(input.state, evidence.projectKey)
-							: input.state;
-					const current = remote(state);
-					return {
-						state: patchRemote(
-							state,
-							source.kind === "observation"
-								? { pendingEvidence: evidence }
-								: applyPublicationEvidence(input.params, current, evidence, !operator),
+		},
+		outcomes: {
+			awaiting: deliveryOutcome("Delivery is waiting for external evidence"),
+			completed: { ...deliveryOutcome("Merged pull request was reconciled"), complete: true },
+			aborted: {
+				...deliveryOutcome("Closed pull request was reconciled"),
+				lifecycleStatus: "aborted",
+			},
+			...(!adapter.maintenance
+				? {
+						feedback_ready: routed(
+							ids.feedback,
+							"Pull request feedback is acknowledged and ready for revision",
 						),
-					};
-				});
-			});
-		attach(source.id, false);
-		if (source.kind === "failure") attach(source.operatorId ?? `${source.id}_operator`, true);
-	}
-	if (adapter.maintenance) {
-		for (const [id, target] of [
-			["feedback", ids.feedback],
-			["conflict", ids.feedback],
-			["ci", ids.ciRepair],
-			["operator", ids.operator],
-		] as const)
-			delivery.externalAction(`maintenance_${id}`, adapter.maintenance.source, (action) =>
-				action
-					.label("Maintain MR")
-					.to(target)
-					.effect(({ event }) => ({ state: event.state })),
-			);
-	}
-	publication.turn(delivery);
+					}
+				: {}),
+			ci_ready: routed(ids.ciRepair),
+			conflict_ready: routed(ids.feedback),
+			operator_action: routed(ids.operator),
+		},
+	});
 	function rebaseInput(ctx: {
 		state: RepositoryChangeState;
 		repo: { get(key: string): { fsPath: string; workBranch: string } };
@@ -1226,7 +1261,7 @@ export function createRepositoryChangePublication<P>(
 		return kind === "feedback" && remote(state).repairReason === "rebase" ? "rebase" : kind;
 	}
 
-	function revisionTurn(id: string, kind: "feedback" | "ci") {
+	function revisionTurn(kind: "feedback" | "ci") {
 		const discussions = (state: RepositoryChangeState) =>
 			kind === "feedback" && adapter.feedbackDiscussionReplies
 				? [
@@ -1296,10 +1331,169 @@ export function createRepositoryChangePublication<P>(
 				...(titleChange ? { titleChange } : {}),
 			};
 		};
-		const turn = flow
-			.llm<P, RepositoryChangeState>(id)
-			.description(kind === "feedback" ? "Address Feedback" : "Fix CI")
-			.waitFor(({ state }) => {
+
+		const prepare = async (ctx: PublicationContext<P>) => {
+			const project = ctx.repo.get(activeKey(ctx.state) ?? "repo");
+			const target = repositoryTarget(project);
+			const current = remote(ctx.state);
+			let ciFailureManifest: string | undefined;
+			const targetRebase =
+				!current.reconciliationRequired && repairReason(ctx.state, kind) === "rebase";
+			const repair = targetRebase ? rebaseInput(ctx) : null;
+			const binding = ctx.projects.find(({ key }) => key === project.key);
+			const targetSubjects = async () =>
+				usesGeneratedRepairMessage(ctx.state) && !hasExplicitCommitTemplate(binding)
+					? readTargetCommitSubjects(
+							{ key: project.key, cwd: project.fsPath, reportDiagnostic: ctx.reportDiagnostic },
+							project.baseBranch,
+							ctx.scopedSettings,
+						)
+					: [];
+			let deferredRebase = false;
+			// An already-prepared target repair must not be mistaken for source synchronization.
+			if (!repair || !hasPreparedRebase(repair)) {
+				const report = (label: string, status: "in_progress" | "completed") =>
+					ctx.reportProgress({
+						title: "Repository reconciliation",
+						steps: [{ id: "reconcile_source", label, status }],
+					});
+				report("Reconcile remote changes and retained local work", "in_progress");
+				const { status, headSha, remoteHead } = await reconcile(
+					repositoryContext(ctx),
+					current,
+					target,
+					kind === "ci" || allowsFeedbackHistoryRewrite(current),
+				);
+				if (kind === "ci") {
+					ciFailureManifest = await adapter.prepareCiFailure?.(
+						ctx,
+						current,
+						project.key,
+						remoteHead,
+					);
+				}
+				if (status === "conflicts") {
+					report("Resolve reconciliation conflicts", "in_progress");
+					return {
+						deferredRebase: !!repair,
+						ciFailureManifest,
+						targetSubjects: await targetSubjects(),
+					};
+				}
+				report("Repository reconciled", "completed");
+				deferredRebase =
+					!!repair &&
+					(status !== "unchanged" ||
+						headSha !== repair.conflict.headSha ||
+						repositoryWorktreeIsDirty(target));
+			}
+			if (repair && !deferredRebase) startRebase(repair);
+			return {
+				deferredRebase,
+				ciFailureManifest,
+				targetSubjects: await targetSubjects(),
+				submoduleWarning: adapter.prepareSubmodules
+					? await prepareSubmodules(project, ctx)
+					: undefined,
+			};
+		};
+		function revisionOutcome(
+			name: "changes_ready" | "no_changes",
+			description: string,
+		): ProcessToolOutcomeSpec<P, RepositoryChangeState> {
+			return {
+				description,
+				to: ids.deliver,
+				parameters: {
+					[summaryParameter]: {
+						type: "string",
+						description: "Concise summary of this attempt’s outcome.",
+					},
+				},
+				resultSummaryParameter: summaryParameter,
+				resolveParameters: ({ state }) => {
+					const ids = discussions(state);
+					const parameters: Record<string, OutcomeToolParameterSpec> = {};
+					if (canRequestHistoryRewrite(state, name))
+						parameters.historyRewriteNoteId = {
+							type: "number",
+							description:
+								"Active note explicitly requesting a published commit-message or trailer rewrite",
+						};
+					if (ids.length)
+						parameters.discussionReplies = {
+							type: "object",
+							description: "One reviewer-facing answer per discussion ID.",
+							required: true,
+							properties: Object.fromEntries(
+								ids.map((id) => [id, { type: "string", minLength: 1 }]),
+							),
+							requiredProperties: ids,
+							additionalProperties: false,
+						};
+					if (usesGeneratedRepairMessage(state))
+						parameters.commitMessage = {
+							type: "string",
+							description: "Repository commit message for delivery-owned commits",
+						};
+					if (canChangeTitle(state)) {
+						const properties: Record<string, OutcomeToolArrayItemSpec> = {
+							expectedTitle: { type: "string" },
+							title: { type: "string" },
+						};
+						if (kind === "feedback") properties.feedbackNoteId = { type: "number" };
+						parameters.titleChange = {
+							type: "object",
+							description: "Explicitly requested change to the current MR title",
+							properties,
+							requiredProperties: Object.keys(properties),
+							additionalProperties: false,
+						};
+					}
+					return parameters;
+				},
+				effect: ({ ctx, event }) => {
+					const replies = asUnknownRecord(event.params?.discussionReplies);
+					return {
+						state: patchRemote(ctx.state, {
+							repairPending: false,
+							delivery: {
+								// Even no_changes must cross delivery's remote race check. It may
+								// have inherited unpublished work or a concurrent developer push.
+								adjustment: {
+									origin: originFor(ctx.state),
+									...readMetadata(ctx.state, event.params),
+									historyRewriteNoteId: readHistoryRewriteNote(
+										ctx.state,
+										name,
+										event.params?.historyRewriteNoteId,
+									),
+									publishRequired:
+										name === "changes_ready" || !!remote(ctx.state).reconciliationRequired,
+									summary:
+										typeof event.params?.[summaryParameter] === "string"
+											? event.params[summaryParameter].trim()
+											: undefined,
+									discussionReplies: replies
+										? Object.fromEntries(
+												discussions(ctx.state).flatMap((id) => {
+													const reply = replies[id];
+													return typeof reply === "string" && reply.trim()
+														? [[id, reply.trim()]]
+														: [];
+												}),
+											)
+										: undefined,
+								},
+							},
+						}),
+					};
+				},
+			};
+		}
+		return llmTurn<P, RepositoryChangeState, string, Awaited<ReturnType<typeof prepare>>>({
+			description: kind === "feedback" ? "Address Feedback" : "Fix CI",
+			waitFor: ({ state }) => {
 				const current = remote(state);
 				return (
 					!current.stopped &&
@@ -1310,81 +1504,15 @@ export function createRepositoryChangePublication<P>(
 							!!current.reconciliationRequired
 						: current.repairReason === "ci" && current.pipeline !== null)
 				);
-			})
-			.executionPurpose(codingPurposes.implementation)
-			.tools("read", "bash", "edit", "write")
-			.resolveIntegrationTools((_params, state) =>
+			},
+			executionPurpose: codingPurposes.implementation,
+			availableTools: ["read", "bash", "edit", "write"],
+			resolveIntegrationTools: (_params, state) =>
 				repairReason(state, kind) === "rebase" && !remote(state).reconciliationRequired
 					? []
 					: adapter.tools[kind],
-			)
-			.prepare(async (ctx) => {
-				const project = ctx.repo.get(activeKey(ctx.state) ?? "repo");
-				const target = repositoryTarget(project);
-				const current = remote(ctx.state);
-				let ciFailureManifest: string | undefined;
-				const targetRebase =
-					!current.reconciliationRequired && repairReason(ctx.state, kind) === "rebase";
-				const repair = targetRebase ? rebaseInput(ctx) : null;
-				const binding = ctx.projects.find(({ key }) => key === project.key);
-				const targetSubjects = async () =>
-					usesGeneratedRepairMessage(ctx.state) && !hasExplicitCommitTemplate(binding)
-						? readTargetCommitSubjects(
-								{ key: project.key, cwd: project.fsPath, reportDiagnostic: ctx.reportDiagnostic },
-								project.baseBranch,
-								ctx.scopedSettings,
-							)
-						: [];
-				let deferredRebase = false;
-				// An already-prepared target repair must not be mistaken for source synchronization.
-				if (!repair || !hasPreparedRebase(repair)) {
-					const report = (label: string, status: "in_progress" | "completed") =>
-						ctx.reportProgress({
-							title: "Repository reconciliation",
-							steps: [{ id: "reconcile_source", label, status }],
-						});
-					report("Reconcile remote changes and retained local work", "in_progress");
-					const { status, headSha, remoteHead } = await reconcile(
-						repositoryContext(ctx),
-						current,
-						target,
-						kind === "ci" || allowsFeedbackHistoryRewrite(current),
-					);
-					if (kind === "ci") {
-						ciFailureManifest = await adapter.prepareCiFailure?.(
-							ctx,
-							current,
-							project.key,
-							remoteHead,
-						);
-					}
-					if (status === "conflicts") {
-						report("Resolve reconciliation conflicts", "in_progress");
-						return {
-							deferredRebase: !!repair,
-							ciFailureManifest,
-							targetSubjects: await targetSubjects(),
-						};
-					}
-					report("Repository reconciled", "completed");
-					deferredRebase =
-						!!repair &&
-						(status !== "unchanged" ||
-							headSha !== repair.conflict.headSha ||
-							repositoryWorktreeIsDirty(target));
-				}
-				if (repair && !deferredRebase) startRebase(repair);
-				return {
-					deferredRebase,
-					ciFailureManifest,
-					targetSubjects: await targetSubjects(),
-					submoduleWarning: adapter.prepareSubmodules
-						? await prepareSubmodules(project, ctx)
-						: undefined,
-				};
-			})
-			.freshPrimary()
-			.buildPrompt((ctx) => {
+			prepare,
+			prompt: (ctx) => {
 				const current = remote(ctx.state);
 				const repository = adapter.repositories
 					? `Repository: ${activeKey(ctx.state)}. Apply changes only to this checkout. `
@@ -1425,8 +1553,8 @@ export function createRepositoryChangePublication<P>(
 				]
 					.filter(Boolean)
 					.join("\n\n");
-			})
-			.validateOutcome((ctx, submission) => {
+			},
+			validateOutcome: (ctx, submission) => {
 				if (submission.outcome !== "changes_ready" && submission.outcome !== "no_changes")
 					return [];
 				readHistoryRewriteNote(
@@ -1448,168 +1576,66 @@ export function createRepositoryChangePublication<P>(
 				)
 					return ["Supply commitMessage before publishing uncommitted changes"];
 				return [];
-			});
-		for (const [name, description] of [
-			["changes_ready", "Repository changes are ready to publish"],
-			["no_changes", "No repository change is required"],
-		] as const) {
-			turn.outcomeTool(name, (tool) =>
-				tool
-					.resultSummary(summaryParameter)
-					.description(description)
-					.resolveParameters(({ state }) => {
-						const ids = discussions(state);
-						const parameters: Record<string, OutcomeToolParameterSpec> = {};
-						if (canRequestHistoryRewrite(state, name))
-							parameters.historyRewriteNoteId = {
-								type: "number",
-								description:
-									"Active note explicitly requesting a published commit-message or trailer rewrite",
-							};
-						if (ids.length)
-							parameters.discussionReplies = {
-								type: "object",
-								description: "One reviewer-facing answer per discussion ID.",
-								required: true,
-								properties: Object.fromEntries(
-									ids.map((id) => [id, { type: "string", minLength: 1 }]),
-								),
-								requiredProperties: ids,
-								additionalProperties: false,
-							};
-						if (usesGeneratedRepairMessage(state))
-							parameters.commitMessage = {
-								type: "string",
-								description: "Repository commit message for delivery-owned commits",
-							};
-						if (canChangeTitle(state)) {
-							const properties: Record<string, OutcomeToolArrayItemSpec> = {
-								expectedTitle: { type: "string" },
-								title: { type: "string" },
-							};
-							if (kind === "feedback") properties.feedbackNoteId = { type: "number" };
-							parameters.titleChange = {
-								type: "object",
-								description: "Explicitly requested change to the current MR title",
-								properties,
-								requiredProperties: Object.keys(properties),
-								additionalProperties: false,
-							};
-						}
-						return parameters;
-					})
-					.to(ids.deliver)
-					.state(({ ctx, event }) => {
-						const replies = asUnknownRecord(event.params?.discussionReplies);
-						return patchRemote(ctx.state, {
-							repairPending: false,
-							delivery: {
-								// Even no_changes must cross delivery's remote race check. It may
-								// have inherited unpublished work or a concurrent developer push.
-								adjustment: {
-									origin: originFor(ctx.state),
-									...readMetadata(ctx.state, event.params),
-									historyRewriteNoteId: readHistoryRewriteNote(
-										ctx.state,
-										name,
-										event.params?.historyRewriteNoteId,
-									),
-									publishRequired:
-										name === "changes_ready" || !!remote(ctx.state).reconciliationRequired,
-									summary:
-										typeof event.params?.[summaryParameter] === "string"
-											? event.params[summaryParameter].trim()
-											: undefined,
-									discussionReplies: replies
-										? Object.fromEntries(
-												discussions(ctx.state).flatMap((id) => {
-													const reply = replies[id];
-													return typeof reply === "string" && reply.trim()
-														? [[id, reply.trim()]]
-														: [];
-												}),
-											)
-										: undefined,
-								},
-							},
-						});
-					}),
-			);
-		}
-		return turn.outcomeTool("cannot_repair", (tool) => {
-			const outcome = tool.description("The adjustment requires operator action").to(ids.operator);
-			return adapter.maintenance
-				? outcome.state(({ ctx }) => patchRemote(ctx.state, { repairPending: false }))
-				: outcome;
+			},
+			turnResultMarkdown: requiredOutcomeMarkdown,
+			outcomes: {
+				changes_ready: revisionOutcome("changes_ready", "Repository changes are ready to publish"),
+				no_changes: revisionOutcome("no_changes", "No repository change is required"),
+				cannot_repair: {
+					description: "The adjustment requires operator action",
+					parameters: {},
+					to: ids.operator,
+					effect: adapter.maintenance
+						? ({ ctx }) => ({ state: patchRemote(ctx.state, { repairPending: false }) })
+						: undefined,
+				},
+			},
 		});
 	}
-
-	publication.turn(revisionTurn(ids.feedback, "feedback"));
-	publication.turn(revisionTurn(ids.ciRepair, "ci"));
-	const maintenanceSource = adapter.maintenance?.source;
-	publication.turn({
-		id: ids.operator,
-		definition: {
-			kind: "human",
-			description: "Repository repair needs operator action",
-			operatorAttention: "required",
-			...(maintenanceSource
-				? {
-						externalActions: Object.fromEntries(
-							(["feedback", "conflict"] as const).map((id) => [
-								`maintenance_${id}`,
-								{
-									id: `maintenance_${id}`,
-									source: maintenanceSource,
-									to: ids.feedback,
-									label: "Maintain MR",
-									effect: ({ event }: { event: unknown }) => ({
-										state: (event as { state: RepositoryChangeState }).state,
-									}),
-								},
-							]),
-						),
-					}
-				: {}),
-			actions: {
-				retry_repair: {
-					label: "Retry repair",
-					acceptanceState: "accepted",
-					branches: { feedback: { to: ids.feedback }, ci: { to: ids.ciRepair } },
-					effect: adapter.maintenance
-						? ({ ctx }) => ({ state: patchRemote(ctx.state, { reconciliationCycles: 0 }) })
-						: undefined,
-					choose: ({ ctx }) =>
-						remote(ctx.state).repairReason === "rebase" ||
-						remote(ctx.state).repairReason === "feedback" ||
-						remote(ctx.state).reconciliationRequired
-							? "feedback"
-							: "ci",
-				},
-				resume_waiting: {
-					label: "Resume waiting",
-					acceptanceState: "accepted",
-					to: ids.deliver,
-					effect: ({ ctx }) => ({
-						state: patchRemote(ctx.state, {
-							repairPending: false,
-							feedbackIds: [],
-							delivery: { adjustment: null },
-						}),
-					}),
-				},
-				abort: { label: "Abort process", acceptanceState: "neutral", lifecycleStatus: "aborted" },
+	const operator = humanTurn<P, RepositoryChangeState>({
+		description: "Repository repair needs operator action",
+		operatorAttention: "required",
+		externalActions: adapter.maintenance ? operatorActions : undefined,
+		actions: {
+			retry_repair: {
+				label: "Retry repair",
+				acceptanceState: "accepted",
+				branches: { feedback: { to: ids.feedback }, ci: { to: ids.ciRepair } },
+				effect: adapter.maintenance
+					? ({ ctx }) => ({ state: patchRemote(ctx.state, { reconciliationCycles: 0 }) })
+					: undefined,
+				choose: ({ ctx }) =>
+					remote(ctx.state).repairReason === "rebase" ||
+					remote(ctx.state).repairReason === "feedback" ||
+					remote(ctx.state).reconciliationRequired
+						? "feedback"
+						: "ci",
 			},
+			resume_waiting: {
+				label: "Resume waiting",
+				acceptanceState: "accepted",
+				to: ids.deliver,
+				effect: ({ ctx }) => ({
+					state: patchRemote(ctx.state, {
+						repairPending: false,
+						feedbackIds: [],
+						delivery: { adjustment: null },
+					}),
+				}),
+			},
+			abort: { label: "Abort process", acceptanceState: "neutral", lifecycleStatus: "aborted" },
 		},
 	});
-
 	return {
 		/** @public */
 		entryTurnId: ids.deliver,
-
 		/** @public */
-		fragment: publication,
-
+		turns: mergeTurns(
+			{ [ids.deliver]: delivery },
+			{ [ids.feedback]: revisionTurn("feedback") },
+			{ [ids.ciRepair]: revisionTurn("ci") },
+			{ [ids.operator]: operator },
+		),
 		/** @public */
 		happyPath: [ids.deliver],
 		/** @internal */

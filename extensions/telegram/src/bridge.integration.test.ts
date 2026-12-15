@@ -1,8 +1,9 @@
 import { formatPathTypeLabel, type QuestionAnswerDraft } from "@leitwerk-dev/domain";
 
 import {
+	automaticTurn,
+	defineProcess,
 	emptyParamsCodec,
-	flow,
 	type OperatorChannelDeps,
 	type ProcessActionSummaryLike,
 	type ProcessLaunchPlan,
@@ -32,22 +33,23 @@ import type { TelegramExtensionConfig } from "./config.js";
 import { FakeTelegramClient } from "./fake-telegram-client.js";
 
 async function recoveryProcess(recovered = false) {
-	const definition = flow
-		.process("telegram_recovery")
-		.displayName("Recovery")
-		.entry("work")
-		.codecs({ params: emptyParamsCodec, state: emptyParamsCodec })
-		.initialState(() => ({}))
-		.turn(
-			flow
-				.automatic("work")
-				.description("Work")
-				.run(() => {
+	const definition = defineProcess({
+		id: "telegram_recovery",
+		displayName: "Recovery",
+		entry: "work",
+		paramsCodec: emptyParamsCodec,
+		stateCodec: emptyParamsCodec,
+		initialState: () => ({}),
+		turns: {
+			work: automaticTurn({
+				description: "Work",
+				run() {
 					throw new Error("Temporary failure");
-				})
-				.outcome("done", (o) => o.description("Done").complete()),
-		)
-		.define();
+				},
+				outcomes: { done: { description: "Done", parameters: {}, complete: true } },
+			}),
+		},
+	});
 	const test = await createExtensionIntegrationHarness({
 		execution: "manual",
 		extensions: [

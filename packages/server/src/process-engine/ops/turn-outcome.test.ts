@@ -1,8 +1,10 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
 import {
+	automaticTurn,
 	compileProcess,
 	type DefinedProcessInput,
-	flow,
+	llmTurn,
+	requiredOutcomeMarkdown,
 	resolveOutcomeContract,
 	SafeOutcomePlanningError,
 } from "@leitwerk-dev/process-sdk";
@@ -11,6 +13,7 @@ import { buildProcessActionRegistry } from "../../process-action-registry.js";
 import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
 import {
 	createDefaultTestProcessGraphRegistry,
+	createFixtureProcess,
 	createProcessGraphRegistry,
 	createTicketFixture,
 } from "../../test-helpers/process-fixtures.js";
@@ -168,25 +171,23 @@ describe("buildTurnOutcomeWrites", () => {
 	it("preserves a waiting lifecycle effect instead of restarting a same-turn outcome", async () => {
 		const processId = "awaitable_delivery_process";
 		const turnId = "deliver";
-		const definition = flow
-			.process(processId)
-			.displayName("Awaitable delivery")
-			.entry(turnId)
-			.codecs({
-				params: { parse: () => ({}), serialize: (value) => value },
-				state: { parse: () => ({}), serialize: (value) => value },
-			})
-			.initialState(() => ({}))
-			.turn(
-				flow
-					.automatic(turnId)
-					.description("Deliver")
-					.run(() => ({ outcome: "created" }))
-					.outcome("created", (outcome) =>
-						outcome.description("Wait for an external event").wait(),
-					),
-			)
-			.define();
+		const definition = createFixtureProcess({
+			id: processId,
+			entry: turnId,
+			turns: {
+				[turnId]: automaticTurn({
+					description: "Deliver",
+					run: () => ({ outcome: "created" }),
+					outcomes: {
+						created: {
+							description: "Wait for an external event",
+							parameters: {},
+							effect: () => ({ processPatch: { lifecycleStatus: "waiting" } }),
+						},
+					},
+				}),
+			},
+		});
 		const processGraphs = createProcessGraphRegistry([definition]);
 		const registry = buildProcessActionRegistry({ processes: processGraphs });
 		const deps = createTestDeps();
@@ -494,31 +495,30 @@ it("rejects direct terminal submissions against the frozen union before running 
 		additionalProperties: false,
 	});
 	let effects = 0;
-	const turn = flow
-		.llm("decide")
-		.description("Decide")
-		.prompt(() => "Decide")
-		.outcomeTool("done", (outcome) =>
-			outcome
-				.description("Done")
-				.union("action", [variant("skip"), variant("write")], { required: true })
-				.strictSchema()
-				.effect(() => {
+	const turn = llmTurn<Record<string, never>, Record<string, never>>({
+		description: "Decide",
+		prompt: "Decide",
+		turnResultMarkdown: requiredOutcomeMarkdown,
+		outcomes: {
+			done: {
+				description: "Done",
+				parameters: {
+					action: { description: "", anyOf: [variant("skip"), variant("write")], required: true },
+				},
+				strictSchema: true,
+				effect: () => {
 					effects += 1;
-				})
-				.complete(),
-		);
-	const definition = flow
-		.process("union_terminal_test")
-		.displayName("Union test")
-		.entry("decide")
-		.codecs({
-			params: { parse: () => ({}), serialize: (value) => value },
-			state: { parse: () => ({}), serialize: (value) => value },
-		})
-		.initialState(() => ({}))
-		.turn(turn)
-		.define();
+					return undefined;
+				},
+				complete: true,
+			},
+		},
+	});
+	const definition = createFixtureProcess({
+		id: "union_terminal_test",
+		entry: "decide",
+		turns: { decide: turn },
+	});
 	const graphs = createProcessGraphRegistry([definition]);
 	const registry = buildProcessActionRegistry({ processes: graphs });
 	const deps = createTestDeps();
@@ -527,7 +527,7 @@ it("rejects direct terminal submissions against the frozen union before running 
 		selectedTurnId: "decide",
 		lifecycleStatus: "active",
 	});
-	const contract = resolveOutcomeContract(turn.definition, { params: {}, state: {} });
+	const contract = resolveOutcomeContract(turn, { params: {}, state: {} });
 	contract.outcomes.done.parameters.action.anyOf = [variant("skip")];
 	const submit = (action: unknown) =>
 		buildTurnOutcomeWrites({

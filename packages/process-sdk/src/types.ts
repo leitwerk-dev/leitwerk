@@ -113,31 +113,19 @@ export interface OutcomeToolArrayItemSpec {
 
 /** @public */
 export interface OutcomeToolParameterSpec {
-	/** @internal */
 	type?: OutcomeToolParameterType;
 	/** Alternatives for this parameter. @public */
 	anyOf?: readonly OutcomeToolArrayItemSpec[];
-	/** @public */
 	minLength?: number;
-	/** @internal */
 	description: string;
-	/** @internal */
 	required?: boolean;
-	/** @internal */
 	requiredErrorCode?: string;
-	/** @internal */
 	invalidErrorCode?: string;
-	/** @internal */
 	minItems?: number;
-	/** @internal */
 	minItemsErrorCode?: string;
-	/** @internal */
 	minimum?: number;
-	/** @internal */
 	minimumErrorCode?: string;
-	/** @internal */
 	items?: OutcomeToolArrayItemSpec;
-	/** @internal */
 	enum?: readonly string[];
 	/** Properties of an object parameter. @public */
 	properties?: Record<string, OutcomeToolArrayItemSpec>;
@@ -147,19 +135,17 @@ export interface OutcomeToolParameterSpec {
 	additionalProperties?: boolean;
 }
 
-/** @internal */
+/** Static schema and Markdown contract for one outcome. @public */
 export interface OutcomeToolSpec {
-	/** Opt in to provider enforcement of the complete schema. @internal */
+	/** Opt in to provider enforcement of the complete schema. */
 	strictSchema?: boolean;
-	/** @internal */
 	description: string;
-	/** @internal */
 	parameters: Record<string, OutcomeToolParameterSpec>;
-	/** Product published from this outcome's turn-result markdown, when selected. @internal */
+	/** Product published from this outcome's turn-result markdown, when selected. */
 	publishedProduct?: string;
-	/** Outcome parameter whose markdown value is captured as the turn result. @internal */
+	/** Outcome parameter whose markdown value is captured as the turn result. */
 	turnResultMarkdownParameter?: string;
-	/** Outcome parameter containing a concise operator-facing summary. @internal */
+	/** Outcome parameter containing a concise operator-facing summary. */
 	resultSummaryParameter?: string;
 }
 
@@ -454,39 +440,28 @@ export type TurnBranchType = ProcessTurnRecordPathType;
 
 /** @public */
 export interface TurnResultMarkdownNoneBehavior {
-	/** @internal */
 	mode: "none";
 }
 
 /** @public */
 export interface TurnResultMarkdownAssistantOutputBehavior {
-	/** @internal */
 	mode: "assistant_output";
-	/** @internal */
 	required?: boolean;
 }
 
 /** @public */
 export interface TurnResultMarkdownToolCallBehavior {
-	/** @internal */
 	mode: "tool_call";
-	/** @internal */
 	toolName: string;
-	/** @internal */
 	source?: "arguments" | "result";
-	/** @internal */
 	path: string;
-	/** @internal */
 	required?: boolean;
 }
 
 /** @public */
 export interface TurnResultMarkdownOutcomeToolArgumentBehavior {
-	/** @internal */
 	mode: "outcome_tool_argument";
-	/** @internal */
 	parameterName: string;
-	/** @internal */
 	required?: boolean;
 }
 

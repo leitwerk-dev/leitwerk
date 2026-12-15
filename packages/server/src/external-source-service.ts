@@ -422,7 +422,7 @@ export function createExternalSourceService(
 		const context = { process, projects, params, state };
 
 		if (isExternalTurnDefinition(turnDef)) {
-			turnDef.transitions.forEach((transition, transitionIndex) => {
+			turnDef.routes.forEach((transition, transitionIndex) => {
 				const id = getExternalSourceTransitionId({
 					turnId,
 					source: transition.source,
@@ -538,7 +538,7 @@ export function createExternalSourceService(
 					}
 				}
 			} else {
-				for (const [index, transition] of turnDef.transitions.entries()) {
+				for (const [index, transition] of turnDef.routes.entries()) {
 					const id = getExternalSourceTransitionId({
 						turnId,
 						source: transition.source,

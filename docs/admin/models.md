@@ -93,7 +93,7 @@ Set `labels` (default `[]`) and `default` (default `false`) on profiles in start
 
 The first matching cost label in `free`, `economy`, `standard`, `premium` determines grouping and tie-breaking. Unlabeled profiles follow in Other models. All labels still participate in matching and specificity. These are ordinary labels, not price fields: zero or missing provider prices do not imply `free`.
 
-Code declares `modelRequirements` on processes and LLM turns, including through `.modelRequirements(...)` on flow builders. Operator `model_requirements` can specify a `profiles` allowlist, `capabilities` (all required), or `labels` predicates (`all_of`, `any_of`, `none_of`). Empty allowlists and `any_of` clauses are invalid.
+Extensions can set `modelRequirements` on processes and LLM turns. Use `model_requirements` in YAML to add a `profiles` allowlist, required `capabilities`, or `labels` predicates (`all_of`, `any_of`, `none_of`). Empty allowlists and empty `any_of` clauses are invalid.
 
 ```yaml
 process_configs:

@@ -122,7 +122,7 @@ function toTurnView<TParams, TState>(
 				(definition.kind === "llm" || definition.kind === "automatic") && transition.outcome
 					? definition.outcomes?.[transition.outcome]
 					: undefined;
-			if (!outcome || !("branches" in outcome) || !transition.trigger) return transition;
+			if (!outcome?.branches || !transition.trigger) return transition;
 			const branch = Object.entries(outcome.branches).find(
 				([id, spec]) => (spec.trigger ?? id) === transition.trigger,
 			)?.[1];
@@ -147,7 +147,8 @@ function toTurnView<TParams, TState>(
 		view.tools = declaredFlowTools(definition);
 		view.hasDynamicTools = definition.resolveIntegrationTools !== undefined;
 		if (definition.resultSemanticRef) view.resultSemanticRef = definition.resultSemanticRef;
-		if (definition.publishedProduct) view.publishedProduct = definition.publishedProduct;
+		if (definition.publishedProduct !== undefined)
+			view.publishedProduct = definition.publishedProduct;
 		if (definition.consumedProducts?.length)
 			view.consumedProducts = [...definition.consumedProducts];
 		if (definition.optionalConsumedProducts?.length)
@@ -291,7 +292,7 @@ export function validateProcessGraphProducts(graph: ProcessGraphView): readonly 
 	const publishedProducts = new Set<string>();
 	for (const [turnId, turn] of graph.turns) {
 		const productNames = [
-			...(turn.publishedProduct ? [turn.publishedProduct] : []),
+			...(turn.publishedProduct !== undefined ? [turn.publishedProduct] : []),
 			...(turn.publishedProducts ?? []),
 		];
 		for (const productName of productNames) {

@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { flow } from "./flow.js";
+import { assert, describe, expect, it } from "vitest";
+import { llmTurn, requiredOutcomeMarkdown } from "./index.js";
 import { applyOutcomeContract, resolveOutcomeContract } from "./outcome-contract.js";
 import {
 	assertOutcomeSchema,
 	compileOutcomeParameters,
+	requiredString,
 	validateOutcomeParameters,
 	validateOutcomeValue,
 } from "./outcome-schema.js";
@@ -25,7 +26,7 @@ const parameters = { action: { ...choice, description: "Action", required: true 
 
 describe("shared outcome schemas", () => {
 	it("preserves native nested anyOf and reports errors from the selected branch", () => {
-		expect(compileOutcomeParameters(parameters, true).properties!.action).toMatchObject(choice);
+		expect(compileOutcomeParameters(parameters, true).properties?.action).toMatchObject(choice);
 		expect(
 			validateOutcomeParameters(parameters, { action: { kind: "write", text: "Hello" } }),
 		).toEqual([]);
@@ -127,37 +128,90 @@ describe("shared outcome schemas", () => {
 	});
 });
 
+it("rejects resolvers that redeclare the worker's Markdown argument", () => {
+	const turn = llmTurn({
+		description: "Publish",
+		prompt: "Publish the report.",
+		turnResultMarkdown: requiredOutcomeMarkdown,
+		outcomes: {
+			done: {
+				description: "Save",
+				parameters: {},
+				resolveParameters: () => ({ markdown: requiredString() }),
+				complete: true,
+			},
+		},
+	});
+	expect(() => resolveOutcomeContract(turn, { params: {}, state: {} })).toThrow(
+		/reserved.*markdown/,
+	);
+});
+
+it("requires a declared string when an outcome replaces injected Markdown", () => {
+	const turn = llmTurn({
+		description: "Publish",
+		prompt: "Publish the report.",
+		turnResultMarkdown: requiredOutcomeMarkdown,
+		outcomes: {
+			done: { description: "Save", parameters: {}, turnResultMarkdownParameter: "body" },
+		},
+	});
+	expect(() => resolveOutcomeContract(turn, { params: {}, state: {} })).toThrow(/body.*string/);
+});
+
+it("rejects a resolved schema that invalidates a published Markdown field", () => {
+	const turn = llmTurn({
+		description: "Publish",
+		prompt: "Publish the report.",
+		outcomes: {
+			done: {
+				description: "Save",
+				parameters: { body: requiredString() },
+				resolveParameters: () => ({ body: { type: "number", description: "Score" } }),
+				turnResultMarkdownParameter: "body",
+				publishedProduct: "report",
+				complete: true,
+			},
+		},
+	});
+	expect(() => resolveOutcomeContract(turn, { params: {}, state: {} })).toThrow(
+		/done.*body.*string/,
+	);
+});
+
 it("freezes contextual contracts, including Markdown, while new starts resolve current state", () => {
-	const turn = flow
-		.llm<{}, { canWrite: boolean }>("choose")
-		.description("Choose an action")
-		.prompt(() => "Choose")
-		.outcomeTool("done", (outcome) =>
-			outcome
-				.description("Decide")
-				.union("action", choice.anyOf, { required: true })
-				.resolveParameters(({ state }) => ({
+	const turn = llmTurn<unknown, { canWrite: boolean }>({
+		description: "Choose an action",
+		prompt: "Choose",
+		turnResultMarkdown: requiredOutcomeMarkdown,
+		outcomes: {
+			done: {
+				description: "Decide",
+				parameters,
+				resolveParameters: ({ state }) => ({
 					action: {
 						...parameters.action,
 						anyOf: state.canWrite ? choice.anyOf : [variant("skip")],
 					},
-				}))
-				.strictSchema()
-				.complete(),
-		).definition;
+				}),
+				strictSchema: true,
+				complete: true,
+			},
+		},
+	});
 	const frozen = resolveOutcomeContract(turn, { params: {}, state: { canWrite: false } });
 	const replacement = applyOutcomeContract(turn, JSON.parse(JSON.stringify(frozen)));
-	expect(
-		validateOutcomeParameters(replacement.outcomes!.done!.parameters, {
-			action: { kind: "write", text: "ok" },
-		}),
-	).not.toEqual([]);
+	expect(() => applyOutcomeContract(turn, { ...frozen, outcomes: {} })).toThrow(/completion tool/);
+	const saved = replacement.outcomes?.done;
+	assert.isDefined(saved);
+	const input = { action: { kind: "write", text: "ok" } };
+	expect(validateOutcomeParameters(saved.parameters, input)).not.toEqual([]);
 	const fresh = resolveOutcomeContract(turn, { params: {}, state: { canWrite: true } });
-	expect(
-		validateOutcomeParameters(fresh.outcomes.done.parameters, {
-			action: { kind: "write", text: "ok" },
-		}),
-	).toEqual([]);
+	expect(validateOutcomeParameters(fresh.outcomes.done.parameters, input)).toEqual([]);
 	expect(frozen.outcomes.done.strictSchema).toBe(true);
-	expect(frozen.turnResultMarkdown).toEqual(turn.turnResultMarkdown);
+	expect(frozen.turnResultMarkdown).toEqual({
+		mode: "outcome_tool_argument",
+		parameterName: "markdown",
+		required: true,
+	});
 });

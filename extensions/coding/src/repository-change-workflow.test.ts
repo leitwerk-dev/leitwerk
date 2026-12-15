@@ -2,7 +2,7 @@ import {
 	createTestProcessInstance,
 	createTestServerProcessContext,
 } from "@leitwerk-dev/extension-runtime/testing";
-import { compileProcess, flow } from "@leitwerk-dev/process-sdk";
+import { automaticTurn, compileProcess } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { repositoryChangeWorkflow } from "./repository-change-launch-internal.js";
 import { createRepositoryChangeProcess } from "./repository-change-process.js";
@@ -12,20 +12,21 @@ type Params = { origin: string; skipPlanDecision?: boolean; skipSimplification?:
 
 function fixture() {
 	const readLabels = vi.fn(async (): Promise<string[]> => []);
-	const publication = flow.fragment<Params, RepositoryChangeState>("publication");
-	publication.turn(
-		flow
-			.automatic<Params, RepositoryChangeState>("deliver_change")
-			.description("Deliver")
-			.run(async () => ({ outcome: "completed" }))
-			.outcome("completed", (o) => o.description("Delivered").complete()),
-	);
 	const { process } = createRepositoryChangeProcess<Params>({
 		processId: "test_change",
 		displayName: "Test change",
 		paramsCodec: { parse: (value) => value as Params, serialize: (value) => value },
 		workflow: repositoryChangeWorkflow(readLabels),
-		publication: { entryTurnId: "deliver_change", fragment: publication },
+		publication: {
+			entryTurnId: "deliver_change",
+			turns: {
+				deliver_change: automaticTurn({
+					description: "Deliver",
+					run: () => ({ outcome: "completed" }),
+					outcomes: { completed: { description: "Delivered", parameters: {}, complete: true } },
+				}),
+			},
+		},
 	});
 	expect(process.turns.implement).toHaveProperty("startFrom.kind", "session_root");
 	const handlers = compileProcess(process).server.turnOutcomeHandlers;

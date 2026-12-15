@@ -53,23 +53,25 @@ export function createPullRequestChangeProcess<
 	},
 ): ExtensionProcessDefinition<P, RepositoryChangeState> {
 	const { watcher, publication: adapter, ...definition } = config;
-	const publication = createRepositoryChangePublication(adapter);
-	publication.fragment.watcher({
-		...watcher,
-		id: "use_leitwerk",
-		label: `${label} issue discovery`,
-		description: `Launch a remote repository change for ${label} issues carrying the trigger label`,
-	});
 	const { process } = createRepositoryChangeProcess({
 		...definition,
-		publication,
+		publication: createRepositoryChangePublication(adapter),
+		runtime: { docker },
+		watchers: [
+			{
+				...watcher,
+				id: "use_leitwerk",
+				label: `${label} issue discovery`,
+				description: `Launch a remote repository change for ${label} issues carrying the trigger label`,
+			},
+		],
 		processId: `${provider}_repo_change_process`,
 		displayName: `${label} Repo Change`,
 		repositoryCredentials: ({ params }) => [
 			{ projectKey: "repo", kind: "git_ssh", credentialRef: params.sshCredentialRef },
 		],
 	});
-	return { ...process, runtime: { ...process.runtime, docker } };
+	return process;
 }
 
 /** Tools implementing the shared pull-request publication protocol. @internal */

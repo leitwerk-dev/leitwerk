@@ -1,15 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	automaticTurn,
 	compileProcess,
 	type DefinedProcessInput,
+	emptyParamsCodec,
 	humanTurn,
-	type LlmTurnDefinition,
 	llmTurn,
-} from "./define-process.js";
+	mappedLlmTurn,
+	mergeTurns,
+} from "./index.js";
 
 type Data = Record<string, never>;
-const codec = { parse: (): Data => ({}), serialize: (value: Data) => value };
 
 function declaration(
 	turns: DefinedProcessInput<Data, Data>["turns"],
@@ -18,25 +19,11 @@ function declaration(
 		id: "validated_process",
 		displayName: "Validated process",
 		entry: Object.keys(turns)[0],
-		paramsCodec: codec,
-		stateCodec: codec,
+		paramsCodec: emptyParamsCodec,
+		stateCodec: emptyParamsCodec,
 		initialState: () => ({}),
 		turns,
 	};
-}
-
-function llmDeclaration(
-	description: string,
-	overrides: Partial<LlmTurnDefinition<string, Data, Data>> = {},
-) {
-	return llmTurn<Data, Data>({
-		description,
-		availableTools: [],
-		branchType: "primary",
-		context: "fresh",
-		prompt: () => "Prompt",
-		...overrides,
-	});
 }
 
 function rejection(compile: () => unknown): string {
@@ -50,9 +37,142 @@ function rejection(compile: () => unknown): string {
 }
 
 describe("process definition validation", () => {
+	const draft = llmTurn<Data, Data>({
+		description: "Draft",
+		prompt: "Write",
+		turnEnd: { outcome: "done", complete: true },
+	});
+
+	it("rejects duplicate turn ids when combining declarations", () => {
+		expect(() => mergeTurns({ draft }, { draft })).toThrow(/duplicate turn 'draft'/i);
+	});
+
+	it.each(["constructor", "__proto__"])("accepts %s as a turn id", (id) => {
+		const handler = vi.fn();
+		const process = compileProcess({
+			...declaration(mergeTurns({ [id]: draft }, { draft })),
+			server: { turnOutcomeHandlers: { [id]: handler } },
+		});
+		expect(process.workerTurns.has(id)).toBe(true);
+		expect(process.server.turnOutcomeHandlers.get(id)).toContain(handler);
+	});
+
+	it("rejects empty turn ids and descriptions", () => {
+		expect(() => compileProcess(declaration({ " ": draft }))).toThrow(/turn.*id/i);
+		expect(() => compileProcess(declaration({ draft: { ...draft, description: " " } }))).toThrow(
+			/description/,
+		);
+	});
+
+	it("reports missing execution methods before allocating a worker", () => {
+		const process = declaration({
+			draft: llmTurn({ ...draft, prompt: undefined as never }),
+			publish: automaticTurn({
+				description: "Publish",
+				run: undefined as never,
+				turnEnd: { outcome: "published", complete: true },
+			}),
+		});
+		expect(() => compileProcess(process)).toThrow(/draft.*prompt.*publish.*run/s);
+	});
+
+	it.each([
+		[
+			"a static target",
+			{ to: "review", choose: (): string => "finish", branches: { finish: { complete: true } } },
+		],
+		["no chooser", { branches: { finish: { complete: true } } }],
+		["no branches", { choose: (): string => "finish", complete: true }],
+	] as const)("rejects branching actions and outcomes with %s", (_, route) => {
+		const routing: object = route;
+		const input = declaration({
+			draft: llmTurn({
+				description: "Draft",
+				prompt: "Write",
+				outcomes: { done: { description: "Done", parameters: {}, ...routing } },
+			}),
+			review: humanTurn({
+				description: "Review",
+				actions: { accept: { label: "Accept", acceptanceState: "accepted", ...routing } },
+			}),
+		});
+		const message = rejection(() => compileProcess(input));
+		expect(message).toMatch(/outcome 'done'/i);
+		expect(message).toMatch(/action 'accept'/i);
+	});
+
+	it.each([
+		{ type: "number", required: true },
+		{ type: "string", required: false },
+	] as const)("rejects published markdown from %j", (parameter) => {
+		const input = declaration({
+			draft: llmTurn({
+				description: "Draft",
+				prompt: "Write",
+				outcomes: {
+					done: {
+						description: "Done",
+						parameters: { body: { description: "Report", ...parameter } },
+						publishedProduct: "report",
+						turnResultMarkdownParameter: "body",
+						complete: true,
+					},
+				},
+			}),
+		});
+		expect(() => compileProcess(input)).toThrow(/done.*body.*string/i);
+	});
+
+	it.each([
+		undefined,
+		{ mode: "none" } as const,
+	])("rejects a product without Markdown capture (%j)", (turnResultMarkdown) => {
+		const producer = { ...draft, publishedProduct: "report", turnResultMarkdown };
+		expect(() => compileProcess(declaration({ producer }))).toThrow(/report.*[Mm]arkdown/);
+	});
+
+	it.each(["abort_turn", "ask_questions", "read"])("reserves the LLM tool name %s", (name) => {
+		const turn = llmTurn<Data, Data>({
+			description: "Draft",
+			prompt: "Write",
+			outcomes: { [name]: { description: "Save", parameters: {}, complete: true } },
+		});
+		expect(() => compileProcess(declaration({ turn }))).toThrow(/reserved/);
+	});
+
+	it("rejects dynamic parameters on automatic outcomes", () => {
+		const turn = automaticTurn<Data, Data>({
+			description: "Check",
+			run: () => ({ outcome: "done" }),
+			outcomes: {
+				done: {
+					description: "Done",
+					parameters: {},
+					complete: true,
+					// @ts-expect-error Only LLM turns resolve parameters.
+					resolveParameters: () => ({}),
+				},
+			},
+		});
+		expect(() => compileProcess(declaration({ turn }))).toThrow(/done.*resolveParameters/);
+	});
+
+	it("validates model requirements independently for the process and each LLM turn", () => {
+		const modelRequirements = { labels: { any_of: [] } };
+		const invalid = { ...draft, modelRequirements };
+		expect(() => compileProcess({ ...declaration({ draft }), modelRequirements })).toThrow(
+			/model requirements/i,
+		);
+		expect(() => compileProcess(declaration({ draft: invalid }))).toThrow(
+			/draft.*model requirements/i,
+		);
+	});
+
 	it("collects independent declaration, routing, readiness, and product errors with context", () => {
 		const input = declaration({
-			invalid_parameter: llmDeclaration("Invalid parameter", {
+			invalid_parameter: llmTurn({
+				description: "Invalid parameter",
+				prompt: "Done",
 				outcomes: {
 					done: {
 						description: "Done",
@@ -91,7 +211,9 @@ describe("process definition validation", () => {
 					ungated: { id: "ungated", source: { kind: "ungated", config: {} }, to: "consumer" },
 				},
 			}),
-			consumer: llmDeclaration("Consumer", {
+			consumer: llmTurn({
+				description: "Consumer",
+				prompt: "Consume",
 				optionalConsumedProducts: ["missing-product"],
 				turnEnd: { outcome: "done", params: {}, complete: true },
 			}),
@@ -104,7 +226,7 @@ describe("process definition validation", () => {
 			/Process 'validated_process'.*turn 'invalid_route'.*unknown turn 'missing_branch'/,
 			/Process 'validated_process'.*turn 'invalid_external_routes'.*unknown turn 'missing_external_first'/,
 			/Process 'validated_process'.*turn 'invalid_external_routes'.*unknown turn 'missing_external_second'/,
-			/Process 'validated_process'.*turn 'invalid_external_routes'.*worker turn 'consumer'.*requires .waitFor/,
+			/Process 'validated_process'.*turn 'invalid_external_routes'.*worker turn 'consumer'.*requires waitFor/,
 			/Process 'validated_process'.*Turn 'consumer'.*'missing-product'.*never published/,
 		])
 			expect(message).toMatch(reason);
@@ -112,7 +234,7 @@ describe("process definition validation", () => {
 
 	it("skips connectivity checks when a turn's completion declaration is invalid", () => {
 		const input = declaration({
-			start: llmDeclaration("No completion"),
+			start: llmTurn({ description: "No completion", prompt: "Start" }),
 			done: humanTurn({
 				description: "Done",
 				actions: { finish: { label: "Finish", acceptanceState: "accepted", complete: true } },
@@ -129,7 +251,8 @@ describe("process definition validation", () => {
 			throw new Error("Author callback executed during validation");
 		};
 		const input = declaration({
-			mapped: llmDeclaration("Mapped", {
+			mapped: mappedLlmTurn<Data, Data>({
+				description: "Mapped",
 				prompt: unexpected,
 				waitFor: unexpected,
 				prepare: unexpected,

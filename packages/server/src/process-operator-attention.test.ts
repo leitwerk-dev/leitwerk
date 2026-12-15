@@ -1,71 +1,78 @@
-import { compileProcess, flow, humanTurn, llmTurn } from "@leitwerk-dev/process-sdk";
+import {
+	compileProcess,
+	emptyParamsCodec,
+	externalTurn,
+	humanTurn,
+	llmTurn,
+} from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { buildProcessAttentionToast } from "./process-operator-attention.js";
-import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
+import { createOwnedTestDeps } from "./test-helpers/owned-test-deps.js";
 
-function createProcess() {
-	return compileProcess({
-		id: "test_process",
-		displayName: "Test Process",
-		entry: "generate_plan",
-		paramsCodec: { parse: () => ({}), serialize: (value: unknown) => value },
-		stateCodec: { parse: () => ({}), serialize: (value: unknown) => value },
-		initialState: () => ({}),
-		turns: {
-			generate_plan: llmTurn({
-				availableTools: [],
-				description: "Generate the plan",
-				branchType: "primary",
-				context: "fresh",
-				prompt: async () => "Generate plan",
-				outcomes: {
-					plan_saved: { description: "saved", parameters: {}, to: "plan_review" },
+const testProcess = compileProcess({
+	id: "test_process",
+	displayName: "Test Process",
+	entry: "generate_plan",
+	paramsCodec: emptyParamsCodec,
+	stateCodec: emptyParamsCodec,
+	initialState: () => ({}),
+	turns: {
+		generate_plan: llmTurn({
+			description: "Generate the plan",
+			prompt: "Generate plan",
+			outcomes: {
+				plan_saved: { description: "saved", parameters: {}, to: "plan_review" },
+			},
+		}),
+		plan_review: humanTurn({
+			description: "Review the generated plan",
+			actions: {
+				approve_plan: {
+					label: "Approve plan",
+					acceptanceState: "accepted",
+					to: "generate_plan",
+					trigger: "plan_approved",
 				},
-			}),
-			plan_review: humanTurn({
-				description: "Review the generated plan",
-				actions: {
-					approve_plan: {
-						label: "Approve plan",
-						acceptanceState: "accepted",
-						to: "generate_plan",
-						trigger: "plan_approved",
+			},
+		}),
+		await_external_prompt_completion: externalTurn({
+			description: "Wait for an external completion trigger",
+			routes: [
+				{
+					source: {
+						kind: "example.file.presence",
+						label: "Prompt-complete file",
+						description: "Write to the prompt-complete trigger file.",
+						config: {},
 					},
+					complete: true,
 				},
-			}),
-			await_external_prompt_completion: flow
-				.external("await_external_prompt_completion")
-				.description("Wait for an external completion trigger")
-				.from({
-					kind: "example.file.presence",
-					label: "Prompt-complete file",
-					description: "Write to the prompt-complete trigger file.",
-					config: {},
-				})
-				.complete().definition,
-			command_console: humanTurn({
-				description: "Passive command console",
-				operatorAttention: "passive",
-				actions: {
-					run_command: {
-						label: "Run command",
-						acceptanceState: "neutral",
-						to: "command_console",
-					},
+			],
+		}),
+		command_console: humanTurn({
+			description: "Passive command console",
+			operatorAttention: "passive",
+			actions: {
+				run_command: {
+					label: "Run command",
+					acceptanceState: "neutral",
+					to: "command_console",
 				},
-			}),
-		},
-	});
-}
-
-const testProcess = createProcess();
+			},
+		}),
+	},
+});
 
 const processGraphs = new Map([[testProcess.id, testProcess]]);
 
 const processActionRegistry = buildProcessActionRegistry({
 	processes: processGraphs,
 });
+
+function createTestDeps() {
+	return { ...createOwnedTestDeps(), processGraphs, processActionRegistry };
+}
 
 describe("buildProcessAttentionToast", () => {
 	it("builds an action-required toast when a waiting process has visible actions", () => {
@@ -77,17 +84,7 @@ describe("buildProcessAttentionToast", () => {
 			title: "PROJ-123",
 		});
 
-		const toast = buildProcessAttentionToast(
-			{
-				projects: deps.projects,
-				futureExecutions: deps.futureExecutions,
-				turnRecords: deps.turnRecords,
-				turnStarts: deps.turnStarts,
-				processGraphs,
-				processActionRegistry,
-			},
-			{ process, kind: "action_required" },
-		);
+		const toast = buildProcessAttentionToast(deps, { process, kind: "action_required" });
 
 		expect(toast).toMatchObject({
 			level: "warn",
@@ -106,17 +103,7 @@ describe("buildProcessAttentionToast", () => {
 			title: "PROJ-456",
 		});
 
-		const toast = buildProcessAttentionToast(
-			{
-				projects: deps.projects,
-				futureExecutions: deps.futureExecutions,
-				turnRecords: deps.turnRecords,
-				turnStarts: deps.turnStarts,
-				processGraphs,
-				processActionRegistry,
-			},
-			{ process, kind: "action_required" },
-		);
+		const toast = buildProcessAttentionToast(deps, { process, kind: "action_required" });
 
 		expect(toast).toBeNull();
 	});
@@ -130,17 +117,7 @@ describe("buildProcessAttentionToast", () => {
 			title: "Local shell",
 		});
 
-		const toast = buildProcessAttentionToast(
-			{
-				projects: deps.projects,
-				futureExecutions: deps.futureExecutions,
-				turnRecords: deps.turnRecords,
-				turnStarts: deps.turnStarts,
-				processGraphs,
-				processActionRegistry,
-			},
-			{ process, kind: "action_required" },
-		);
+		const toast = buildProcessAttentionToast(deps, { process, kind: "action_required" });
 
 		expect(toast).toBeNull();
 	});
@@ -163,17 +140,7 @@ describe("buildProcessAttentionToast", () => {
 			nextRunAt: "2026-04-30T12:00:00.000Z",
 		});
 
-		const toast = buildProcessAttentionToast(
-			{
-				projects: deps.projects,
-				futureExecutions: deps.futureExecutions,
-				turnRecords: deps.turnRecords,
-				turnStarts: deps.turnStarts,
-				processGraphs,
-				processActionRegistry,
-			},
-			{ process, kind: "action_required" },
-		);
+		const toast = buildProcessAttentionToast(deps, { process, kind: "action_required" });
 
 		expect(toast).toBeNull();
 	});
@@ -197,17 +164,7 @@ describe("buildProcessAttentionToast", () => {
 		const failedProcess = deps.processes.getById(process.id);
 		if (!failedProcess) throw new Error("Fixture process was not persisted");
 
-		const toast = buildProcessAttentionToast(
-			{
-				projects: deps.projects,
-				futureExecutions: deps.futureExecutions,
-				turnRecords: deps.turnRecords,
-				turnStarts: deps.turnStarts,
-				processGraphs,
-				processActionRegistry,
-			},
-			{ process: failedProcess, kind: "error" },
-		);
+		const toast = buildProcessAttentionToast(deps, { process: failedProcess, kind: "error" });
 
 		expect(toast).toMatchObject({
 			level: "error",
@@ -226,17 +183,11 @@ describe("buildProcessAttentionToast", () => {
 			title: "PROJ-321",
 		});
 
-		const toast = buildProcessAttentionToast(
-			{
-				projects: deps.projects,
-				futureExecutions: deps.futureExecutions,
-				turnRecords: deps.turnRecords,
-				turnStarts: deps.turnStarts,
-				processGraphs,
-				processActionRegistry,
-			},
-			{ process, kind: "error", errorCode: "startup_timeout" },
-		);
+		const toast = buildProcessAttentionToast(deps, {
+			process,
+			kind: "error",
+			errorCode: "startup_timeout",
+		});
 
 		expect(toast).toMatchObject({
 			level: "error",

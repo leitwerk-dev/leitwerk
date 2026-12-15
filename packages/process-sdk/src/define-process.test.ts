@@ -3,13 +3,13 @@ import {
 	createTestServerProcessContext,
 } from "@leitwerk-dev/extension-runtime/testing";
 import { describe, expect, it } from "vitest";
-import { externalTurn } from "./define-process.js";
 import {
 	automaticTurn,
 	type CompiledProcess,
 	compileProcess,
 	type DefinedProcessInput,
 	emptyParamsCodec,
+	externalTurn,
 	type FormDefinition,
 	humanTurn,
 	type LlmTurnDefinition,
@@ -21,11 +21,8 @@ function draftTurn(
 	overrides: Partial<LlmTurnDefinition<string, Record<string, never>, { branch: string }>>,
 ) {
 	return llmTurn({
-		availableTools: [],
 		description: "Draft",
-		branchType: "primary",
-		context: "fresh",
-		prompt: async () => "draft",
+		prompt: "draft",
 		...overrides,
 	});
 }
@@ -658,7 +655,7 @@ describe("compileProcess", () => {
 				}),
 				await_completion: externalTurn({
 					description: "Wait for completion",
-					transitions: [
+					routes: [
 						{
 							source: {
 								kind: "example.file.presence",

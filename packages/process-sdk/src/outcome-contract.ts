@@ -5,7 +5,11 @@ import type {
 	ProcessToolOutcomeSpec,
 } from "./define-process.js";
 import type { MappedTurnIteration } from "./mapped-turn.js";
-import { compileOutcomeParameters, outcomeCallParameters } from "./outcome-schema.js";
+import {
+	compileOutcomeParameters,
+	outcomeCallParameters,
+	outcomeMarkdownError,
+} from "./outcome-schema.js";
 import type { OutcomeToolSpec, TurnResultMarkdownBehavior } from "./types.js";
 
 /** Serializable contract owned by a prepared turn start. @internal */
@@ -29,9 +33,13 @@ function freeze<T>(value: T): T {
 }
 
 function validateContractOutcome(
+	name: string,
 	spec: OutcomeToolSpec,
-	markdown?: TurnResultMarkdownBehavior | null,
+	turn: Parameters<typeof outcomeMarkdownError>[1],
 ) {
+	const error = outcomeMarkdownError(spec, turn);
+	if (error) throw new Error(`Outcome '${name}' ${error}`);
+	const markdown = turn?.turnResultMarkdown;
 	compileOutcomeParameters(
 		outcomeCallParameters(
 			spec,
@@ -58,7 +66,7 @@ export function resolveOutcomeContract<TParams, TState>(
 				: {}),
 		}),
 	);
-	const outcomes: Record<string, OutcomeToolSpec> = {};
+	const outcomes: Record<string, OutcomeToolSpec> = Object.create(null);
 	for (const [name, value] of Object.entries(turn.outcomes ?? {})) {
 		const spec = value as ProcessToolOutcomeSpec<TParams, TState>;
 		if (spec.resolveParameters && turn.forEach && !iteration)
@@ -74,7 +82,7 @@ export function resolveOutcomeContract<TParams, TState>(
 			turnResultMarkdownParameter: spec.turnResultMarkdownParameter || undefined,
 			resultSummaryParameter: spec.resultSummaryParameter || undefined,
 		};
-		validateContractOutcome(contract, turn.turnResultMarkdown);
+		validateContractOutcome(name, contract, turn);
 		outcomes[name] = contract;
 	}
 	return JSON.parse(
@@ -95,11 +103,15 @@ export function applyOutcomeContract<TOutcome extends string, TParams, TState>(
 	if (!isUnknownRecord(snapshot) || snapshot.version !== 1 || !isUnknownRecord(snapshot.outcomes))
 		throw new Error("Invalid frozen outcome contract");
 	const contract = snapshot as unknown as ResolvedOutcomeContract;
-	const outcomes: Record<string, ProcessToolOutcomeSpec<TParams, TState>> = {};
+	if (!turn.turnEnd && !Object.keys(contract.outcomes).length)
+		throw new Error("Frozen outcome contract has no completion tool");
+	const outcomes: Record<string, ProcessToolOutcomeSpec<TParams, TState>> = Object.create(null);
 	for (const [name, spec] of Object.entries(contract.outcomes)) {
-		const current = turn.outcomes?.[name as TOutcome];
-		if (!current) throw new Error(`Frozen outcome '${name}' no longer has an executable handler`);
-		validateContractOutcome(spec, contract.turnResultMarkdown);
+		const current: ProcessToolOutcomeSpec<TParams, TState> | undefined =
+			turn.outcomes?.[name as TOutcome];
+		if (!current || !Object.hasOwn(turn.outcomes ?? {}, name))
+			throw new Error(`Frozen outcome '${name}' no longer has an executable handler`);
+		validateContractOutcome(name, spec, contract);
 		const {
 			resolveParameters,
 			strictSchema,

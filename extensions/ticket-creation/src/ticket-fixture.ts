@@ -1,8 +1,10 @@
 import {
 	coreHostCapabilities,
+	defineProcess,
 	emptyParamsCodec,
-	flow,
 	type LeitwerkExtensionModule,
+	llmTurn,
+	requiredAssistantMarkdown,
 } from "@leitwerk-dev/process-sdk";
 import { fixtureModelProviders } from "@leitwerk-dev/test-support";
 import {
@@ -23,39 +25,40 @@ export async function createTicketFixture(
 	let changeInstructions: (id: string, prompt: string) => void = () => {
 		throw new Error("Parent not initialized");
 	};
-	const parentDefinition = flow
-		.process<{ prompt: string }, Record<string, never>>("ticket_test_parent")
-		.displayName("Ticket test parent")
-		.entry("retained_result")
-		.codecs({
-			params: {
-				parse: (raw) => ({
-					prompt: String(
-						(raw as { prompt?: string } | undefined)?.prompt ?? "Original instructions",
-					),
-				}),
-				serialize: (value) => value,
-			},
-			state: emptyParamsCodec,
-		})
-		.initialState(() => ({}))
-		.turn(
-			flow
-				.llm<{ prompt: string }, Record<string, never>>("retained_result")
-				.description("Retained result")
-				.buildPrompt((ctx) => ctx.params.prompt)
-				.publish("saved")
-				.complete(),
-		)
-		.action({
-			id: "change_instructions",
-			label: "Change instructions",
-			executionMode: "side_effect",
-			async execute(input, ctx) {
-				changeInstructions(ctx.process.id, String(input.prompt));
-			},
-		})
-		.define();
+	const parentDefinition = defineProcess<{ prompt: string }, Record<string, never>>({
+		id: "ticket_test_parent",
+		displayName: "Ticket test parent",
+		entry: "retained_result",
+		paramsCodec: {
+			parse: (raw) => ({
+				prompt: String((raw as { prompt?: string } | undefined)?.prompt ?? "Original instructions"),
+			}),
+			serialize: (value) => value,
+		},
+		stateCodec: emptyParamsCodec,
+		initialState: () => ({}),
+		turns: {
+			retained_result: llmTurn({
+				description: "Retained result",
+				prompt: ({ params }) => params.prompt,
+				publishedProduct: "saved",
+				turnResultMarkdown: requiredAssistantMarkdown,
+				turnEnd: { outcome: "saved", complete: true },
+			}),
+		},
+		server: {
+			actions: [
+				{
+					id: "change_instructions",
+					label: "Change instructions",
+					executionMode: "side_effect",
+					async execute(input, ctx) {
+						changeInstructions(ctx.process.id, String(input.prompt));
+					},
+				},
+			],
+		},
+	});
 	const test = await createExtensionIntegrationHarness({
 		extensions: [
 			ticketCreation,

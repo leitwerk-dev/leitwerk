@@ -49,18 +49,18 @@ A process can gate startup on [readiness](../extensions/launchers-and-readiness.
 
 Before allocation, the server applies model requirements and resolves the profile independently of availability. It then checks cached readiness. Preparation captures the profile and execution options atomically before yielding. Unavailable selections block without failover; an unaccepted start is not an attempt. See [model selection](../admin/models.md#profile-resolution).
 
-An LLM turn may declare deterministic `.prepare(ctx)`. After start acceptance and before prompt evaluation, the worker runs preparation with access only to the turn's authorized integration tools, `ctx.reportProgress(...)`, `ctx.reportDiagnostic(...)` (`worker.trace`), and the captured `ctx.scopedSettings` snapshot. Its bounded, non-secret JSON output (`turn.prepared`) is passed to `.buildPrompt(ctx)` as `ctx.prepared`.
+After acceptance, the worker runs the turn’s optional deterministic `prepare(ctx)` before evaluating `prompt`. Preparation can call authorized integration tools, read `ctx.scopedSettings`, report progress, and send diagnostics to `worker.trace`. The worker sends its bounded, non-secret JSON result as `turn.prepared`. A prompt callback receives it as `ctx.prepared`.
 
-- Only the first valid `turn.prepared` checkpoint is stored per attempt; crashes before receipt re-run deterministic preparation, whereas replacement workers and Continue reuse the stored checkpoint for the same `turnRecordId` and Retry runs preparation again.
+- The server stores the first valid checkpoint per attempt. A replacement worker reuses the current attempt’s checkpoint. Continue reuses the failed attempt’s checkpoint. Retry and recovery without a checkpoint run preparation again.
 - Preparation failures park the owning turn in `error` without prompting Pi.
-- An optional `.askQuestions(ctx => boolean)` predicate runs after preparation using captured params, state, and `ctx.prepared`; when false, `ask_questions` and its prompt guidance are omitted.
-- An `executionPurpose` binding exposes declared non-secret `ctx.scopedSettings` values without injecting instructions into the worker system prompt.
+- With `askQuestions: true`, the optional `resolveAskQuestions(ctx)` predicate runs after preparation. Returning `false` hides `ask_questions` and its prompt guidance.
+- `executionPurpose` exposes declared non-secret settings through `ctx.scopedSettings`. The system prompt stays unchanged.
 
 ## Mapped LLM turns
 
-Entering a mapped LLM turn freezes an ordered item list in a durable run; see [Mapped LLM turns](../extensions/process-sdk.md#mapped-llm-turns). Items execute sequentially, each with its own `TurnStartRecord` and `ProcessTurnRecord`. Each item result commits atomically with the next item's start or, after the final item, with `.collect(...)` and the outgoing route. Workers receive only the active item.
+A [mapped LLM turn](../extensions/process-sdk.md#mapped-llm-turns) freezes an ordered list in a durable run. Items execute sequentially with separate start and turn records. Workers receive only the active item. The server commits each result with the next item’s start. The final commit applies `forEach.collect` and `forEach.routing`.
 
-An optional outcome-validation callback runs in the worker before outcome acceptance. Validation errors or schema rejections end the current Pi model/tool loop and trigger bounded worker recovery with the error feedback (server outcome checks remain authoritative). `abort_turn({ reason })` bypasses outcome validation and ends the turn via `worker.turn_failed` (`llm_error`) so Continue and Retry remain available.
+The worker checks the outcome schema and optional `validateOutcome` callback before acceptance. Rejections trigger [bounded recovery](../extensions/agent-tools.md#parameter-schemas-and-validation) with feedback. Server checks remain authoritative. `abort_turn({ reason })` bypasses outcome validation and reports `worker.turn_failed` with `llm_error`, preserving Continue and Retry.
 
 ## Recorded execution inspection
 

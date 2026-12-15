@@ -1,8 +1,14 @@
 import type { ProcessTurnTransition, ProcessTurnType } from "@leitwerk-dev/domain";
 import { describe, expect, it } from "vitest";
-import type { TurnDefinition } from "./define-process.js";
-import { automaticTurn, compileProcess, humanTurn, llmTurn } from "./define-process.js";
-import { emptyParamsCodec } from "./extension-api.js";
+import {
+	automaticTurn,
+	compileProcess,
+	emptyParamsCodec,
+	humanTurn,
+	llmTurn,
+	mappedLlmTurn,
+	type TurnDefinition,
+} from "./index.js";
 import { buildProcessFlowView } from "./process-flow-view.js";
 import { type ProcessGraphTurnView, serializeProcessGraph } from "./process-graph.js";
 
@@ -114,10 +120,7 @@ describe("buildProcessFlowView", () => {
 			turns: {
 				draft: llmTurn({
 					description: "Draft",
-					availableTools: [],
-					branchType: "primary",
-					context: "fresh",
-					prompt: () => "Draft",
+					prompt: "Draft",
 					outcomes: {
 						plan_saved: {
 							description: "Save plan",
@@ -305,7 +308,7 @@ describe("buildProcessFlowView", () => {
 		const process = defineFlow({
 			entry: "assess",
 			turns: {
-				assess: llmTurn({
+				assess: mappedLlmTurn({
 					description: "Assess each item",
 					availableTools: ["read"],
 					integrationTools: ["read_status"],
@@ -313,9 +316,7 @@ describe("buildProcessFlowView", () => {
 					resolveIntegrationTools: () => {
 						throw new Error("Must not resolve runtime tools for a definition graph");
 					},
-					branchType: "primary",
-					context: "fresh",
-					prompt: () => "Assess",
+					prompt: "Assess",
 					outcomes: { submit_finding: { description: "Yield one finding", parameters: {} } },
 					forEach: {
 						items: () => {

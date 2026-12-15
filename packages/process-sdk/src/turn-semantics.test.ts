@@ -7,7 +7,7 @@ import {
 	humanTurn,
 	type LlmTurnDefinition,
 	llmTurn,
-} from "./define-process.js";
+} from "./index.js";
 import {
 	assertValidLlmTurnDefinition,
 	isAutomaticTurnDefinition,
@@ -27,12 +27,8 @@ function makeLlmTurn(
 	overrides: Partial<LlmTurnDefinition<"done">> = {},
 ): LlmTurnDefinition<"done"> {
 	return llmTurn({
-		availableTools: [],
 		description: "Implement changes",
-		completionMode: "turn_end",
-		branchType: "primary",
-		context: "full",
-		prompt: async () => "implement",
+		prompt: "implement",
 		outcomes: {
 			done: {
 				description: "Done",
@@ -290,7 +286,7 @@ describe("turn semantics", () => {
 
 		const external = externalTurn({
 			description: "Wait for completion",
-			transitions: [
+			routes: [
 				{
 					source: {
 						kind: "example.file.presence",
@@ -380,7 +376,7 @@ describe("turn semantics", () => {
 	it("rejects invalid external turn definitions", () => {
 		const turn = externalTurn({
 			description: "Wait",
-			transitions: [
+			routes: [
 				{
 					source: { kind: "", config: {} },
 				},

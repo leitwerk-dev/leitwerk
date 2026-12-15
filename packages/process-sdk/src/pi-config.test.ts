@@ -45,10 +45,7 @@ function testLlmTurn(
 	return llmTurn({
 		description: "Test turn",
 		availableTools,
-		completionMode: "turn_end",
-		branchType: "primary",
-		context: "fresh",
-		prompt: async () => "prompt",
+		prompt: "prompt",
 		outcomes: {
 			done: { description: "Done", parameters: {} },
 		},

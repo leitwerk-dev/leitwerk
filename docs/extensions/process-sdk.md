@@ -4,7 +4,7 @@
 
 Related contracts:
 
-- [Launchers & readiness](launchers-and-readiness.md) — UI launchers, `.waitFor(...)`, programmatic admission, progress reports.
+- [Launchers & readiness](launchers-and-readiness.md) — UI launchers, `waitFor`, programmatic admission, progress reports.
 - [Agent tools](agent-tools.md) — Workspace primitives, integration tools, approvals, outcome schemas, `abort_turn`.
 - [Watchers](watchers.md) — External event sources, polling, deduplication, subscription generations.
 - [External writes & adapters](external-writes-and-adapters.md) — Idempotent writes, ticket adapters, repository credentials, maintenance.
@@ -82,260 +82,259 @@ Server-owned integrations, credentials, and polling belong in `setupServer`, nev
 
 ## Process definitions and turns
 
-`defineProcess<Params, State>(...)` and `flow.process(...).define()` return a plain `ExtensionProcessDefinition`. Compose it with normal TypeScript objects, then call `api.registerProcess(definition)` in `setupCatalog`. Each process ID must be unique.
+Use `defineProcess<Params, State>({...})` to type a plain `ExtensionProcessDefinition`. Give the process a unique `id`, declare its `entry`, and key `turns` by durable turn ID. Pass the declaration to `api.registerProcess` in `setupCatalog`. Configuration supplies runtime defaults. Only code defines turns, transitions, actions, and completion policy.
 
-After all catalog hooks return, Leitwerk validates each declaration and compiles its routes, action previews, and handlers together. It reports independent entry, turn, routing, product, happy path, and form errors without running codecs, prompts, or handlers. Treat the declaration as read-only after setup.
+After all catalog hooks return, Leitwerk validates each declaration and compiles its routes, action previews, and handlers once. It reports independent entry, turn, routing, product, happy path, and form errors without running codecs, prompts, or handlers. Treat the declaration as read-only after setup.
 
 ### Migrating process declarations
 
 | Before | Declaration |
 | --- | --- |
+| `flow.process(id)…define()` | `defineProcess({ id, displayName, entry, paramsCodec, stateCodec, initialState, turns })` |
 | `process.entryTurnId` and `process.alternateEntryTurnIds` | `process.entry` and `process.alternateEntries` |
 | `process.turns.get(id)?.definition` | `process.turns[id]` |
+| `flow.llm("draft").description("Draft").buildPrompt(fn).publish("draft").to("review")` | `draft: llmTurn({ description: "Draft", prompt: fn, turnResultMarkdown: requiredAssistantMarkdown, publishedProduct: "draft", turnEnd: { outcome: "draft", to: "review" } })` |
+| `.outcomeTool(id, builder)` | Put the tool description, parameters, and route under `outcomes[id]`. Declare how to capture Markdown explicitly. |
+| `.state(fn)` | `effect: async input => ({ state: await fn(input) })` |
+| `ctx.output?.content` in outcome callbacks | `event.turnResultMarkdown` |
+| `.waitFor(predicate)` | `waitFor: predicate` |
+| `routeTurnOutcomes(base, routes)` | Put the route on each outcome, for example `outcomes: { done: { ...done, to: "review" } }`. |
 | Launcher and watcher registration callbacks | `launchers: [launcher]` and `watchers: [watcher]` |
 | UI registration callback | `ui: { leafOutcome }` |
-| `routeTurnOutcomes(base, routes)` | Put the route on each outcome, for example `outcomes: { done: { ...done, to: "review" } }`. |
 | Expecting `defineProcess` to reject a bad route | Build the catalog or bind the declaration with the [test harness](testing.md). |
 
-Use the declaration arrays directly when composing processes. The catalog exposes `CompiledProcess` entries with turn, launcher, and watcher maps keyed by ID.
+Keep existing process, turn, outcome, action, and product IDs when migrating. Use `mergeTurns(draftTurns, reviewTurns)` to reject duplicate turn IDs when composing groups. Use object spread for deliberate overrides. The catalog exposes `CompiledProcess` entries with turn, launcher, and watcher maps keyed by ID.
 
 ### Turn kinds
 
-Configuration supplies runtime defaults; it never defines turns, transitions, actions, or completion policy. Multi-repository processes still have one durable instance and one execution tree.
+Each factory returns a turn definition. You can also supply a plain definition with its `kind` and all required fields.
 
-| Builder | Execution |
+| Factory | Execution |
 | --- | --- |
-| `flow.llm` | Optional deterministic preparation, then an LLM session with authorized tools. |
-| `flow.mappedLlm` | Runs an LLM turn sequentially over frozen items, then collects results and routes once. |
-| `flow.automatic` | Runs deterministic TypeScript in a worker; server operations require integration tools. |
-| `flow.human` | Waits for an operator action or a declared external action. |
-| `flow.external` | Waits for a declared external source. |
+| `llmTurn` | Runs optional preparation, then prompts an LLM with authorized tools. |
+| `mappedLlmTurn` | Runs one LLM turn per frozen item in sequence, collects the results, then routes once. |
+| `automaticTurn` | Runs deterministic TypeScript in a worker. Server operations require integration tools. |
+| `humanTurn` | Waits for an operator action or a declared external action. |
+| `externalTurn` | Waits for an external source without allocating a worker. |
 
-Use `.happyPath(...)` to declare the expected successful spine for navigation. Workflow inspection reads static turn, route, tool, and product declarations without evaluating prompts, mapped items, or dynamic tool resolvers.
+Let TypeScript infer the type arguments to `llmTurn` from the declaration when using `prepare` or named products. Passing only `<Params, State>` defaults the prepared value to `unknown` and product names to `string`.
 
-Use `.piConfig({ appendSystemPromptTemplate?, sessionCwdTemplate? })` on `flow.process` to append Mustache-rendered instructions after the base system prompt or set a Mustache-rendered session working directory (defaults to the workspace root).
-
-Use `.runtime({ repositorySubmodules: "best_effort" })` to initialize submodules
-before handing a checkout to a turn. If an extension switches revisions itself,
-call `prepareRepositorySubmodules` after switching and surface any warning before
-using the checkout.
+Set `happyPath` to the expected sequence of successful turns for navigation. Workflow inspection reads static routes, tools, and products without executing prompts, item selectors, or tool resolvers. A multi-repository process still has one durable instance and one execution tree.
 
 ## Products
 
-A **product** is a named Markdown artifact published by one turn and consumed by another:
+A product is a named Markdown result. Its name must match `^[a-z][a-z0-9-]*$`. The server stores a reference to the source turn record and replaces that reference on publication.
 
-| Method | Contract |
+| Declaration | Contract |
 | --- | --- |
-| `.publish("plan")` | Replaces the named product when the turn completes. |
-| `.consume("plan")` | Requires the product before the turn runs; exposes `ctx.input.plan`. |
-| `.optionalConsume("plan")` | Exposes `ctx.input.plan` when present. |
+| `turnResultMarkdown: requiredAssistantMarkdown` | Capture the final assistant message. |
+| `turnResultMarkdown: requiredOutcomeMarkdown` | Require a reserved `markdown` argument on outcome tools. Omit it from `parameters`. |
+| `publishedProduct: "plan"` | Publish the captured result as `plan`. |
+| `consumedProducts: ["plan"]` | Require nonblank Markdown and expose it as `ctx.input.plan`. |
+| `optionalConsumedProducts: ["plan"]` | Expose `ctx.input.plan` when present. |
 
-Every consumed product (required or optional) must have a declared publisher in the same process. Publishing stores a reference to the source turn record rather than copying prompt state.
+A turn that publishes a product must capture Markdown on every publishing route. Declare `turnResultMarkdown` on the turn or name a required string parameter on each outcome.
+
+Every consumed product, including an optional one, needs a publisher in the same process. To publish from just one outcome, put `publishedProduct` and `turnResultMarkdownParameter` on that outcome and declare the named parameter as a required string. See [Outcome tools](agent-tools.md#outcome-tools).
 
 ## Human turns and external actions
 
-A human turn names the reviewed product with `.reviewProduct(...)` and declares operator actions:
+A human turn must declare at least one operator action. Set each action's `acceptanceState` to `"accepted"`, `"requires_changes"`, or `"neutral"`. The route independently selects the next turn or terminal state.
 
 ```ts
-const review = flow
-  .human<Params, State>("review")
-  .description("Review the draft")
-  .reviewProduct("draft")
-  .action("accept", (action) => action.label("Accept").complete())
-  .action("revise", (action) =>
-    action.label("Request revision").form({
-      id: "revision",
-      title: "Revision instructions",
-      fields: [{
-        id: "message", label: "Instructions", kind: "textarea",
-        primaryPrompt: true, required: true, publish: true,
-      }],
-    }).to("draft"),
-  );
+const review = humanTurn({
+  description: "Review the draft",
+  reviewProduct: "draft",
+  actions: {
+    accept: { label: "Accept", acceptanceState: "accepted", complete: true },
+    revise: {
+      label: "Request revision",
+      acceptanceState: "requires_changes",
+      form: {
+        id: "revision",
+        title: "Revision instructions",
+        fields: [{
+          id: "message", label: "Instructions", kind: "textarea",
+          primaryPrompt: true, required: true, publish: true,
+        }],
+      },
+      to: "draft",
+    },
+  },
+});
 ```
 
-Do not define Retry or Continue actions; recovery is generic runtime infrastructure. Server extensions can trigger retry via `deps.commands.retryProcess(instanceId)` under the process lock.
+The form fields `primaryPrompt` and `publish` in this example are internal APIs. Their behavior can change between releases.
+
+Leitwerk supplies Retry and Continue. A server extension can request a retry through `deps.commands.retryProcess(instanceId)` under the process lock.
 
 ### External actions
 
-An external action advances an existing process while a human, waiting LLM, or waiting automatic turn is selected:
+Add `externalActions` to a human turn or a waiting worker turn. Each key must match the action's `id`.
 
 ```ts
-const review = flow
-  .human<Params, State>("implementation_review")
-  .description("Review implementation")
-  .externalAction(
-    "change_merged",
-    codeHostExternal.changeMerged({ projectKey: "app" }),
-    (action) => action.label("Merge request merged").complete(),
-  );
+const externalActions = {
+  change_merged: {
+    id: "change_merged",
+    source: codeHostExternal.changeMerged({ projectKey: "app" }),
+    label: "Merge request merged",
+    complete: true,
+  },
+};
 ```
 
-- Automatic outcomes may `.wait()` to hold the turn for external actions without adding a synthetic wait turn.
-- External actions arm only while the turn is durably waiting (including during a readiness check); they are inactive while a worker executes.
-- Use `.when(({ params, state, process, projects }) => boolean)` to gate subscription arming and UI visibility from process state.
-- Any external edge targeting a worker turn must obey [Readiness predicates](launchers-and-readiness.md#readiness-predicates).
+Actions arm only while the process durably waits, including during readiness checks. Use `when({ params, state, process, projects })` to gate arming and UI visibility. LLM turns with external actions require `waitFor`. An automatic outcome can stay on the selected turn by omitting the target and returning `{ processPatch: { lifecycleStatus: "waiting" } }` from its effect. See [Readiness predicates](launchers-and-readiness.md#readiness-predicates).
 
 ## Worker turns
 
-`ModelRequirements` is a data-only contract. Declare `modelRequirements` on a process or LLM turn, including through `.modelRequirements(...)` on flow builders. It supports profile allowlists, required capabilities, and `all_of`, `any_of`, and `none_of` label clauses. Non-LLM turn declarations and empty allowlists or `any_of` clauses are rejected. Operator requirements intersect with code declarations; they cannot widen them. See [model policy](../admin/models.md#classification-and-requirements).
+Use `waitFor` to check readiness before worker allocation. Declare `modelRequirements` on the process or an LLM turn to restrict profiles, capabilities, and labels. Operator requirements can only narrow those choices. Empty profile allowlists, empty `any_of` clauses, and requirements on non-LLM turns are invalid. See [model policy](../admin/models.md#classification-and-requirements).
 
 ### LLM branch and context modes
 
-Select how an LLM turn attaches to the process Pi session tree:
+`llmTurn` defaults to `branchType: "primary"`, `context: "fresh"`, and no built-in tools. Set `availableTools` for Pi tools and `integrationTools` for server-owned tools.
 
-| Method | Behavior |
+| Goal | Declaration |
 | --- | --- |
-| `.freshPrimary()` | Primary branch with fresh context (no prior conversation). |
-| `.freshSeededPrimary()` | Primary branch with fresh seeded context. |
-| `.fullPrimary()` | Primary branch retaining full prior conversation. |
-| `.continueFromPrimaryLeaf()` | Continues from `currentPrimaryPathLeaf` (falls back to current leaf). |
-| `.rootBranchReview()` | Runs on a root side branch with full context and restores the primary leaf afterward. |
-| `.startFromProductBranch(product, fallback?)` | Starts from the branch that published `product` (defaults to `session_root` fallback). |
+| Start with fresh seeded context | `context: "fresh_seeded"` |
+| Retain prior conversation | `context: "full"` |
+| Continue from the primary leaf | `startFrom: { kind: "semantic_ref", ref: "currentPrimaryPathLeaf", fallback: { kind: "current_leaf" } }` |
+| Review on a side branch from the session root | `branchType: "root_branch", context: "full"` |
+| Start from a product's branch | `startFrom: { kind: "product_ref", productName: "plan", fallback: { kind: "session_root" } }` |
+
+Side branches restore the primary leaf by default. Set `restorePrimaryLeafAfterTurn` to override this behavior.
 
 ### LLM turn preparation and questions
 
-Use `.prepare(fn)` for deterministic work that supplies one LLM turn after acceptance and before prompting:
+`prepare` runs after worker acceptance and before prompting. Its result supplies `ctx.prepared` to `prompt`, `resolveAskQuestions`, and `validateOutcome`. Let TypeScript infer the prepared value from the return type.
 
 ```ts
-const analyze = flow
-  .llm<Params, State>("analyze")
-  .description("Analyze process")
-  .integrationTools("download_snapshot")
-  .prepare(async (ctx) => {
-    await ctx.callIntegrationTool("download_snapshot", { processRef: ctx.params.processRef });
+const analyze = llmTurn({
+  description: "Analyze a snapshot",
+  integrationTools: ["download_snapshot"],
+  async prepare(ctx) {
+    await ctx.callIntegrationTool("download_snapshot", { instanceId: ctx.process.id });
     return { instructions: "Inspect the downloaded snapshot." };
-  })
-  .buildPrompt((ctx) => ctx.prepared.instructions)
-  .publish("analysis")
-  .to("analysis_decision");
+  },
+  prompt: ({ prepared }) => prepared.instructions,
+  turnResultMarkdown: requiredAssistantMarkdown,
+  publishedProduct: "analysis",
+  turnEnd: { outcome: "analyzed", to: "review" },
+});
 ```
 
-Preparation rules:
+Preparation can read immutable `ctx.scopedSettings`, call authorized integration tools, replace operator progress with `ctx.reportProgress`, and append non-secret diagnostics with `ctx.reportDiagnostic`. Return non-secret JSON data up to 64 KiB. Failure ends the attempt before prompting. Retry repeats preparation. Continue and worker replacement reuse the saved checkpoint when available. Keep writes idempotent.
 
-- Result must be non-secret, JSON-serializable, and at most 64 KiB.
-- Preparation exposes immutable `ctx.scopedSettings`, `ctx.callIntegrationTool(...)`, `ctx.reportProgress(...)`, and `ctx.reportDiagnostic(...)` (writes non-secret diagnostics to `worker.trace`).
-- Failure fails the owning turn before prompting. Retry re-runs preparation; Continue and worker replacement reuse the saved checkpoint when present. Keep preparation deterministic and writes idempotent.
-
-Enable operator questions with `.askQuestions()`. An optional predicate `.askQuestions(ctx => boolean)` runs after preparation using captured params, state, and `ctx.prepared`; returning `false` omits `ask_questions` and its guidance.
+Set `askQuestions: true` to enable the durable `ask_questions` tool. An optional `resolveAskQuestions(ctx)` predicate runs after preparation. Returning `false` omits the tool and its guidance.
 
 ### Outcome effects and state routing
 
-LLM and automatic outcomes update durable state through `.state(...)` or `.effect(...)`:
+Use `turnEnd: { outcome, to }` for one fixed result or `outcomes` for named choices. Declare exactly one of these. A static route selects `to`, `complete: true`, or `lifecycleStatus: "completed" | "aborted"`. An outcome without a target keeps the current turn selected.
 
-- `.state(({ ctx, event }) => nextState)` computes the next validated state.
-- `.effect(({ ctx, event }) => ({ state, processPatch?, queueInput? }))` updates state and optionally patches process metadata or queues durable input.
-
-State-routed LLM outcomes run their effect first, then pick a declared branch from the updated state; both persist together. Branch values may be turn IDs or `ProcessOutcomeBranchSpec` objects (`{ to, label, description }`) used by Workflow graph inspection:
+An outcome's `effect({ ctx, event })` can return a new `state`, a `processPatch`, or `queueInput`. For a state-dependent route, supply `branches` and `choose` together. The server applies the effect before choosing a branch and persists the resulting state and route together.
 
 ```ts
-.routeByState(
-  {
-    approval: {
-      to: "review",
-      label: "Approval required",
-      description: "An operator must approve the saved plan.",
+const decide = llmTurn<Params, State>({
+  description: "Save a proposal",
+  prompt: "Submit the proposed change.",
+  turnResultMarkdown: requiredOutcomeMarkdown,
+  outcomes: {
+    proposed: {
+      description: "Save the proposal",
+      parameters: { title: requiredString("Proposal title") },
+      effect: ({ ctx, event }) => ({
+        state: { ...ctx.state, title: String(event.params.title) },
+      }),
+      branches: {
+        approval: { to: "review", label: "Approval required" },
+        bypass: { to: "implement", label: "Skip plan approval" },
+      },
+      choose: ({ ctx }) => ctx.state.skipApproval ? "bypass" : "approval",
     },
-    bypass: { to: "implement", label: "Skip plan approval" },
   },
-  ({ ctx }) => (ctx.state.skipApproval ? "bypass" : "approval"),
-)
+});
 ```
-
-For outcome Markdown publication, `.outcomeTool(...)` auto-injects a required `markdown` parameter when publishing a product; call `.markdown(name, { publish: true })` to use a custom parameter name.
 
 ### Automatic turns
 
-`flow.automatic<Params, State>(turnId)` executes deterministic TypeScript inside a worker:
+An automatic turn's `run` returns `{ outcome, params?, markdown?, resultSummary? }`. Declare every possible outcome. Use `ctx.repo.get(key)` for a required project, `ctx.repo.optional(key)` for an optional one, and `ctx.repo.all()` to list projects. Each lookup supplies `fsPath`, `baseBranch`, and `workBranch`.
 
 ```ts
-const publish = flow
-  .automatic<Params, State>("publish")
-  .description("Push branch and open PR")
-  .integrationTools("forge_create_pr")
-  .run(async (ctx) => {
-    const repo = ctx.repo.get("app"); // { fsPath, baseBranch, workBranch }
+const publish = automaticTurn({
+  description: "Open a pull request",
+  integrationTools: ["forge_create_pr"],
+  async run(ctx) {
     await ctx.callIntegrationTool("forge_create_pr", {
       projectKey: "app",
-      branch: repo.workBranch,
+      branch: ctx.repo.get("app").workBranch,
     });
     return { outcome: "published", resultSummary: "Opened pull request" };
-  })
-  .outcome("published", (o) => o.complete());
+  },
+  turnEnd: { outcome: "published", complete: true },
+});
 ```
-
-- `.run(ctx => WorkerCompleteInput)` returns `{ outcome, params?, markdown?, resultSummary? }`.
-- `ctx.repo` (`FlowRepoLookup`) provides `get(key)`, `optional(key)`, and `all()` returning `{ fsPath, baseBranch, workBranch }`.
-- Declare every possible outcome with `.outcome(id, builder)` routing via `.to(...)`, `.complete()`, `.wait()`, or `.routeByState(...)`.
 
 ### External turns
 
-`flow.external<Params, State>(turnId)` pauses on one or more external action sources without allocating a worker:
-
-```ts
-const waitCi = flow
-  .external<Params, State>("wait_ci")
-  .description("Wait for CI result")
-  .from(ciPassedSource)
-  .state(({ ctx, event }) => ({ ...ctx.state, buildUrl: event.url }))
-  .to("deliver");
-```
-
-Route each `.from(source)` branch with `.to(turnId)`, `.complete()`, or `.lifecycleStatus(status)`, and optional `.state(...)` / `.effect(...)`. See [External action sources](watchers.md#external-action-sources) for `defineExternalActionSource`.
+Use `externalTurn({ description: "Wait for CI", routes: [{ source: ciPassedSource, to: "deliver" }] })`. Each route declares one source and one static target. Its optional `effect` receives the process snapshot, `event`, and `input`. See [External action sources](watchers.md#external-action-sources).
 
 ### Runtime capabilities and storage sizing
 
-Configure worker runtime requirements with `.runtime(...)`:
+Declare worker requirements under `runtime` on the process.
 
-| Option | Values / default | Effect |
-| --- | --- | --- |
-| `repositoryCheckout` | `"eager"` (default), `"on_demand"`, `"none"` | Eager clones all projects at bootstrap; `"on_demand"` exposes `checkout_repository`; `"none"` keeps bindings for server tools with no clones or checkout tool. |
-| `developmentTools` | `boolean` (`false`) | Runs `mise install` at each repository root before readiness. Repository config selects tool versions. |
-| `docker` | `boolean` (`false`) | Requires Docker support from the runner (`local_worker.allow_host_docker`, `docker.private_daemon.isolation`, or `kubernetes.docker`). Launch rejects unavailable runners before creation. |
+| Option | Behavior |
+| --- | --- |
+| `repositoryCheckout` | `"eager"` clones all projects at bootstrap by default. `"on_demand"` exposes `checkout_repository`. `"none"` keeps server bindings without clones or a checkout tool. |
+| `repositorySubmodules` | `"best_effort"` initializes submodules before handing over a checkout. After switching revisions, call `prepareRepositorySubmodules` and surface any warning. |
+| `developmentTools` | `true` runs `mise install` at each repository root before readiness. Defaults to `false`. |
+| `docker` | `true` requires runner support through `local_worker.allow_host_docker`, `docker.private_daemon.isolation`, or `kubernetes.docker`. Launch rejects unavailable runners before creation. Defaults to `false`. |
 
-For Kubernetes process-volume sizing, supply synchronous, side-effect-free `.resolveStorageSize(({ params, projects }) => string | undefined)` returning a positive Kubernetes quantity (such as `128Mi` or `1Gi`) or `undefined` for the global default. Explicit `process_configs.<id>.storage_size` bypasses the resolver; local and Docker runners ignore it; existing PVCs are never resized. See [Configuration](../admin/configuration.md).
+Use `piConfig.appendSystemPromptTemplate` to append Mustache-rendered instructions to the base system prompt. `piConfig.sessionCwdTemplate` sets the Pi session working directory, which defaults to the workspace root.
+
+For Kubernetes, `resolveStorageSize({ params, projects })` must synchronously return a positive quantity such as `128Mi` or `1Gi`, or `undefined` for the global default. Keep the resolver free of side effects. An explicit `process_configs.<id>.storage_size` bypasses it. Local and Docker runners ignore it. Existing volumes are never resized. See [Configuration](../admin/configuration.md).
 
 ## Mapped LLM turns
 
-Use `flow.mappedLlm<Params, State, Item, Result>(turnId, items)` to run one LLM turn sequentially per frozen item while keeping a single graph node. Each item gets its own turn record, Chronicle card, and rail row; `.collect(...)` combines results and routes once.
+`mappedLlmTurn` represents a batch as one graph node. Each frozen item gets its own turn record, Chronicle card, and rail row.
 
 ```ts
-const investigate = flow
-  .mappedLlm<Params, State, Candidate, InvestigationResult>("investigate_candidate", {
+const investigate = mappedLlmTurn<Params, State, Candidate, InvestigationResult>({
+  description: "Investigate one candidate",
+  executionPurpose: "candidate_investigation",
+  optionalConsumedProducts: ["plan"],
+  prompt: ({ item, input }) => [item.service, item.pattern, input.plan].join("\n"),
+  turnResultMarkdown: requiredOutcomeMarkdown,
+  outcomes: {
+    classified: {
+      description: "Classify the candidate",
+      parameters: { summary: requiredString("Explain the classification") },
+    },
+  },
+  forEach: {
     items: ({ state }) => state.candidates,
     itemCodec: candidateCodec,
     resultCodec: investigationResultCodec,
     key: ({ item }) => item.id,
-    label: ({ item }) => `${item.service}: ${item.pattern}`,
+    label: ({ item }) => item.service,
     stateAfterSnapshot: ({ state }) => ({ ...state, candidates: [] }),
-  })
-  .description("Investigate one candidate")
-  .executionPurpose("candidate_investigation")
-  .optionalConsume("plan")
-  .prepare(({ item }) => ({ focus: `${item.service}: ${item.pattern}` }))
-  .buildPrompt((ctx) =>
-    `Candidate ${ctx.itemIndex + 1} of ${ctx.itemCount}: ${ctx.prepared.focus}\n${ctx.input.plan ?? ""}`,
-  )
-  .outcomeTool("candidate_noise", (outcome) =>
-    outcome
-      .description("Classify this candidate as noise")
-      .requiredString("summary", "Reason this candidate is noise")
-      .yield(({ ctx, event }) => validateNoiseResult(ctx.item, event.params)),
-  )
-  .collect(({ state }, results) => ({ ...state, dispositions: results }))
-  .routeByState({ review: "check_writing", done: "deliver" }, ({ state }) =>
-    state.dispositions.some(needsReview) ? "review" : "done",
-  );
+    yields: {
+      classified: ({ ctx, event }) => validateResult(ctx.item, event.params),
+    },
+    collect: ({ state }, results) => ({ ...state, dispositions: [...results] }),
+    routing: {
+      kind: "branches",
+      branches: { review: "check_writing", done: "deliver" },
+      choose: ({ state }) => state.dispositions.some(needsReview) ? "review" : "done",
+    },
+  },
+});
 ```
 
-Contract rules:
+1. On entry, the server evaluates `items` once and parses up to 500 items with `itemCodec`. Keys must be unique and nonempty. Keys and plain-text labels are limited to 200 characters each. Labels default to keys. `stateAfterSnapshot` can clear the source list in the same transaction.
+2. The worker receives the current `item`, `itemKey`, `itemLabel`, zero-based `itemIndex`, and `itemCount`. Each item resolves its model independently. Preparation and prompts can use the typed item.
+3. Each outcome needs a matching function in `forEach.yields`. It returns a value checked by `resultCodec` on the server. Throw `SafeOutcomePlanningError(code, message)` to reject an invalid result. Item outcomes cannot route, change state, or publish a product. Leaf-outcome capture receives `mappedResult` on acceptance.
+4. `collect` receives results in frozen order and returns the next state. Use `routing: { kind: "static", to: "review" }`, a static terminal `lifecycleStatus`, or branches as above. An empty list collects immediately without allocating a worker.
 
-- **Freezing:** Entering the turn evaluates `items` once on the server and parses each with `itemCodec` (at most 500 items; unique non-empty keys `<= 200` chars; plain-text labels `<= 200` chars defaulting to key). `stateAfterSnapshot` runs in the same transaction so the full list need not reach workers.
-- **Worker scope:** Each worker receives only `ctx.item`, `ctx.itemKey`, `ctx.itemLabel`, `ctx.itemIndex`, and `ctx.itemCount`. Declare `.prepare()`, `.consume()`, and `.optionalConsume()` before `.buildPrompt()` for narrowed callback types.
-- **Item outcomes:** Item outcomes declare parameters and `.yield(...)` only (no routing, state mutation, or product publication). `yield` runs on the server and its return value must pass `resultCodec`; throwing `SafeOutcomePlanningError(code, message)` rejects the outcome cleanly. Each item's Markdown comes from the reserved `markdown` argument. Leaf-outcome capture receives `mappedResult` immediately on item acceptance.
-- **Collection and recovery:** After the last item, `collect` receives results in item order and applies `.to()`, `.complete()`, `.lifecycleStatus()`, or `.routeByState()`. An empty list collects immediately without starting a worker. A failed item stays current for Retry or Continue without re-running completed items; each item resolves its model independently. Re-entering the turn later freezes fresh items.
-
-For worker-side outcome correction (`.validateOutcome`), contextual schemas (`.resolveParameters`), nested `anyOf`, and `.strictSchema()`, see [Agent tools](agent-tools.md#outcome-tools).
+Retry and Continue resume the failed item without repeating finished items. Re-entering the turn freezes a new list. See [Agent tools](agent-tools.md#outcome-tools) for `validateOutcome`, contextual `resolveParameters`, nested `anyOf`, and `strictSchema`.
 
 ## Server extension events
 

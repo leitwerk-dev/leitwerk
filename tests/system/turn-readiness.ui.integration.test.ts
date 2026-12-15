@@ -1,5 +1,10 @@
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
-import { emptyParamsCodec, flow, RetryableWaitError } from "@leitwerk-dev/process-sdk";
+import {
+	automaticTurn,
+	defineProcess,
+	emptyParamsCodec,
+	RetryableWaitError,
+} from "@leitwerk-dev/process-sdk";
 import { expect, it } from "vitest";
 import {
 	type MountedUiHarness,
@@ -13,27 +18,26 @@ it.each([
 	"transient",
 ] as const)("shows a %s readiness failure before any execution and offers the appropriate recovery", async (failure) => {
 	let broken = true;
-	const definition = flow
-		.process("readiness_ui")
-		.displayName("Readiness")
-		.entry("work")
-		.codecs({ params: emptyParamsCodec, state: emptyParamsCodec })
-		.initialState(() => ({}))
-		.turn(
-			flow
-				.automatic("work")
-				.description("Publish the change")
-				.waitFor(() => {
-					if (broken) {
-						if (failure === "transient") throw new RetryableWaitError("Provider unavailable");
-						throw new Error("Invalid repository configuration");
-					}
-					return false;
-				})
-				.run(() => ({ outcome: "done" }))
-				.outcome("done", (outcome) => outcome.description("Published").complete()),
-		)
-		.define();
+	const definition = defineProcess({
+		id: "readiness_ui",
+		displayName: "Readiness",
+		entry: "work",
+		paramsCodec: emptyParamsCodec,
+		stateCodec: emptyParamsCodec,
+		initialState: () => ({}),
+		turns: {
+			work: automaticTurn({
+				description: "Publish the change",
+				waitFor() {
+					if (!broken) return false;
+					if (failure === "transient") throw new RetryableWaitError("Provider unavailable");
+					throw new Error("Invalid repository configuration");
+				},
+				run: () => ({ outcome: "done" }),
+				outcomes: { done: { description: "Published", parameters: {}, complete: true } },
+			}),
+		},
+	});
 	const extensionCatalog = buildExtensionCatalogFromModules([
 		{
 			manifest: { id: "readiness-ui", version: "0.1.0" },

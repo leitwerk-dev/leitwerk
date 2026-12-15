@@ -1,15 +1,18 @@
 import { asUnknownRecord, trimString as normalizeMessage } from "@leitwerk-dev/domain";
 import {
-	type Codec,
+	defineProcess,
+	type ExtensionProcessDefinition,
 	type ExternalActionSource,
-	type FlowFragmentBuilder,
 	type FormDefinition,
-	flow,
 	humanTurn,
+	llmTurn,
+	mergeTurns,
 	type ProcessLauncherDefinition,
-	type RepositoryCredentialProject,
-	type RepositoryCredentialRequirement,
+	requiredAssistantMarkdown,
+	requiredOutcomeMarkdown,
+	requiredString,
 	revisionAction,
+	type TurnDefinitionRecord,
 } from "@leitwerk-dev/process-sdk";
 import { codingActionIds, requestRevisionForm } from "./actions.js";
 import {
@@ -19,7 +22,10 @@ import {
 import { reconcileRepository, reconciliationPrompt } from "./repository-reconciliation.js";
 import { codingPurposes } from "./settings.js";
 import { prepareSubmodules } from "./submodule-staging.js";
-import { prepareRepositoryCommitMessageEvidence } from "./turns/commit-message-evidence.js";
+import {
+	prepareRepositoryCommitMessageEvidence,
+	type RepositoryCommitMessagePreparation,
+} from "./turns/commit-message-evidence.js";
 import {
 	buildRepositoryCommitMessagesPrompt,
 	parseRepositoryFinalizationCopy,
@@ -58,15 +64,15 @@ export interface RepositoryChangeWorkflow<TParams> {
 }
 
 /** @public */
-export interface RepositoryChangeProcessConfig<TParams extends RepositoryChangeParams> {
+export interface RepositoryChangeProcessConfig<TParams extends RepositoryChangeParams>
+	extends Pick<
+		ExtensionProcessDefinition<TParams, RepositoryChangeState>,
+		"displayName" | "paramsCodec" | "repositoryCredentials" | "runtime" | "watchers"
+	> {
 	/** @public */
 	processId: string;
 	/** @public */
-	displayName: string;
-	/** @public */
 	workflow?: RepositoryChangeWorkflow<TParams>;
-	/** @public */
-	paramsCodec: Codec<TParams>;
 	/** @public */
 	launcher?: ProcessLauncherDefinition<TParams>;
 	/** @deprecated Publication follows implementation automatically. @public */
@@ -74,18 +80,11 @@ export interface RepositoryChangeProcessConfig<TParams extends RepositoryChangeP
 	/** @deprecated Publication follows implementation automatically. @public */
 	finalizeForm?: FormDefinition;
 	/** @public */
-	repositoryCredentials?(input: {
-		/** @public */
-		params: TParams;
-		/** @internal */
-		projects: readonly RepositoryCredentialProject[];
-	}): readonly RepositoryCredentialRequirement[];
-	/** @public */
 	publication: {
 		/** @public */
 		entryTurnId: string;
 		/** @public */
-		fragment: FlowFragmentBuilder<TParams, RepositoryChangeState>;
+		turns: TurnDefinitionRecord<TParams, RepositoryChangeState>;
 		/** @public */
 		happyPath?: readonly string[];
 		/** @internal */
@@ -184,42 +183,44 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 			},
 		};
 
-	const generatePlan = flow
-		.llm<TParams, RepositoryChangeState>("generate_plan")
-		.description("Plan")
-		.executionPurpose(codingPurposes.planning)
-		.tools("read", "bash")
-		.askQuestions()
-		.freshPrimary()
-		.buildPrompt(buildGeneratePlanPrompt)
-		.outcomeTool("plan_saved", (tool) =>
-			tool
-				.description(
+	const generatePlan = llmTurn<TParams, RepositoryChangeState>({
+		description: "Plan",
+		executionPurpose: codingPurposes.planning,
+		availableTools: ["read", "bash"],
+		askQuestions: true,
+		prompt: buildGeneratePlanPrompt,
+		publishedProduct: "plan",
+		resultSemanticRef: "plan",
+		turnResultMarkdown: requiredOutcomeMarkdown,
+		outcomes: {
+			plan_saved: {
+				description:
 					"Save a finished, implementable plan after resolving design-critical questions. Required investigation and access must be complete. If blocked, use abort_turn. Use ask_questions for operator decisions when available; otherwise decide within the requested scope and document assumptions.",
-				)
-				.requiredString("summary", "One concise sentence summarizing the proposed plan")
-				.requiredStringArray(
-					"acceptanceCriteria",
-					"Requested outcomes for the repository change, without expanding scope",
-				)
-				.routeByState(
-					{
-						approval: {
-							to: "plan_decision",
-							label: "Approval required",
-							description:
-								"When the process policy requires an operator to approve the saved plan.",
-						},
-						bypass: {
-							to: "implement",
-							label: "Skip plan approval",
-							description:
-								"When the process policy skips plan approval, for example through the Skip plan approval launcher option.",
-						},
+				parameters: {
+					summary: requiredString("One concise sentence summarizing the proposed plan"),
+					acceptanceCriteria: {
+						type: "array",
+						required: true,
+						minItems: 1,
+						items: { type: "string" },
+						description: "Requested outcomes for the repository change, without expanding scope",
 					},
-					({ ctx }) => (ctx.state.routing?.plan?.skip ? "bypass" : "approval"),
-				)
-				.effect(async ({ ctx, event }) => {
+				},
+				branches: {
+					approval: {
+						to: "plan_decision",
+						label: "Approval required",
+						description: "When the process policy requires an operator to approve the saved plan.",
+					},
+					bypass: {
+						to: "implement",
+						label: "Skip plan approval",
+						description:
+							"When the process policy skips plan approval, for example through the Skip plan approval launcher option.",
+					},
+				},
+				choose: ({ ctx }) => (ctx.state.routing?.plan?.skip ? "bypass" : "approval"),
+				effect: async ({ ctx, event }) => {
 					const planRevision = ctx.process.planRevision + 1;
 					const policy = (await config.workflow
 						?.planDecision?.(ctx.params)
@@ -269,27 +270,36 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 								data: {
 									planRevision,
 									summary,
-									planMarkdown: ctx.output?.content ?? "",
+									planMarkdown: event.turnResultMarkdown ?? "",
 									acceptanceCriteria,
 								},
 							},
 						],
 					};
-				}),
-		)
-		.publish("plan");
+				},
+			},
+		},
+	});
 	const refreshTarget = config.workflow?.refreshTargetBeforeImplementation;
-	const prepareDependencies = config.publication.prepareSubmodules;
-	const implement = flow
-		.llm<TParams, RepositoryChangeState>("implement")
-		.description("Implement")
-		.waitFor(({ state }) => !!state.productRefs.plan)
-		.executionPurpose(codingPurposes.implementation)
-		.tools(...tools)
-		.freshSeededPrimary()
-		.startFromRoot()
-		.consume("plan")
-		.prepare(async (ctx) => {
+	const {
+		prepareSubmodules: prepareDependencies,
+		useInitialCommitSubject,
+		entryTurnId,
+	} = config.publication;
+	const implement = llmTurn<
+		TParams,
+		RepositoryChangeState,
+		string,
+		{ submoduleWarnings: string[] }
+	>({
+		description: "Implement",
+		waitFor: ({ state }) => !!state.productRefs.plan,
+		executionPurpose: codingPurposes.implementation,
+		availableTools: tools,
+		context: "fresh_seeded",
+		startFrom: { kind: "session_root" },
+		consumedProducts: ["plan"],
+		prepare: async (ctx) => {
 			const submoduleWarnings: string[] = [];
 			for (const repo of ctx.repo.all()) {
 				const identity = asUnknownRecord(
@@ -315,35 +325,35 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 				}
 			}
 			return { submoduleWarnings };
-		})
-		.buildPrompt((ctx) =>
+		},
+		prompt: (ctx) =>
 			[
 				buildImplementPrompt(ctx, refreshTarget),
 				reconciliationPrompt,
 				...(ctx.prepared?.submoduleWarnings ?? []),
 			].join("\n\n"),
-		)
-		.outcomeTool("implementation_ready", (tool) =>
-			tool
-				.description("Implementation and checks are complete; continue to delivery")
-				.routeByState(
-					{
-						simplify: {
-							to: "simplify_implementation",
-							label: "Simplification enabled",
-							description:
-								"When the process policy enables simplification. This is the default unless a launcher option or source policy skips it.",
-						},
-						skip: {
-							to: "generate_commit_message",
-							label: "Skip simplification",
-							description:
-								"When simplification is skipped, for example through the Skip simplification launcher option or the leitwerk-skip-simplification source label.",
-						},
+		publishedProduct: "implementation-summary",
+		turnResultMarkdown: requiredOutcomeMarkdown,
+		outcomes: {
+			implementation_ready: {
+				description: "Implementation and checks are complete; continue to delivery",
+				parameters: {},
+				branches: {
+					simplify: {
+						to: "simplify_implementation",
+						label: "Simplification enabled",
+						description:
+							"When the process policy enables simplification. This is the default unless a launcher option or source policy skips it.",
 					},
-					({ ctx }) => (ctx.state.routing?.simplification?.skip ? "skip" : "simplify"),
-				)
-				.effect(async ({ ctx }) => ({
+					skip: {
+						to: "generate_commit_message",
+						label: "Skip simplification",
+						description:
+							"When simplification is skipped, for example through the Skip simplification launcher option or the leitwerk-skip-simplification source label.",
+					},
+				},
+				choose: ({ ctx }) => (ctx.state.routing?.simplification?.skip ? "skip" : "simplify"),
+				effect: async ({ ctx }) => ({
 					state: {
 						...ctx.state,
 						routing: {
@@ -355,90 +365,113 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 								},
 						},
 					},
-				})),
-		)
-		.publish("implementation-summary");
-	const simplify = flow
-		.llm<TParams, RepositoryChangeState>("simplify_implementation")
-		.description("Simplify")
-		.executionPurpose(codingPurposes.review)
-		.tools("read", "bash")
-		.rootBranchReview()
-		.startFromProductBranch("simplification-plan")
-		.buildPrompt(buildStreamlinedSimplificationPrompt)
-		.publish("simplification-plan")
-		.to("apply_simplification");
-	const applySimplification = flow
-		.llm<TParams, RepositoryChangeState>("apply_simplification")
-		.description("Apply simplification")
-		.executionPurpose(codingPurposes.implementation)
-		.tools(...tools)
-		.freshSeededPrimary()
-		.consume("plan")
-		.consume("simplification-plan")
-		.buildPrompt(
-			(
-				ctx,
-			) => `Apply justified simplifications to each repository, preserving the accepted plan and behavior. Rerun the required checks. Empty findings require no edits. Leave changes uncommitted for delivery.
+				}),
+			},
+		},
+	});
+	const reviewBranch = {
+		branchType: "root_branch",
+		context: "full",
+		restorePrimaryLeafAfterTurn: true,
+		turnResultMarkdown: requiredAssistantMarkdown,
+	} as const;
+	const simplify = llmTurn<TParams, RepositoryChangeState>({
+		...reviewBranch,
+		description: "Simplify",
+		executionPurpose: codingPurposes.review,
+		availableTools: ["read", "bash"],
+		startFrom: {
+			kind: "product_ref",
+			productName: "simplification-plan",
+			fallback: { kind: "session_root" },
+		},
+		prompt: buildStreamlinedSimplificationPrompt,
+		publishedProduct: "simplification-plan",
+		turnEnd: { outcome: "simplification-plan", to: "apply_simplification" },
+	});
+	const applySimplification = llmTurn<TParams, RepositoryChangeState>({
+		description: "Apply simplification",
+		executionPurpose: codingPurposes.implementation,
+		availableTools: tools,
+		context: "fresh_seeded",
+		consumedProducts: ["plan", "simplification-plan"],
+		prompt: (
+			ctx,
+		) => `Apply justified simplifications to each repository, preserving the accepted plan and behavior. Rerun the required checks. Empty findings require no edits. Leave changes uncommitted for delivery.
 
 Accepted plan:
 ${ctx.input.plan}
 
 Findings by repository:
 ${ctx.input["simplification-plan"]}`,
-		)
-		.publish("implementation-summary")
-		.to("generate_commit_message");
-	const generateCommitMessage = flow
-		.llm<TParams, RepositoryChangeState>("generate_commit_message")
-		.description("Write Commit Message")
-		.executionPurpose(codingPurposes.implementation)
-		.tools("read", "grep", "find", "ls")
-		.rootBranchReview()
-		.startFromRoot()
-		.consume("plan")
-		.consume("implementation-summary")
-		.prepare(prepareRepositoryCommitMessageEvidence)
-		.buildPrompt((ctx) =>
-			buildRepositoryCommitMessagesPrompt(ctx, config.publication.useInitialCommitSubject),
-		)
-		.publish("commit-message")
-		.to(config.publication.entryTurnId)
-		.state(({ ctx }) => {
-			const copy = parseRepositoryFinalizationCopy(
-				ctx.output?.content,
-				ctx.projects.map((p) => p.key),
-				config.publication.useInitialCommitSubject,
-			);
-			return { ...ctx.state, finalization: { ...ctx.state.finalization, ...copy } };
-		});
-	const builder = flow
-		.process<TParams, RepositoryChangeState>(config.processId)
-		.displayName(config.displayName)
-		.entry("generate_plan")
-		.happyPath(
+		publishedProduct: "implementation-summary",
+		turnResultMarkdown: requiredAssistantMarkdown,
+		turnEnd: { outcome: "implementation-summary", to: "generate_commit_message" },
+	});
+	const generateCommitMessage = llmTurn<
+		TParams,
+		RepositoryChangeState,
+		string,
+		RepositoryCommitMessagePreparation
+	>({
+		...reviewBranch,
+		description: "Write Commit Message",
+		executionPurpose: codingPurposes.implementation,
+		availableTools: ["read", "grep", "find", "ls"],
+		startFrom: { kind: "session_root" },
+		consumedProducts: ["plan", "implementation-summary"],
+		prepare: prepareRepositoryCommitMessageEvidence,
+		prompt: (ctx) => buildRepositoryCommitMessagesPrompt(ctx, useInitialCommitSubject),
+		publishedProduct: "commit-message",
+		turnEnd: {
+			outcome: "commit-message",
+			to: entryTurnId,
+			effect: ({ ctx, event }) => {
+				const copy = parseRepositoryFinalizationCopy(
+					event.turnResultMarkdown,
+					ctx.projects.map((p) => p.key),
+					useInitialCommitSubject,
+				);
+				return { state: { ...ctx.state, finalization: { ...ctx.state.finalization, ...copy } } };
+			},
+		},
+	});
+	const process = defineProcess<TParams, RepositoryChangeState>({
+		id: config.processId,
+		displayName: config.displayName,
+		entry: "generate_plan",
+		happyPath: [
 			"generate_plan",
 			"implement",
 			"simplify_implementation",
 			"apply_simplification",
 			"generate_commit_message",
-			...(config.publication.happyPath ?? [config.publication.entryTurnId]),
-		)
-		.piConfig(config.workflow?.multiRepository ? {} : { sessionCwdTemplate: "{{{projectKey}}}" })
-		.codecs({ params: config.paramsCodec, state: repositoryChangeStateCodec })
-		.initialState(() => repositoryChangeStateCodec.parse({}))
-		.turn(generatePlan)
-		.turn({ id: "plan_decision", definition: planDecision })
-		.turn(implement)
-		.turn(simplify)
-		.turn(applySimplification)
-		.turn(generateCommitMessage)
-		.use(config.publication.fragment);
-	if (prepareDependencies) builder.runtime({ repositorySubmodules: "best_effort" });
-	if (config.repositoryCredentials) builder.repositoryCredentials(config.repositoryCredentials);
-	if (config.launcher) builder.launcher(config.launcher);
+			...(config.publication.happyPath ?? [entryTurnId]),
+		],
+		piConfig: config.workflow?.multiRepository ? {} : { sessionCwdTemplate: "{{{projectKey}}}" },
+		paramsCodec: config.paramsCodec,
+		stateCodec: repositoryChangeStateCodec,
+		initialState: () => repositoryChangeStateCodec.parse({}),
+		turns: mergeTurns(
+			{
+				generate_plan: generatePlan,
+				plan_decision: planDecision,
+				implement,
+				simplify_implementation: simplify,
+				apply_simplification: applySimplification,
+				generate_commit_message: generateCommitMessage,
+			},
+			config.publication.turns,
+		),
+		runtime: prepareDependencies
+			? { ...config.runtime, repositorySubmodules: "best_effort" }
+			: config.runtime,
+		repositoryCredentials: config.repositoryCredentials,
+		launchers: config.launcher ? [config.launcher] : undefined,
+		watchers: config.watchers,
+	});
 	return {
 		/** @public */
-		process: builder.define(),
+		process,
 	};
 }
