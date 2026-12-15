@@ -46,7 +46,9 @@ A model readiness failure retains the selected profile and provenance before wor
 
 ### Execution inspection and session snapshots
 
-Execution inspection observations require the live lease of the accepted start and are idempotent; replacement workers append new revisions to the same execution. Immutable instruction/tool content is stored separately from references so evidence survives cache eviction.
+The server resolves product references from the process snapshot used for worker start. Each product in the supplied context records the producer turn record ID, entry ID and the same Markdown the worker receives. Omitted optional products have no inspection entry.
+
+Execution inspection observations are idempotent and require the live lease of the accepted start. Replacement workers append new revisions to the same execution. The server stores immutable instruction and tool content separately from references so evidence survives cache eviction.
 
 LLM workers upload the JSONL tree via `PUT /internal/workers/:instanceId/session-snapshot` (bearer-authenticated per lease):
 
