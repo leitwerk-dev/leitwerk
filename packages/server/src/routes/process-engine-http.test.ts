@@ -1,26 +1,7 @@
-import type { ProcessInstance } from "@leitwerk-dev/domain";
+import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
 import { describe, expect, it } from "vitest";
 import type { EngineFailure } from "../process-engine/types.js";
 import { mapEngineFailure } from "./process-engine-http.js";
-
-function makeProcess(id: string, processId = "ticket_issue_process"): ProcessInstance {
-	return {
-		id,
-		processId,
-		selectedTurnId: "generate_plan",
-		lifecycleStatus: "active",
-		currentExecution: null,
-		planRevision: 0,
-		title: null,
-		externalId: null,
-		externalUrl: null,
-		metadata: null,
-		paramsJson: null,
-		stateJson: null,
-		createdAt: new Date().toISOString(),
-		updatedAt: new Date().toISOString(),
-	};
-}
 
 function makeFailure<T>(overrides: Partial<EngineFailure<T>> = {}): EngineFailure<T> {
 	return {
@@ -102,25 +83,6 @@ describe("mapEngineFailure", () => {
 		expect(serialized).not.toContain("Database.prepare");
 	});
 
-	it("uses the route-specific abort worker reconcile message", () => {
-		expect(
-			mapEngineFailure(
-				makeFailure({
-					code: "worker_reconcile_failed",
-					message: "ignored",
-					process: makeProcess("agt_abort"),
-				}),
-				"abort",
-			),
-		).toEqual({
-			status: 503,
-			body: {
-				error: "Process was aborted, but the worker could not be stopped cleanly",
-				process: expect.objectContaining({ id: "agt_abort" }),
-			},
-		});
-	});
-
 	it("uses the direct engine code for default abort 400 responses", () => {
 		const result = mapEngineFailure(
 			makeFailure({
@@ -136,41 +98,18 @@ describe("mapEngineFailure", () => {
 		});
 	});
 
-	it("uses the route-specific retry worker reconcile message", () => {
-		expect(
-			mapEngineFailure(
-				makeFailure({
-					code: "worker_reconcile_failed",
-					message: "ignored",
-					process: makeProcess("agt_retry"),
-				}),
-				"retry",
-			),
-		).toEqual({
-			status: 503,
-			body: {
-				error: "Process was reactivated, but the worker could not be started cleanly",
-				process: expect.objectContaining({ id: "agt_retry" }),
-			},
+	it.each([
+		["abort", "Process was aborted, but the worker could not be stopped cleanly"],
+		["abort-turn", "Turn abort request was recorded, but the worker could not be signaled"],
+		["retry", "Process was reactivated, but the worker could not be started cleanly"],
+		["continue", "Process was reactivated, but the worker could not be started cleanly"],
+	] as const)("returns the committed process and a safe message if %s fails to reconcile", (variant, error) => {
+		const process = createTestProcessInstance({ id: "agt_reconcile" });
+		const failure = makeFailure({
+			code: "worker_reconcile_failed",
+			message: "internal worker detail",
+			process,
 		});
-	});
-
-	it("uses the same worker reconcile message for continue", () => {
-		expect(
-			mapEngineFailure(
-				makeFailure({
-					code: "worker_reconcile_failed",
-					message: "ignored",
-					process: makeProcess("agt_continue"),
-				}),
-				"continue",
-			),
-		).toEqual({
-			status: 503,
-			body: {
-				error: "Process was reactivated, but the worker could not be started cleanly",
-				process: expect.objectContaining({ id: "agt_continue" }),
-			},
-		});
+		expect(mapEngineFailure(failure, variant)).toEqual({ status: 503, body: { error, process } });
 	});
 });

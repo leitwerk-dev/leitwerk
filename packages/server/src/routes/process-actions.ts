@@ -3,7 +3,7 @@ import type {
 	ModelProviderOptionsResponseBody,
 	ProcessActionModelPreviewResponseBody,
 } from "@leitwerk-dev/protocol/http-contracts";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import type { FutureExecutionLifecycle } from "../future-execution/index.js";
 import { loadProviderOptionChoices } from "../model-providers/provider-options.js";
 import { listVisibleActionsForProcess } from "../process-action-presenter.js";
@@ -208,28 +208,12 @@ export function registerProcessActionRoutes(
 		},
 	);
 
-	function resolveProcessActionTarget(
-		req: FastifyRequest<{ Params: { instanceId: string }; Body: unknown }>,
-		reply: FastifyReply,
-	) {
+	function getActionProcess(instanceId: string, reply: FastifyReply) {
 		if (!deps.processActionRegistry) {
 			reply.code(503).send({ error: "Process action registry is not available" });
 			return null;
 		}
-		const process = getProcessOrReply(deps, req.params.instanceId, reply);
-		if (!process) {
-			return null;
-		}
-		const parsed = parseActionRequestBody(req.body);
-		if (!parsed.ok) {
-			sendActionRequestNormalizationError(reply, parsed.error);
-			return null;
-		}
-		return {
-			process,
-			request: parsed.value,
-			processActionRegistry: deps.processActionRegistry,
-		};
+		return getProcessOrReply(deps, instanceId, reply);
 	}
 
 	app.post<{ Params: { instanceId: string; actionId: string }; Body: unknown }>(
@@ -258,15 +242,14 @@ export function registerProcessActionRoutes(
 	app.post<{ Params: { instanceId: string; actionId: string }; Body: unknown }>(
 		"/api/processes/:instanceId/actions/:actionId",
 		async (req, reply) => {
-			const target = resolveProcessActionTarget(req, reply);
-			if (!target) {
-				return;
-			}
-			const { process, request } = target;
+			const process = getActionProcess(req.params.instanceId, reply);
+			if (!process) return;
+			const parsed = parseActionRequestBody(req.body);
+			if (!parsed.ok) return sendActionRequestNormalizationError(reply, parsed.error);
 			const result = await futureExecutionLifecycle.scheduleAction(
 				process,
 				req.params.actionId,
-				request,
+				parsed.value,
 				{ actor: resolveActor(req) },
 			);
 			return sendScheduledActionMutationResponse(reply, deps, result);
@@ -276,11 +259,7 @@ export function registerProcessActionRoutes(
 	app.get<{ Params: { instanceId: string } }>(
 		"/api/processes/:instanceId/actions",
 		async (req, reply) => {
-			if (!deps.processActionRegistry) {
-				return reply.code(503).send({ error: "Process action registry is not available" });
-			}
-
-			const process = getProcessOrReply(deps, req.params.instanceId, reply);
+			const process = getActionProcess(req.params.instanceId, reply);
 			if (!process) return;
 
 			return { actions: listVisibleActionsForProcess(deps, process) };
