@@ -5,16 +5,6 @@ import { LocalGitHubAdapter } from "@leitwerk-dev/github/testing";
 import type { AppContext } from "@leitwerk-dev/server";
 import { localPath } from "@leitwerk-dev/test-support/local-git";
 
-export function localIntegration<T>(client: T) {
-	return {
-		profiles: () => ["local"],
-		client(profile: string) {
-			if (profile !== "local") throw new Error("Unknown local provider profile");
-			return client;
-		},
-	};
-}
-
 /** Stable provider identities and Git aliases are independent of the current HTTP listener. */
 export function localForges(
 	input: SandboxInput,

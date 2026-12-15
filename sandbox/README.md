@@ -110,9 +110,12 @@ use normal managed worker bootstrap. Repository and ticket adapters remain local
 launcher admission, shared controls, environment construction and reset. This
 directory owns the catalog, notebook, scripts and control page. The harness imports
 no extensions. `createNotebookComposition(seed)` accepts a notebook name and seed
-files. Initialization creates real Git history once. Custom compositions export a
-`SandboxCompositionFactory` and can be selected through
-`LEITWERK_SANDBOX_COMPOSITION_ENTRY`. `LEITWERK_SANDBOX_WORKSPACE_ROOT` selects a
+files. Initialization creates real Git history once. The ticket and Forgejo
+compositions add their extensions directly to the notebook catalog. The built-in
+compositions derive watched package paths from the extension manifest IDs.
+
+Custom compositions export a `SandboxCompositionFactory`. Set
+`LEITWERK_SANDBOX_COMPOSITION_ENTRY` to select one. `LEITWERK_SANDBOX_WORKSPACE_ROOT` selects a
 workspace with a `package.json`. Alternatively, `--composition=PATH` reads the
 workspace root and named entries from a manifest's `sandboxes` map, and
 `--sandbox=NAME` selects one when it declares several. No discovery mechanism is
@@ -124,9 +127,10 @@ startup. See [the harness contract](../packages/dev-sandbox/README.md).
 
 Run `npm run test:full` to check the source supervisor, selected workflows,
 provider boundaries and browser controls. Workers run in-process with an injected
-catalog. The built-in provider workflows use local Git without SSH credentials
-or Docker. Use separate checks for installed extension loading, worker isolation,
-remote credentials, hosted providers and deployment.
+catalog. Forgejo and GitLab admit only their own seeded file remotes. They check
+the advertised branch and use a dry-run push to verify writes without SSH
+credentials or Docker. Use separate checks for installed extension loading,
+worker isolation, remote credentials, hosted providers and deployment.
 
 ## Local integration composition
 

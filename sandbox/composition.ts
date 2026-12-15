@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import coding from "@leitwerk-dev/coding";
 import {
 	type SandboxCompositionFactory,
@@ -9,8 +8,10 @@ import {
 } from "@leitwerk-dev/dev-sandbox";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
 import models from "@leitwerk-dev/models";
+import type { LeitwerkExtensionModule } from "@leitwerk-dev/process-sdk";
 import ticketCreation from "@leitwerk-dev/ticket-creation";
 import { LocalTicketAdapter } from "@leitwerk-dev/ticket-creation/testing";
+import { builtInDevelopment } from "./development.js";
 import { registerLocalLinks } from "./local-links.js";
 import { Notebook, type NotebookSeed } from "./notebook.js";
 import {
@@ -22,20 +23,25 @@ import { notebookDestinations, notebookScenarios, notebookScripts } from "./scen
 export function createNotebookComposition(
 	seed?: NotebookSeed,
 	scripts = notebookScripts,
-	options: { localTickets?: boolean } = {},
+	{
+		localTickets = true,
+		extensions = [],
+	}: {
+		localTickets?: boolean;
+		extensions?: readonly LeitwerkExtensionModule[];
+	} = {},
 ): SandboxCompositionFactory {
 	return (input) => {
 		const notebook = new Notebook(input.paths.directory, seed);
-		const tickets =
-			options.localTickets === false
-				? undefined
-				: new LocalTicketAdapter({
-						file: path.join(input.paths.directory, "tickets.json"),
-						get baseUrl() {
-							return input.urls.backend;
-						},
-						destinations: notebookDestinations,
-					});
+		const tickets = localTickets
+			? new LocalTicketAdapter({
+					file: path.join(input.paths.directory, "tickets.json"),
+					get baseUrl() {
+						return input.urls.backend;
+					},
+					destinations: notebookDestinations,
+				})
+			: undefined;
 		const scenarios = notebookScenarios(notebook, input.mode);
 		return {
 			processConfigs: Object.fromEntries(
@@ -44,14 +50,7 @@ export function createNotebookComposition(
 					{ default_model_profile: input.modelProfileId, turn_configs: {} },
 				]),
 			),
-			development: {
-				extensions: [
-					"@leitwerk-dev/coding",
-					"@leitwerk-dev/ticket-creation",
-					"@leitwerk-dev/models",
-				].map((name) => fileURLToPath(new URL("../", import.meta.resolve(name)))),
-				watchPaths: [fileURLToPath(new URL(".", import.meta.url))],
-			},
+			development: builtInDevelopment([coding, ticketCreation, models, ...extensions]),
 			scenarios,
 			initialize: () => notebook.initialize(),
 			createCatalog: () =>
@@ -70,6 +69,7 @@ export function createNotebookComposition(
 					},
 					ticketCreation,
 					...(tickets ? [tickets.extension()] : []),
+					...extensions,
 				]),
 			scriptedPi: (context) => scripts(notebook, context),
 			controlState: () => ({

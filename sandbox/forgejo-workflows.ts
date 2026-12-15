@@ -2,7 +2,6 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { SandboxControlError, type SandboxScenario } from "@leitwerk-dev/dev-sandbox";
 import type { LocalForgejoAdapter } from "@leitwerk-dev/forgejo/testing";
-import type { GitSshIntegration } from "@leitwerk-dev/git-ssh";
 import type { AppContext } from "@leitwerk-dev/server";
 import { localPath, readLocalJson, writeLocalJson } from "@leitwerk-dev/test-support/local-git";
 import type { StubToolCallScriptResolver } from "@leitwerk-dev/test-support/worker-testing";
@@ -54,42 +53,6 @@ export function forgejoScenarios(
 				},
 			}),
 		);
-}
-
-/** File remotes are accepted only when they name one of this composition's seeds. */
-export function localGitSsh(forgejo: LocalForgejoAdapter): GitSshIntegration {
-	return {
-		profiles: () => ["local"],
-		async preflight(input) {
-			const r = forgejo.state.repositories.find((r) => r.repository.ssh_url === input.repoLocator);
-			if (input.credentialRef !== "local" || !r || input.baseBranch !== r.repository.default_branch)
-				return { ok: false, access: "read", detail: "Repository is not a configured local seed" };
-			try {
-				const sha = forgejo.git
-					.run(input.repoLocator, [
-						"ls-remote",
-						"--exit-code",
-						input.repoLocator,
-						`refs/heads/${input.baseBranch}`,
-					])
-					.split(/\s+/)[0];
-				if (input.requireWrite)
-					forgejo.git.run(input.repoLocator, [
-						"push",
-						"--dry-run",
-						input.repoLocator,
-						`${sha}:refs/heads/leitwerk-preflight`,
-					]);
-				return { ok: true };
-			} catch {
-				return {
-					ok: false,
-					access: input.requireWrite ? "write" : "read",
-					detail: "Local Git access check failed",
-				};
-			}
-		},
-	};
 }
 
 /** Scripts use selected turns, persisted evidence and tool contracts. */

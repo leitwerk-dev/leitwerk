@@ -1,17 +1,16 @@
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { SandboxCompositionFactory } from "@leitwerk-dev/dev-sandbox";
-import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
-import { setupForgejoIntegration } from "@leitwerk-dev/forgejo";
-import { setupGitHubIntegration } from "@leitwerk-dev/github";
+import forgejoExtension, { setupForgejoIntegration } from "@leitwerk-dev/forgejo";
+import githubExtension, { setupGitHubIntegration } from "@leitwerk-dev/github";
+import gitlabExtension from "@leitwerk-dev/gitlab";
 import { LocalGitLabAdapter, setupGitLabIntegration } from "@leitwerk-dev/gitlab/testing";
 import jiraExtension, { setupJiraIntegration } from "@leitwerk-dev/jira";
 import { LocalJiraAdapter } from "@leitwerk-dev/jira/testing";
 import { createNotebookComposition } from "./composition.js";
-import { localForges, localIntegration } from "./local-forges.js";
+import { localForges } from "./local-forges.js";
+import { localIntegration } from "./local-integrations.js";
 
 const composition: SandboxCompositionFactory = (input) => {
-	const notebook = createNotebookComposition(undefined, undefined, { localTickets: false })(input);
 	const gitlab = new LocalGitLabAdapter(
 		input.paths.directory,
 		"https://gitlab.sandbox.test",
@@ -32,17 +31,50 @@ const composition: SandboxCompositionFactory = (input) => {
 		legacyOrigin ?? "https://jira.sandbox.test",
 	);
 	const ticketCreation = { enabled: true, defaultLabels: ["created-by-leitwerk"] };
+	const notebook = createNotebookComposition(undefined, undefined, {
+		localTickets: false,
+		extensions: [
+			{
+				manifest: forgejoExtension.manifest,
+				setupServer: (api) =>
+					void setupForgejoIntegration(
+						api,
+						{
+							...localIntegration(forgejo.client()),
+							// Only GitLab previously owned the listener's Settings identity.
+							settingsOrigin: () => forgejoOrigin,
+						},
+						ticketCreation,
+					),
+			},
+			{
+				manifest: githubExtension.manifest,
+				setupServer: (api) =>
+					void setupGitHubIntegration(api, localIntegration(github.client()), { ticketCreation }),
+			},
+			{
+				manifest: gitlabExtension.manifest,
+				setupServer: (api) =>
+					void setupGitLabIntegration(api, localIntegration(gitlab.client()), { ticketCreation }),
+			},
+			{
+				...jiraExtension,
+				setupServer: (api) =>
+					void setupJiraIntegration(
+						api,
+						localIntegration({
+							...jira.client(),
+							get webBaseUrl() {
+								return input.urls.backend;
+							},
+						}),
+						{ ticketCreation },
+					),
+			},
+		],
+	})(input);
 	return {
 		...notebook,
-		development: {
-			...notebook.development,
-			extensions: [
-				...notebook.development.extensions,
-				...["forgejo", "github", "gitlab", "jira"].map((name) =>
-					fileURLToPath(new URL("../", import.meta.resolve(`@leitwerk-dev/${name}`))),
-				),
-			],
-		},
 		async initialize() {
 			await notebook.initialize?.();
 			forgejo.seed({ owner: "examples", name: "garden" });
@@ -69,49 +101,6 @@ const composition: SandboxCompositionFactory = (input) => {
 					},
 				],
 			});
-		},
-		async createCatalog() {
-			const catalog = await notebook.createCatalog();
-			return buildExtensionCatalogFromModules([
-				...catalog.modules.map((entry) => entry.module),
-				{
-					manifest: { id: "forgejo", version: "1" },
-					setupServer: (api) =>
-						void setupForgejoIntegration(
-							api,
-							{
-								...localIntegration(forgejo.client()),
-								// Only GitLab previously owned the listener's Settings identity.
-								settingsOrigin: () => forgejoOrigin,
-							},
-							ticketCreation,
-						),
-				},
-				{
-					manifest: { id: "github", version: "1" },
-					setupServer: (api) =>
-						void setupGitHubIntegration(api, localIntegration(github.client()), { ticketCreation }),
-				},
-				{
-					manifest: { id: "gitlab", version: "1" },
-					setupServer: (api) =>
-						void setupGitLabIntegration(api, localIntegration(gitlab.client()), { ticketCreation }),
-				},
-				{
-					...jiraExtension,
-					setupServer: (api) =>
-						void setupJiraIntegration(
-							api,
-							localIntegration({
-								...jira.client(),
-								get webBaseUrl() {
-									return input.urls.backend;
-								},
-							}),
-							{ ticketCreation },
-						),
-				},
-			]);
 		},
 		controlState: () => ({
 			...notebook.controlState?.(),
