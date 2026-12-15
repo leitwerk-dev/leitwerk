@@ -251,16 +251,22 @@ describe("product refs", () => {
 		});
 
 		expect(
-			createTurnMarkdownReader(process, deps.turnRecords).product("implementation-summary", true),
+			createTurnMarkdownReader(process, deps.turnRecords)
+				.product("implementation-summary")
+				.markdown(true),
 		).toBe("## Implementation");
 
-		expect(createTurnMarkdownReader(process, deps.turnRecords).product("constructor")).toBeNull();
+		expect(
+			createTurnMarkdownReader(process, deps.turnRecords).product("constructor").markdown(),
+		).toBeNull();
 
 		expect(() =>
 			createTurnMarkdownReader(
 				{ ...process, stateJson: JSON.stringify(createEmptyStructuralProcessState()) },
 				deps.turnRecords,
-			).product("implementation-summary", true),
+			)
+				.product("implementation-summary")
+				.markdown(true),
 		).toThrow(/requires product 'implementation-summary'/);
 		expect(() =>
 			createTurnMarkdownReader(
@@ -277,7 +283,9 @@ describe("product refs", () => {
 					}),
 				},
 				deps.turnRecords,
-			).product("implementation-summary", true),
+			)
+				.product("implementation-summary")
+				.markdown(true),
 		).toThrow(/references missing turn record 'trn_missing'/);
 
 		const otherProcess = deps.processes.create({
@@ -308,7 +316,9 @@ describe("product refs", () => {
 					}),
 				},
 				deps.turnRecords,
-			).product("implementation-summary", true),
+			)
+				.product("implementation-summary")
+				.markdown(true),
 		).toThrow(/from process/);
 	});
 
@@ -449,10 +459,9 @@ describe("product refs", () => {
 
 		expect(result.ok).toBe(true);
 		expect(
-			createTurnMarkdownReader(
-				deps.processes.getById(process.id) ?? process,
-				deps.turnRecords,
-			).product("message", true),
+			createTurnMarkdownReader(deps.processes.getById(process.id) ?? process, deps.turnRecords)
+				.product("message")
+				.markdown(true),
 		).toBe("Please tighten the ending.");
 	});
 
@@ -519,10 +528,9 @@ describe("product refs", () => {
 			"automatic:trn_auto_1:message",
 		);
 		expect(
-			createTurnMarkdownReader(
-				deps.processes.getById(process.id) ?? process,
-				deps.turnRecords,
-			).product("message", true),
+			createTurnMarkdownReader(deps.processes.getById(process.id) ?? process, deps.turnRecords)
+				.product("message")
+				.markdown(true),
 		).toBe("Published from params");
 	});
 
@@ -580,10 +588,9 @@ describe("product refs", () => {
 
 		expect(result.ok).toBe(true);
 		expect(
-			createTurnMarkdownReader(
-				deps.processes.getById(process.id) ?? process,
-				deps.turnRecords,
-			).product("message", true),
+			createTurnMarkdownReader(deps.processes.getById(process.id) ?? process, deps.turnRecords)
+				.product("message")
+				.markdown(true),
 		).toBe("Revise the plan with more detail.");
 	});
 

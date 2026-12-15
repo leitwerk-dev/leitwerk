@@ -295,7 +295,7 @@ export function createProcessPlan<TParams, TState>(
 	let transition: ServerTransitionRequest<TState> | undefined;
 	let lifecycleStatus: ProcessLifecycleStatus | undefined;
 	let invalidInput: RejectedDecision | undefined;
-	const markdown = createTurnMarkdownReader(process, input.turnRecords);
+	const reader = createTurnMarkdownReader(process, input.turnRecords);
 	const context: ServerProcessContext<TParams, TState> = {
 		process,
 		projects: input.projects,
@@ -313,8 +313,8 @@ export function createProcessPlan<TParams, TState>(
 				});
 			}
 		},
-		readSemanticTurnResultMarkdown: (ref) => markdown.semantic(ref),
-		readProductTurnResultMarkdown: (name) => markdown.product(name),
+		readSemanticTurnResultMarkdown: (ref) => reader.semantic(ref),
+		readProductTurnResultMarkdown: (name) => reader.product(name).markdown(),
 		queueInput({ source: origin, kind, target, bodyMarkdown }) {
 			invalidInput ??= mutation.queue(
 				[{ source: origin, kind, target: target ?? null, bodyMarkdown }],

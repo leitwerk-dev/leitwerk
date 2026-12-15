@@ -41,16 +41,12 @@ export function createTurnMarkdownReader(
 	let semanticRefs: ProcessSemanticEntryRefs | undefined;
 	let productRefs: ProcessProductRefs | undefined;
 
-	function productRef(name: string) {
-		assertValidProcessProductName(name);
-		productRefs ??= parseProductRefsStrict(readState().productRefs, context);
-		return Object.hasOwn(productRefs, name) ? productRefs[name] : undefined;
-	}
-
 	return {
-		productRef,
-		product(name: string, required = false) {
-			return read(productRef(name), `product '${name}'`, required);
+		product(name: string) {
+			assertValidProcessProductName(name);
+			productRefs ??= parseProductRefsStrict(readState().productRefs, context);
+			const ref = Object.hasOwn(productRefs, name) ? productRefs[name] : undefined;
+			return { ref, markdown: (required = false) => read(ref, `product '${name}'`, required) };
 		},
 		semantic(key: ProcessSemanticEntryRefKey, required = false) {
 			semanticRefs ??= parseSemanticEntryRefsStrict(readState().semanticEntryRefs, context);

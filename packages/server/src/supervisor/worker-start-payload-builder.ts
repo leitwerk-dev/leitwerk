@@ -158,14 +158,14 @@ function buildTurnInputs(process: ProcessInstance, deps: WorkerStartPayloadBuild
 		turn.consumedProducts,
 		turn.optionalConsumedProducts,
 		(productName, required) => {
-			const ref = reader.productRef(productName);
+			const { ref, markdown: readMarkdown } = reader.product(productName);
 			if (ref?.turnRecordId && !isFresh(productName, ref.turnRecordId)) {
 				if (!required) return null;
 				throw new Error(
 					`Invalid process state for process '${process.id}': turn '${process.selectedTurnId}' requires transition-scoped product '${productName}', but the latest '${productName}' publication belongs to an earlier transition`,
 				);
 			}
-			const markdown = reader.product(productName, required);
+			const markdown = readMarkdown(required);
 			if (markdown && ref?.turnRecordId)
 				inspectionProducts.push({
 					name: productName,
