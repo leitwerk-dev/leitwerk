@@ -400,6 +400,9 @@ describe("GenericLauncher", () => {
 			"#test-launcher-form-process-title",
 		)) as HTMLInputElement;
 		expect(titleInput.value).toBe("Suggested title");
+		expect(titleInput.maxLength).toBe(80);
+		const hint = document.getElementById(titleInput.getAttribute("aria-describedby") ?? "");
+		expect(hint?.textContent).toContain("Leave blank to generate a title later.");
 	});
 
 	it("uses the explicit built-in title input when submitting", async () => {

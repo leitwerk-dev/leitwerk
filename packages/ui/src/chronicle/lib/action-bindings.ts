@@ -3,12 +3,7 @@ import type {
 	ProcessActionModelPreview,
 	ProcessActionSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
-
-export interface ActionScheduledAtLocalParts {
-	date: string;
-	hour: string;
-	minute: string;
-}
+import type { ScheduleDateTime } from "../../components/launcher-schedule.js";
 
 export function findQuickActionField(
 	action: ProcessActionSummary | null,
@@ -60,11 +55,8 @@ export interface ActionSectionController {
 	setActionModelOverrideValue: (actionId: string, value: string) => void;
 	getActionScheduleMode: (actionId: string) => "now" | "once";
 	setActionScheduleMode: (actionId: string, value: "now" | "once") => void;
-	getActionScheduledAtLocalParts: (actionId: string) => ActionScheduledAtLocalParts;
-	setActionScheduledAtLocalParts: (
-		actionId: string,
-		value: Partial<ActionScheduledAtLocalParts>,
-	) => void;
+	getActionScheduledAtLocalParts: (actionId: string) => ScheduleDateTime;
+	setActionScheduledAtLocalParts: (actionId: string, value: ScheduleDateTime) => void;
 	selectAction: (actionId: string) => void;
 	expandActionForm: (actionId: string) => void;
 	collapseActionForm: () => void;

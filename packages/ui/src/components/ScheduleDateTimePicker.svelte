@@ -2,6 +2,7 @@
 import {
 	buildLauncherScheduleHourOptions,
 	buildLauncherScheduleMinuteOptions,
+	type ScheduleDateTime,
 } from "./launcher-schedule.js";
 
 interface Props {
@@ -10,14 +11,10 @@ interface Props {
 	dateId: string;
 	hourId: string;
 	minuteId: string;
-	dateValue: string;
-	hourValue: string;
-	minuteValue: string;
+	value: ScheduleDateTime;
 	dataSection?: string;
 	marker?: "action" | "launcher" | null;
-	onDateChange: (value: string) => void;
-	onHourChange: (value: string) => void;
-	onMinuteChange: (value: string) => void;
+	onChange: (value: ScheduleDateTime) => void;
 }
 
 let {
@@ -26,14 +23,10 @@ let {
 	dateId,
 	hourId,
 	minuteId,
-	dateValue,
-	hourValue,
-	minuteValue,
+	value,
 	dataSection = "schedule-date-time-picker",
 	marker = null,
-	onDateChange,
-	onHourChange,
-	onMinuteChange,
+	onChange,
 }: Props = $props();
 
 const scheduleHourOptions = buildLauncherScheduleHourOptions();
@@ -52,15 +45,15 @@ const markerAttrs = $derived(
 		id={dateId} aria-invalid={invalid} aria-describedby={describedBy}
 		{...markerAttrs}
 		type="date"
-		value={dateValue}
-		oninput={(event) => onDateChange((event.currentTarget as HTMLInputElement).value)}
+		value={value.date}
+		oninput={(event) => onChange({ ...value, date: event.currentTarget.value })}
 	/>
 	<div class="schedule-time-picker">
 		<select
 			id={hourId} aria-invalid={invalid} aria-describedby={describedBy}
-			value={hourValue}
+			value={value.hour}
 			aria-label="Hour (24-hour)"
-			onchange={(event) => onHourChange((event.currentTarget as HTMLSelectElement).value)}
+			onchange={(event) => onChange({ ...value, hour: event.currentTarget.value })}
 		>
 			<option value="">HH</option>
 			{#each scheduleHourOptions as option (option.value)}
@@ -70,9 +63,9 @@ const markerAttrs = $derived(
 		<span class="schedule-time-separator" aria-hidden="true">:</span>
 		<select
 			id={minuteId} aria-invalid={invalid} aria-describedby={describedBy}
-			value={minuteValue}
+			value={value.minute}
 			aria-label="Minute"
-			onchange={(event) => onMinuteChange((event.currentTarget as HTMLSelectElement).value)}
+			onchange={(event) => onChange({ ...value, minute: event.currentTarget.value })}
 		>
 			<option value="">MM</option>
 			{#each scheduleMinuteOptions as option (option.value)}
@@ -114,6 +107,7 @@ const markerAttrs = $derived(
 	.schedule-time-picker {
 		display: grid;
 		grid-template-columns: minmax(72px, 88px) auto minmax(72px, 88px);
+		justify-content: center;
 		gap: 8px;
 		align-items: center;
 	}
@@ -129,8 +123,7 @@ const markerAttrs = $derived(
 	}
 
 	@media (max-width: 860px) {
-		.schedule-date-time-picker,
-		.schedule-time-picker {
+		.schedule-date-time-picker {
 			grid-template-columns: 1fr;
 		}
 	}

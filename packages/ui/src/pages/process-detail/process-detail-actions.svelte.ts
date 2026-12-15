@@ -7,10 +7,7 @@ import {
 	actionPresentation,
 	findQuickActionField,
 } from "../../chronicle/lib/action-bindings.js";
-import {
-	buildLauncherScheduleTimeString,
-	localScheduleDateTimePartsToIso,
-} from "../../components/launcher-schedule.js";
+import { scheduleDateTimeToIso } from "../../components/launcher-schedule.js";
 import {
 	deleteFutureExecution,
 	fetchProcessActionModelPreview,
@@ -368,13 +365,7 @@ export function createProcessDetailActions(args: {
 		const scheduledAt = drafts.getActionScheduledAtLocalParts(action.id);
 		return {
 			...modelOptions,
-			schedule: {
-				mode: "once",
-				runAt: localScheduleDateTimePartsToIso({
-					date: scheduledAt.date,
-					time: buildLauncherScheduleTimeString(scheduledAt),
-				}),
-			},
+			schedule: { mode: "once", runAt: scheduleDateTimeToIso(scheduledAt) },
 		};
 	}
 

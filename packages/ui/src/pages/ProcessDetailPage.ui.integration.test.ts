@@ -4025,6 +4025,41 @@ describe("ProcessDetailPage", () => {
 		);
 	});
 
+	it("runs now when a schedule edited locally is canceled elsewhere", async () => {
+		const { target } = await mountSubject(createScheduledActionRailDetail());
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[data-section="scheduled-action"] button')?.click();
+		await flushUi();
+		const minute = target.querySelector<HTMLSelectElement>('select[aria-label="Minute"]');
+		if (!minute) throw new Error("Expected the scheduled action editor");
+		minute.value = "37";
+		minute.dispatchEvent(new Event("change", { bubbles: true }));
+		await flushUi();
+
+		mockFetchProcessDetail.mockResolvedValue({
+			...createActionRequiredDetail(),
+			scheduledAction: null,
+		});
+		mockWs.set({ status: "connected", serverVersion: null, reconnectCount: 1 });
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[aria-label="Options for Approve patch"]')?.click();
+		await flushUi();
+
+		const form = target.querySelector('form[data-action-form-id="approve_patch"]');
+		expect(form?.querySelector("input:checked")?.closest("label")?.textContent?.trim()).toBe(
+			"Run now",
+		);
+		mockPostProcessAction.mockResolvedValue({ kind: "success" });
+		form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+		await flushUi();
+		expect(mockPostProcessAction).toHaveBeenCalledWith(
+			"agt_1",
+			"approve_patch",
+			{},
+			expect.objectContaining({ schedule: { mode: "now" } }),
+		);
+	});
+
 	it("preserves scheduled editing while collapsing and re-expanding its projection", async () => {
 		mockUpdateScheduledAction.mockReset();
 		mockUpdateScheduledAction.mockResolvedValue({ kind: "success" });

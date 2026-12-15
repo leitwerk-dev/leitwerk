@@ -574,7 +574,6 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 						</div>
 					</div>
 					{#if runLater}
-						{@const scheduledAtParts = actionBindings.getActionScheduledAtLocalParts(openAction.id)}
 						<div class="action-field-group">
 							<label class="field-label" for={scheduleRunAtFieldId(openAction.id)}>
 								Run at
@@ -583,17 +582,10 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 								dateId={scheduleRunAtFieldId(openAction.id)}
 								hourId={scheduleRunAtHourFieldId(openAction.id)}
 								minuteId={scheduleRunAtMinuteFieldId(openAction.id)}
-								dateValue={scheduledAtParts.date}
-								hourValue={scheduledAtParts.hour}
-								minuteValue={scheduledAtParts.minute}
+								value={actionBindings.getActionScheduledAtLocalParts(openAction.id)}
 								dataSection="action-schedule-once-picker"
 								marker="action"
-								onDateChange={(value) =>
-									actionBindings.setActionScheduledAtLocalParts(openAction.id, { date: value })}
-								onHourChange={(value) =>
-									actionBindings.setActionScheduledAtLocalParts(openAction.id, { hour: value })}
-								onMinuteChange={(value) =>
-									actionBindings.setActionScheduledAtLocalParts(openAction.id, { minute: value })}
+								onChange={(value) => actionBindings.setActionScheduledAtLocalParts(openAction.id, value)}
 							/>
 							<p class="field-description">
 								The server stores this in UTC and catches it up after a restart.

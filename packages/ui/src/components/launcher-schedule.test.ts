@@ -2,32 +2,30 @@ import { describe, expect, it } from "vitest";
 import {
 	buildLauncherScheduleHourOptions,
 	buildLauncherScheduleMinuteOptions,
-	buildLauncherScheduleTimeString,
-	isoToLocalScheduleDateTimeParts,
-	localScheduleDateTimePartsToIso,
-	splitLauncherScheduleTimeString,
+	localScheduleDateTime,
+	prefillScheduleDateTime,
+	scheduleDateTimeToIso,
 } from "./launcher-schedule.js";
 
 describe("launcher schedule helpers", () => {
 	it("round-trips local date and 24-hour time parts", () => {
-		const originalIso = new Date(2026, 3, 24, 18, 45, 0, 0).toISOString();
-		const parts = isoToLocalScheduleDateTimeParts(originalIso);
-
-		expect(parts).toEqual({ date: "2026-04-24", time: "18:45" });
-		expect(localScheduleDateTimePartsToIso({ date: "2026-04-24", time: "18:45" })).toBe(
-			originalIso,
-		);
+		const original = new Date(2026, 3, 24, 18, 45);
+		const parts = { date: "2026-04-24", hour: "18", minute: "45" };
+		expect(localScheduleDateTime(original)).toEqual(parts);
+		expect(scheduleDateTimeToIso(parts)).toBe(original.toISOString());
 	});
 
-	it("returns null when either the date or time is missing", () => {
-		expect(localScheduleDateTimePartsToIso({ date: "2026-04-24", time: "" })).toBeNull();
-		expect(localScheduleDateTimePartsToIso({ date: "", time: "18:45" })).toBeNull();
+	it("returns null when the date, hour or minute is missing", () => {
+		expect(scheduleDateTimeToIso({ date: "2026-04-24", hour: "", minute: "45" })).toBeNull();
+		expect(scheduleDateTimeToIso({ date: "2026-04-24", hour: "18", minute: "" })).toBeNull();
+		expect(scheduleDateTimeToIso({ date: "", hour: "18", minute: "45" })).toBeNull();
 	});
 
 	it("rejects invalid calendar dates and 24-hour times", () => {
-		expect(localScheduleDateTimePartsToIso({ date: "2026-02-31", time: "18:45" })).toBeNull();
-		expect(localScheduleDateTimePartsToIso({ date: "2026-04-24", time: "24:00" })).toBeNull();
-		expect(localScheduleDateTimePartsToIso({ date: "2026-04-24", time: "18:60" })).toBeNull();
+		expect(scheduleDateTimeToIso({ date: "2026-02-31", hour: "18", minute: "45" })).toBeNull();
+		expect(scheduleDateTimeToIso({ date: "2026-04-24", hour: "24", minute: "00" })).toBeNull();
+		expect(scheduleDateTimeToIso({ date: "2026-04-24", hour: "18", minute: "60" })).toBeNull();
+		expect(scheduleDateTimeToIso({ date: "2026-04-24", hour: "bad", minute: "45" })).toBeNull();
 	});
 
 	it("builds explicit 24-hour hour and minute options for the custom picker", () => {
@@ -45,11 +43,9 @@ describe("launcher schedule helpers", () => {
 		]);
 	});
 
-	it("splits and rebuilds schedule time strings for the custom time selectors", () => {
-		expect(splitLauncherScheduleTimeString("18:45")).toEqual({ hour: "18", minute: "45" });
-		expect(splitLauncherScheduleTimeString("bad")).toEqual({ hour: "", minute: "" });
-		expect(buildLauncherScheduleTimeString({ hour: "18", minute: "45" })).toBe("18:45");
-		expect(buildLauncherScheduleTimeString({ hour: "18", minute: "" })).toBe("");
+	it("preserves partial drafts when switching back to a later start", () => {
+		const partial = { date: "", hour: "18", minute: "" };
+		expect(prefillScheduleDateTime(partial)).toEqual(partial);
 	});
 
 	it("rejects unsupported minute step sizes", () => {

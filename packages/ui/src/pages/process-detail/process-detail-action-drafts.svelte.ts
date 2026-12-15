@@ -3,11 +3,10 @@ import type {
 	ProcessActionSummary,
 	ScheduledActionDetail,
 } from "@leitwerk-dev/protocol/http-contracts";
-import type { ActionScheduledAtLocalParts } from "../../chronicle/lib/action-bindings.js";
 import {
-	currentLocalScheduleDateTimeParts,
-	isoToLocalScheduleDateTimeParts,
-	splitLauncherScheduleTimeString,
+	localScheduleDateTime,
+	prefillScheduleDateTime,
+	type ScheduleDateTime,
 } from "../../components/launcher-schedule.js";
 
 interface ActionDraft {
@@ -15,42 +14,12 @@ interface ActionDraft {
 	nextTurnModelProfileId?: string;
 	schedule?: {
 		mode?: "now" | "once";
-		localParts?: Partial<ActionScheduledAtLocalParts>;
+		localParts: ScheduleDateTime;
 	};
-}
-
-function toActionScheduledAtLocalParts(parts: {
-	date: string;
-	time: string;
-}): ActionScheduledAtLocalParts {
-	return { date: parts.date, ...splitLauncherScheduleTimeString(parts.time) };
-}
-
-function currentActionScheduledAtLocalParts(): ActionScheduledAtLocalParts {
-	return toActionScheduledAtLocalParts(currentLocalScheduleDateTimeParts());
-}
-
-function actionScheduledAtLocalPartsFromIso(iso: string): ActionScheduledAtLocalParts {
-	return toActionScheduledAtLocalParts(isoToLocalScheduleDateTimeParts(iso));
 }
 
 function defaultActionFieldValue(field: ProcessActionFieldDefinition): string | boolean {
 	return field.kind === "boolean" ? false : "";
-}
-
-function mergeLocalParts(
-	base: ActionScheduledAtLocalParts,
-	overrides: Partial<ActionScheduledAtLocalParts> | undefined,
-): ActionScheduledAtLocalParts {
-	return {
-		date: overrides?.date ?? base.date,
-		hour: overrides?.hour ?? base.hour,
-		minute: overrides?.minute ?? base.minute,
-	};
-}
-
-function hasBlankLocalParts(parts: ActionScheduledAtLocalParts): boolean {
-	return parts.date === "" && parts.hour === "" && parts.minute === "";
 }
 
 export function createProcessDetailActionDrafts(args: {
@@ -160,46 +129,21 @@ export function createProcessDetailActionDrafts(args: {
 		return getDraft(actionId).schedule?.mode ?? (scheduledActionDefault(actionId) ? "once" : "now");
 	}
 
-	function getActionScheduledAtLocalParts(actionId: string): ActionScheduledAtLocalParts {
-		const scheduledAction = scheduledActionDefault(actionId);
-		const base = scheduledAction
-			? actionScheduledAtLocalPartsFromIso(scheduledAction.nextRunAt)
-			: { date: "", hour: "", minute: "" };
-		return mergeLocalParts(base, getDraft(actionId).schedule?.localParts);
+	function getActionScheduledAtLocalParts(actionId: string): ScheduleDateTime {
+		const draft = getDraft(actionId).schedule;
+		if (draft) return draft.localParts;
+		const scheduled = scheduledActionDefault(actionId);
+		return localScheduleDateTime(scheduled ? new Date(scheduled.nextRunAt) : undefined);
 	}
 
-	function setActionScheduleMode(actionId: string, value: "now" | "once") {
-		setDraft(actionId, (draft) => {
-			const currentParts = getActionScheduledAtLocalParts(actionId);
-			const localParts =
-				value === "once" && hasBlankLocalParts(currentParts)
-					? currentActionScheduledAtLocalParts()
-					: currentParts;
-			return {
-				...draft,
-				schedule: {
-					...(draft.schedule ?? {}),
-					mode: value,
-					localParts,
-				},
-			};
-		});
+	function setActionScheduleMode(actionId: string, mode: "now" | "once") {
+		const current = getActionScheduledAtLocalParts(actionId);
+		const localParts = mode === "once" ? prefillScheduleDateTime(current) : current;
+		setDraft(actionId, (draft) => ({ ...draft, schedule: { mode, localParts } }));
 	}
 
-	function setActionScheduledAtLocalParts(
-		actionId: string,
-		value: Partial<ActionScheduledAtLocalParts>,
-	) {
-		setDraft(actionId, (draft) => ({
-			...draft,
-			schedule: {
-				...(draft.schedule ?? {}),
-				localParts: {
-					...getActionScheduledAtLocalParts(actionId),
-					...value,
-				},
-			},
-		}));
+	function setActionScheduledAtLocalParts(actionId: string, localParts: ScheduleDateTime) {
+		setDraft(actionId, (draft) => ({ ...draft, schedule: { ...draft.schedule, localParts } }));
 	}
 
 	return {
