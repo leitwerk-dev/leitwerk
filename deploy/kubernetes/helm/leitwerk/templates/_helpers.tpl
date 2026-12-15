@@ -108,3 +108,48 @@ app.kubernetes.io/component: gateway
 storageClassName: {{ . | quote }}
 {{- end -}}
 {{- end -}}
+
+{{- define "leitwerk.serverConfigMounts" -}}
+- name: config
+  mountPath: /etc/leitwerk
+  readOnly: true
+{{- with .Values.server.githubLogin.existingSecret }}
+- name: github-login
+  mountPath: /etc/leitwerk/github-login
+  readOnly: true
+{{- end }}
+{{- if .Values.internalTls.enabled }}
+- name: internal-tls
+  mountPath: /etc/leitwerk/internal-tls
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "leitwerk.serverConfigVolumes" -}}
+- name: config
+  {{- with .Values.server.existingConfigSecret }}
+  secret:
+    secretName: {{ . | quote }}
+    items:
+      - key: leitwerk.yaml
+        path: leitwerk.yaml
+  {{- else }}
+  configMap:
+    name: {{ include "leitwerk.serverFullname" . }}-config
+  {{- end }}
+{{- with .Values.server.githubLogin.existingSecret }}
+- name: github-login
+  secret:
+    secretName: {{ . | quote }}
+    items:
+      - key: private-key.pem
+        path: private-key.pem
+      - key: webhook-secret
+        path: webhook-secret
+{{- end }}
+{{- if .Values.internalTls.enabled }}
+- name: internal-tls
+  secret:
+    secretName: {{ include "leitwerk.internalTlsSecretName" . }}
+{{- end }}
+{{- end -}}

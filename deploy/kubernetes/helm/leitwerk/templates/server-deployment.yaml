@@ -95,50 +95,13 @@ spec:
             periodSeconds: 5
             failureThreshold: 60
           volumeMounts:
-            {{- with .Values.server.githubLogin.existingSecret }}
-            - name: github-login
-              mountPath: /etc/leitwerk/github-login
-              readOnly: true
-            {{- end }}
-            - name: config
-              mountPath: /etc/leitwerk
-              readOnly: true
-            {{- if .Values.internalTls.enabled }}
-            - name: internal-tls
-              mountPath: /etc/leitwerk/internal-tls
-              readOnly: true
-            {{- end }}
+            {{- include "leitwerk.serverConfigMounts" . | nindent 12 }}
             - name: data
               mountPath: {{ .Values.server.storage.mountPath | quote }}
           resources:
             {{- toYaml .Values.server.resources | nindent 12 }}
       volumes:
-        {{- with .Values.server.githubLogin.existingSecret }}
-        - name: github-login
-          secret:
-            secretName: {{ . | quote }}
-            items:
-              - key: private-key.pem
-                path: private-key.pem
-              - key: webhook-secret
-                path: webhook-secret
-        {{- end }}
-        - name: config
-          {{- if .Values.server.existingConfigSecret }}
-          secret:
-            secretName: {{ .Values.server.existingConfigSecret | quote }}
-            items:
-              - key: leitwerk.yaml
-                path: leitwerk.yaml
-          {{- else }}
-          configMap:
-            name: {{ include "leitwerk.serverFullname" . }}-config
-          {{- end }}
-        {{- if .Values.internalTls.enabled }}
-        - name: internal-tls
-          secret:
-            secretName: {{ include "leitwerk.internalTlsSecretName" . }}
-        {{- end }}
+        {{- include "leitwerk.serverConfigVolumes" . | nindent 8 }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ default (include "leitwerk.serverFullname" .) .Values.server.storage.existingClaim | quote }}
