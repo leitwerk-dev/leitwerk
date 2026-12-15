@@ -5,6 +5,7 @@ import {
 	parseFutureActionPayloadJson,
 	parseFutureLaunchPayloadJson,
 } from "@leitwerk-dev/protocol";
+import type { OccurrenceChange } from "../db/future-execution-repo.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { nextCronOccurrenceUtc } from "../domain-logic/cron.js";
 import type { ExtensionHost } from "../extensions/extension-host.js";
@@ -30,14 +31,6 @@ import {
 	publishFutureUpdates,
 	runFutureExecutionExclusive,
 } from "./support.js";
-import {
-	applyFutureExecutionTransitionPlan,
-	type FutureExecutionTransitionPlan,
-	planAdvanceFutureExecution,
-	planBlockFutureExecution,
-	planConsumeFutureExecution,
-	planRetryFutureExecution,
-} from "./transition-planner.js";
 
 const ONE_TIME_FAILURE_RETRY_DELAY_MS = 60_000;
 
@@ -160,7 +153,7 @@ async function executeScheduledLaunch(
 	type ScheduledPrepared = {
 		payload: FutureLaunchPayload;
 		launchPlan: ProcessLaunchPlan;
-		transitionPlan: FutureExecutionTransitionPlan;
+		occurrence: OccurrenceChange;
 	};
 	const result = await deps.launchPipeline.run<
 		FutureLaunchPayload,
@@ -200,23 +193,24 @@ async function executeScheduledLaunch(
 					},
 				};
 			}
-			const transitionPlan =
+			const patch =
 				execution.scheduleKind === "cron"
-					? planAdvanceFutureExecution(
-							execution,
-							computeNextCronRun(execution, new Date(execution.nextRunAt)),
-						)
-					: planConsumeFutureExecution(execution);
+					? { nextRunAt: computeNextCronRun(execution, new Date(execution.nextRunAt)) }
+					: null;
 			return {
 				ok: true as const,
-				value: { payload, launchPlan: prepared.launchPlan, transitionPlan },
+				value: {
+					payload,
+					launchPlan: prepared.launchPlan,
+					occurrence: { expected: execution, patch },
+				},
 			};
 		},
 		async commit(prepared, ctx) {
 			const created = await createScheduledProcessFromLaunchPlan(
 				deps,
 				prepared.launchPlan,
-				prepared.transitionPlan,
+				prepared.occurrence,
 				{
 					...(prepared.payload.actor ? { actor: prepared.payload.actor } : {}),
 					resourceSelections: prepared.payload.resourceSelections,
@@ -322,19 +316,14 @@ async function executeScheduledAction(
 }
 
 export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps) {
-	function applyTransition(
-		plan: FutureExecutionTransitionPlan,
+	function changeOccurrence(
+		expected: FutureExecution,
+		patch: OccurrenceChange["patch"],
 		frames: FutureUpdatedFrame[],
-	): FutureExecution | null | undefined {
-		const applied = applyFutureExecutionTransitionPlan(deps.futureExecutions, plan);
-		if (applied.kind === "stale") return undefined;
-		frames.push(
-			futureUpdatedFrame(
-				applied.execution ?? applied.previous,
-				applied.execution ? "updated" : "deleted",
-			),
-		);
-		return applied.execution;
+	) {
+		const changed = deps.futureExecutions.applyOccurrence({ expected, patch });
+		if (changed) frames.push(futureUpdatedFrame(changed, patch ? "updated" : "deleted"));
+		return changed;
 	}
 
 	function evaluateStoredSelection(execution: FutureExecution, operationTime: Date) {
@@ -366,30 +355,19 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 		};
 	}
 
-	function deferOneTimeExecutionAfterFailure(
-		execution: FutureExecution,
-		operationTime: Date,
-		frames: FutureUpdatedFrame[],
-	): void {
-		const nextRunAt = new Date(
-			operationTime.getTime() + ONE_TIME_FAILURE_RETRY_DELAY_MS,
-		).toISOString();
-		applyTransition(planRetryFutureExecution(execution, nextRunAt), frames);
-	}
-
 	async function advanceCronRows(rows: readonly FutureExecution[], currentIso: string) {
 		const frames: FutureUpdatedFrame[] = [];
 		for (const execution of rows) {
-			if (execution.scheduleKind !== "cron" || execution.nextRunAt > currentIso) continue;
-			await runFutureExecutionExclusive(deps.processOperations, execution.id, async () => {
-				const existing = deps.futureExecutions.getById(execution.id);
-				if (!existing || existing.scheduleKind !== "cron" || existing.nextRunAt > currentIso)
+			if (execution.scheduleKind !== "cron") continue;
+			await runFutureExecutionExclusive(deps.processOperations, execution.id, () => {
+				const current = deps.futureExecutions.getOccurrence(execution);
+				if (current?.scheduleKind !== "cron" || (execution.blockedReason && !current.blockedReason))
 					return;
-				const nextRunAt = computeNextCronRun(existing, new Date(currentIso));
-				applyTransition(planAdvanceFutureExecution(existing, nextRunAt), frames);
+				const nextRunAt = computeNextCronRun(current, new Date(currentIso));
+				changeOccurrence(current, { nextRunAt }, frames);
 			});
 		}
-		return publishFutureUpdates(deps.broadcaster, frames);
+		return frames.length ? publishFutureUpdates(deps.broadcaster, frames) : null;
 	}
 
 	return {
@@ -403,23 +381,15 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 				],
 				currentIso,
 			);
-			if (!reaction.ok) throw new Error(reaction.message);
+			if (reaction && !reaction.ok) throw new Error(reaction.message);
 		},
 
 		async advanceBlockedCronItem(
-			futureExecutionId: string,
+			execution: FutureExecution,
 			currentIso: string,
 		): Promise<FutureExecutionItemOutcome> {
-			const execution = deps.futureExecutions.getById(futureExecutionId);
-			if (
-				!execution ||
-				execution.scheduleKind !== "cron" ||
-				!execution.blockedReason ||
-				execution.nextRunAt > currentIso
-			) {
-				return { kind: "no_work" };
-			}
 			const reaction = await advanceCronRows([execution], currentIso);
+			if (!reaction) return { kind: "no_work" };
 			return reaction.ok
 				? { kind: "occurrence_advanced" }
 				: {
@@ -429,17 +399,15 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 		},
 
 		async executeDueItem(
-			futureExecutionId: string,
+			execution: FutureExecution,
 			asOf: string,
 		): Promise<FutureExecutionItemOutcome> {
 			const operationTime = new Date(asOf);
 			const frames: FutureUpdatedFrame[] = [];
 			let outcome: FutureExecutionItemOutcome = { kind: "no_work" };
-			await runFutureExecutionExclusive(deps.processOperations, futureExecutionId, async () => {
-				let latest = deps.futureExecutions.getById(futureExecutionId);
-				if (!latest || latest.nextRunAt > asOf) {
-					return;
-				}
+			await runFutureExecutionExclusive(deps.processOperations, execution.id, async () => {
+				let latest = deps.futureExecutions.getOccurrence(execution);
+				if (!latest) return;
 				if (deps.processGraphs && deps.processActionRegistry && deps.turnRecords) {
 					const projected = await projectFutureExecutionModelState(
 						{
@@ -455,11 +423,8 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 						latest,
 					);
 					if (projected) {
-						const updated = deps.futureExecutions.update(latest.id, projected);
-						if (updated) {
-							latest = updated;
-							frames.push(futureUpdatedFrame(updated, "updated"));
-						}
+						latest = changeOccurrence(latest, projected, frames);
+						if (!latest) return;
 					}
 				}
 				if (latest.blockedReason) {
@@ -468,21 +433,22 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 				}
 				const policyState = evaluateStoredSelection(latest, operationTime);
 				if (policyState?.blockedReason) {
-					const nextRunAt =
-						latest.scheduleKind === "cron"
-							? computeNextCronRun(latest, operationTime)
-							: latest.nextRunAt;
-					applyTransition(
-						planBlockFutureExecution(
-							latest,
-							policyState.blockedReason,
-							policyState.selection,
-							latest.scheduleKind === "cron" ? nextRunAt : undefined,
-						),
+					const changed = changeOccurrence(
+						latest,
+						{
+							blockedReason: policyState.blockedReason,
+							modelSelection: policyState.selection,
+							...(latest.scheduleKind === "cron"
+								? { nextRunAt: computeNextCronRun(latest, operationTime) }
+								: {}),
+						},
 						frames,
 					);
-					outcome =
-						latest.scheduleKind === "cron" ? { kind: "occurrence_advanced" } : { kind: "blocked" };
+					if (changed)
+						outcome =
+							latest.scheduleKind === "cron"
+								? { kind: "occurrence_advanced" }
+								: { kind: "blocked" };
 					return;
 				}
 				const result =
@@ -520,10 +486,10 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 					}
 					if (latest.scheduleKind === "cron") {
 						const nextRunAt = computeNextCronRun(latest, new Date(latest.nextRunAt));
-						applyTransition(planAdvanceFutureExecution(latest, nextRunAt), frames);
+						changeOccurrence(latest, { nextRunAt }, frames);
 						return;
 					}
-					applyTransition(planConsumeFutureExecution(latest), frames);
+					changeOccurrence(latest, null, frames);
 					return;
 				}
 				deps.logger?.error?.(
@@ -539,25 +505,27 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 					"Failed to execute future execution",
 				);
 				if (result.kind === "remove") {
-					applyTransition(planConsumeFutureExecution(latest), frames);
-					outcome = { kind: "terminal_invalid_removed" };
+					if (changeOccurrence(latest, null, frames))
+						outcome = { kind: "terminal_invalid_removed" };
 					return;
 				}
 				if (latest.scheduleKind === "cron") {
 					try {
 						const nextRunAt = computeNextCronRun(latest, operationTime);
-						applyTransition(planAdvanceFutureExecution(latest, nextRunAt), frames);
+						if (changeOccurrence(latest, { nextRunAt }, frames))
+							outcome = { kind: "occurrence_advanced" };
 					} catch (advanceError) {
 						deps.logger?.error?.(
 							{ err: advanceError, futureExecutionId: latest.id },
 							"Failed to advance cron future execution after an execution error",
 						);
 					}
-					outcome = { kind: "occurrence_advanced" };
 					return;
 				}
-				deferOneTimeExecutionAfterFailure(latest, operationTime, frames);
-				outcome = { kind: "retry_scheduled" };
+				const nextRunAt = new Date(
+					operationTime.getTime() + ONE_TIME_FAILURE_RETRY_DELAY_MS,
+				).toISOString();
+				if (changeOccurrence(latest, { nextRunAt }, frames)) outcome = { kind: "retry_scheduled" };
 			});
 			const reaction = await publishFutureUpdates(deps.broadcaster, frames);
 			return reaction.ok

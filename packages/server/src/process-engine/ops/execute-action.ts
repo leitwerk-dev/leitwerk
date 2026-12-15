@@ -7,7 +7,6 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { generateId, now } from "../../db/repo-helpers.js";
 import { evaluateScheduledActionLock } from "../../domain-logic/scheduled-action-lock.js";
-import { planConsumeFutureExecution } from "../../future-execution/transition-planner.js";
 import { planProcessAction } from "../../process-action-planner.js";
 import { presentProcessModelPolicyFailure } from "../../process-model-policy/index.js";
 import { mergeProductRefPatchIntoStateJson } from "../../product-ref-state.js";
@@ -322,9 +321,8 @@ export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unk
 			typeof input.opts.scheduledExecutionId === "string" &&
 			scheduledAction?.id === input.opts.scheduledExecutionId
 		) {
-			const plan = planConsumeFutureExecution(scheduledAction);
 			mutation.write((tx) => {
-				tx.applyFuture(plan);
+				tx.consumeScheduledAction(scheduledAction);
 			});
 		}
 		return accept<Record<string, unknown>>({

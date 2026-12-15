@@ -234,8 +234,51 @@ const sidebarRows = sql`with sidebar_rows as (
 	where f.kind = 'launch' or (f.kind = 'action' and p.lifecycle_status not in ('completed', 'aborted'))
 )`;
 
+/** A null patch consumes the occurrence. @internal */
+export interface OccurrenceChange {
+	expected: Pick<FutureExecution, "id" | "kind" | "nextRunAt">;
+	patch: Pick<UpdateFutureExecutionInput, "nextRunAt" | "blockedReason" | "modelSelection"> | null;
+}
+
 /** @internal */
 export function createFutureExecutionRepo(db: LeitwerkDb) {
+	function scheduledActionFor(instanceId: string) {
+		return and(
+			eq(s.futureExecutions.instanceId, instanceId),
+			eq(s.futureExecutions.kind, "action"),
+		);
+	}
+
+	function occurrenceWhere(expected: OccurrenceChange["expected"]) {
+		return and(
+			eq(s.futureExecutions.id, expected.id),
+			eq(s.futureExecutions.kind, expected.kind),
+			eq(s.futureExecutions.nextRunAt, expected.nextRunAt),
+		);
+	}
+
+	function updateValues({
+		modelSelection,
+		blockedReason,
+		...fields
+	}: UpdateFutureExecutionInput): SQLiteUpdateSetSource<typeof s.futureExecutions> {
+		return {
+			...fields,
+			updatedAt: now(),
+			blockedReasonJson: blockedReason,
+			...(modelSelection !== undefined ? modelSelectionColumns(modelSelection) : {}),
+		};
+	}
+
+	function applyOccurrence({ expected, patch }: OccurrenceChange): FutureExecution | null {
+		const where = occurrenceWhere(expected);
+		const change = patch
+			? db.update(s.futureExecutions).set(updateValues(patch))
+			: db.delete(s.futureExecutions);
+		const row = change.where(where).returning().get();
+		return row ? rowToFutureExecution(row) : null;
+	}
+
 	return {
 		/** @internal */
 		countSidebarByType() {
@@ -421,17 +464,6 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listByInstance(instanceId: string): FutureExecution[] {
-			return db
-				.select()
-				.from(s.futureExecutions)
-				.where(eq(s.futureExecutions.instanceId, instanceId))
-				.orderBy(asc(s.futureExecutions.nextRunAt), asc(s.futureExecutions.createdAt))
-				.all()
-				.map(rowToFutureExecution);
-		},
-
-		/** @internal */
 		listRunnableDue(asOf: string): FutureExecution[] {
 			return db
 				.select()
@@ -466,14 +498,7 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 
 		/** @internal */
 		getScheduledActionByInstance(instanceId: string): FutureExecution | null {
-			const row = db
-				.select()
-				.from(s.futureExecutions)
-				.where(
-					and(eq(s.futureExecutions.instanceId, instanceId), eq(s.futureExecutions.kind, "action")),
-				)
-				.orderBy(asc(s.futureExecutions.nextRunAt), asc(s.futureExecutions.createdAt))
-				.get();
+			const row = db.select().from(s.futureExecutions).where(scheduledActionFor(instanceId)).get();
 			return row ? rowToFutureExecution(row) : null;
 		},
 
@@ -499,29 +524,39 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 
 		/** @internal */
 		update(id: string, input: UpdateFutureExecutionInput): FutureExecution | null {
-			const setValues: SQLiteUpdateSetSource<typeof s.futureExecutions> = {
-				updatedAt: now(),
-				scheduleKind: input.scheduleKind,
-				processId: input.processId,
-				instanceId: input.instanceId,
-				launcherId: input.launcherId,
-				actionId: input.actionId,
-				payloadJson: input.payloadJson,
-				cronExpression: input.cronExpression,
-				nextRunAt: input.nextRunAt,
-			};
-			if (input.modelSelection !== undefined)
-				Object.assign(setValues, modelSelectionColumns(input.modelSelection));
-			if (input.blockedReason !== undefined)
-				setValues.blockedReasonJson = input.blockedReason ?? null;
-
 			const updated = db
 				.update(s.futureExecutions)
-				.set(setValues)
+				.set(updateValues(input))
 				.where(eq(s.futureExecutions.id, id))
 				.returning()
 				.get();
 			return updated ? rowToFutureExecution(updated) : null;
+		},
+
+		/** @internal */
+		getOccurrence(expected: OccurrenceChange["expected"]) {
+			const row = db.select().from(s.futureExecutions).where(occurrenceWhere(expected)).get();
+			return row ? rowToFutureExecution(row) : null;
+		},
+
+		/** @internal */
+		applyOccurrence,
+
+		/** @internal */
+		commitOccurrence(change: OccurrenceChange) {
+			const execution = applyOccurrence(change);
+			if (!execution) throw new Error("Future execution changed before atomic commit");
+			return execution;
+		},
+
+		/** @internal */
+		cancelScheduledAction(instanceId: string) {
+			const row = db
+				.delete(s.futureExecutions)
+				.where(scheduledActionFor(instanceId))
+				.returning()
+				.get();
+			return row ? rowToFutureExecution(row) : null;
 		},
 
 		/** @internal */

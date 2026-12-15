@@ -1,4 +1,3 @@
-import type { FutureExecution } from "@leitwerk-dev/domain";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
@@ -23,7 +22,10 @@ import {
 
 /** Revalidates durable future blocks after startup or an availability transition. */
 export async function reconcileFutureExecutionModelBlocks(input: {
-	futureExecutions: Pick<RepositoryBundle["futureExecutions"], "listAll" | "getById" | "update">;
+	futureExecutions: Pick<
+		RepositoryBundle["futureExecutions"],
+		"listAll" | "getById" | "applyOccurrence"
+	>;
 	processes: Pick<RepositoryBundle["processes"], "getById">;
 	projects: Pick<RepositoryBundle["projects"], "listByInstance">;
 	turnRecords: RepositoryBundle["turnRecords"];
@@ -38,70 +40,44 @@ export async function reconcileFutureExecutionModelBlocks(input: {
 	broadcaster: Broadcaster;
 	asOf: string;
 }) {
-	let changed = 0;
 	const frames: FutureUpdatedFrame[] = [];
 	for (const candidate of input.futureExecutions.listAll()) {
 		if (input.instanceId && candidate.instanceId !== input.instanceId) continue;
-		if (
-			candidate.modelSelection &&
-			input.profileIds &&
-			!input.profileIds.has(candidate.modelSelection.modelProfileId)
-		) {
-			continue;
-		}
 		await runFutureExecutionExclusive(input.processOperations, candidate.id, async () => {
-			const found = input.futureExecutions.getById(candidate.id);
-			if (!found) return;
-			let current: FutureExecution = found;
-			let availability = input.availability;
-			const updateCurrent = (patch: Parameters<typeof input.futureExecutions.update>[1]): void => {
-				const updated = input.futureExecutions.update(current.id, patch);
-				if (!updated) return;
-				current = updated;
-				changed += 1;
-				frames.push(futureUpdatedFrame(updated, "updated"));
-			};
-			const parkStaleEvaluation = () => {
-				const blockedReason = toFutureExecutionBlockReason(
-					{
-						ok: false,
-						code: "stale_evaluation_snapshot",
-						selection: current.modelSelection ?? null,
-						availabilityRevision: availability.revision,
-					},
-					input.asOf,
-					current.blockedReason,
-				);
-				if (sameModelPolicyState(current, { ...current, blockedReason })) return;
-				updateCurrent({ blockedReason });
-			};
-			const evaluateStable = async <T>(
-				evaluate: (snapshot: ModelStatusCacheSnapshot) => T | Promise<T>,
-			) => {
-				const evaluation = await evaluateAtStableAvailabilityRevision({
-					availability,
-					getModelAvailabilitySnapshot: input.getModelAvailabilitySnapshot,
-					evaluate,
-				});
-				availability = evaluation.availability;
-				return evaluation;
-			};
-			const projectCurrent = async (): Promise<void> => {
-				const evaluation = await evaluateStable((snapshot) =>
-					projectFutureExecutionModelState({ ...input, availability: snapshot }, current),
-				);
-				if (!evaluation.ok) {
-					parkStaleEvaluation();
-					return;
-				}
-				const projected = evaluation.value;
-				if (projected && !sameModelPolicyState(current, projected)) updateCurrent(projected);
-			};
-
-			// Re-plan the destination and validate against that turn, including pinned payload choices.
-			await projectCurrent();
+			const current = input.futureExecutions.getById(candidate.id);
+			if (!current) return;
+			if (
+				current.modelSelection &&
+				input.profileIds &&
+				!input.profileIds.has(current.modelSelection.modelProfileId)
+			)
+				return;
+			const evaluation = await evaluateAtStableAvailabilityRevision({
+				availability: input.availability,
+				getModelAvailabilitySnapshot: input.getModelAvailabilitySnapshot,
+				evaluate: (availability) =>
+					projectFutureExecutionModelState({ ...input, availability }, current),
+			});
+			const patch = evaluation.ok
+				? evaluation.value
+				: {
+						modelSelection: current.modelSelection,
+						blockedReason: toFutureExecutionBlockReason(
+							{
+								ok: false,
+								code: "stale_evaluation_snapshot",
+								selection: current.modelSelection ?? null,
+								availabilityRevision: evaluation.availability.revision,
+							},
+							input.asOf,
+							current.blockedReason,
+						),
+					};
+			if (!patch || sameModelPolicyState(current, patch)) return;
+			const updated = input.futureExecutions.applyOccurrence({ expected: current, patch });
+			if (updated) frames.push(futureUpdatedFrame(updated, "updated"));
 		});
 	}
 	const reaction = await publishFutureUpdates(input.broadcaster, frames);
-	return { changed, reaction };
+	return { changed: frames.length, reaction };
 }

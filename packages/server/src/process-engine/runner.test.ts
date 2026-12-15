@@ -192,6 +192,26 @@ describe("process command failures", () => {
 		expect(afterSuccess).not.toHaveBeenCalled();
 	});
 
+	it("cancels and reports the action present when the abort commits", async () => {
+		const { id, deps, engine, engineDeps, schedule } = fixture();
+		const original = schedule();
+		let replacementId: string | undefined;
+		engineDeps.transaction = (commit) => {
+			deps.futureExecutions.delete(original.scheduledExecutionId);
+			replacementId = schedule().scheduledExecutionId;
+			return deps.transaction(commit);
+		};
+		const broadcast = vi.spyOn(deps.broadcaster, "broadcast");
+		expect((await engine.abortProcess(id)).ok).toBe(true);
+		expect(deps.futureExecutions.getScheduledActionByInstance(id)).toBeNull();
+		const updates = broadcast.mock.calls.filter(([frame]) => frame.type === "future.updated");
+		expect(updates).toHaveLength(1);
+		expect(updates[0][0]).toMatchObject({
+			instanceId: id,
+			payload: { futureExecutionId: replacementId, operation: "deleted", kind: "action" },
+		});
+	});
+
 	it("delivers pending inputs in sequence when a later batch overtakes the first", async () => {
 		const { id, engine, supervisor, engineDeps } = fixture(true);
 		const delivered = vi.spyOn(supervisor, "deliverInputs");

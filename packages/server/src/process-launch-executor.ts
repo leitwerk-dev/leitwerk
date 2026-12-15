@@ -12,12 +12,9 @@ import type {
 	ParsedLauncherRequestBody,
 	SkillSelection,
 } from "@leitwerk-dev/protocol";
+import type { OccurrenceChange } from "./db/future-execution-repo.js";
 import type { RepositoryBundle } from "./db/repositories.js";
 import type { ExtensionHost } from "./extensions/extension-host.js";
-import {
-	applyRequiredFutureExecutionTransitionPlan,
-	type FutureExecutionTransitionPlan,
-} from "./future-execution/transition-planner.js";
 import type { LauncherRecentValuesService } from "./launcher-recent-values-service.js";
 import type {
 	ModelStatusCache,
@@ -329,7 +326,7 @@ function launchFailureMessage(error: unknown): string {
 export function commitProcessLaunch(
 	deps: ProcessLaunchExecutorDeps,
 	launchPlan: ProcessLaunchPlan,
-	futureExecutionPlan?: FutureExecutionTransitionPlan,
+	occurrence?: OccurrenceChange,
 	resourceSelections: readonly SkillSelection[] = [],
 	launchIntent?: ProcessLaunchOptions["launchIntent"],
 	launchRunId?: string,
@@ -347,7 +344,7 @@ export function commitProcessLaunch(
 		}
 		const dedupKey =
 			(launchPlan as { handoffDedupKey?: string | null }).handoffDedupKey?.trim() || null;
-		const reused = dedupKey ? reuseDeduplicatedCommit(repos, dedupKey, futureExecutionPlan) : null;
+		const reused = dedupKey ? reuseDeduplicatedCommit(repos, dedupKey, occurrence) : null;
 		if (reused) {
 			if (launchRunId) {
 				repos.launchRuns.update(launchRunId, (run) => ({
@@ -374,8 +371,8 @@ export function commitProcessLaunch(
 				status: "process_created",
 			}));
 		}
-		if (futureExecutionPlan) {
-			applyRequiredFutureExecutionTransitionPlan(repos.futureExecutions, futureExecutionPlan);
+		if (occurrence) {
+			repos.futureExecutions.commitOccurrence(occurrence);
 		}
 		return commit;
 	});
@@ -387,13 +384,13 @@ function reuseDeduplicatedCommit(
 		"processes" | "projects" | "handoffDedupKeys" | "futureExecutions"
 	>,
 	dedupKey: string,
-	futureExecutionPlan?: FutureExecutionTransitionPlan,
+	occurrence?: OccurrenceChange,
 ): ProcessLaunchCommit | null {
 	const existing = repos.handoffDedupKeys.getByKey(dedupKey);
 	const process = existing ? repos.processes.getById(existing.instanceId) : null;
 	if (!process) return null;
-	if (futureExecutionPlan) {
-		applyRequiredFutureExecutionTransitionPlan(repos.futureExecutions, futureExecutionPlan);
+	if (occurrence) {
+		repos.futureExecutions.commitOccurrence(occurrence);
 	}
 	return {
 		process,
@@ -492,18 +489,18 @@ export async function createProcessFromLaunchPlan(
 export async function createScheduledProcessFromLaunchPlan(
 	deps: ProcessLaunchExecutorDeps,
 	launchPlan: ProcessLaunchPlan,
-	futureExecutionPlan: FutureExecutionTransitionPlan,
+	occurrence: OccurrenceChange,
 	opts?: ProcessLaunchOptions,
 ): Promise<ProcessLaunchExecutionResult> {
-	return createProcessFromLaunchPlanWithDisposition(deps, launchPlan, opts, futureExecutionPlan);
+	return createProcessFromLaunchPlanWithDisposition(deps, launchPlan, opts, occurrence);
 }
 
 function recoverDeduplicatedCommit(
 	deps: ProcessLaunchExecutorDeps,
 	dedupKey: string,
-	futureExecutionPlan?: FutureExecutionTransitionPlan,
+	occurrence?: OccurrenceChange,
 ): ProcessLaunchCommit | null {
-	return deps.transaction((repos) => reuseDeduplicatedCommit(repos, dedupKey, futureExecutionPlan));
+	return deps.transaction((repos) => reuseDeduplicatedCommit(repos, dedupKey, occurrence));
 }
 
 function postCommitFailure(
@@ -524,7 +521,7 @@ async function createProcessFromLaunchPlanWithDisposition(
 	deps: ProcessLaunchExecutorDeps,
 	launchPlan: ProcessLaunchPlan,
 	opts?: ProcessLaunchOptions,
-	futureExecutionPlan?: FutureExecutionTransitionPlan,
+	occurrence?: OccurrenceChange,
 ): Promise<ProcessLaunchExecutionResult> {
 	try {
 		await deps.assertRuntimeAvailable?.(launchPlan.processId);
@@ -570,7 +567,7 @@ async function createProcessFromLaunchPlanWithDisposition(
 		commit = commitProcessLaunch(
 			deps,
 			launchPlan,
-			futureExecutionPlan,
+			occurrence,
 			resourceSelections,
 			opts?.launchIntent,
 			opts?.launchRunId,
@@ -582,7 +579,7 @@ async function createProcessFromLaunchPlanWithDisposition(
 			(launchPlan as { handoffDedupKey?: string | null }).handoffDedupKey?.trim() || null;
 		const recovered =
 			dedupKey && isSqliteConstraintError(error)
-				? recoverDeduplicatedCommit(deps, dedupKey, futureExecutionPlan)
+				? recoverDeduplicatedCommit(deps, dedupKey, occurrence)
 				: null;
 		if (!recovered) {
 			return {
@@ -598,7 +595,7 @@ async function createProcessFromLaunchPlanWithDisposition(
 	try {
 		if (!commit.reused) {
 			const result = await notifyProcessCreated(deps, commit, launchPlan, opts?.launchRunId);
-			if (futureExecutionPlan && !result.ok)
+			if (occurrence && !result.ok)
 				return postCommitFailure(commit, 500, { error: result.message });
 		}
 
