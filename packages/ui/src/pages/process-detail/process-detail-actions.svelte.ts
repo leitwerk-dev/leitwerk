@@ -7,10 +7,7 @@ import {
 	actionPresentation,
 	findQuickActionField,
 } from "../../chronicle/lib/action-bindings.js";
-import {
-	buildLauncherScheduleTimeString,
-	localScheduleDateTimePartsToIso,
-} from "../../components/launcher-schedule.js";
+import { scheduleDateTimeToIso } from "../../components/launcher-schedule.js";
 import {
 	deleteFutureExecution,
 	fetchProcessActionModelPreview,
@@ -200,7 +197,10 @@ export function createProcessDetailActions(args: {
 				(scheduledActionDetail?.id === editingId &&
 					scheduledActionDetail.action.id === actionFormState.actionId);
 			if (editIsValid && actions.some((action) => action.id === actionFormState.actionId)) return;
-			if (editingId) mutations.clearErrors(["cancel-scheduled-action"]);
+			if (editingId || scheduledActionDetail) {
+				drafts.reset();
+				mutations.clearErrors(["cancel-scheduled-action"]);
+			}
 		}
 
 		const fallbackId = preferredActionId(actions);
@@ -356,7 +356,8 @@ export function createProcessDetailActions(args: {
 	function buildActionRunOptions(action: ProcessActionSummary): ActionRunOptions {
 		const preview = previewForCurrentActionInput(action);
 		const nextTurnModelProfileId =
-			preview?.kind === "llm_turn"
+			preview?.kind === "llm_turn" ||
+			(editingScheduledActionId && preview?.kind !== "not_applicable")
 				? drafts.getActionModelOverrideValue(action.id).trim() || undefined
 				: undefined;
 		const modelOptions = nextTurnModelProfileId ? { nextTurnModelProfileId } : {};
@@ -368,13 +369,7 @@ export function createProcessDetailActions(args: {
 		const scheduledAt = drafts.getActionScheduledAtLocalParts(action.id);
 		return {
 			...modelOptions,
-			schedule: {
-				mode: "once",
-				runAt: localScheduleDateTimePartsToIso({
-					date: scheduledAt.date,
-					time: buildLauncherScheduleTimeString(scheduledAt),
-				}),
-			},
+			schedule: { mode: "once", runAt: scheduleDateTimeToIso(scheduledAt) },
 		};
 	}
 
@@ -447,12 +442,12 @@ export function createProcessDetailActions(args: {
 			return;
 		}
 		mutations.clearErrors();
-		snapshotActionModelPreview(scheduledAction.action);
 		actionFormState = selectedActionFormState(
 			scheduledAction.action.id,
 			"expanded",
 			scheduledAction.id,
 		);
+		snapshotActionModelPreview(scheduledAction.action);
 	}
 
 	async function cancelScheduledAction() {

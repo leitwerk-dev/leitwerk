@@ -52,11 +52,9 @@ import {
 	getLauncherModelCustomizationState,
 } from "./launcher-model-config.js";
 import {
-	buildLauncherScheduleTimeString,
-	currentLocalScheduleDateTimeParts,
-	isoToLocalScheduleDateTimeParts,
-	localScheduleDateTimePartsToIso,
-	splitLauncherScheduleTimeString,
+	localScheduleDateTime,
+	prefillScheduleDateTime,
+	scheduleDateTimeToIso,
 } from "./launcher-schedule.js";
 import {
 	changeLauncherSelection,
@@ -155,20 +153,17 @@ let validationRevision = $state(0);
 let settingsRevision = $state(0);
 let validationDelay = 0;
 let scheduleMode = $state<ScheduleConfigInput["mode"]>("now");
-let scheduledRunOnDate = $state("");
-let scheduledRunAtHour = $state("");
-let scheduledRunAtMinute = $state("");
+let scheduledAt = $state(localScheduleDateTime());
+const scheduledRunAtIso = $derived(scheduleDateTimeToIso(scheduledAt));
 let cronExpression = $state("");
 let cronPreviewAt = $state<string | null>(null);
-let cronPreviewError = $state<string | null>(null);
-let cronPreviewBusy = $state(false);
+const cronPreview = new LatestRequest("Couldn't preview this cron");
 $effect(() =>
 	onSettingsChanged(() => {
 		settingsRevision += 1;
 		void loadModelConfigPreview(fieldInputValues, buildLaunchModelConfig());
 	}, true),
 );
-let cronPreviewToken = 0;
 let deferredDependentRefreshValues: Record<string, LauncherFieldInputValue> | null = null;
 
 const launcherSkills = $derived(launcher.skills ?? []);
@@ -211,9 +206,16 @@ const defaultsNotice = $derived(
 const fieldErrorCount = $derived(
 	Object.values(fieldErrors).reduce((total, messages) => total + messages.length, 0),
 );
+const titleField: LauncherFieldDefinition = {
+	id: "process-title",
+	label: "Title",
+	kind: "text",
+	placeholder: "Optional title",
+	description: "Leave blank to generate a title later.",
+};
 const validationFields = $derived([
 	...launcher.launchConfigSchema.fields,
-	{ id: "process-title", label: "Title", kind: "text" as const },
+	titleField,
 	{ id: "model-config", label: "Model setup", kind: "text" as const },
 	{ id: "skills", label: "Skills", kind: "text" as const },
 	{ id: "schedule-date", label: "Start at", kind: "text" as const },
@@ -415,19 +417,6 @@ function rememberSuccessfulLauncherFieldValues(launcherInput: Record<string, unk
 		);
 	}
 	recentFieldValuesById = nextValues;
-}
-
-function createInitialSchedule(): ScheduleConfigInput {
-	if (!initialSchedule) {
-		return { mode: "now" };
-	}
-	return {
-		mode: initialSchedule.mode,
-		...(typeof initialSchedule.runAt === "string" ? { runAt: initialSchedule.runAt } : {}),
-		...(typeof initialSchedule.cronExpression === "string"
-			? { cronExpression: initialSchedule.cronExpression }
-			: {}),
-	};
 }
 
 function coerceFieldInputValue(
@@ -655,12 +644,8 @@ async function loadDefaults() {
 	advancedModelConfigOpen = false;
 	turnModelProfileIdsBeforeEditing = null;
 	scheduleMode = "now";
-	scheduledRunOnDate = "";
-	scheduledRunAtHour = "";
-	scheduledRunAtMinute = "";
+	scheduledAt = localScheduleDateTime();
 	cronExpression = "";
-	cronPreviewAt = null;
-	cronPreviewError = null;
 
 	return defaultsRequest.run(async (isCurrent) => {
 		const { defaults, title, modelConfig, warnings } = await fetchLauncherDefaults(launcher.id);
@@ -677,7 +662,6 @@ async function loadDefaults() {
 			launcher.launchConfigSchema.fields,
 			draftValues ?? defaults,
 		);
-		const initialScheduleConfig = createInitialSchedule();
 		titleInputValue = mergedTitle;
 		selectedSkillIds = [...(relaunchDraft?.skillIds ?? initialSkillIds ?? [])];
 		fieldInputValues = nextValues;
@@ -689,22 +673,11 @@ async function loadDefaults() {
 		turnModelProfileIdsBeforeEditing = advancedModelConfigOpen
 			? createTurnModelProfileIds(mergedModelConfig)
 			: null;
-		scheduleMode = initialScheduleConfig.mode;
-		const initialScheduleDateTimeParts =
-			initialScheduleConfig.mode === "once" && typeof initialScheduleConfig.runAt === "string"
-				? isoToLocalScheduleDateTimeParts(initialScheduleConfig.runAt)
-				: { date: "", time: "" };
-		const initialScheduleTimeParts = splitLauncherScheduleTimeString(
-			initialScheduleDateTimeParts.time,
-		);
-		scheduledRunOnDate = initialScheduleDateTimeParts.date;
-		scheduledRunAtHour = initialScheduleTimeParts.hour;
-		scheduledRunAtMinute = initialScheduleTimeParts.minute;
-		cronExpression =
-			initialScheduleConfig.mode === "cron" &&
-			typeof initialScheduleConfig.cronExpression === "string"
-				? initialScheduleConfig.cronExpression
-				: "";
+		scheduleMode = initialSchedule?.mode ?? "now";
+		if (initialSchedule?.mode === "once" && initialSchedule.runAt) {
+			scheduledAt = localScheduleDateTime(initialSchedule.runAt);
+		}
+		if (initialSchedule?.mode === "cron") cronExpression = initialSchedule.cronExpression ?? "";
 		void loadModelConfigPreview(nextValues, mergedModelConfig);
 		await loadOptions(nextValues);
 	});
@@ -725,7 +698,6 @@ $effect(() => {
 		defaultsRequest.invalidate();
 		optionsRequest.invalidate();
 		modelPreviewRequest.invalidate();
-		cronPreviewToken += 1;
 	};
 });
 
@@ -873,134 +845,39 @@ function resetModelConfigToRecommended() {
 	refreshEditedModelConfig();
 }
 
-function resetCronPreviewState(invalidatePending = false) {
-	if (invalidatePending) {
-		cronPreviewToken += 1;
-	}
-	cronPreviewAt = null;
-	cronPreviewError = null;
-	cronPreviewBusy = false;
-}
-
-function prefillScheduledRunAtFromNowIfBlank() {
-	if (scheduledRunOnDate !== "" || scheduledRunAtHour !== "" || scheduledRunAtMinute !== "") {
-		return;
-	}
-	const currentParts = currentLocalScheduleDateTimeParts();
-	const currentTimeParts = splitLauncherScheduleTimeString(currentParts.time);
-	scheduledRunOnDate = currentParts.date;
-	scheduledRunAtHour = currentTimeParts.hour;
-	scheduledRunAtMinute = currentTimeParts.minute;
-}
-
 function setScheduleMode(value: ScheduleConfigInput["mode"]) {
 	scheduleMode = value;
 	touchField(value === "cron" ? "schedule-cron" : "schedule-date");
-	if (value === "once") {
-		prefillScheduledRunAtFromNowIfBlank();
-	}
+	if (value === "once") scheduledAt = prefillScheduleDateTime(scheduledAt);
 	clearSubmissionState();
-	if (value !== "cron") {
-		resetCronPreviewState(true);
-	}
-}
-
-function setScheduledRunDate(value: string) {
-	touchField("schedule-date");
-	scheduledRunOnDate = value;
-	clearSubmissionState();
-}
-
-function setScheduledRunHour(value: string) {
-	touchField("schedule-date");
-	scheduledRunAtHour = value;
-	clearSubmissionState();
-}
-
-function setScheduledRunMinute(value: string) {
-	touchField("schedule-date");
-	scheduledRunAtMinute = value;
-	clearSubmissionState();
-}
-
-function getScheduledRunTimeValue(): string {
-	return buildLauncherScheduleTimeString({
-		hour: scheduledRunAtHour,
-		minute: scheduledRunAtMinute,
-	});
-}
-
-function getScheduledRunAtIso(): string | null {
-	return localScheduleDateTimePartsToIso({
-		date: scheduledRunOnDate,
-		time: getScheduledRunTimeValue(),
-	});
 }
 
 function buildScheduleConfig(): ScheduleConfigInput {
-	if (scheduleMode === "once") {
-		return {
-			mode: "once",
-			runAt: getScheduledRunAtIso(),
-		};
-	}
-	if (scheduleMode === "cron") {
-		return {
-			mode: "cron",
-			cronExpression,
-		};
-	}
+	if (scheduleMode === "once") return { mode: "once", runAt: scheduledRunAtIso };
+	if (scheduleMode === "cron") return { mode: "cron", cronExpression };
 	return { mode: "now" };
 }
 
-function applyCronExample(expression: string) {
-	touchField("schedule-cron");
+function setCronExpression(expression: string, delay = 0) {
+	touchField("schedule-cron", delay);
 	cronExpression = expression;
-	submitError = null;
-	submitSuccess = null;
-}
-
-async function refreshCronPreview(expression: string) {
-	const trimmedExpression = expression.trim();
-	if (scheduleMode !== "cron") {
-		resetCronPreviewState(true);
-		return;
-	}
-	if (!trimmedExpression) {
-		resetCronPreviewState(true);
-		return;
-	}
-	const token = ++cronPreviewToken;
-	cronPreviewBusy = true;
-	cronPreviewError = null;
-	try {
-		const nextRunAt = await previewCronExpression(trimmedExpression);
-		if (token !== cronPreviewToken) {
-			return;
-		}
-		cronPreviewAt = nextRunAt;
-	} catch (error) {
-		if (token !== cronPreviewToken) {
-			return;
-		}
-		cronPreviewAt = null;
-		cronPreviewError = error instanceof Error ? error.message : "Couldn't preview this cron";
-	} finally {
-		if (token === cronPreviewToken) {
-			cronPreviewBusy = false;
-		}
-	}
+	clearSubmissionState();
 }
 
 $effect(() => {
-	const mode = scheduleMode;
-	const expression = cronExpression;
-	if (mode !== "cron") {
-		resetCronPreviewState(true);
+	const expression = scheduleMode === "cron" ? cronExpression.trim() : "";
+	cronPreviewAt = null;
+	if (!expression) {
+		cronPreview.loading = false;
+		cronPreview.error = null;
 		return;
 	}
-	void refreshCronPreview(expression);
+	return cronPreview.schedule(expression, async (isCurrent) => {
+		const nextRunAt = await previewCronExpression(expression);
+		if (isCurrent()) cronPreviewAt = nextRunAt;
+	});
 });
+
 function applyValidationErrors(errors: readonly LauncherValidationError[], focus = false) {
 	// Reveal newly edited fields only when their current values have been checked.
 	// Otherwise an empty field's initial error can flash while the user starts typing.
@@ -1240,26 +1117,24 @@ async function handleSubmit(event: SubmitEvent) {
 		{/if}
 
 		<form class="launcher-fields" novalidate onsubmit={handleSubmit}>
-			<div class="field-group title-field">
-				<label class="field-label" for={buildFieldDomId("process-title")}>Title</label>
-				<input
-					id={buildFieldDomId("process-title")}
-					aria-invalid={getFieldErrors("process-title").length > 0}
-					aria-describedby={getFieldErrors("process-title").length ? fieldErrorsDomId("process-title") : undefined}
-					onblur={() => blurField("process-title")}
-					data-launcher-form-field
-					type="text"
+			<div class="field-group">
+				<FormFieldRenderer
+					field={titleField}
+					id={buildFieldDomId(titleField.id)}
 					value={titleInputValue}
-					placeholder="Optional title"
-					maxlength={MAX_PROCESS_TITLE_LENGTH}
-					oninput={(event) => {
-						titleInputValue = (event.currentTarget as HTMLInputElement).value;
-						touchField("process-title", 300);
+					maxLength={MAX_PROCESS_TITLE_LENGTH}
+					errors={getFieldErrors(titleField.id)}
+					descriptionId={fieldDescriptionDomId(titleField.id)}
+					errorId={fieldErrorsDomId(titleField.id)}
+					describedBy={getFieldDescribedBy(titleField)}
+					layout="split"
+					onTextBlur={() => blurField(titleField.id)}
+					onValueChange={(_, value) => {
+						titleInputValue = String(value);
+						touchField(titleField.id, 300);
 						clearSubmissionState();
 					}}
 				/>
-				<p class="field-description">Leave blank to generate a title later.</p>
-				{@render validationMessages("process-title")}
 			</div>
 			{#each launcher.launchConfigSchema.fields as field (field.id)}
 				<FormFieldRenderer
@@ -1493,7 +1368,6 @@ async function handleSubmit(event: SubmitEvent) {
 				</div>
 
 				{#if scheduleMode === "once"}
-					{@const scheduledRunAtIso = getScheduledRunAtIso()}
 					<div class="field-group nested-field-group schedule-date-time-group">
 						<label class="field-label" for={`${launcher.launchConfigSchema.id}-schedule-date`}>
 							Start at
@@ -1502,15 +1376,15 @@ async function handleSubmit(event: SubmitEvent) {
 							dateId={`${launcher.launchConfigSchema.id}-schedule-date`}
 							hourId={`${launcher.launchConfigSchema.id}-schedule-hour`}
 							minuteId={`${launcher.launchConfigSchema.id}-schedule-minute`}
-							dateValue={scheduledRunOnDate}
-							hourValue={scheduledRunAtHour}
-							minuteValue={scheduledRunAtMinute}
+							value={scheduledAt}
 							dataSection="launcher-schedule-once-picker"
 							invalid={getFieldErrors("schedule-date").length > 0}
 							describedBy={getFieldErrors("schedule-date").length ? fieldErrorsDomId("schedule-date") : undefined}
-							onDateChange={setScheduledRunDate}
-							onHourChange={setScheduledRunHour}
-							onMinuteChange={setScheduledRunMinute}
+							onChange={(value) => {
+								scheduledAt = value;
+								touchField("schedule-date");
+								clearSubmissionState();
+							}}
 						/>
 						{@render validationMessages("schedule-date")}
 						{#if scheduledRunAtIso}
@@ -1533,12 +1407,7 @@ async function handleSubmit(event: SubmitEvent) {
 							type="text"
 							placeholder="0 9 * * 1-5"
 							value={cronExpression}
-							oninput={(event) => {
-								cronExpression = (event.currentTarget as HTMLInputElement).value;
-							touchField("schedule-cron", 300);
-								submitError = null;
-								submitSuccess = null;
-							}}
+							oninput={(event) => setCronExpression(event.currentTarget.value, 300)}
 						/>
 						{@render validationMessages("schedule-cron")}
 						<p class="field-description">Cron uses 5 fields and runs in UTC.</p>
@@ -1548,21 +1417,21 @@ async function handleSubmit(event: SubmitEvent) {
 									type="button"
 									class="cron-example-chip"
 									data-cron-example={example.expression}
-									onclick={() => applyCronExample(example.expression)}
+									onclick={() => setCronExpression(example.expression)}
 								>
 									<span class="cron-example-expression">{example.expression}</span>
 									<span class="cron-example-label">{example.label}</span>
 								</button>
 							{/each}
 						</div>
-						{#if cronPreviewBusy}
+						{#if cronPreview.loading}
 							<p class="field-description">Checking the next run…</p>
 						{:else if cronPreviewAt}
 							<p class="field-description">
 								Next run: {formatLocalDateTime24Hour(cronPreviewAt)} · {formatUtcDateTime24Hour(cronPreviewAt)}
 							</p>
-						{:else if cronPreviewError && getFieldErrors("schedule-cron").length === 0}
-							<p class="field-description schedule-error">{cronPreviewError}</p>
+						{:else if cronPreview.error && getFieldErrors("schedule-cron").length === 0}
+							<p class="field-description schedule-error">{cronPreview.error}</p>
 						{/if}
 					</div>
 				{/if}
@@ -1621,8 +1490,6 @@ async function handleSubmit(event: SubmitEvent) {
 		line-height: 1.5;
 	}
 
-	.title-field .inline-validation-errors { grid-column: 2; }
-
 	.validation-status {
 		color: var(--chronicle-text-muted);
 		font-size: 0.875rem;
@@ -1664,29 +1531,6 @@ async function handleSubmit(event: SubmitEvent) {
 		gap: var(--space-xs);
 		padding: var(--space-lg) 0;
 		border-top: 1px solid color-mix(in srgb, var(--chronicle-border) 84%, white 16%);
-	}
-
-	.title-field {
-		display: grid;
-		grid-template-columns: minmax(188px, 0.36fr) minmax(0, 1fr);
-		gap: var(--space-xs) var(--space-lg);
-		align-items: start;
-		padding-bottom: var(--space-lg);
-	}
-
-	.title-field .field-label {
-		grid-column: 1;
-		padding-top: var(--space-xs);
-	}
-
-	.title-field input {
-		grid-column: 2;
-		grid-row: 1 / span 2;
-	}
-
-	.title-field .field-description {
-		grid-column: 1;
-		max-width: 24ch;
 	}
 
 	.model-config-group,
@@ -2109,39 +1953,15 @@ async function handleSubmit(event: SubmitEvent) {
 	}
 
 	@container (max-width: 600px) {
-		.title-field,
 		.model-config-default-row {
 			grid-template-columns: 1fr;
-		}
-
-		.title-field .field-label,
-		.title-field input,
-		.title-field .field-description {
-			grid-column: 1;
-			grid-row: auto;
-		}
-
-		.title-field .field-label {
-			padding-top: 0;
 		}
 	}
 
 	@media (max-width: 860px) {
-		.title-field,
 		.model-config-default-row,
 		.model-config-summary-turn {
 			grid-template-columns: 1fr;
-		}
-
-		.title-field .field-label,
-		.title-field input,
-		.title-field .field-description {
-			grid-column: 1;
-			grid-row: auto;
-		}
-
-		.title-field .field-label {
-			padding-top: 0;
 		}
 
 		.model-config-summary-turn-side {

@@ -17,6 +17,7 @@ interface Props {
 	describedBy?: string;
 	marker?: FieldMarker;
 	textareaRows?: number;
+	maxLength?: number;
 	options?: readonly FormFieldOptionDefinition[];
 	optionDetails?: Readonly<Record<string, string>>;
 	selectedOptionDescription?: string | null;
@@ -38,6 +39,7 @@ let {
 	describedBy = undefined,
 	marker = "launcher",
 	textareaRows = 4,
+	maxLength,
 	options = [],
 	optionDetails = undefined,
 	selectedOptionDescription = null,
@@ -174,6 +176,7 @@ const visibleOptions = $derived(
 		<input
 			{...controlAttrs}
 			type={field.kind === "number" ? "number" : "text"}
+			maxlength={maxLength}
 			value={stringValue}
 			placeholder={field.placeholder ?? undefined}
 			oninput={(event) => onValueChange(field, (event.currentTarget as HTMLInputElement).value)}
