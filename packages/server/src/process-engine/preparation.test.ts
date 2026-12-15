@@ -93,6 +93,17 @@ describe("worker start preparation", () => {
 		});
 	});
 
+	it("rejects provider options for a model override that a fixed purpose supersedes", async () => {
+		const { deps, mutation } = fixture();
+		deps.processModelPolicy = createTestModelPolicy({ purposeProfileId: "first" }).policy;
+		expect(
+			await prepareMutation(deps, mutation, {
+				nextTurnModelProfileId: "second",
+				providerOptions: { account: "other-provider" },
+			}),
+		).toMatchObject({ ok: false, code: "invalid_provider_options" });
+	});
+
 	it("parks an invalid model configuration before the worker can accept the start", async () => {
 		const { deps, mutation, process } = fixture();
 		mutation.patch.turnConfigsJson = "invalid";

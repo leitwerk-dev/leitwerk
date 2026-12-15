@@ -151,6 +151,36 @@ function configureStartupModel(config: LeitwerkConfig): void {
 }
 
 describe("startup reconciliation", () => {
+	it("resumes a start when its model returns after an unavailable restart", async () => {
+		const { config, open, close } = createPersistentFixture();
+		configureStartupModel(config);
+		let available = true;
+		const options = { modelProviderCredentialStatus: () => ({ available, revision: null }) };
+		const first = await open(config, options);
+		const { processes, processEngine, turnStarts } = first.ctx.deps;
+		const { id } = processes.create({
+			processId: "startup_test_process",
+			selectedTurnId: null,
+			lifecycleStatus: "discovered",
+		});
+		available = false;
+		await first.ctx.modelStatusCache.refresh();
+		expect(await processEngine.startProcess(id, "startup_plan_turn")).toMatchObject({ ok: true });
+		const [failed] = turnStarts.listByInstance(id);
+		expect(failed.state).toMatchObject({ kind: "preparation_failed", code: "model_unavailable" });
+		await close();
+
+		const { ctx } = await open(config, options);
+		await ctx.listen({ host: "127.0.0.1", port: 0, useBoundAddressAsBaseUrl: true });
+		expect(ctx.deps.turnStarts.listByInstance(id)).toHaveLength(1);
+		available = true;
+		await ctx.modelStatusCache.refresh();
+		const retry = await ctx.deps.processEngine.retryStartupAutomatically(id, failed.id, {
+			availabilityCause: "availability_transition",
+		});
+		expect(retry).toMatchObject({ ok: true, data: { status: "retried", starts: 2 } });
+	});
+
 	it.each([
 		7000, 10800,
 	])("cancels a reserved start before connection (%i ms delay) without accepting a turn", async (connectMs) => {

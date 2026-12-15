@@ -32,6 +32,19 @@ const profiles = [
 ];
 
 describe("deterministic model classification", () => {
+	it("only offers the fixed purpose model to recovery controls", () => {
+		const { policy } = createTestModelPolicy({ purposeProfileId: "first" });
+		const config = policy.project({
+			kind: "process_configuration",
+			process: createTestProcessInstance(),
+			availability: createModelAvailabilitySnapshot([
+				{ profileId: "first" },
+				{ profileId: "second" },
+			]),
+		});
+		expect(config.profilesByTurn?.run.map((profile) => profile.id)).toEqual(["first"]);
+	});
+
 	it("projects turn eligibility and exclusion origins independently of availability", () => {
 		const { policy } = createTestModelPolicy({
 			profiles,

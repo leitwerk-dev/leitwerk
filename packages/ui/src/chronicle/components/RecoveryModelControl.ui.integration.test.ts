@@ -27,6 +27,7 @@ it("replaces an edited account when the operator switches providers with the opt
 	});
 	target.querySelector("summary")?.click();
 	await vi.waitFor(() => expect(target.querySelector("input")?.value).toBe("first"));
+	expect(options).toHaveBeenLastCalledWith(undefined);
 	const input = target.querySelector("input");
 	const select = target.querySelector("select");
 	if (!input || !select) throw new Error("Missing retry controls");
@@ -37,5 +38,5 @@ it("replaces an edited account when the operator switches providers with the opt
 	select.dispatchEvent(new Event("change", { bubbles: true }));
 	await flushUi();
 	expect(target.querySelector("input")?.value).toBe("second");
-	expect(options).toHaveBeenLastCalledWith({ account: "second" });
+	expect(options).toHaveBeenLastCalledWith(undefined);
 });

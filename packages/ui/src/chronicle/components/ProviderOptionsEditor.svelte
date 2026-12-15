@@ -26,7 +26,6 @@ function load(profileId: string) {
 		for (const { id, defaultValue } of result.fields)
 			if (defaultValue !== null) defaults[id] = defaultValue;
 		values = defaults;
-		onChange(defaults);
 	});
 }
 

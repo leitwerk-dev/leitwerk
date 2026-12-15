@@ -64,6 +64,19 @@ export function createTurnStartRecordRepo(db: LeitwerkDb) {
 			return value ? map(value) : null;
 		},
 		/** @internal */
+		listCurrentPreparationFailures() {
+			const { id, instanceId, stateJson: state } = s.turnStartRecords;
+			return db
+				.select({ id, instanceId, state })
+				.from(s.processInstances)
+				.innerJoin(s.turnStartRecords, eq(s.processInstances.currentWorkerStartId, id))
+				.where(eq(s.processInstances.lifecycleStatus, "error"))
+				.all()
+				.flatMap(({ id, instanceId, state }) =>
+					state.kind === "preparation_failed" ? [{ id, instanceId, state }] : [],
+				);
+		},
+		/** @internal */
 		listByInstance(instanceId: string, window?: HistoryWindow): TurnStartRecord[] {
 			return db
 				.select()

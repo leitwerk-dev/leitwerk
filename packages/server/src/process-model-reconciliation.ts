@@ -45,46 +45,27 @@ export async function applyProcessModelAvailabilityTransitions(input: {
  * @internal
  */
 export async function recoverModelAvailabilityFailures(input: {
-	processes: Pick<RepositoryBundle["processes"], "listAll">;
-	turnStarts: Pick<RepositoryBundle["turnStarts"], "getById">;
+	turnStarts: Pick<RepositoryBundle["turnStarts"], "listCurrentPreparationFailures">;
 	commands: Pick<ProcessEngine, "retryStartupAutomatically">;
-	policy: ServerProcessModelPolicy;
-	availability: ModelStatusCacheSnapshot;
-	cause: "availability_transition" | "startup_reconciliation";
 	profileIds?: ReadonlySet<string>;
 	logger?: { warn(payload: Record<string, unknown>, message: string): void };
 }): Promise<number> {
 	let recovered = 0;
-	for (const process of input.processes.listAll()) {
-		if (process.lifecycleStatus !== "error" || process.currentExecution?.kind !== "worker_start") {
-			continue;
-		}
-		const start = input.turnStarts.getById(process.currentExecution.id);
-		if (!start || start.state.kind !== "preparation_failed") continue;
-		if (start.state.code !== "model_unavailable" && start.state.code !== "model_stale") continue;
+	for (const { id, instanceId, state } of input.turnStarts.listCurrentPreparationFailures()) {
+		if (state.code !== "model_unavailable" && state.code !== "model_stale") continue;
 		if (
-			input.profileIds &&
-			start.state.modelSelectionProvenance?.kind !== "inherited" &&
-			(!start.state.requestedModelProfileId ||
-				!input.profileIds.has(start.state.requestedModelProfileId))
-		) {
+			!state.requestedModelProfileId ||
+			(input.profileIds && !input.profileIds.has(state.requestedModelProfileId))
+		)
 			continue;
-		}
-		const evaluation = input.policy.evaluate({
-			kind: "preparation_recovery",
-			cause: input.cause,
-			process,
-			currentStart: start,
-			availability: input.availability,
-		});
-		if (!evaluation.ok || !evaluation.selection) continue;
-		const result = await input.commands.retryStartupAutomatically(process.id, start.id, {
-			availabilityCause: input.cause,
+		// The engine checks current availability under the same lock as the retry.
+		const result = await input.commands.retryStartupAutomatically(instanceId, id, {
+			availabilityCause: input.profileIds ? "availability_transition" : "startup_reconciliation",
 		});
 		if (result.ok && result.data.status === "retried") recovered += 1;
 		else if (!result.ok && result.code !== "stale_turn_start") {
 			input.logger?.warn(
-				{ instanceId: process.id, startRecordId: start.id, code: result.code },
+				{ instanceId, startRecordId: id, code: result.code },
 				"Model availability recovery was rejected",
 			);
 		}

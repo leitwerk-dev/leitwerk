@@ -51,6 +51,7 @@ export interface CreateModelStatusCacheInput {
 	readonly registry: ModelProviderRegistry;
 	readonly modelProfiles: readonly ModelProfileSnapshot[];
 	readonly credentialStatus: ModelProviderCredentialStatusResolver;
+	readonly initialRevision?: number;
 	readonly ttlMs?: number;
 	readonly timeoutMs?: number;
 	readonly maxProfiles?: number;
@@ -129,7 +130,7 @@ export function createModelStatusCache(input: CreateModelStatusCacheInput): Mode
 	const now = input.now ?? (() => new Date());
 	const orderedProfiles = [...input.modelProfiles];
 	const profilesByProvider = Map.groupBy(orderedProfiles, (profile) => profile.provider);
-	let revision = 0;
+	let revision = input.initialRevision ?? 0;
 	let inFlight: Promise<ModelStatusCacheSnapshot> | null = null;
 	let statuses = new Map<string, CachedModelProfileStatus>(
 		orderedProfiles.map((profile) => [

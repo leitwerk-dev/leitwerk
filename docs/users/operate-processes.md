@@ -76,7 +76,7 @@ If the schedule is marked **Blocked**, read the reason on the schedule page and 
 
 - Before submitting a launch, use **Model setup** to choose a **Default model**. To set a model for a particular step, choose **(edit)** under **Models Per Step**.
 - For an ongoing process, open **Inspect process**, select **Inputs & configuration**, and choose **Edit models** under **Model defaults and overrides**. Choose the models and click **Save changes**. Your changes apply to future steps. An AI response already in progress continues with its current model.
-- For a failed step, expand **Retry options** if offered and choose a model before continuing or retrying. **Advanced provider options** shows the saved values for the same provider. Switching providers loads the new provider’s defaults.
+- For a failed step, expand **Retry options** if offered and choose a model before continuing or retrying. A step with a fixed model only offers that model. **Advanced provider options** shows the saved values for the same provider. Switching providers clears your edits and shows the new provider’s defaults. Opening the panel leaves automatic choices in effect until you edit a field.
 
 The **Dashboard** shows **Configuration issues** with links to the affected work or settings. To check spending, open **LLM costs** on the dashboard. The panel estimates costs from recorded turns and indicates when cost information is missing.
 

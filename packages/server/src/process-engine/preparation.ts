@@ -79,6 +79,15 @@ async function prepareModel(
 			return;
 		}
 		const { selection } = resolution;
+		if (
+			metadata?.providerOptions &&
+			metadata.nextTurnModelProfileId &&
+			metadata.nextTurnModelProfileId !== selection?.modelProfileId
+		)
+			return reject(
+				"invalid_provider_options",
+				"Provider options must match the effective model profile",
+			);
 		patch.selectedTurnModelProfileId = selection?.modelProfileId ?? null;
 		patch.selectedTurnModelKind = selection?.provenance.kind ?? null;
 		patch.selectedTurnModelSource = selection?.provenance.source ?? null;

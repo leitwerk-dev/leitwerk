@@ -107,7 +107,10 @@ export function projectPolicy(
 			};
 		});
 	const projectProfiles = (turnId?: string) => {
+		const fixed = turnId && policy?.purposeProfileIdsByTurn[turnId];
 		const projected = catalog.map(({ source, option }) => {
+			if (fixed && fixed !== source.id)
+				return { ...option, policyReason: `This turn uses the fixed model ${fixed}` };
 			const rejections = policy ? profileRejections(policy, source, turnId) : [];
 			const policyReason =
 				rejections.map((r) => `${r.code} (${r.values.join(", ")}) from ${r.origin}`).join("; ") ||
