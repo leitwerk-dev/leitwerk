@@ -16,6 +16,7 @@ import {
 	presentProcessModelPolicyFailure,
 } from "../process-model-policy/index.js";
 import type { ScopedSettingsService } from "../scoped-settings-service.js";
+import { savedProviderOptions } from "../startup-retry-policy.js";
 import {
 	buildRuntimeProfileSelectionInput,
 	defaultWorkerRuntimeProfile,
@@ -174,16 +175,25 @@ export async function prepareCreatedTurnStarts(
 	const { process: nextProcess, start } = mutation;
 	if (start?.turnType !== "llm") return { ok: true };
 
+	const requestedProfileId = evaluated.selection?.modelProfileId;
+	const profile = deps.config.pi.model_profiles.find((item) => item.id === requestedProfileId);
+	const prepared =
+		retained && start.state.kind === "starting" && start.state.start.kind === "llm"
+			? start.state.start
+			: undefined;
+	const recoveryOptions =
+		explicitProviderOptions ?? savedProviderOptions(start.state, profile?.provider);
 	const parkFailure = (
 		code: TurnStartPreparationFailureCode,
 		safeSummary: string,
-		providerOptions?: Readonly<Record<string, string>>,
+		providerOptions = recoveryOptions,
 	) => {
 		start.state = {
 			kind: "preparation_failed",
 			code,
 			safeSummary,
-			requestedModelProfileId: evaluated.selection?.modelProfileId ?? null,
+			requestedModelProfileId: requestedProfileId ?? null,
+			providerId: profile?.provider,
 			providerOptions: { ...providerOptions },
 		};
 		if (!evaluated.ok) {
@@ -197,13 +207,15 @@ export async function prepareCreatedTurnStarts(
 		return { ok: true } as const;
 	};
 
-	const prior =
-		start.state.kind === "preparation_failed"
-			? start.state
-			: start.state.start?.kind === "llm"
-				? start.state.start
-				: undefined;
-	const prepared = retained && prior?.kind === "llm" ? prior : undefined;
+	if (
+		prepared &&
+		profile &&
+		(profile.provider !== prepared.model.providerId || profile.model_id !== prepared.model.modelId)
+	)
+		return parkFailure(
+			"invalid_model_configuration",
+			"The prepared profile now uses a different provider or model. Retry manually.",
+		);
 	let outcomeContract: Record<string, unknown> | undefined;
 	if (!prepared && deps.processActionRegistry) {
 		try {
@@ -241,16 +253,6 @@ export async function prepareCreatedTurnStarts(
 		}
 	}
 
-	const requestedProfileId = evaluated.selection?.modelProfileId;
-	const profile = deps.config.pi.model_profiles.find((item) => item.id === requestedProfileId);
-	const retainedProviderId =
-		prior?.kind === "llm"
-			? prior.model.providerId
-			: deps.config.pi.model_profiles.find((item) => item.id === prior?.requestedModelProfileId)
-					?.provider;
-	const providerChanged =
-		profile && retainedProviderId !== undefined && retainedProviderId !== profile.provider;
-	const retainedOptions = providerChanged ? undefined : prior?.providerOptions;
 	if (!evaluated.ok) {
 		const code =
 			evaluated.code === "model_unavailable" ||
@@ -258,7 +260,7 @@ export async function prepareCreatedTurnStarts(
 			evaluated.code === "model_required"
 				? evaluated.code
 				: "invalid_model_configuration";
-		return parkFailure(code, presentProcessModelPolicyFailure(evaluated), retainedOptions);
+		return parkFailure(code, presentProcessModelPolicyFailure(evaluated));
 	}
 	if (!evaluated.selection)
 		return reject("invalid_outcome_contract", "Selected LLM turn is unavailable");
@@ -266,12 +268,6 @@ export async function prepareCreatedTurnStarts(
 	if (!profile)
 		return reject("invalid_model_profile", `Unknown model profile '${requestedProfileId}'`);
 	if (prepared) {
-		if (providerChanged || profile.model_id !== prepared.model.modelId)
-			return parkFailure(
-				"invalid_model_configuration",
-				"The prepared profile now uses a different provider or model. Retry manually.",
-				retainedOptions,
-			);
 		await restorePreparedBundle(deps, nextProcess.id, prepared);
 		return { ok: true };
 	}
@@ -290,7 +286,6 @@ export async function prepareCreatedTurnStarts(
 		);
 	}
 	const provider = deps.registry.require(profile.provider);
-	const recoveryOptions = explicitProviderOptions ?? retainedOptions;
 	const optionResult = resolveRegisteredProviderOptions({
 		provider,
 		explicit: recoveryOptions,
@@ -300,7 +295,7 @@ export async function prepareCreatedTurnStarts(
 		const onlyRequired = optionResult.issues.every((issue) => issue.code === "required");
 		const message = optionResult.issues.map((issue) => issue.message).join("; ");
 		if (!onlyRequired) return reject("invalid_provider_options", message);
-		return parkFailure("provider_options_required", message, recoveryOptions);
+		return parkFailure("provider_options_required", message);
 	}
 
 	try {

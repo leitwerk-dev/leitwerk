@@ -60,7 +60,6 @@ const selectedModelUsable = $derived(
 		{modelProfiles}
 		defaultModelProfileId={defaultModelProfileId ?? null}
     {inheritedModelProfileId}
-		initialProviderOptions={recovery.providerOptions}
 		disabled={busy}
 		selectId={`startup-model-${recovery.startRecordId}`}
 		selectLabel="Model"

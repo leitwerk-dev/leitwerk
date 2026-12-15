@@ -9,7 +9,6 @@ interface Props {
 	modelProfiles: readonly ModelProfileOptionSummary[];
 	defaultModelProfileId: string | null;
 	inheritedModelProfileId?: string | null;
-	initialProviderOptions?: Readonly<Record<string, string>>;
 	disabled: boolean;
 	selectId: string;
 	selectLabel?: string;
@@ -23,7 +22,6 @@ let {
 	modelProfiles,
 	defaultModelProfileId,
 	inheritedModelProfileId = null,
-	initialProviderOptions = {},
 	disabled,
 	selectId,
 	selectLabel = "Model",
@@ -64,7 +62,6 @@ $effect(() => {
 <ProviderOptionsEditor
 	{instanceId}
 	modelProfileId={selection.profileId}
-	initialValues={initialProviderOptions}
 	{disabled}
 	onChange={(values) => onProviderOptionsChange(values ? { ...values } : undefined)}
 />

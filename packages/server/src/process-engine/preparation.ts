@@ -1,26 +1,14 @@
-import type { TurnStartRecordState } from "@leitwerk-dev/domain";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
 import {
 	evaluateAtStableAvailabilityRevision,
 	presentProcessModelPolicyFailure,
 } from "../process-model-policy/index.js";
+import { capturedModelSelection, startupModelInput } from "../startup-retry-policy.js";
 import { type RejectedDecision, reject } from "./decision.js";
 import { planMappedTurnEntries } from "./mapped-turns.js";
 import type { DecisionMetadata, Mutation } from "./mutation.js";
 import { pendingTurnWait } from "./turn-wait-state.js";
 import type { ProcessEngineDeps } from "./types.js";
-
-function automaticRetrySelection(state?: TurnStartRecordState) {
-	if (!state?.automaticRetry) return;
-	if (state.kind === "preparation_failed") {
-		const { requestedModelProfileId: modelProfileId, modelSelectionProvenance: provenance } = state;
-		if (modelProfileId && provenance) return { modelProfileId, provenance };
-	}
-	if (state.kind === "starting" && state.start.kind === "llm") {
-		const { model, modelSelectionProvenance: provenance } = state.start;
-		if (provenance) return { modelProfileId: model.profileId, provenance };
-	}
-}
 
 async function prepareModel(
 	deps: ProcessEngineDeps,
@@ -54,7 +42,9 @@ async function prepareModel(
 			override)
 	) {
 		const wait = pendingTurnWait(before);
-		const retainedSelection = automaticRetrySelection(start?.state);
+		const retainedSelection = start?.state.automaticRetry
+			? capturedModelSelection(start.state)
+			: undefined;
 		const resolution = deps.processModelPolicy.evaluate({
 			kind: "process_turn",
 			process,
@@ -79,9 +69,8 @@ async function prepareModel(
 			if (!start) return reject(resolution.code, message);
 			start.state = {
 				kind: "preparation_failed",
+				...startupModelInput(start.state),
 				requestedModelProfileId: process.selectedTurnModelProfileId?.trim() || null,
-				providerOptions:
-					start.state.kind === "preparation_failed" ? { ...start.state.providerOptions } : {},
 				code: "invalid_model_configuration",
 				safeSummary: message,
 			};

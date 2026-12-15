@@ -1,13 +1,46 @@
 import {
 	type AutomaticStartupRecoverySummary,
+	type DurableModelSelection,
 	isTransientWorkerStartupCode,
 	type ProcessEvent,
 	type StartupRetryState,
 	type TurnStartRecord,
+	type TurnStartRecordState,
 } from "@leitwerk-dev/domain";
 
 /** @internal */
 export const MAX_STARTUP_STARTS = 3;
+
+const legacy = { kind: "inherited", source: "legacy_persisted" } as const;
+
+/** Recover the same inputs from a prepared start or a failure before dispatch. @internal */
+export function startupModelInput(state: TurnStartRecordState) {
+	const failed = state.kind === "preparation_failed" ? state : undefined;
+	const start = "start" in state && state.start?.kind === "llm" ? state.start : undefined;
+	return {
+		requestedModelProfileId: start?.model.profileId ?? failed?.requestedModelProfileId ?? null,
+		providerId: start?.model.providerId ?? failed?.providerId,
+		providerOptions: start?.providerOptions ?? failed?.providerOptions ?? {},
+		modelSelectionProvenance: start
+			? (start.modelSelectionProvenance ?? legacy)
+			: failed?.modelSelectionProvenance,
+	};
+}
+
+/** A profile ID may have been reassigned to another provider since this start. @internal */
+export function savedProviderOptions(state: TurnStartRecordState, providerId: string | undefined) {
+	const input = startupModelInput(state);
+	if (providerId && input.providerId === providerId) return input.providerOptions;
+}
+
+/** @internal */
+export function capturedModelSelection(
+	state: TurnStartRecordState,
+): DurableModelSelection | undefined {
+	const { requestedModelProfileId: modelProfileId, modelSelectionProvenance: provenance } =
+		startupModelInput(state);
+	if (modelProfileId && provenance) return { modelProfileId, provenance };
+}
 
 /** Read retained history only for starts written before retry metadata existed. @internal */
 export function startupRetryState(

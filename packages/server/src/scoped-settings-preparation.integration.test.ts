@@ -2,7 +2,8 @@ import { VERSION as PI_RUNTIME_VERSION } from "@earendil-works/pi-coding-agent";
 import { ADMIN_ACTOR, type TurnStartRecord } from "@leitwerk-dev/domain";
 import { defineModelProvider } from "@leitwerk-dev/process-sdk";
 import { verifyCanonicalPiResourceBundle } from "@leitwerk-dev/worker-protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import Fastify from "fastify";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createModelStatusCache } from "./model-providers/model-status-cache.js";
 import { createModelProviderRegistry } from "./model-providers/registry.js";
 import { createPiResourceBundleCache } from "./pi-resources/index.js";
@@ -10,6 +11,8 @@ import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessEngine } from "./process-engine/engine.js";
 import { prepareCreatedTurnStarts } from "./process-engine/turn-start-preflight.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
+import { registerProcessActionRoutes } from "./routes/process-actions.js";
+import type { RouteDeps } from "./routes/process-route-helpers.js";
 import { createFakeWorkerSupervisor } from "./test-helpers/fake-worker-supervisor.js";
 import { ownedProviderSet } from "./test-helpers/model-provider-fixtures.js";
 import { createOwnedTestDeps } from "./test-helpers/owned-test-deps.js";
@@ -44,7 +47,10 @@ async function setup(defaultModelProfileId?: string) {
 		secrets: () => ({}),
 	});
 	const registry = createModelProviderRegistry({
-		sets: [ownedProviderSet(provider, "settings-test", "@test/settings")],
+		sets: [
+			ownedProviderSet(provider, "settings-test", "@test/settings"),
+			ownedProviderSet({ ...provider, id: "replacement" }),
+		],
 		piContributions: [],
 		extensionConfig: { "settings-test": {} },
 		modelProfiles: fixture.config.pi.model_profiles,
@@ -123,11 +129,19 @@ async function setup(defaultModelProfileId?: string) {
 		firstAvailability = status;
 		return modelStatusCache.refresh();
 	}
-	async function failBootstrap() {
+	async function failBootstrap(legacy = false) {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		write(model.key, "first");
 		const start = await proceed();
 		const prepared = preparedStart(start);
+		if (legacy) {
+			delete prepared.modelSelectionProvenance;
+			store.turnStarts.compareAndSetState({
+				id: start.id,
+				expectedKind: "starting",
+				state: { kind: "starting", start: prepared },
+			});
+		}
 		expect(await commands.recordWorkerFailure(id, startupTimeout)).toMatchObject({ ok: true });
 		// Let the bootstrap backoff elapse and refresh expired provider status.
 		vi.advanceTimersByTime(31_000);
@@ -273,10 +287,14 @@ describe("scoped settings at the turn preparation boundary", () => {
 		expect(preparedStart(currentStart())).toEqual(prepared);
 	});
 
-	it("parks and restores the original prepared model and settings after a default change", async () => {
+	it.each([
+		false,
+		true,
+	])("restores a prepared model through a readiness failure (legacy: %s)", async (legacy) => {
 		const s = await setup();
 		const { id } = s.process;
-		const { id: failedId, prepared } = await s.failBootstrap();
+		const { id: failedId, prepared } = await s.failBootstrap(legacy);
+		const source = legacy ? "legacy_persisted" : "scoped_purpose_default";
 		s.write(model.key, "second");
 		s.write(repositoryLabel.key, "Edited after preparation");
 		const { revision } = await s.setFirstAvailability("unavailable");
@@ -289,7 +307,7 @@ describe("scoped settings at the turn preparation boundary", () => {
 			kind: "preparation_failed",
 			code: "model_unavailable",
 			requestedModelProfileId: "first",
-			modelSelectionProvenance: { kind: "inherited", source: "scoped_purpose_default" },
+			modelSelectionProvenance: { kind: "inherited", source },
 			availabilityRevision: revision,
 		});
 		expect(s.supervisor.spawnCalls).toEqual([id]);
@@ -301,7 +319,7 @@ describe("scoped settings at the turn preparation boundary", () => {
 			lifecycleStatus: "error",
 			selectedTurnModelProfileId: "first",
 			selectedTurnModelKind: "inherited",
-			selectedTurnModelSource: "scoped_purpose_default",
+			selectedTurnModelSource: source,
 		});
 		s.deps.bundleCache.gc();
 		await s.setFirstAvailability("available");
@@ -316,6 +334,73 @@ describe("scoped settings at the turn preparation boundary", () => {
 		expect(preparedStart(s.currentStart())).toEqual(prepared);
 		expect(s.deps.bundleCache.has(prepared.piResourceSnapshotDigest)).toBe(true);
 		expect(s.supervisor.spawnCalls).toEqual([id, id]);
+	});
+
+	it("offers the same provider options in the retry form as in preflight", async () => {
+		const s = await setup();
+		const app = Fastify();
+		onTestFinished(() => app.close());
+		registerProcessActionRoutes(
+			app,
+			{
+				...s.repos,
+				config: s.config,
+				processModelPolicy: s.policy,
+				modelStatusCache: s.modelStatusCache,
+				modelProviderRegistry: s.deps.registry,
+				modelProviderCredentialStatus: () => ({ available: true, revision: null }),
+			} as RouteDeps,
+			{} as Parameters<typeof registerProcessActionRoutes>[2],
+		);
+		const account = async () => {
+			const res = await app.inject(
+				`/api/processes/${s.process.id}/model-profiles/first/provider-options`,
+			);
+			expect(res.statusCode).toBe(200);
+			return res.json().fields[0].defaultValue;
+		};
+		const profile = s.config.pi.model_profiles[0];
+		profile.provider_options = { account: "saved" };
+		await s.failBootstrap();
+		profile.provider_options = { account: "default" };
+		expect(await account()).toBe("saved");
+		profile.provider = "replacement";
+		expect(await account()).toBe("default");
+	});
+
+	it.each([
+		"direct",
+		"after wait",
+	])("keeps saved options with their provider on manual retry (%s)", async (mode) => {
+		const s = await setup();
+		const profile = s.config.pi.model_profiles[0];
+		profile.provider_options = { account: "old" };
+		const failed = await s.failBootstrap();
+		if (mode === "after wait") {
+			await s.setFirstAvailability("unavailable");
+			await s.commands.retryStartupAutomatically(s.process.id, failed.id);
+		}
+		profile.provider = "replacement";
+		profile.provider_options = { account: "new" };
+		await s.setFirstAvailability("available");
+		expect((await s.commands.retryStartup(s.process.id, s.currentStart().id)).ok).toBe(true);
+		expect(preparedStart(s.currentStart())).toMatchObject({
+			model: { providerId: "replacement" },
+			providerOptions: { account: "new" },
+		});
+	});
+
+	it("stops automatic recovery even when the changed provider is unavailable", async () => {
+		const s = await setup();
+		const failed = await s.failBootstrap();
+		s.config.pi.model_profiles[0].provider = "replacement";
+		await s.setFirstAvailability("unavailable");
+		expect(await s.commands.retryStartupAutomatically(s.process.id, failed.id)).toMatchObject({
+			ok: true,
+			data: { status: "blocked" },
+		});
+		expect(s.currentStart().state).toMatchObject({ code: "invalid_model_configuration" });
+		expect(s.supervisor.spawnCalls).toEqual([s.process.id]);
 	});
 
 	it("requires an operator retry if the prepared profile now points to another model", async () => {

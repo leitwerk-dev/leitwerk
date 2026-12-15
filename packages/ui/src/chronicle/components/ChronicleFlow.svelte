@@ -185,7 +185,6 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 				modelProfiles={recoveryProfiles}
 				defaultModelProfileId={recoveryModel}
                 inheritedModelProfileId={inheritedRecoveryModel}
-				defaultProviderOptions={recovery.providerOptions}
 				onContinue={(prompt, modelProfileId, providerOptions) =>
 					actionsController.continueFailedTurn(
 						recovery.turnRecordId,

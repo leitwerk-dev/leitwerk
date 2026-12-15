@@ -553,6 +553,8 @@ export type TurnStartRecordState = {
 			kind: "preparation_failed";
 			/** @internal */
 			requestedModelProfileId: string | null;
+			/** Provider that owns the saved options. Older failures may omit it. @internal */
+			providerId?: string;
 			/** @internal */
 			providerOptions: Record<string, string>;
 			/** @internal */

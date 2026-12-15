@@ -8,7 +8,12 @@ import {
 	type TurnStartRecordState,
 } from "@leitwerk-dev/domain";
 import { generateId } from "../../db/repo-helpers.js";
-import { automaticStartupRecovery, startupRetryState } from "../../startup-retry-policy.js";
+import {
+	automaticStartupRecovery,
+	capturedModelSelection,
+	startupModelInput,
+	startupRetryState,
+} from "../../startup-retry-policy.js";
 import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
 import { type DecisionMetadata, Mutation } from "../mutation.js";
 import type { DecideContext } from "../types.js";
@@ -49,8 +54,7 @@ function automaticRetryInput({ deps }: DecideContext, failed: FailedStart, episo
 		isDeepStrictEqual(original.iteration, failed.iteration) &&
 		original.state.kind === "bootstrap_failed" &&
 		original.state.start.kind === "llm" &&
-		original.state.start.model.profileId === state.requestedModelProfileId &&
-		isDeepStrictEqual(original.state.start.modelSelectionProvenance, state.modelSelectionProvenance)
+		isDeepStrictEqual(capturedModelSelection(original.state), capturedModelSelection(state))
 	)
 		return original.state;
 	return state;
@@ -66,23 +70,21 @@ function reserveRetry(
 ) {
 	const id = generateId("tsr");
 	// Operator retries validate current inputs; the old failure stays on its record.
-	const preparation = {
-		code: "model_required" as const,
-		safeSummary: "LLM start requires retry preparation",
-	};
-	const state: TurnStartRecordState =
-		previous.kind === "preparation_failed"
-			? { ...previous, ...preparation }
-			: automaticRetry || previous.start.kind === "automatic"
-				? { kind: "starting", start: previous.start }
-				: {
-						kind: "preparation_failed",
-						requestedModelProfileId: previous.start.model.profileId,
-						providerOptions: { ...previous.start.providerOptions },
-						modelSelectionProvenance: previous.start.modelSelectionProvenance,
-						...preparation,
-					};
-	state.automaticRetry = automaticRetry;
+	let state: TurnStartRecordState;
+	if (
+		previous.kind === "bootstrap_failed" &&
+		(automaticRetry || previous.start.kind === "automatic")
+	) {
+		state = { kind: "starting", start: previous.start, automaticRetry };
+	} else {
+		state = {
+			kind: "preparation_failed",
+			...startupModelInput(previous),
+			code: "model_required",
+			safeSummary: "LLM start requires retry preparation",
+			automaticRetry,
+		};
+	}
 
 	if (state.kind === "starting") mutation.worker = { kind: "restart_worker" };
 	mutation.start = {
