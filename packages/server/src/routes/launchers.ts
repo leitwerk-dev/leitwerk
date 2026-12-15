@@ -12,8 +12,11 @@ import type {
 	StartLaunchRunResponseBody,
 	UiLauncherSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
-import type { FastifyInstance } from "fastify";
-import type { FutureExecutionLifecycle } from "../future-execution/index.js";
+import type { FastifyInstance, FastifyReply, FastifyRequest, FastifySchema } from "fastify";
+import type {
+	FutureExecutionLifecycle,
+	NormalizedScheduledLaunchInput,
+} from "../future-execution/index.js";
 import { buildProcessFlowViewForProcess } from "../process-graph.js";
 import { presentLaunchPlanPreparationIssues } from "../process-model-policy/index.js";
 import { buildLauncherModelConfigPreviewForLauncher } from "../process-model-selection.js";
@@ -26,6 +29,10 @@ import {
 	sendLauncherMutationResponse,
 	sendLauncherRequestNormalizationError,
 } from "./process-route-helpers.js";
+
+function invalidSchedule(reply: FastifyReply, message: string) {
+	return reply.code(400).send({ errors: [{ code: "invalid_schedule", message }] });
+}
 
 export function registerLauncherRoutes(
 	app: FastifyInstance,
@@ -110,115 +117,81 @@ export function registerLauncherRoutes(
 		},
 	);
 
-	app.post<{
+	type LauncherPost = {
 		Params: { launcherId: string };
 		Querystring: { futureExecutionId?: string };
 		Body: unknown;
-	}>(
-		"/api/launchers/:launcherId/validate",
-		{
-			schema: {
-				querystring: {
-					type: "object",
-					properties: { futureExecutionId: { type: "string", minLength: 1, pattern: "\\S" } },
-				},
-			},
-		},
-		async (req, reply) => {
-			const normalized = normalizeLauncherRequest(req.body);
-			if (!normalized.ok) {
-				return sendLauncherRequestNormalizationError(reply, normalized.error);
-			}
-			try {
-				const resolved = await deps.launcherService.resolveUiLauncherPreview(
-					req.params.launcherId,
-					normalized.request.launcherInput,
-				);
-				if (!resolved.ok)
-					return { errors: resolved.errors } satisfies LauncherValidationResponseBody;
-				// Apply shared skills, models and schedule rules to the preview only.
-				// Submission always resolves the complete executable configuration again.
-				const result = await futureExecutionLifecycle.prepareLaunch(
-					req.params.launcherId,
-					normalized.request,
-					{
-						resolvedLauncher: resolved.launcher,
-						futureExecutionId: req.query.futureExecutionId,
-					},
-				);
-				if (result.ok) return { errors: [] } satisfies LauncherValidationResponseBody;
-				if (result.outcome.kind === "invalid") {
-					return { errors: result.outcome.issues } satisfies LauncherValidationResponseBody;
-				}
-				return sendLauncherMutationResponse(reply, deps, result.outcome);
-			} catch (error) {
-				if (sendLauncherLookupFailure(reply, error)) return;
-				throw error;
-			}
-		},
-	);
-
-	app.post<{ Params: { launcherId: string }; Body: unknown }>(
-		"/api/launchers/:launcherId/model-config-preview",
-		async (req, reply) => {
-			const normalized = normalizeLauncherRequest(req.body);
-			if (!normalized.ok) {
-				return sendLauncherRequestNormalizationError(reply, normalized.error);
-			}
-
-			let previewResult: Awaited<ReturnType<typeof buildLauncherModelConfigPreviewForLauncher>>;
-			try {
-				previewResult = await buildLauncherModelConfigPreviewForLauncher({
-					launcherService: deps.launcherService,
-					scopedSettingsService: deps.scopedSettingsService,
-					launcherId: req.params.launcherId,
-					launcherInput: normalized.request.launcherInput,
-					modelConfig: normalized.request.modelConfig,
-					replaceModelConfig: normalized.request.modelConfigProvided,
-					processModelPolicy: deps.processModelPolicy,
-					modelStatusCache: deps.modelStatusCache,
-				});
-			} catch (error) {
-				if (sendLauncherLookupFailure(reply, error)) return;
-				throw error;
-			}
-			if (!previewResult) return reply.code(404).send({ error: "Launcher not found" });
-			if (!previewResult.ok) {
-				return reply
-					.code(400)
-					.send({ errors: presentLaunchPlanPreparationIssues(previewResult.errors) });
-			}
-			const body = {
-				preview: previewResult.preview,
-			} satisfies LauncherModelConfigPreviewResponseBody;
-			return body;
-		},
-	);
+	};
 
 	function postLauncherInput(
 		path: string,
-		resolve: (launcherId: string, input: Record<string, unknown>) => unknown,
+		resolve: (
+			input: NormalizedScheduledLaunchInput,
+			req: FastifyRequest<LauncherPost>,
+			reply: FastifyReply,
+		) => unknown,
+		schema?: FastifySchema,
 	) {
-		app.post<{ Params: { launcherId: string }; Body: unknown }>(
-			`/api/launchers/:launcherId/${path}`,
-			async (req, reply) => {
-				const normalized = normalizeLauncherRequest(req.body);
-				if (!normalized.ok) return sendLauncherRequestNormalizationError(reply, normalized.error);
-				try {
-					return await resolve(req.params.launcherId, normalized.request.launcherInput);
-				} catch (error) {
-					if (sendLauncherLookupFailure(reply, error)) return;
-					throw error;
-				}
-			},
-		);
+		app.post<LauncherPost>(`/api/launchers/:launcherId/${path}`, { schema }, async (req, reply) => {
+			const normalized = normalizeLauncherRequest(req.body);
+			if (!normalized.ok) return sendLauncherRequestNormalizationError(reply, normalized.error);
+			try {
+				return await resolve(normalized.request, req, reply);
+			} catch (error) {
+				if (sendLauncherLookupFailure(reply, error)) return;
+				throw error;
+			}
+		});
 	}
 
 	postLauncherInput(
+		"validate",
+		async (input, req, reply) => {
+			const resolved = await deps.launcherService.resolveUiLauncherPreview(
+				req.params.launcherId,
+				input.launcherInput,
+			);
+			if (!resolved.ok) return { errors: resolved.errors } satisfies LauncherValidationResponseBody;
+			// Submission resolves the executable configuration again.
+			const result = await futureExecutionLifecycle.prepareLaunch(req.params.launcherId, input, {
+				resolvedLauncher: resolved.launcher,
+				futureExecutionId: req.query.futureExecutionId,
+			});
+			if (result.ok) return { errors: [] } satisfies LauncherValidationResponseBody;
+			if (result.outcome.kind === "invalid")
+				return { errors: result.outcome.issues } satisfies LauncherValidationResponseBody;
+			return sendLauncherMutationResponse(reply, deps, result.outcome);
+		},
+		{
+			querystring: {
+				type: "object",
+				properties: { futureExecutionId: { type: "string", minLength: 1, pattern: "\\S" } },
+			},
+		},
+	);
+
+	postLauncherInput("model-config-preview", async (input, req, reply) => {
+		const result = await buildLauncherModelConfigPreviewForLauncher({
+			launcherService: deps.launcherService,
+			scopedSettingsService: deps.scopedSettingsService,
+			launcherId: req.params.launcherId,
+			launcherInput: input.launcherInput,
+			modelConfig: input.modelConfig,
+			replaceModelConfig: input.modelConfigProvided,
+			processModelPolicy: deps.processModelPolicy,
+			modelStatusCache: deps.modelStatusCache,
+		});
+		if (!result) return reply.code(404).send({ error: "Launcher not found" });
+		if (!result.ok)
+			return reply.code(400).send({ errors: presentLaunchPlanPreparationIssues(result.errors) });
+		return { preview: result.preview } satisfies LauncherModelConfigPreviewResponseBody;
+	});
+
+	postLauncherInput(
 		"readiness",
-		(launcherId, input) =>
+		({ launcherInput }, { params }) =>
 			({
-				readiness: deps.launcherService.resolveUiReadiness?.(launcherId, input) ?? {
+				readiness: deps.launcherService.resolveUiReadiness?.(params.launcherId, launcherInput) ?? {
 					status: "ready",
 					issues: [],
 				},
@@ -226,9 +199,9 @@ export function registerLauncherRoutes(
 	);
 	postLauncherInput(
 		"options",
-		async (launcherId, input) =>
+		async ({ launcherInput }, { params }) =>
 			({
-				options: await deps.launcherService.resolveUiOptions(launcherId, input),
+				options: await deps.launcherService.resolveUiOptions(params.launcherId, launcherInput),
 			}) satisfies LauncherOptionsResponseBody,
 	);
 
@@ -239,16 +212,8 @@ export function registerLauncherRoutes(
 			if (!normalized.ok) {
 				return sendLauncherRequestNormalizationError(reply, normalized.error);
 			}
-			if (normalized.request.schedule.mode !== "now") {
-				return reply.code(400).send({
-					errors: [
-						{
-							code: "invalid_schedule",
-							message: "Immediate launches require schedule mode 'now'",
-						},
-					],
-				});
-			}
+			if (normalized.request.schedule.mode !== "now")
+				return invalidSchedule(reply, "Immediate launches require schedule mode 'now'");
 			const idempotencyKey = req.headers["idempotency-key"];
 			const started = await deps.launchCoordinator.start({
 				launcherId: req.params.launcherId,
@@ -281,39 +246,15 @@ export function registerLauncherRoutes(
 			}) satisfies ProcessLaunchRunsResponseBody,
 	);
 
-	app.post<{ Params: { launcherId: string }; Body: unknown }>(
-		"/api/launchers/:launcherId/future-launches",
-		async (req, reply) => {
-			const normalized = normalizeLauncherRequest(req.body);
-			if (!normalized.ok) {
-				return sendLauncherRequestNormalizationError(reply, normalized.error);
-			}
-			if (normalized.request.schedule.mode === "now") {
-				return reply.code(400).send({
-					errors: [
-						{
-							code: "invalid_schedule",
-							message: "Future launches require schedule mode 'once' or 'cron'",
-						},
-					],
-				});
-			}
-
-			try {
-				const prepared = await futureExecutionLifecycle.prepareLaunch(
-					req.params.launcherId,
-					normalized.request,
-				);
-				const result = prepared.ok
-					? await futureExecutionLifecycle.commitPreparedLaunch(prepared.prepared, {
-							actor: resolveActor(req),
-						})
-					: prepared.outcome;
-				return sendLauncherMutationResponse(reply, deps, result);
-			} catch (error) {
-				if (sendLauncherLookupFailure(reply, error)) return;
-				throw error;
-			}
-		},
-	);
+	postLauncherInput("future-launches", async (input, req, reply) => {
+		if (input.schedule.mode === "now")
+			return invalidSchedule(reply, "Future launches require schedule mode 'once' or 'cron'");
+		const prepared = await futureExecutionLifecycle.prepareLaunch(req.params.launcherId, input);
+		const result = prepared.ok
+			? await futureExecutionLifecycle.commitPreparedLaunch(prepared.prepared, {
+					actor: resolveActor(req),
+				})
+			: prepared.outcome;
+		return sendLauncherMutationResponse(reply, deps, result);
+	});
 }

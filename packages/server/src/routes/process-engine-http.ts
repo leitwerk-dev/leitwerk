@@ -7,6 +7,14 @@ import type { EngineFailure } from "../process-engine/types.js";
 
 export type ProcessEngineRouteVariant = "steer" | "abort" | "abort-turn" | "retry" | "continue";
 
+const reactivationFailure = "Process was reactivated, but the worker could not be started cleanly";
+const reconcileFailure = {
+	abort: "Process was aborted, but the worker could not be stopped cleanly",
+	"abort-turn": "Turn abort request was recorded, but the worker could not be signaled",
+	retry: reactivationFailure,
+	continue: reactivationFailure,
+};
+
 export interface ProcessEngineHttpFailure {
 	status: number;
 	body: Record<string, unknown>;
@@ -39,52 +47,16 @@ export function mapEngineFailure<T>(
 		};
 	}
 
-	switch (variant) {
-		case "steer":
-			if (result.code === "input_dispatch_failed") {
-				return { status: 503, body: { error: result.message } };
-			}
-			break;
-		case "abort":
-			if (result.code === "worker_reconcile_failed") {
-				return {
-					status: 503,
-					body: {
-						error: "Process was aborted, but the worker could not be stopped cleanly",
-						process: result.process,
-					},
-				};
-			}
-			break;
-		case "abort-turn":
-			if (result.code === "worker_supervisor_unavailable") {
-				return { status: 503, body: { error: result.message } };
-			}
-			if (result.code === "worker_unavailable") {
-				return { status: 409, body: { error: result.message } };
-			}
-			if (result.code === "worker_reconcile_failed") {
-				return {
-					status: 503,
-					body: {
-						error: "Turn abort request was recorded, but the worker could not be signaled",
-						process: result.process,
-					},
-				};
-			}
-			break;
-		case "retry":
-		case "continue":
-			if (result.code === "worker_reconcile_failed") {
-				return {
-					status: 503,
-					body: {
-						error: "Process was reactivated, but the worker could not be started cleanly",
-						process: result.process,
-					},
-				};
-			}
-			break;
+	if (variant === "steer" && result.code === "input_dispatch_failed")
+		return { status: 503, body: { error: result.message } };
+	if (variant === "abort-turn") {
+		if (result.code === "worker_supervisor_unavailable")
+			return { status: 503, body: { error: result.message } };
+		if (result.code === "worker_unavailable")
+			return { status: 409, body: { error: result.message } };
+	}
+	if (result.code === "worker_reconcile_failed" && variant !== "steer") {
+		return { status: 503, body: { error: reconcileFailure[variant], process: result.process } };
 	}
 	return {
 		status: 400,
