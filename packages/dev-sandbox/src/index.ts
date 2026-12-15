@@ -263,8 +263,12 @@ export async function createSandboxApp(
 					return reply.code(400).send({ error: "Scenario input must be an object" });
 				const launcherId = scenario.launcherId ?? `sandbox.${scenario.name}`;
 				const existing = deps.launchRuns.getByIdempotencyKey(requestId);
-				if (existing && existing.launcherId !== launcherId)
+				if (existing && existing.launcherId !== launcherId) {
+					// The same scene may have moved from a dedicated launcher to a shared one.
+					if (existing.launcherId === `sandbox.${scenario.name}`)
+						return reply.code(202).send({ launchRunId: existing.id, instanceId: null });
 					return reply.code(409).send({ error: "This request ID belongs to another launcher" });
+				}
 				let launcherInput: Record<string, unknown>;
 				try {
 					launcherInput =

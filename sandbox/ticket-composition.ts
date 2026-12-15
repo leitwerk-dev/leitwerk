@@ -24,7 +24,9 @@ const composition: SandboxCompositionFactory = (input) => {
 		gitlab.baseUrl.startsWith("http://127.0.0.1:")
 			? gitlab.baseUrl
 			: undefined;
-	const { forgejo, github, seedGitHub, registerReceipts } = localForges(input, { legacyOrigin });
+	const { forgejo, forgejoOrigin, github, seedGitHub, registerReceipts } = localForges(input, {
+		legacyOrigin,
+	});
 	const jira = new LocalJiraAdapter(
 		input.paths.directory,
 		legacyOrigin ?? "https://jira.sandbox.test",
@@ -75,7 +77,10 @@ const composition: SandboxCompositionFactory = (input) => {
 				{
 					manifest: { id: "forgejo", version: "1" },
 					setupServer: (api) =>
-						void setupForgejoIntegration(api, localIntegration(forgejo.client()), ticketCreation),
+						void setupForgejoIntegration(api, localIntegration(forgejo.client()), ticketCreation, {
+							// Only GitLab previously owned this installation's Settings identity.
+							settingsOrigin: legacyOrigin ? forgejoOrigin : undefined,
+						}),
 				},
 				{
 					manifest: { id: "github", version: "1" },

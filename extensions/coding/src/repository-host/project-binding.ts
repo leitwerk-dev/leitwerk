@@ -14,33 +14,38 @@ export interface RepositorySource {
 	clone_url?: string;
 }
 
-/** Bind launches and discovery to the same web origin, even when the API host differs. @internal */
-export function repositoryBinding(source?: RepositorySource) {
+/** @internal */
+export function repositoryBinding(source?: RepositorySource, origin?: string) {
 	if (source?.id === undefined) return;
 	return {
-		origin: new URL(source.html_url).origin,
+		origin: new URL(origin ?? source.html_url).origin,
 		repositoryId: source.id,
 		aliases: [source.ssh_url, ...(source.clone_url ? [source.clone_url] : [])],
 	};
 }
 
 /** @internal */
-export function registerRepositoryDiscovery(
+export function registerRepositoryDiscovery<
+	Client extends {
+		listRepositories(): Promise<readonly (RepositorySource & { full_name: string })[]>;
+	},
+>(
 	api: ServerExtensionAPI,
 	integration: {
 		profiles?(): readonly string[];
-		client(profile: string): {
-			listRepositories(): Promise<readonly (RepositorySource & { full_name: string })[]>;
-		};
+		client(profile: string): Client;
 	},
+	profileOrigin?: (client: Client) => string,
 ) {
 	const settings = api.get(scopedSettingsCapability);
 	if (!settings || Array.isArray(settings)) return;
 	settings.registerDiscovery("repository", async () => {
 		const subjects = [];
 		for (const profile of integration.profiles?.() ?? []) {
-			for (const repo of await integration.client(profile).listRepositories()) {
-				const binding = repositoryBinding(repo);
+			const client = integration.client(profile);
+			const origin = profileOrigin?.(client);
+			for (const repo of await client.listRepositories()) {
+				const binding = repositoryBinding(repo, origin);
 				if (!binding) continue;
 				subjects.push({
 					scopeType: "repository",

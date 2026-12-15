@@ -33,15 +33,6 @@ export function localForges(
 	function seedGitHub(name: "garden" | "workshop") {
 		const seed = { owner: "examples", name, directoryName: `github--examples--${name}` };
 		const { repository } = github.seed(seed);
-		// In the old ticket composition only GitLab owned a Settings identity.
-		// Leave existing Forgejo UI bindings alone in the delivery composition.
-		const garden = forgejo.state.repositories.find(
-			(r) => r.repository.full_name === "examples/garden",
-		)?.repository;
-		if (legacyOrigin && garden && new URL(garden.html_url).origin === legacyOrigin) {
-			garden.html_url = `${forgejoOrigin}/__local`;
-			forgejo.save();
-		}
 		const url = `${githubOrigin}/__local`;
 
 		// Earlier ticket workspaces shared one bare Garden repository and one HTTP
@@ -87,5 +78,5 @@ export function localForges(
 			});
 		}
 	}
-	return { forgejo, github, seedGitHub, registerReceipts };
+	return { forgejo, forgejoOrigin, github, seedGitHub, registerReceipts };
 }

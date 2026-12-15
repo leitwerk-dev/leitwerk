@@ -52,10 +52,16 @@ export function setupForgejoIntegration(
 		now?: () => number;
 		/** @public */
 		issueWatcherSource?: typeof forgejoIssueWatcherSource;
+		/** A single installation can expose a separate identity for Settings discovery. @internal */
+		settingsOrigin?: string;
 	} = {},
 ) {
 	api.provide(forgejoIntegration, integration);
-	registerRepositoryDiscovery(api, integration);
+	registerRepositoryDiscovery(
+		api,
+		integration,
+		(client) => options.settingsOrigin ?? client.profile.baseUrl,
+	);
 	const deps = api.get(coreHostCapabilities.serverSetup);
 	if (!deps || Array.isArray(deps)) return;
 	registerForgejoTools(api, integration, ticketCreation, deps.projects);

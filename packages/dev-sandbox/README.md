@@ -26,7 +26,8 @@ A scenario may instead set `launcherId` to use an existing launcher.
 `POST /__local/scenarios` accepts `{ name, requestId, input? }` and admits the launch
 through `/api/launchers/.../launch-runs` with `requestId` as its idempotency key.
 Optional `prepareLaunch(requestId, input, existingLaunch)` seeds adapters and returns
-launcher input. The harness rejects IDs owned by another launcher with HTTP 409.
+launcher input. If the scenario moved to a shared launcher, its earlier
+`sandbox.<name>` IDs still replay. IDs from other launchers return HTTP 409.
 For the same launcher, `existingLaunch` lets a scenario detect a previous admission,
 including one from the UI. Its durable writes must be idempotent. Throw
 `SandboxControlError(status, message)` to reject a request. Startup delays belong to

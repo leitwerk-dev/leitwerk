@@ -118,6 +118,17 @@ plainTest(
 		};
 		const sandbox = await startSandboxHarness(factory);
 		onTestFinished(() => sandbox.stop());
+		const legacy = sandbox.context.deps.launchRuns.create({
+			launcherId: "sandbox.relay",
+			idempotencyKey: "legacy-request",
+			origin: "ui",
+			steps: [],
+		});
+		const replay = await sandbox.admitScenario("relay", { requestId: "legacy-request" });
+		expect(replay).toMatchObject({ statusCode: 202, body: { launchRunId: legacy.id } });
+		expect(
+			(await sandbox.admitScenario("question", { requestId: "legacy-request" })).statusCode,
+		).toBe(409);
 		const rejected = await sandbox.admitScenario("relay", { requestId: "relay-request" });
 		expect(rejected).toEqual({ statusCode: 422, body: { error: "Not accepted" } });
 		const invalid = await sandbox.context.app.inject({
