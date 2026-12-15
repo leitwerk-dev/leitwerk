@@ -220,9 +220,6 @@ export function buildProcessWatcherRegistry(
 					config: structuredClone(watcher.config),
 					presentation: structuredClone(watcher.presentation),
 					launchModelConfig: structuredClone(watcher.launchModelConfig),
-					async resolveLaunch(event: unknown, ctx: LauncherContext = {}) {
-						return (await resolveLaunchAttempt(event, ctx))?.launchPlan ?? null;
-					},
 					resolveLaunchAttempt,
 				} satisfies RegisteredProcessWatcherLike,
 			};

@@ -182,7 +182,7 @@ export const ParkProcess: OperationSpec<ParkProcessInput> = {
 
 export interface QueueInputsInput {
 	instanceId: string;
-	queued: QueuedProcessInput[];
+	queued: readonly QueuedProcessInput[];
 	opts?: { dispatchErrorMessage?: string; actor?: Actor };
 }
 

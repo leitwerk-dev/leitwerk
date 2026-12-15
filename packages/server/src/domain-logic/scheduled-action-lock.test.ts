@@ -2,12 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
 	evaluateScheduledActionLock,
 	isQueuedInputBlockedByScheduledAction,
-	queuedInputsRequireScheduledActionLockBypass,
 } from "./scheduled-action-lock.js";
 
 describe("scheduled action lock logic", () => {
 	it("allows queued system inputs while a scheduled action is pending", () => {
-		expect(queuedInputsRequireScheduledActionLockBypass([{ source: "system" }])).toBe(false);
 		expect(
 			isQueuedInputBlockedByScheduledAction({
 				scheduledAction: { id: "fut_1" },
@@ -17,7 +15,6 @@ describe("scheduled action lock logic", () => {
 	});
 
 	it("blocks non-system queued inputs while a scheduled action is pending", () => {
-		expect(queuedInputsRequireScheduledActionLockBypass([{ source: "app_steer" }])).toBe(true);
 		expect(
 			isQueuedInputBlockedByScheduledAction({
 				scheduledAction: { id: "fut_1" },

@@ -1,44 +1,47 @@
-import { emptyPollResult } from "@leitwerk-dev/process-sdk";
+import { emptyPollResult, type PollResult } from "@leitwerk-dev/process-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPollingCoordinator } from "./polling-coordinator.js";
+
+const registration = {
+	id: "work-queue",
+	isEnabled: () => true,
+	pollInterval: () => "1s",
+};
 
 afterEach(() => {
 	vi.useRealTimers();
 });
 
 function logger() {
-	return {
-		warn: vi.fn(),
-		error: vi.fn(),
-	};
+	return { warn: vi.fn(), error: vi.fn() };
 }
 
 describe("polling coordinator", () => {
-	it("logs scheduled exceptions with poller context and continues polling", async () => {
+	it.each(["throws", "rejects"])("logs once and retries when pollOnce %s", async (mode) => {
 		vi.useFakeTimers();
 		const log = logger();
 		const failure = new Error("remote unavailable");
+		const pending = Promise.withResolvers<PollResult>();
 		const pollOnce = vi
-			.fn<() => Promise<ReturnType<typeof emptyPollResult>>>()
-			.mockRejectedValueOnce(failure)
-			.mockResolvedValue(emptyPollResult());
+			.fn(async () => emptyPollResult())
+			.mockImplementationOnce(() => {
+				if (mode === "throws") throw failure;
+				return pending.promise;
+			});
 		const coordinator = createPollingCoordinator(log);
-		coordinator.create({
-			id: "work-queue",
-			pollOnce,
-			isEnabled: () => true,
-			pollInterval: () => "1s",
-		});
+		coordinator.create({ ...registration, pollOnce });
 
 		try {
 			coordinator.start();
+			if (mode === "rejects") {
+				await vi.advanceTimersByTimeAsync(2_000);
+				pending.reject(failure);
+			}
 			await vi.advanceTimersByTimeAsync(0);
-
-			expect(log.error).toHaveBeenCalledWith(
+			expect(log.error).toHaveBeenCalledExactlyOnceWith(
 				{ pollerId: "work-queue", durationMs: expect.any(Number), err: failure },
 				expect.any(String),
 			);
-
 			await vi.advanceTimersByTimeAsync(1_000);
 			expect(pollOnce).toHaveBeenCalledTimes(2);
 		} finally {
@@ -46,76 +49,51 @@ describe("polling coordinator", () => {
 		}
 	});
 
-	it("logs completed poll results containing operational errors", async () => {
-		vi.useFakeTimers();
-		const log = logger();
-		const result = { ...emptyPollResult(), errors: ["repo#16:launch_failed"] };
-		const coordinator = createPollingCoordinator(log);
-		coordinator.create({
-			id: "work-queue",
-			pollOnce: async () => result,
-			isEnabled: () => true,
-			pollInterval: () => "1s",
-		});
-
-		try {
-			coordinator.start();
-			await vi.advanceTimersByTimeAsync(0);
-
-			expect(log.warn).toHaveBeenCalledWith(
-				{ pollerId: "work-queue", durationMs: expect.any(Number), result },
-				expect.any(String),
-			);
-		} finally {
-			await coordinator.stop();
-		}
-	});
-
 	it("rejects duplicate and late registrations", async () => {
 		const coordinator = createPollingCoordinator(logger());
-		const registration = {
-			id: "work-queue",
-			pollOnce: async () => emptyPollResult(),
-			isEnabled: () => true,
-			pollInterval: () => "1s",
-		};
-		coordinator.create(registration);
-		expect(() => coordinator.create(registration)).toThrow(/work-queue/);
+		const poller = { ...registration, pollOnce: async () => emptyPollResult() };
+		coordinator.create(poller);
+		expect(() => coordinator.create(poller)).toThrow(/work-queue/);
 		try {
 			coordinator.start();
-			expect(() => coordinator.create({ ...registration, id: "github" })).toThrow(/github/);
+			expect(() => coordinator.create({ ...poller, id: "github" })).toThrow(/github/);
 		} finally {
 			await coordinator.stop();
 		}
 	});
 
-	it("coalesces scheduled and explicit polls and drains work before shutdown", async () => {
+	it.each(["timer", "caller"])("shares and drains a slow poll started by the %s", async (start) => {
 		vi.useFakeTimers();
-		const pending = Promise.withResolvers<ReturnType<typeof emptyPollResult>>();
-		const result = emptyPollResult();
+		const log = logger();
+		const pending = Promise.withResolvers<PollResult>();
+		const result = { ...emptyPollResult(), errors: ["repo#16:launch_failed"] };
 		const pollOnce = vi.fn(() => pending.promise);
-		const coordinator = createPollingCoordinator(logger());
-		const poller = coordinator.create({
-			id: "work-queue",
-			pollOnce,
-			isEnabled: () => true,
-			pollInterval: () => "1s",
-		});
+		const coordinator = createPollingCoordinator(log);
+		const poller = coordinator.create({ ...registration, pollOnce });
 		try {
-			coordinator.start();
-			const explicitPoll = poller.poll();
+			if (start === "timer") coordinator.start();
+			const first = poller.poll();
+			if (start === "caller") coordinator.start();
+			const second = poller.poll();
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(pollOnce).toHaveBeenCalledTimes(1);
 
-			let stopped = false;
-			const stopping = coordinator.stop().then(() => {
-				stopped = true;
-			});
+			const stopped = vi.fn();
+			const stopping = coordinator.stop().then(stopped);
 			await vi.advanceTimersByTimeAsync(0);
-			expect(stopped).toBe(false);
+			expect(stopped).not.toHaveBeenCalled();
 			pending.resolve(result);
-			await expect(explicitPoll).resolves.toBe(result);
+			await expect(first).resolves.toBe(result);
+			await expect(second).resolves.toBe(result);
 			await stopping;
+			if (start === "timer") {
+				expect(log.warn).toHaveBeenCalledExactlyOnceWith(
+					{ pollerId: "work-queue", durationMs: 2_000, result },
+					expect.any(String),
+				);
+			} else {
+				expect(log.warn).not.toHaveBeenCalled();
+			}
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(pollOnce).toHaveBeenCalledTimes(1);
 		} finally {

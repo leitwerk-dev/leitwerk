@@ -1,4 +1,4 @@
-import { type LaunchRun, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
+import { ADMIN_ACTOR, type LaunchRun, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import { type ProcessLaunchPlan, SafeLaunchPreparationError } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { closeDatabase, createInMemoryDatabase } from "./db/database.js";
@@ -340,14 +340,20 @@ describe("LaunchCoordinator UI adapter failures", () => {
 });
 
 describe("LaunchCoordinator programmatic admission", () => {
-	it("creates one durable run and merges trusted process metadata", async () => {
+	it.each([
+		{ actor: undefined, expected: SYSTEM_ACTOR },
+		{ actor: ADMIN_ACTOR, expected: ADMIN_ACTOR },
+	])("creates one durable run with trusted metadata for $expected.kind", async ({
+		actor,
+		expected,
+	}) => {
 		const harness = createCoordinatorHarness();
 		const request = {
 			launcherId: "demo.ui",
 			launcherInput: { prompt: "hello" },
 			processMetadata: { delivery: { channelId: "channel-1", threadId: 7 } },
 		};
-		const opts = { idempotencyKey: "programmatic:channel-1:7:submission", actor: SYSTEM_ACTOR };
+		const opts = { idempotencyKey: "programmatic:channel-1:7:submission", actor };
 
 		const first = await harness.coordinator.startProgrammatic(request, opts);
 		const second = await harness.coordinator.startProgrammatic(request, opts);
@@ -368,7 +374,7 @@ describe("LaunchCoordinator programmatic admission", () => {
 					},
 				}),
 			}),
-			expect.objectContaining({ launchRunId: first.launchRunId }),
+			expect.objectContaining({ launchRunId: first.launchRunId, actor: expected }),
 		);
 	});
 
@@ -672,7 +678,7 @@ describe("LaunchCoordinator reconciliation", () => {
 				createProcessFromLaunchPlan: createProcess,
 			},
 		};
-		const request = { idempotencyKey: "watcher:demo:retry", actor: SYSTEM_ACTOR };
+		const request = { idempotencyKey: "watcher:demo:retry" };
 
 		Object.assign(processModelPolicy, services.processModelPolicy);
 		Object.assign(processLaunches, services.processLaunches);
@@ -680,7 +686,10 @@ describe("LaunchCoordinator reconciliation", () => {
 		const replayed = await coordinator.startWatcher(watcher, {}, request);
 
 		expect(replayed.launchRunId).toBe(retried.launchRunId);
-		expect(createProcess).toHaveBeenCalledOnce();
+		expect(createProcess).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			expect.objectContaining({ actor: SYSTEM_ACTOR }),
+		);
 		expect(repos.launchRuns.getByIdempotencyKey(request.idempotencyKey)).toMatchObject({
 			id: retried.launchRunId,
 			instanceId: process.id,

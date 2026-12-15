@@ -1,5 +1,4 @@
 import path from "node:path";
-import { type Actor, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import {
 	coreHostCapabilities,
 	createCapabilityAccessor,
@@ -9,15 +8,12 @@ import {
 	type LauncherRecentValuesServiceLike,
 	type PollingServiceLike,
 	type ProcessActionServiceLike,
-	type ProcessActionSummaryLike,
 	type ProcessLauncherService,
 	type ProcessLaunchPlanServiceLike,
 	type ProcessModelSelectionServiceLike,
 	type ProcessQuestionServiceLike,
 	type ProcessWatcherServiceLike,
-	type ProgrammaticLaunchRequestLike,
 	type ProvidedCapability,
-	type RegisteredProcessWatcherLike,
 	topicWikiCapability,
 	type WatcherCheckReporter,
 } from "@leitwerk-dev/process-sdk";
@@ -30,13 +26,14 @@ import type { ProcessEngine } from "../process-engine/types.js";
 import type { ProjectMutationService } from "../project-mutation-service.js";
 import type { ResultImageStore } from "../result-image-store.js";
 
+/** @internal */
 export function buildHostCapabilities(input: {
 	config: LeitwerkConfig;
 	baseDeps: RepositoryBundle;
 	projectMutations: ProjectMutationService;
 	commands: ProcessEngine;
 	integrationTools: IntegrationToolRegistry;
-	listVisibleActionsForProcess: (instanceId: string) => readonly ProcessActionSummaryLike[];
+	listVisibleActionsForProcess: ProcessActionServiceLike["listVisibleActions"];
 	launcherService: ProcessLauncherService;
 	launcherRecentValues: LauncherRecentValuesServiceLike;
 	launcherModelConfigs: LauncherModelConfigServiceLike;
@@ -52,120 +49,79 @@ export function buildHostCapabilities(input: {
 	launchCoordinator: LaunchCoordinator;
 	preProvidedCapabilities?: readonly ProvidedCapability[];
 }) {
-	const hostCapabilities = createCapabilityAccessor([
-		{ token: topicWikiCapability, value: createWikiIntegration(input.baseDeps.topicWiki) },
-		{
-			token: coreHostCapabilities.serverSetup,
-			value: {
-				async callIntegrationTool(
-					expected: import("@leitwerk-dev/domain").ProcessInstance,
-					projectKey: string,
-					name: string,
-					args: Record<string, unknown>,
-					signal: AbortSignal,
-				) {
-					const process = input.baseDeps.processes.getById(expected.id);
-					if (
-						!process ||
-						process.lifecycleStatus !== expected.lifecycleStatus ||
-						process.selectedTurnId !== expected.selectedTurnId ||
-						process.paramsJson !== expected.paramsJson ||
-						process.stateJson !== expected.stateJson ||
-						process.planRevision !== expected.planRevision
-					)
-						throw new Error("Process changed before maintenance delivery");
-					const projects = input.baseDeps.projects.listByInstance(process.id);
-					const project = projects.find((candidate) => candidate.key === projectKey);
-					const turn = input.baseDeps.turnRecords.listByInstance(process.id).at(-1);
-					if (!project || !turn)
-						throw new Error(
-							"Maintenance delivery requires a bound project and publication history",
-						);
-					return input.integrationTools.executeServer(
-						name,
-						{ ...args, projectKey },
-						{
-							process,
-							projects,
-							project,
-							turn,
-							idempotencyKey: `maintenance:${process.id}:${projectKey}:${name}`,
-						},
-						signal,
-					);
+	const hostCapabilities = createCapabilityAccessor();
+	hostCapabilities.provide(topicWikiCapability, createWikiIntegration(input.baseDeps.topicWiki));
+	hostCapabilities.provide(coreHostCapabilities.serverSetup, {
+		async callIntegrationTool(expected, projectKey, name, args, signal) {
+			const process = input.baseDeps.processes.getById(expected.id);
+			if (
+				!process ||
+				process.lifecycleStatus !== expected.lifecycleStatus ||
+				process.selectedTurnId !== expected.selectedTurnId ||
+				process.paramsJson !== expected.paramsJson ||
+				process.stateJson !== expected.stateJson ||
+				process.planRevision !== expected.planRevision
+			)
+				throw new Error("Process changed before maintenance delivery");
+			const projects = input.baseDeps.projects.listByInstance(process.id);
+			const project = projects.find((candidate) => candidate.key === projectKey);
+			const turn = input.baseDeps.turnRecords.listByInstance(process.id).at(-1);
+			if (!project || !turn)
+				throw new Error("Maintenance delivery requires a bound project and publication history");
+			return input.integrationTools.executeServer(
+				name,
+				{ ...args, projectKey },
+				{
+					process,
+					projects,
+					project,
+					turn,
+					idempotencyKey: `maintenance:${process.id}:${projectKey}:${name}`,
 				},
-				inspectCurrentTurnFailure: (instanceId: string) =>
-					inspectCurrentTurnFailure(input.baseDeps, instanceId),
-				get serverBaseUrl() {
-					return input.config.server.base_url;
-				},
-				get processWorkspacesDir() {
-					return path.resolve(input.config.storage.process_workspaces_dir);
-				},
-				externalWrites: input.baseDeps.externalWrites,
-				publications: input.baseDeps.publications,
-				processes: input.baseDeps.processes,
-				projects: input.projectMutations,
-				events: input.baseDeps.events,
-				commands: input.commands,
-				externalSources: input.externalSourceService,
-				processWatchers: input.processWatcherService,
-				watcherChecks: input.watcherChecks,
-				launchRuns: {
-					startProgrammatic(
-						request: ProgrammaticLaunchRequestLike,
-						opts: { idempotencyKey: string; actor?: Actor },
-					) {
-						return input.launchCoordinator.startProgrammatic(request, {
-							idempotencyKey: opts.idempotencyKey,
-							actor: opts.actor ?? SYSTEM_ACTOR,
-						});
-					},
-					startWatcher<TConfig, TEvent>(
-						watcher: RegisteredProcessWatcherLike<TConfig, TEvent>,
-						event: TEvent,
-						opts: { idempotencyKey: string; actor?: Actor },
-					) {
-						return input.launchCoordinator.startWatcher(watcher, event, {
-							idempotencyKey: opts.idempotencyKey,
-							actor: opts.actor ?? SYSTEM_ACTOR,
-						});
-					},
-				},
-				polling: input.polling,
-				repositoryCredentials: input.repositoryCredentials,
+				signal,
+			);
+		},
+		inspectCurrentTurnFailure: (instanceId) =>
+			inspectCurrentTurnFailure(input.baseDeps, instanceId),
+		get serverBaseUrl() {
+			return input.config.server.base_url;
+		},
+		get processWorkspacesDir() {
+			return path.resolve(input.config.storage.process_workspaces_dir);
+		},
+		externalWrites: input.baseDeps.externalWrites,
+		publications: input.baseDeps.publications,
+		processes: input.baseDeps.processes,
+		projects: input.projectMutations,
+		events: input.baseDeps.events,
+		commands: input.commands,
+		externalSources: input.externalSourceService,
+		processWatchers: input.processWatcherService,
+		watcherChecks: input.watcherChecks,
+		launchRuns: {
+			startProgrammatic: input.launchCoordinator.startProgrammatic,
+			startWatcher: input.launchCoordinator.startWatcher,
+		},
+		polling: input.polling,
+		repositoryCredentials: input.repositoryCredentials,
+	});
+	hostCapabilities.provide(coreHostCapabilities.operatorChannel, {
+		processActions: {
+			listVisibleActions: input.listVisibleActionsForProcess,
+			executeAction: input.commands.executeProcessAction,
+		},
+		launcherService: input.launcherService,
+		launcherRecentValues: input.launcherRecentValues,
+		launcherModelConfigs: input.launcherModelConfigs,
+		launchPlans: input.launchPlans,
+		processModelSelection: input.processModelSelection,
+		processQuestions: input.processQuestions,
+		resultImages: {
+			async get(instanceId, turnRecordId, imageId) {
+				return (await input.resultImages.get(instanceId, turnRecordId, imageId))?.bytes ?? null;
 			},
 		},
-		{
-			token: coreHostCapabilities.operatorChannel,
-			value: {
-				processActions: {
-					listVisibleActions(instanceId: string) {
-						return input.listVisibleActionsForProcess(instanceId);
-					},
-					async executeAction(
-						instanceId: string,
-						actionId: string,
-						inputValue: Record<string, unknown>,
-						opts?: NonNullable<Parameters<ProcessActionServiceLike["executeAction"]>[3]>,
-					) {
-						return input.commands.executeProcessAction(instanceId, actionId, inputValue, opts);
-					},
-				},
-				launcherService: input.launcherService,
-				launcherRecentValues: input.launcherRecentValues,
-				launcherModelConfigs: input.launcherModelConfigs,
-				launchPlans: input.launchPlans,
-				processModelSelection: input.processModelSelection,
-				processQuestions: input.processQuestions,
-				resultImages: {
-					async get(instanceId: string, turnRecordId: string, imageId: string) {
-						return (await input.resultImages.get(instanceId, turnRecordId, imageId))?.bytes ?? null;
-					},
-				},
-			},
-		},
-	]);
+	});
 
 	for (const cap of input.preProvidedCapabilities ?? []) {
 		hostCapabilities.provide(cap.token, cap.value);

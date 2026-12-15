@@ -295,7 +295,7 @@ export interface ProcessEngine {
 	updateProductRefs(instanceId: string, patch: ProcessProductRefPatch): Promise<EngineResult<void>>;
 	queueInputs(
 		instanceId: string,
-		queued: QueuedProcessInput[],
+		queued: readonly QueuedProcessInput[],
 		opts?: {
 			dispatchErrorMessage?: string;
 			actor?: Actor;

@@ -1,23 +1,21 @@
+import { isUnknownRecord } from "@leitwerk-dev/domain";
 import {
+	type Codec,
 	compileProcess,
 	defineProcess,
 	defineProcessWatcherSource,
 	type LauncherModelProfileSummary,
-	llmTurn,
 	parseProcessWatcherLaunchModelConfig,
 } from "@leitwerk-dev/process-sdk";
 import { beforeEach, describe, expect, it } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
-import type { ServerProcessModelPolicy } from "./process-model-policy/index.js";
+import { buildProcessActionRegistry } from "./process-action-registry.js";
+import { createServerProcessModelPolicy } from "./process-model-policy/index.js";
 import { buildProcessWatcherRegistry } from "./process-watcher-registry.js";
-
-interface TestParams {
-	issueKey: string;
-}
-
-interface TestState {
-	issueKey: string;
-}
+import {
+	createFixtureLlmTurn,
+	createProcessGraphRegistry,
+} from "./test-helpers/process-fixtures.js";
 
 const defaultModelProfiles: readonly LauncherModelProfileSummary[] = [
 	{ id: "claude_fast", provider: "anthropic", modelId: "claude", thinkingLevel: "medium" },
@@ -42,14 +40,13 @@ const testWatcherSource = defineProcessWatcherSource<TestWatcherConfig, TestWatc
 	id: "test_ticket",
 	label: "Test ticket source",
 	parseConfig(raw) {
-		const config = raw as { enabled?: boolean; project?: unknown; launch?: unknown };
-		if (typeof config.project !== "string" || config.project.trim() === "") {
+		if (!isUnknownRecord(raw) || typeof raw.project !== "string" || !raw.project.trim()) {
 			throw new Error("project must be a non-empty string");
 		}
 		return {
-			config: { project: config.project },
-			enabled: config.enabled !== false,
-			launchModelConfig: parseProcessWatcherLaunchModelConfig(config.launch),
+			config: { project: raw.project },
+			enabled: raw.enabled !== false,
+			launchModelConfig: parseProcessWatcherLaunchModelConfig(raw.launch),
 		};
 	},
 	presentConfig(config) {
@@ -60,51 +57,23 @@ const testWatcherSource = defineProcessWatcherSource<TestWatcherConfig, TestWatc
 	},
 });
 
-const declaration = defineProcess<TestParams, TestState>({
+const issueCodec: Codec<{ issueKey: string }> = {
+	parse(value) {
+		return {
+			issueKey: isUnknownRecord(value) && typeof value.issueKey === "string" ? value.issueKey : "",
+		};
+	},
+	serialize: (value) => value,
+};
+
+const declaration = defineProcess({
 	id: "test_process",
 	displayName: "Test Process",
 	entry: "triage",
-	paramsCodec: {
-		parse(value) {
-			const candidate = typeof value === "object" && value !== null ? value : {};
-			return {
-				issueKey:
-					typeof (candidate as { issueKey?: unknown }).issueKey === "string"
-						? (candidate as { issueKey: string }).issueKey
-						: "",
-			};
-		},
-		serialize(value) {
-			return value;
-		},
-	},
-	stateCodec: {
-		parse(value) {
-			const candidate = typeof value === "object" && value !== null ? value : {};
-			return {
-				issueKey:
-					typeof (candidate as { issueKey?: unknown }).issueKey === "string"
-						? (candidate as { issueKey: string }).issueKey
-						: "",
-			};
-		},
-		serialize(value) {
-			return value;
-		},
-	},
-	initialState(params) {
-		return { issueKey: params.issueKey };
-	},
-	turns: {
-		triage: llmTurn({
-			availableTools: [],
-			description: "Triage",
-			branchType: "primary",
-			context: "fresh",
-			prompt: async () => "triage",
-			turnEnd: { outcome: "done", params: {}, complete: true },
-		}),
-	},
+	paramsCodec: issueCodec,
+	stateCodec: issueCodec,
+	initialState: (params) => params,
+	turns: { triage: createFixtureLlmTurn("Triage") },
 	watchers: [
 		{
 			id: "ticket_default",
@@ -129,45 +98,32 @@ const declaration = defineProcess<TestParams, TestState>({
 	],
 });
 
-const testProcess = compileProcess(declaration);
+const processes = createProcessGraphRegistry([declaration]);
 
-function createConfig() {
-	const config = getDefaultConfig();
-	config.process_configs = {
-		test_process: {
-			turn_configs: {},
-			watchers: {
-				ticket_default: {
-					enabled: true,
-					project: "CLD",
-					poll_interval: "60s",
-					labels: { trigger: "use-leitwerk", done: "did-use-leitwerk" },
-					target_branch_label_prefix: "target-branch:",
-					launch: {
-						skills: ["grilling", "code-review"],
-						default_model_profile: "claude_fast",
-						turn_configs: { triage: { model_profile: "local_qwen" } },
-					},
-				},
+function createConfig(
+	launch: Record<string, unknown> = {
+		skills: ["grilling", "code-review"],
+		default_model_profile: "claude_fast",
+		turn_configs: { triage: { model_profile: "local_qwen" } },
+	},
+) {
+	return {
+		...getDefaultConfig(),
+		process_configs: {
+			test_process: {
+				turn_configs: {},
+				watchers: { ticket_default: { enabled: true, project: "CLD", launch } },
 			},
 		},
 	};
-	return config;
 }
 
-function createRegistry() {
-	return buildProcessWatcherRegistry(
-		{ processes: new Map([["test_process", testProcess]]) },
-		createConfig(),
-		{
-			modelProfiles: defaultModelProfiles,
-			getModelProfilesForProcess: (processId) =>
-				processId === "test_process" ? filteredModelProfiles : [],
-		},
-	);
-}
-
-function configuredWatcher(registry: ReturnType<typeof createRegistry>) {
+function configuredWatcher() {
+	const registry = buildProcessWatcherRegistry({ processes }, createConfig(), {
+		modelProfiles: defaultModelProfiles,
+		getModelProfilesForProcess: (processId) =>
+			processId === "test_process" ? filteredModelProfiles : [],
+	});
 	const watcher = registry.listBySource(testWatcherSource)[0];
 	if (!watcher) throw new Error("Expected configured test watcher");
 	return watcher;
@@ -186,45 +142,40 @@ describe("buildProcessWatcherRegistry", () => {
 	});
 
 	it("accepts removed watcher model defaults while retaining structural validation", () => {
-		const config = createConfig();
-		config.process_configs.test_process.watchers.ticket_default.launch = {
+		const config = createConfig({
 			default_model_profile: "removed_default",
 			turn_configs: { triage: { model_profile: "removed_turn_default" } },
-		};
-		const processModelPolicy = {
-			project: () => ({
-				availableProfiles: [],
-				llmTurns: [{ turnId: "triage", description: "Triage" }],
-			}),
-			evaluate: () => {
-				throw new Error("inherited watcher profiles must not be validated as explicit selections");
-			},
-			fingerprint: () => "",
-		} as unknown as ServerProcessModelPolicy;
-
+		});
+		const processModelPolicy = createServerProcessModelPolicy({
+			config,
+			processGraphs: processes,
+			processActionRegistry: buildProcessActionRegistry({ processes }),
+		});
+		const registry = buildProcessWatcherRegistry({ processes }, config, { processModelPolicy });
+		expect(registry.listAll()[0].launchModelConfig).toEqual({
+			defaultModelProfileId: "removed_default",
+			turnConfigs: { triage: { modelProfileId: "removed_turn_default" } },
+		});
+		const invalid = createConfig({ turn_configs: { unknown: { model_profile: "local_qwen" } } });
 		expect(() =>
-			buildProcessWatcherRegistry({ processes: new Map([["test_process", testProcess]]) }, config, {
-				processModelPolicy,
-			}),
-		).not.toThrow();
+			buildProcessWatcherRegistry({ processes }, invalid, { processModelPolicy }),
+		).toThrow(/unknown.*LLM turn/);
 	});
 
 	it("canonicalizes watcher-provided titles in launch plans", async () => {
-		const registry = createRegistry();
-		const resolved = await configuredWatcher(registry).resolveLaunch({
+		const attempt = await configuredWatcher().resolveLaunchAttempt({
 			issueKey: "CLD-101",
 			summary: "  Implement\n caching layer  ",
 		});
 
-		expect(resolved?.processInput.title).toBe("Implement caching layer");
-		expect(resolved?.processInput.externalId).toBe("CLD-101");
+		expect(attempt?.launchConfig.title).toBe("  Implement\n caching layer  ");
+		expect(attempt?.launchPlan.processInput.title).toBe("Implement caching layer");
+		expect(attempt?.launchPlan.processInput.externalId).toBe("CLD-101");
 	});
 
 	it("returns null when a watcher match rejects the payload", async () => {
-		const registry = createRegistry();
-
 		await expect(
-			configuredWatcher(registry).resolveLaunch({
+			configuredWatcher().resolveLaunchAttempt({
 				issueKey: "CLD-102",
 				reject: true,
 			}),
@@ -233,20 +184,19 @@ describe("buildProcessWatcherRegistry", () => {
 	});
 
 	it("adds watcher metadata and configured launch model config", async () => {
-		const registry = createRegistry();
-
-		const resolved = await configuredWatcher(registry).resolveLaunch({
+		const watcher = configuredWatcher();
+		const attempt = await watcher.resolveLaunchAttempt({
 			issueKey: "CLD-103",
 			summary: "Watcher metadata",
 		});
 
-		expect(configuredWatcher(registry).launchModelConfig).toEqual({
+		expect(watcher.launchModelConfig).toEqual({
 			defaultModelProfileId: "claude_fast",
 			turnConfigs: { triage: { modelProfileId: "local_qwen" } },
 		});
-		expect(resolved?.launcherId).toBe("test_process.ticket_default");
-		expect(resolved?.skillIds).toEqual(["grilling", "code-review"]);
-		expect(resolved?.processInput.metadata).toEqual({
+		expect(attempt?.launchPlan.launcherId).toBe("test_process.ticket_default");
+		expect(attempt?.launchPlan.skillIds).toEqual(["grilling", "code-review"]);
+		expect(attempt?.launchPlan.processInput.metadata).toEqual({
 			processWatcherId: "ticket_default",
 			processWatcherSourceId: "test_ticket",
 			processWatcherConfigPath: "process_configs.test_process.watchers.ticket_default",
@@ -254,18 +204,15 @@ describe("buildProcessWatcherRegistry", () => {
 	});
 
 	it("passes process-filtered model profiles to watcher matches and resolution", async () => {
-		const registry = createRegistry();
-
-		await configuredWatcher(registry).resolveLaunch({ issueKey: "CLD-104" });
+		await configuredWatcher().resolveLaunchAttempt({ issueKey: "CLD-104" });
 
 		expect(observedWatcherContexts).toEqual([filteredModelProfiles, filteredModelProfiles]);
 	});
 
 	it("preserves explicitly supplied model profiles in watcher context", async () => {
-		const registry = createRegistry();
 		const explicitProfiles = [defaultModelProfiles[0]];
 
-		await configuredWatcher(registry).resolveLaunch(
+		await configuredWatcher().resolveLaunchAttempt(
 			{ issueKey: "CLD-105" },
 			{
 				modelProfiles: explicitProfiles,

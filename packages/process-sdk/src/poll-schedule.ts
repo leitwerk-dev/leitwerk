@@ -31,8 +31,3 @@ export function emptyPollResult(): PollResult {
 		errors: [],
 	};
 }
-
-/** @internal */
-export interface PollResultWithErrors {
-	readonly errors: readonly string[];
-}

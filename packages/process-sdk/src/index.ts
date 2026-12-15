@@ -254,7 +254,6 @@ export {
 	createPollSchedule,
 	emptyPollResult,
 	type PollResult,
-	type PollResultWithErrors,
 } from "./poll-schedule.js";
 export { buildProcessFlowView } from "./process-flow-view.js";
 export {
