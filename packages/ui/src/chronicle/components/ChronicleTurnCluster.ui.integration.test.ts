@@ -20,7 +20,7 @@ function cluster(overrides: Partial<ChronicleTurnClusterItem> = {}): ChronicleTu
 		sections: [{ kind: "turn_result", markdown: "Update the garden notes." }],
 		modelProfileId: "sandbox",
 		usage: null,
-		piInput: null,
+		prompt: null,
 		facts: {
 			startedAt: "2026-09-10T10:00:00Z",
 			endedAt: "2026-09-10T10:00:03.400Z",
@@ -98,12 +98,7 @@ describe("chronicle turn disclosure", () => {
 	it("opens the actual prompt independently of the result and shows reported cost without token counters", async () => {
 		const target = await render(
 			cluster({
-				piInput: {
-					fullPrompt: "Update the watering notes.",
-					parts: [],
-					createdAt: "2026-09-10T10:00:00Z",
-					userInput: null,
-				},
+				prompt: "Update the watering notes.",
 				usage: {
 					input: 4200,
 					output: 300,
@@ -169,12 +164,7 @@ describe("result reading order", () => {
 						resultSummary: "PR #53 updated with commit abc123.",
 					},
 				],
-				piInput: {
-					fullPrompt: "Publish the change.",
-					parts: [],
-					createdAt: "2026-09-10T10:00:00Z",
-					userInput: null,
-				},
+				prompt: "Publish the change.",
 			}),
 		);
 		expect(

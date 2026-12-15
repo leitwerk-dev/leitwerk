@@ -20,9 +20,7 @@ type ChronicleInput = Pick<
 	"id" | "sequence" | "source" | "kind" | "bodyMarkdown" | "receivedAt" | "consumedAt"
 >;
 
-import { formatDefinition } from "../../lib/format";
 import { getProcessTerminalRailTitle, type ProcessTerminalStatus } from "../../lib/format.js";
-import { truncateText } from "../../lib/markdown";
 import { hasDisplayableText } from "../../lib/pi-stream.js";
 
 type TurnRecordView = ProcessTimelineTurnSummary;
@@ -54,11 +52,6 @@ export interface ChronicleThinkingSection {
 	previewTruncated: boolean;
 	toolCallCount: number;
 	traceItemCount: number;
-}
-
-export interface ChroniclePiInputSummary {
-	fullPrompt: string;
-	createdAt: string;
 }
 
 export interface ChronicleTurnFacts {
@@ -107,7 +100,7 @@ export interface ChronicleTurnClusterItem {
 	sections: ChronicleTurnClusterSection[];
 	modelProfileId: string | null;
 	usage: TurnUsageSnapshot | null;
-	piInput: ChroniclePiInputSummary | null;
+	prompt: string | null;
 	facts: ChronicleTurnFacts;
 	failure?: { summary: string };
 }
@@ -172,13 +165,12 @@ export interface ChronicleLiveTailItem {
 	state: "tool_running" | "thinking" | "streaming" | "waiting";
 	stateLabel: string;
 	activitySummary?: string;
-	copy: string;
+	waitingPreview: string | null;
 	assistantTextPreview: string;
 	reasoningSection: ChronicleThinkingSection | null;
 	toolCall: CompactActiveTurnSnapshot["currentTool"];
 	usage: TurnUsageSnapshot | null;
 	modelProfileId: string | null;
-	piInput: ChroniclePiInputSummary | null;
 	facts: ChronicleTurnFacts;
 }
 
@@ -310,18 +302,6 @@ function sourceLabel(source: ProcessInput["source"]): string {
 	}
 }
 
-function toPiInputSummary(preview: TurnTracePreview | undefined): ChroniclePiInputSummary | null {
-	const previewInput = preview?.piInput;
-	const fullPrompt = previewInput?.userInputPreview ?? "";
-	if (fullPrompt.trim() === "") {
-		return null;
-	}
-	return {
-		fullPrompt,
-		createdAt: previewInput?.createdAt ?? "",
-	};
-}
-
 function hasChronicleInputBody(input: ChronicleInput): boolean {
 	return hasDisplayableText(input.bodyMarkdown);
 }
@@ -428,7 +408,7 @@ function buildTurnClusterItem(input: {
 		sections,
 		modelProfileId: turnRecord.modelProfileId,
 		usage: turnTracePreview?.usage ?? null,
-		piInput: toPiInputSummary(turnTracePreview),
+		prompt: turnTracePreview?.piInput?.userInputPreview ?? null,
 		facts: { startedAt: turnRecord.startedAt, endedAt: turnRecord.endedAt },
 		failure:
 			turnRecord.outcome === "failed"
@@ -526,14 +506,6 @@ function buildLiveTail(input: {
 			(turnRecord.turnType === "llm" && !preparationCompleted && !hasModelActivity))
 			? progressSummary
 			: undefined;
-	const copy =
-		state === "tool_running"
-			? `Running ${formatDefinition(runningToolCall?.toolName ?? "tool")}…`
-			: state === "thinking"
-				? (reasoningSection?.preview ?? "")
-				: state === "streaming"
-					? truncateText(assistantText, 320)
-					: getChronicleTurnPreview(turnRecord, 220) || "Waiting for more activity…";
 	const stateLabel =
 		activitySummary ??
 		(state === "tool_running"
@@ -560,7 +532,10 @@ function buildLiveTail(input: {
 		state,
 		stateLabel,
 		activitySummary,
-		copy,
+		waitingPreview:
+			state === "waiting"
+				? getChronicleTurnPreview(turnRecord, 220) || "Waiting for more activity…"
+				: null,
 		assistantTextPreview: reasoningPreviewTail(assistantText),
 		reasoningSection:
 			reasoningSection ??
@@ -570,7 +545,6 @@ function buildLiveTail(input: {
 		toolCall: runningToolCall,
 		usage: activeTurn?.usage ?? null,
 		modelProfileId: turnRecord.modelProfileId,
-		piInput: toPiInputSummary(turnTracePreview),
 		facts: {
 			startedAt: turnRecord.startedAt ?? activeTurn?.startedAt ?? null,
 			endedAt: turnRecord.endedAt,

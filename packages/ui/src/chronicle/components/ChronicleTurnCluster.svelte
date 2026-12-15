@@ -56,7 +56,7 @@ const hasReasoning = $derived(
 	),
 );
 const progress = $derived(cluster.sections.find((section) => section.kind === "turn_progress"));
-const prompt = $derived(isLlm ? cluster.piInput?.fullPrompt.trim() : null);
+const prompt = $derived(isLlm ? cluster.prompt?.trim() : null);
 const compactResult = $derived(
 	Boolean(
 		result &&

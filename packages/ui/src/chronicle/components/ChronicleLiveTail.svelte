@@ -108,8 +108,8 @@ const screenReaderStatus = $derived.by(() => {
 		{#if !openQuestionRequest && !isThinking}<p class="live-copy" role="status">{liveTail.stateLabel}{#if liveTail.toolCall} · {formatDefinition(liveTail.toolCall.toolName)}{/if}{#if liveTail.activitySummary && liveTail.progressRecordedAt} <time class="activity-time" datetime={liveTail.progressRecordedAt} title={new Date(liveTail.progressRecordedAt).toLocaleString()}>Updated {formatRelativeTime(liveTail.progressRecordedAt)}</time>{/if}</p>{/if}
 		{#if liveTail.assistantTextPreview}
 			<div class="live-result"><p>{liveTail.assistantTextPreview}</p></div>
-		{:else if !liveTail.activitySummary && !liveTail.reasoningSection && liveTail.state !== "tool_running"}
-			<p class="live-copy">{liveTail.copy}</p>
+		{:else if !liveTail.activitySummary && !liveTail.reasoningSection && liveTail.waitingPreview}
+			<p class="live-copy">{liveTail.waitingPreview}</p>
 		{/if}
 
 		{#if liveTail.progress && !prepared && hasProgressDetails}

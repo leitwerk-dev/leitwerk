@@ -332,10 +332,7 @@ describe("buildChronicleProjection", () => {
 			},
 		});
 		expect(projection.promptItem?.text).toBe(prompt);
-		expect(clusters(projection)[0].piInput).toEqual({
-			fullPrompt: prompt,
-			createdAt: "2026-04-18T10:00:00.000Z",
-		});
+		expect(clusters(projection)[0].prompt).toBe(prompt);
 		expect(extractChronicleReasoningTurnRecordIds(projection)).toEqual(["trn_1"]);
 	});
 
@@ -371,7 +368,6 @@ describe("buildChronicleProjection", () => {
 			preview,
 			previewTruncated: false,
 		});
-		expect(projection.liveTail?.copy).toBe(preview);
 	});
 
 	it("keeps a durable result even when it matches the assistant preview", () => {
@@ -453,7 +449,6 @@ describe("buildChronicleProjection", () => {
 		});
 		expect(projection.liveTail).toMatchObject({
 			state: "tool_running",
-			copy: "Running Read…",
 			toolCall: tool,
 			reasoningSection: { toolCallCount: 1 },
 		});
