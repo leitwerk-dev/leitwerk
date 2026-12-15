@@ -47,6 +47,7 @@ export function createRepositoryChangeLauncher<
 	/** @internal */
 	integration(dependencies: D): {
 		/** @internal */ profiles?(): readonly string[];
+		/** @internal */ settingsOrigin?(profile: string, repository: R): string;
 		/** @internal */ client(profile: string): {
 			/** @internal */ listRepositories(): Promise<readonly R[]>;
 			/** @internal */ resolveGitIdentity(profile: string): Promise<I>;
@@ -79,6 +80,7 @@ export function createRepositoryChangeLauncher<
 		title: string,
 		identity: I,
 		repository: NoInfer<R>,
+		settingsOrigin?: string,
 	): ProcessLaunchConfig<P>;
 	/** @internal */
 	preparationChecks(params: P, dependencies: () => D): readonly LaunchPreparationCheck<P>[];
@@ -106,6 +108,12 @@ export function createRepositoryChangeLauncher<
 	async function resolveGitIdentity(profile: string): Promise<I> {
 		if (!profile) throw new Error(`A ${provider} profile is required to resolve Git identity`);
 		return integration().client(profile).resolveGitIdentity(profile);
+	}
+	async function launchConfig(params: P, title: string, repository: R) {
+		const profile = options.profile(params);
+		const identity = await resolveGitIdentity(profile);
+		const origin = integration().settingsOrigin?.(profile, repository);
+		return options.launchConfig(params, title, identity, repository, origin);
 	}
 	/** @internal */
 	function preparationChecks(
@@ -152,8 +160,7 @@ export function createRepositoryChangeLauncher<
 			const title = issue.title.trim();
 			const body = issue.body?.trim() ?? "";
 			const binding = resolveProfiles(profile);
-			const identity = await resolveGitIdentity(profile);
-			return options.launchConfig(
+			return launchConfig(
 				{
 					...options.params(repository, {
 						...binding,
@@ -168,7 +175,6 @@ export function createRepositoryChangeLauncher<
 					doneLabel: labels.done,
 				},
 				title,
-				identity,
 				repository,
 			);
 		},
@@ -270,7 +276,6 @@ export function createRepositoryChangeLauncher<
 				} catch (error) {
 					return invalid(profileField, (error as Error).message);
 				}
-				const identity = await resolveGitIdentity(profile);
 				const workBranch = buildAutoWorkBranchFromSeed(
 					prompt,
 					`${repository.ssh_url}:${repository.default_branch}`,
@@ -281,7 +286,7 @@ export function createRepositoryChangeLauncher<
 				};
 				return {
 					ok: true,
-					launchConfig: options.launchConfig(params, prompt, identity, repository),
+					launchConfig: await launchConfig(params, prompt, repository),
 				};
 			},
 		},

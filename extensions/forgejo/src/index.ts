@@ -2,7 +2,9 @@ import { registerRepositoryDiscovery } from "@leitwerk-dev/coding/repository-hos
 import {
 	coreHostCapabilities,
 	type LeitwerkExtensionModule,
+	repositorySettingsIdentity,
 	type ServerExtensionAPI,
+	scopedSettingsCapability,
 } from "@leitwerk-dev/process-sdk";
 import { type ForgejoIntegration, forgejoIntegration } from "./capability.js";
 import { ForgejoClient, parseForgejoProfiles, parseForgejoTicketCreationConfig } from "./client.js";
@@ -24,14 +26,23 @@ const extension: LeitwerkExtensionModule = {
 	setupServer(api, config) {
 		const profiles = parseForgejoProfiles(config);
 		const ticketCreation = parseForgejoTicketCreationConfig(config);
+		const settings = api.get(scopedSettingsCapability);
+		function requireProfile(name: string) {
+			const profile = profiles.get(name);
+			if (!profile) throw new Error(`Unknown Forgejo profile '${name}'`);
+			return profile;
+		}
 		const integration: ForgejoIntegration = {
-			profiles() {
-				return [...profiles.keys()].sort();
-			},
-			client(profile) {
-				const value = profiles.get(profile);
-				if (!value) throw new Error(`Unknown Forgejo profile '${profile}'`);
-				return new ForgejoClient(value);
+			profiles: () => [...profiles.keys()].sort(),
+			client: (name) => new ForgejoClient(requireProfile(name)),
+			settingsOrigin(name, repo) {
+				const origin = new URL(requireProfile(name).baseUrl).origin;
+				const web = new URL(repo.html_url).origin;
+				// Earlier launches bound the website when discovery had not yet run.
+				if (origin === web || !settings || Array.isArray(settings)) return origin;
+				const retained = (url: string) =>
+					settings.findSubject("repository", repositorySettingsIdentity(url, repo.id));
+				return !retained(origin) && retained(web) ? web : origin;
 			},
 		};
 		setupForgejoIntegration(api, integration, ticketCreation);
@@ -52,16 +63,10 @@ export function setupForgejoIntegration(
 		now?: () => number;
 		/** @public */
 		issueWatcherSource?: typeof forgejoIssueWatcherSource;
-		/** A single installation can expose a separate identity for Settings discovery. @internal */
-		settingsOrigin?: string;
 	} = {},
 ) {
 	api.provide(forgejoIntegration, integration);
-	registerRepositoryDiscovery(
-		api,
-		integration,
-		(client) => options.settingsOrigin ?? client.profile.baseUrl,
-	);
+	registerRepositoryDiscovery(api, integration);
 	const deps = api.get(coreHostCapabilities.serverSetup);
 	if (!deps || Array.isArray(deps)) return;
 	registerForgejoTools(api, integration, ticketCreation, deps.projects);

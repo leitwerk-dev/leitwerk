@@ -25,27 +25,21 @@ export function repositoryBinding(source?: RepositorySource, origin?: string) {
 }
 
 /** @internal */
-export function registerRepositoryDiscovery<
-	Client extends {
-		listRepositories(): Promise<readonly (RepositorySource & { full_name: string })[]>;
-	},
->(
+export function registerRepositoryDiscovery<R extends RepositorySource & { full_name: string }>(
 	api: ServerExtensionAPI,
 	integration: {
 		profiles?(): readonly string[];
-		client(profile: string): Client;
+		client(profile: string): { listRepositories(): Promise<readonly R[]> };
+		settingsOrigin?(profile: string, repository: R): string;
 	},
-	profileOrigin?: (client: Client) => string,
 ) {
 	const settings = api.get(scopedSettingsCapability);
 	if (!settings || Array.isArray(settings)) return;
 	settings.registerDiscovery("repository", async () => {
 		const subjects = [];
 		for (const profile of integration.profiles?.() ?? []) {
-			const client = integration.client(profile);
-			const origin = profileOrigin?.(client);
-			for (const repo of await client.listRepositories()) {
-				const binding = repositoryBinding(repo, origin);
+			for (const repo of await integration.client(profile).listRepositories()) {
+				const binding = repositoryBinding(repo, integration.settingsOrigin?.(profile, repo));
 				if (!binding) continue;
 				subjects.push({
 					scopeType: "repository",

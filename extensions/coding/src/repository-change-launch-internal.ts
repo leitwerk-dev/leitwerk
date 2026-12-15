@@ -105,9 +105,10 @@ export function repositoryIssueChangeLaunchConfig<
 	repository: string,
 	metadata: Record<string, unknown>,
 	source?: RepositorySource,
+	settingsOrigin?: string,
 ): ProcessLaunchConfig<P> {
 	const issue = params.origin === "issue";
-	const settingsRepository = repositoryBinding(source);
+	const settingsRepository = repositoryBinding(source, settingsOrigin);
 	return {
 		processId: `${provider}_repo_change_process`,
 		params,

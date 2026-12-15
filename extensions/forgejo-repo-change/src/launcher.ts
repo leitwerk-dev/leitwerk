@@ -49,6 +49,7 @@ export function forgejoRepoChangeLaunchConfig(
 	title: string,
 	gitIdentity: ForgejoGitIdentity,
 	repository?: ForgejoRepository,
+	settingsOrigin?: string,
 ): ProcessLaunchConfig<ForgejoRepoChangeParams> {
 	const { owner, repo, forgejoProfile: profile, woodpeckerProfile } = params;
 	const issue = isIssueOrigin(params);
@@ -63,6 +64,7 @@ export function forgejoRepoChangeLaunchConfig(
 			"leitwerk.gitIdentity": gitIdentity,
 		},
 		repository,
+		settingsOrigin,
 	);
 }
 

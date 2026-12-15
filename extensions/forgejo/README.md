@@ -78,11 +78,10 @@ server-owned.
 
 `ForgejoClientLike` describes the public client contract. Alternate compositions
 can call `setupForgejoIntegration` with an implementation and an optional provider
-clock. Settings discovery keeps the configured profile origin and repository
-ID even when the repository website uses another host. Clone URLs are aliases.
-An injected client for a single installation can supply `options.settingsOrigin`
-without changing the API origin used to validate ticket approvals. Tools,
-durable writes and issue/PR polling remain shared.
+clock. An injected integration uses the repository website for Settings by
+default. It can supply `settingsOrigin` without changing the API origin used
+to validate ticket approvals. Tools, durable writes and issue/PR polling remain
+shared.
 Confirmed ticket readback after a lost response records the durable receipt even
 when the original create response was unavailable.
 
@@ -167,6 +166,9 @@ they are not recreated. Ticket markers and receipt shapes remain unchanged.
 
 Conflict reporting uses `createConflictReporter(kind)` and the shared poll reporter. Polling retains its existing generation queueing policy.
 
-The Settings repository refresh discovers repositories through configured profiles.
-Provider origin and stable repository ID define identity; known clone URLs are
-aliases. Execution uses retained identities without requiring external rediscovery.
+Settings refresh, UI launches and issue watchers identify a repository by its
+configured profile origin and stable repository ID. Clone URLs are aliases.
+When the website uses another host, an older launch may already have saved
+the repository under its website origin. All three paths keep that identity
+unless a profile-origin identity already exists. Execution uses retained
+identities without requiring external rediscovery.

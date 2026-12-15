@@ -77,10 +77,15 @@ const composition: SandboxCompositionFactory = (input) => {
 				{
 					manifest: { id: "forgejo", version: "1" },
 					setupServer: (api) =>
-						void setupForgejoIntegration(api, localIntegration(forgejo.client()), ticketCreation, {
-							// Only GitLab previously owned this installation's Settings identity.
-							settingsOrigin: legacyOrigin ? forgejoOrigin : undefined,
-						}),
+						void setupForgejoIntegration(
+							api,
+							{
+								...localIntegration(forgejo.client()),
+								// Only GitLab previously owned the listener's Settings identity.
+								settingsOrigin: () => forgejoOrigin,
+							},
+							ticketCreation,
+						),
 				},
 				{
 					manifest: { id: "github", version: "1" },
