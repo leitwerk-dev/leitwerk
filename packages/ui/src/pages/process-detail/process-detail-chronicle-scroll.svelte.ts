@@ -574,7 +574,10 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			!isInitializingToBottom &&
 			!shouldFollowLiveTail
 		) {
-			activeAnchorOverrideId ??= activeAnchorId;
+			// A manual scroll to the end can hide the return button before the
+			// next anchor sync. Preserve an existing selection on that height
+			// change, but never restore the item the reader just scrolled past.
+			if (previous.width !== viewport.clientWidth) activeAnchorOverrideId ??= activeAnchorId;
 			// Ignore only the scroll caused by reflow, not the next manual scroll after a resize.
 			reflowScrollTop = previous.scrollTop !== viewport.scrollTop ? viewport.scrollTop : null;
 		} else if (previous?.viewport !== viewport) {
