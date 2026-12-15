@@ -13,12 +13,25 @@ import { parse } from "yaml";
 import { run } from "./command.js";
 import type { DevelopmentOptions } from "./selection.js";
 
+let localGitVars: string[] | undefined;
+
+function coreGitEnv() {
+	// Hooks export repository paths. Keep the caller's Git configuration and credentials.
+	localGitVars ??= execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" })
+		.trim()
+		.split("\n")
+		.filter((key) => !key.startsWith("GIT_CONFIG"));
+	const env = { ...process.env };
+	for (const key of localGitVars) delete env[key];
+	return env;
+}
+
 function git(cwd: string, ...args: string[]) {
 	return execFileSync("git", args, {
 		cwd,
 		encoding: "utf8",
 		stdio: "pipe",
-		env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
+		env: { ...coreGitEnv(), GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
 	}).trim();
 }
 
@@ -62,13 +75,15 @@ async function cloneCore(root: string, checkout: string, options: DevelopmentOpt
 	mkdirSync(path.dirname(checkout), { recursive: true });
 	const temp = mkdtempSync(`${checkout}.clone-`);
 	try {
+		const env = coreGitEnv();
 		await run("git", ["clone", "--no-checkout", "--filter=blob:none", "--", repository, temp], {
 			cwd: root,
+			env,
 		});
-		await run("git", ["fetch", "origin", revision], { cwd: temp });
+		await run("git", ["fetch", "origin", revision], { cwd: temp, env });
 		const commit = git(temp, "rev-parse", "--verify", "FETCH_HEAD^{commit}");
 		const start = options.revision ? commit : releaseSource(temp, commit);
-		await run("git", ["switch", "-c", "development", start], { cwd: temp });
+		await run("git", ["switch", "-c", "development", start], { cwd: temp, env });
 		renameSync(temp, checkout);
 	} finally {
 		rmSync(temp, { recursive: true, force: true });

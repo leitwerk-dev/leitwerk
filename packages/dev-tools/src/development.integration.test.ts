@@ -229,6 +229,20 @@ describe("extension development commands", () => {
 		);
 	}, 30_000);
 
+	it("keeps the extension's Git environment out of core selection and status", async () => {
+		const { root, options, source } = coreFixture();
+		git(root, "init", "-b", "extension");
+		const head = commit(root, "extension");
+		vi.stubEnv("GIT_DIR", path.join(root, ".git"));
+		vi.stubEnv("GIT_WORK_TREE", root);
+		vi.stubEnv("GIT_INDEX_FILE", path.join(root, ".git/index"));
+
+		const checkout = await prepareCheckout(root, path.join(root, "core"), options);
+		expect(coreStatus(root, checkout)).toContain(`Checkout: development ${source}`);
+		expect(git(root, "rev-parse", "HEAD")).toBe(head);
+		expect(git(root, "status", "--porcelain", "--untracked-files=no")).toBe("");
+	}, 30_000);
+
 	it("keeps the pin when a release marker points outside main or disagrees with the parent", async () => {
 		const { root, seed, options, revision, source } = coreFixture();
 		for (const [branch, marker] of [
