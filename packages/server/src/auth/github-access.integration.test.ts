@@ -102,16 +102,36 @@ async function setup(withSockets = false) {
 				);
 			case "/repos/leitwerk-dev/leitwerk/collaborators/alice":
 				return new Response(null, { status: state.collaboration });
+			case "/installation/repositories":
+				return json({ repositories: [state.scopedRepository] });
 			default:
 				throw new Error(`Unexpected GitHub request ${init?.method} ${path}`);
 		}
 	});
+	function pause(endpoint: string) {
+		const original = fake.getMockImplementation();
+		assert(original);
+		const started = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		fake.mockImplementation(async (url, init) => {
+			const response = await original(url, init);
+			if (new URL(String(url)).pathname === endpoint) {
+				fake.mockImplementation(original);
+				started.resolve();
+				await resume.promise;
+			}
+			return response;
+		});
+		return { started, resume };
+	}
+	const logger = { warn: vi.fn(), info: vi.fn() };
 	const restart = () =>
 		createAuthService({
 			config,
 			repos,
 			githubClient: createGithubOauthClient(fake),
 			githubAppFetch: fake,
+			logger,
 		});
 	const auth = restart();
 	const app = Fastify();
@@ -162,6 +182,8 @@ async function setup(withSockets = false) {
 		auth,
 		app,
 		restart,
+		pause,
+		logger,
 		fake,
 		state,
 		config,
@@ -194,7 +216,9 @@ it("accepts only a confirmed collaborator on the configured repository using a s
 		repository: "leitwerk",
 		source: "collaborator",
 	});
-	const [, issue] = fake.mock.calls[3];
+	const issue = fake.mock.calls.find(([url]) =>
+		String(url).endsWith("/app/installations/55/access_tokens"),
+	)?.[1];
 	expect(JSON.parse(String(issue?.body))).toEqual({
 		repositories: ["leitwerk"],
 		permissions: { metadata: "read", members: "read" },
@@ -213,8 +237,9 @@ it("accepts only a confirmed collaborator on the configured repository using a s
 			Buffer.from(signature, "base64url"),
 		),
 	).toBe(true);
-	const [url, collab] = fake.mock.calls[4];
-	expect(url).toBe("https://api.github.com/repos/leitwerk-dev/leitwerk/collaborators/alice");
+	const collab = fake.mock.calls.find(
+		([url]) => url === "https://api.github.com/repos/leitwerk-dev/leitwerk/collaborators/alice",
+	)?.[1];
 	expect(new Headers(collab?.headers).get("authorization")).toBe("Bearer installation-token");
 	auth.logout(session);
 	expect(await auth.resolveSession(session)).toBeNull();
@@ -260,9 +285,12 @@ it.each([
 	expect(fake).toHaveBeenCalledTimes(1);
 });
 
-it("keeps an OAuth App credential error distinct from an expired user code", async () => {
+it.each([
+	["incorrect_client_credentials", 200],
+	["bad_verification_code", 503],
+] as const)("keeps %s on HTTP %i distinct from an expired user code", async (error, status) => {
 	const { callback, fake } = await setup();
-	fake.mockResolvedValueOnce(json({ error: "incorrect_client_credentials" }));
+	fake.mockResolvedValueOnce(json({ error }, status));
 	const response = await callback();
 	expect(response.statusCode).toBe(503);
 	expect(response.body).toContain("Sign-in is unavailable");
@@ -281,7 +309,7 @@ it("fails closed for the wrong installation and treats a 200 collaborator respon
 it("rechecks once across concurrent requests, denies outages without deleting credentials, and revokes on removal", async () => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	onTestFinished(() => vi.useRealTimers());
-	const { app, auth, credentials, fake, state, restart } = await setup();
+	const { app, auth, credentials, fake, state, restart, logger } = await setup();
 	const { headers, secret, session, owner } = await credentials();
 	const bearer = { authorization: `Bearer ${secret}` };
 	vi.setSystemTime(Date.now() + 300_001);
@@ -297,11 +325,53 @@ it("rechecks once across concurrent requests, denies outages without deleting cr
 	vi.setSystemTime(Date.now() + 300_001);
 	state.collaboration = 404;
 	await auth.githubAccess?.sweep();
-	expect(auth.apiTokens.list(owner)[0].revokedAt).not.toBeNull();
+	const revoked = auth.apiTokens.list(owner)[0];
+	expect(revoked.revokedAt).not.toBeNull();
+	expect(logger.info.mock.calls).toMatchObject([
+		[
+			{
+				event: "api_token_audit",
+				operation: "token_revocation",
+				source: "github_admission",
+				ownerId: actor.id,
+				tokenId: revoked.id,
+			},
+			expect.any(String),
+		],
+	]);
+	expect(JSON.stringify(logger.info.mock.calls)).not.toContain(secret);
 	state.membership = "active";
 	const restarted = restart();
 	expect(await restarted.resolveSession(session)).toBeNull();
 	expect((await restarted.apiTokens.resolve(secret)).actor).toBeNull();
+});
+
+it("blocks access without revoking credentials if the installation loses sight of the repository", async () => {
+	const { auth, credentials, state, callback } = await setup();
+	const { session, secret, owner } = await credentials();
+	state.collaboration = 404;
+	state.scopedRepository = { full_name: "other/leitwerk" };
+	await auth.githubAccess?.sweep();
+	expect(await auth.resolveSession(session)).toBeNull();
+	expect((await auth.apiTokens.resolve(secret)).actor).toBeNull();
+	expect((await callback()).statusCode).toBe(503);
+	expect(auth.apiTokens.list(owner)[0].revokedAt).toBeNull();
+	state.scopedRepository = repository;
+	state.collaboration = 204;
+	expect(await auth.resolveSession(session)).toEqual(actor);
+	expect((await auth.apiTokens.resolve(secret)).actor).toEqual(actor);
+});
+
+it("rejects a token revoked while GitHub is verifying access", async () => {
+	const { auth, credentials, pause, restart } = await setup();
+	const { secret, owner } = await credentials();
+	const { started, resume } = pause("/orgs/leitwerk-dev/memberships/alice");
+	const checking = restart().apiTokens.resolve(secret);
+	await started.promise;
+	auth.apiTokens.revokeAll(owner);
+	resume.resolve();
+	expect((await checking).actor).toBeNull();
+	expect(auth.apiTokens.list(owner)[0].lastUsedAt).toBeNull();
 });
 
 it("requires a signed removal from the configured installation and rechecks both relationships", async () => {
@@ -337,25 +407,13 @@ it.each([
 	organizationMember,
 	existing,
 }) => {
-	const { auth, credentials, callback, fake, state, webhook } = await setup();
+	const { auth, credentials, callback, pause, state, webhook } = await setup();
 	state.membership = organizationMember ? "active" : 404;
 	const prior = existing ? await credentials() : undefined;
 	const endpoint = organizationMember
 		? "/user/memberships/orgs/leitwerk-dev"
 		: "/repos/leitwerk-dev/leitwerk/collaborators/alice";
-	const original = fake.getMockImplementation();
-	assert(original);
-	const started = Promise.withResolvers<void>();
-	const resume = Promise.withResolvers<void>();
-	fake.mockImplementation(async (url, init) => {
-		const response = await original(url, init);
-		if (new URL(String(url)).pathname === endpoint) {
-			fake.mockImplementation(original);
-			started.resolve();
-			await resume.promise;
-		}
-		return response;
-	});
+	const { started, resume } = pause(endpoint);
 	const pending = callback();
 	await started.promise;
 	state.membership = 404;
@@ -461,7 +519,9 @@ it("revokes repository-only access on rollback, including tokens after re-enabli
 	expect((await restart().apiTokens.resolve(secret)).actor).toBeNull();
 });
 
-it("retires unbound GitHub credentials when opting in without attaching them to a new login", async () => {
+it.each([
+	0, 1000,
+])("keeps a legacy session and its tokens separate from a new sign-in %i ms later", async (delay) => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	onTestFinished(() => vi.useRealTimers());
 	const { repos, provider, restart, collaborators, state } = await setup();
@@ -471,7 +531,7 @@ it("retires unbound GitHub credentials when opting in without attaching them to 
 	const owner = await legacy.tokenOwnerForSession(session);
 	assert(owner);
 	const { secret } = legacy.apiTokens.create(owner, "old", null);
-	vi.setSystemTime(Date.now() + 1_000);
+	vi.setSystemTime(Date.now() + delay);
 	state.membership = "active";
 	const flow = await legacy.startLogin();
 	const callbackUrl = new URL("https://leitwerk.example.test/auth/callback?code=login");
@@ -480,10 +540,15 @@ it("retires unbound GitHub credentials when opting in without attaching them to 
 	const verifiedOwner = await legacy.tokenOwnerForSession(verified.sessionCookieValue);
 	assert(verifiedOwner);
 	const current = legacy.apiTokens.create(verifiedOwner, "new", null);
+	const legacyOwner = await legacy.tokenOwnerForSession(session);
+	assert(legacyOwner);
+	const late = legacy.apiTokens.create(legacyOwner, "issued from old session", null);
+	expect((await legacy.apiTokens.resolve(late.secret)).actor).toEqual(actor);
 	provider.collaborators = collaborators;
 	const enabled = restart();
 	expect(await enabled.resolveSession(session)).toBeNull();
 	expect((await enabled.apiTokens.resolve(secret)).actor).toBeNull();
+	expect((await enabled.apiTokens.resolve(late.secret)).actor).toBeNull();
 	expect(await enabled.resolveSession(verified.sessionCookieValue)).toEqual(actor);
 	expect((await enabled.apiTokens.resolve(current.secret)).actor).toEqual(actor);
 });

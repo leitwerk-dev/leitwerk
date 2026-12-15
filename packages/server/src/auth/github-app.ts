@@ -34,6 +34,13 @@ export function createGithubApp(
 	let cached: { token: string; expires: number } | undefined;
 	let pending: Promise<string> | undefined;
 
+	function requireRepository({ repositories }: Record<string, unknown>) {
+		const name =
+			Array.isArray(repositories) && repositories.length === 1 && repositories[0]?.full_name;
+		if (typeof name !== "string" || name.toLowerCase() !== repository.toLowerCase())
+			throw new LoginError("unavailable");
+	}
+
 	async function issueToken() {
 		const now = Math.floor(Date.now() / 1000);
 		const header = encode({ alg: "RS256", typ: "JWT" });
@@ -55,14 +62,8 @@ export function createGithubApp(
 		);
 		const result = await githubJson(response, 201);
 		const expires = typeof result.expires_at === "string" ? Date.parse(result.expires_at) : NaN;
-		if (
-			typeof result.token !== "string" ||
-			!result.token ||
-			!(expires > Date.now()) ||
-			!Array.isArray(result.repositories) ||
-			result.repositories.length !== 1 ||
-			result.repositories[0]?.full_name?.toLowerCase() !== repository.toLowerCase()
-		)
+		requireRepository(result);
+		if (typeof result.token !== "string" || !result.token || !(expires > Date.now()))
 			throw new LoginError("unavailable");
 		cached = { token: result.token, expires };
 		return result.token;
@@ -76,18 +77,25 @@ export function createGithubApp(
 		return pending;
 	}
 
-	async function get(path: string) {
-		const token = await installationToken();
+	async function get(path: string, credential?: string) {
+		const token = credential ?? (await installationToken());
 		const response = await githubRequest(fetchImpl, api + path, token);
 		if (response.status === 401 && cached?.token === token) cached = undefined;
 		return response;
 	}
 
 	async function collaborator(login: string) {
-		const response = await get(`/repos/${repository}/collaborators/${encodeURIComponent(login)}`);
+		const token = await installationToken();
+		const response = await get(
+			`/repos/${repository}/collaborators/${encodeURIComponent(login)}`,
+			token,
+		);
 		if (response.status === 204) return true;
-		if (response.status === 404) return false;
-		throw new LoginError("unavailable");
+		if (response.status !== 404) throw new LoginError("unavailable");
+		// GitHub also returns 404 when the installation loses repository access.
+		// Check the same credential before treating this as a definitive removal.
+		requireRepository(await githubJson(await get("/installation/repositories", token)));
+		return false;
 	}
 
 	return {

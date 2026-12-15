@@ -1,4 +1,5 @@
-import { and, eq, exists, gt, gte, isNull, notExists, or, sql } from "drizzle-orm";
+import { and, eq, exists, gt, isNull, notExists, or, type SQL, sql } from "drizzle-orm";
+import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { now } from "./repo-helpers.js";
 import { apiTokens, authSessions, githubAdmissions } from "./schema.js";
@@ -8,6 +9,41 @@ export type GithubAdmission = Omit<typeof githubAdmissions.$inferSelect, "boundA
 
 /** @internal */
 export function createGithubAdmissionRepo(db: LeitwerkDb) {
+	const githubSession = and(
+		eq(authSessions.actorProvider, "github"),
+		isNull(authSessions.oidcEvidenceJson),
+	);
+	const githubToken = and(
+		eq(apiTokens.ownerKind, "user"),
+		isNull(apiTokens.revokedAt),
+		sql`json_extract(${apiTokens.providerBindingJson}, '$.kind') = 'oauth2'`,
+	);
+
+	const unbound = (actor: SQLiteColumn, user: SQLiteColumn) =>
+		notExists(
+			db
+				.select()
+				.from(githubAdmissions)
+				.where(and(eq(githubAdmissions.actorId, actor), eq(githubAdmissions.userId, user))),
+		);
+
+	// Keep the identity pin across revocations. A recycled login must never inherit it.
+	function revoke(sessions: SQL, tokens: SQL) {
+		return db.transaction(() => {
+			db.delete(authSessions).where(and(githubSession, sessions)).run();
+			return db
+				.update(apiTokens)
+				.set({ revokedAt: now() })
+				.where(and(githubToken, tokens))
+				.returning({
+					tokenId: apiTokens.id,
+					ownerId: apiTokens.ownerId,
+					timestamp: apiTokens.revokedAt,
+				})
+				.all();
+		});
+	}
+
 	return {
 		get(actorId: string) {
 			return db.select().from(githubAdmissions).where(eq(githubAdmissions.actorId, actorId)).get();
@@ -24,104 +60,40 @@ export function createGithubAdmissionRepo(db: LeitwerkDb) {
 		},
 		active() {
 			const at = now();
+			const sessions = db
+				.select()
+				.from(authSessions)
+				.where(
+					and(
+						githubSession,
+						eq(authSessions.actorId, githubAdmissions.actorId),
+						gt(authSessions.expiresAt, at),
+					),
+				);
+			const tokens = db
+				.select()
+				.from(apiTokens)
+				.where(
+					and(
+						githubToken,
+						eq(apiTokens.ownerId, githubAdmissions.actorId),
+						or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, at)),
+					),
+				);
 			return db
 				.select()
 				.from(githubAdmissions)
-				.where(
-					or(
-						exists(
-							db
-								.select()
-								.from(authSessions)
-								.where(
-									and(
-										eq(authSessions.actorId, githubAdmissions.actorId),
-										gt(authSessions.expiresAt, at),
-									),
-								),
-						),
-						exists(
-							db
-								.select()
-								.from(apiTokens)
-								.where(
-									and(
-										eq(apiTokens.ownerKind, "user"),
-										eq(apiTokens.ownerId, githubAdmissions.actorId),
-										isNull(apiTokens.revokedAt),
-										or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, at)),
-									),
-								),
-						),
-					),
-				)
+				.where(or(exists(sessions), exists(tokens)))
 				.all();
 		},
-		// Old GitHub credentials contain only a mutable login. Never let a new
-		// sign-in silently attach an unverified credential to a numeric ID.
 		revokeUnbound() {
-			db.transaction(() => {
-				db.delete(authSessions)
-					.where(
-						and(
-							eq(authSessions.actorProvider, "github"),
-							isNull(authSessions.oidcEvidenceJson),
-							notExists(
-								db
-									.select()
-									.from(githubAdmissions)
-									.where(
-										and(
-											eq(githubAdmissions.actorId, authSessions.actorId),
-											gte(authSessions.createdAt, githubAdmissions.boundAt),
-										),
-									),
-							),
-						),
-					)
-					.run();
-				db.update(apiTokens)
-					.set({ revokedAt: now() })
-					.where(
-						and(
-							eq(apiTokens.ownerKind, "user"),
-							isNull(apiTokens.revokedAt),
-							sql`json_extract(${apiTokens.providerBindingJson}, '$.kind') = 'oauth2'`,
-							notExists(
-								db
-									.select()
-									.from(githubAdmissions)
-									.where(
-										and(
-											eq(githubAdmissions.actorId, apiTokens.ownerId),
-											gte(apiTokens.createdAt, githubAdmissions.boundAt),
-										),
-									),
-							),
-						),
-					)
-					.run();
-			});
+			return revoke(
+				unbound(authSessions.actorId, authSessions.githubUserId),
+				unbound(apiTokens.ownerId, apiTokens.githubUserId),
+			);
 		},
 		revoke(actorId: string) {
-			db.transaction(() => {
-				db.delete(authSessions)
-					.where(and(eq(authSessions.actorId, actorId), isNull(authSessions.oidcEvidenceJson)))
-					.run();
-				db.update(apiTokens)
-					.set({ revokedAt: now() })
-					.where(
-						and(
-							eq(apiTokens.ownerKind, "user"),
-							eq(apiTokens.ownerId, actorId),
-							isNull(apiTokens.revokedAt),
-							sql`json_extract(${apiTokens.providerBindingJson}, '$.kind') = 'oauth2'`,
-						),
-					)
-					.run();
-				// Keep the identity pin across a revocation. A later owner of the
-				// same login must not inherit the original actor's account.
-			});
+			return revoke(eq(authSessions.actorId, actorId), eq(apiTokens.ownerId, actorId));
 		},
 	};
 }

@@ -596,6 +596,7 @@ export const turnStartRecords = sqliteTable(
 	],
 );
 
+/** @internal */
 export const githubAdmissions = sqliteTable("github_admissions", {
 	actorId: text("actor_id").primaryKey(),
 	userId: integer("user_id").notNull(),
@@ -615,6 +616,7 @@ export const authSessions = sqliteTable(
 		createdAt: text("created_at").notNull(),
 		expiresAt: text("expires_at").notNull(),
 		oidcEvidenceJson: text("oidc_evidence_json", { mode: "json" }).$type<OidcEvidence>(),
+		githubUserId: integer("github_user_id"),
 	},
 	(t) => [
 		index("idx_auth_sessions_expires").on(t.expiresAt),
@@ -1019,6 +1021,7 @@ export const apiTokens = sqliteTable(
 		revokedAt: text("revoked_at"),
 		lastUsedAt: text("last_used_at"),
 		oidcEvidenceJson: text("oidc_evidence_json", { mode: "json" }).$type<OidcEvidence>(),
+		githubUserId: integer("github_user_id"),
 	},
 	(t) => [
 		uniqueIndex("idx_api_tokens_secret_hash").on(t.secretHash),

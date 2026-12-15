@@ -43,7 +43,11 @@ export function createAuthClient(input?: {
 			const claims = await input.githubAccess.admit(() =>
 				github.exchangeCallback({ ...request, provider }),
 			);
-			return { actor: actorFromClaims(request.provider, claims), oidcEvidence: null };
+			return {
+				actor: actorFromClaims(request.provider, claims),
+				oidcEvidence: null,
+				githubUserId: claims.id,
+			};
 		},
 	};
 }

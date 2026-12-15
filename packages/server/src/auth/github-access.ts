@@ -9,11 +9,17 @@ const RECHECK_MS = 5 * 60_000;
 type Decision = "allowed" | "denied" | "unavailable";
 
 /** @internal */
+export interface GithubAccessLogger {
+	warn(message: string): void;
+	info(fields: Record<string, unknown>, message: string): void;
+}
+
+/** @internal */
 export function createGithubAccess(
 	provider: ResolvedGithubProvider,
 	repo: RepositoryBundle["githubAdmissions"],
 	fetchImpl?: typeof fetch,
-	logger?: { warn(message: string): void },
+	logger?: GithubAccessLogger,
 ) {
 	const { organization, collaborators } = provider;
 	const app = collaborators && createGithubApp(organization, collaborators, fetchImpl);
@@ -27,13 +33,27 @@ export function createGithubAccess(
 		validUntil.delete(actorId);
 		for (const close of disconnected) close(actorId);
 	}
+	function auditRevocations(tokens: ReturnType<typeof repo.revoke>) {
+		for (const token of tokens)
+			logger?.info(
+				{
+					event: "api_token_audit",
+					operation: "token_revocation",
+					source: "github_admission",
+					ownerKind: "user",
+					outcome: "accepted",
+					...token,
+				},
+				"GitHub admission revoked an API token",
+			);
+	}
 	function revoke(actorId: string) {
 		invalidate(actorId);
-		repo.revoke(actorId);
+		auditRevocations(repo.revoke(actorId));
 	}
 
 	// Remove stale credentials before accepting any requests, including on rollback.
-	if (app) repo.revokeUnbound();
+	if (app) auditRevocations(repo.revokeUnbound());
 	for (const grant of repo.active()) {
 		if (
 			grant.organization !== organization ||

@@ -77,19 +77,15 @@ it("the explicit operator migration matches the current schema", () => {
 	const sqlite = openOwnedSqlite(":memory:");
 	try {
 		initializeSchema(sqlite);
-		sqlite.exec("DROP TABLE api_tokens; ALTER TABLE auth_sessions DROP COLUMN oidc_evidence_json");
 		sqlite.exec(
-			readFileSync(
-				new URL("../../migrations/20260908_add_api_tokens.sql", import.meta.url),
-				"utf8",
-			),
+			"DROP TABLE api_tokens; ALTER TABLE auth_sessions DROP COLUMN oidc_evidence_json; ALTER TABLE auth_sessions DROP COLUMN github_user_id",
 		);
-		sqlite.exec(
-			readFileSync(
-				new URL("../../migrations/20260909_add_oidc_evidence.sql", import.meta.url),
-				"utf8",
-			),
-		);
+		for (const change of [
+			"20260908_add_api_tokens",
+			"20260909_add_oidc_evidence",
+			"20261215_bind_github_credentials",
+		])
+			sqlite.exec(readFileSync(new URL(`../../migrations/${change}.sql`, import.meta.url), "utf8"));
 		expect(() => initializeSchema(sqlite)).not.toThrow();
 	} finally {
 		sqlite.close();

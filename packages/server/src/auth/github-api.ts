@@ -35,7 +35,8 @@ async function readObject(response: Response): Promise<Record<string, unknown>> 
 /** @internal */
 export async function oauthAccessToken(response: Response) {
 	const token = await readObject(response);
-	if (token.error === "bad_verification_code") throw new LoginError("expired");
+	if (response.status < 500 && token.error === "bad_verification_code")
+		throw new LoginError("expired");
 	if (
 		response.status !== 200 ||
 		token.error !== undefined ||

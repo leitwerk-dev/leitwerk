@@ -24,8 +24,7 @@ const messages = {
 	},
 };
 
-// The callback is a top-level navigation, before the SPA has a session.
-// Keep this document self-contained and render only fixed, local copy.
+/** @internal The callback precedes the SPA session. Render only fixed, local copy. */
 export function sendLoginError(
 	request: FastifyRequest,
 	reply: FastifyReply,

@@ -14,7 +14,7 @@ import {
 	resolveAuthConfig,
 } from "./auth-config.js";
 import { generateOpaqueToken, hashOpaqueToken, isoFromNow } from "./auth-tokens.js";
-import { createGithubAccess, type GithubAccess } from "./github-access.js";
+import { createGithubAccess, type GithubAccess, type GithubAccessLogger } from "./github-access.js";
 import type { GithubOauthClient } from "./github-oauth-client.js";
 import { LoginError } from "./login-error.js";
 import type { OidcClient } from "./oidc-client.js";
@@ -63,7 +63,7 @@ export function createAuthService(input: {
 	oidcClient?: OidcClient;
 	githubClient?: GithubOauthClient;
 	githubAppFetch?: typeof fetch;
-	logger?: { warn(message: string): void };
+	logger?: GithubAccessLogger;
 }): AuthService {
 	const auth = resolveAuthConfig(input.config);
 	const provider = auth.providers[0];
@@ -152,24 +152,23 @@ export function createAuthService(input: {
 					callbackUrl.searchParams.get("error") === "access_denied" ? "cancelled" : "unavailable",
 				);
 			}
-			const { actor, oidcEvidence } = await authClient.exchangeCallback({
+			const login = await authClient.exchangeCallback({
 				provider,
 				callbackUrl,
 				state: flow.state,
 				pkceVerifier: flow.pkceVerifier,
 			});
-			if (!isActorAllowedByConfig(actor, auth, oidcEvidence)) {
+			if (!isActorAllowedByConfig(login.actor, auth, login.oidcEvidence)) {
 				throw new LoginError("denied", "Authenticated user does not satisfy admission policy");
 			}
 			const sessionCookieValue = generateOpaqueToken();
 			const expiresAt = isoFromNow(auth.sessionTtlMs);
 			input.repos.authSessions.create({
 				idHash: hashOpaqueToken(sessionCookieValue),
-				actor,
-				oidcEvidence,
+				...login,
 				expiresAt,
 			});
-			return { sessionCookieValue, actor, expiresAt };
+			return { sessionCookieValue, actor: login.actor, expiresAt };
 		},
 
 		async resolveSession(cookieValue) {
@@ -189,6 +188,7 @@ export function createAuthService(input: {
 				actor: session.actor,
 				providerBinding: tokenProviderBinding(provider),
 				oidcEvidence: session.oidcEvidence,
+				githubUserId: session.githubUserId,
 			};
 		},
 

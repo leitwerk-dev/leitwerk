@@ -108,18 +108,10 @@ export function createApiTokenService(input: {
 				)
 					return denied;
 			}
-			if (input.githubAccess?.collaborators) {
-				if (!(await input.githubAccess.allows(token.owner.id))) return denied;
-				// Recheck after network I/O in case this token expired or was revoked.
-				const current = repo.findByHash(token.secretHash);
-				if (
-					!current ||
-					current.revokedAt ||
-					(current.expiresAt !== null && current.expiresAt <= new Date().toISOString())
-				)
-					return denied;
-			}
-			repo.touch(token.id, now);
+			if (input.githubAccess?.collaborators && !(await input.githubAccess.allows(token.owner.id)))
+				return denied;
+			// A token can expire or be revoked during the GitHub request.
+			if (!repo.touchIfActive(token.id, new Date().toISOString())) return denied;
 			return { actor: token.owner.kind === "anonymous" ? ADMIN_ACTOR : token.owner.actor, token };
 		},
 		list: (owner: ApiTokenOwner) => repo.list(owner).map(tokenMetadata),
