@@ -17,16 +17,14 @@ import {
 	writeProcessBrowserView,
 } from "../lib/process-browser.js";
 import { browseItems, browseState, loadProcessBrowse } from "../lib/processes.svelte";
-import { buildFutureLaunchPath, buildProcessPath, navigate } from "../lib/router.svelte";
+import { buildFutureLaunchPath, buildProcessPath, followLink } from "../lib/router.svelte";
 
 type StatusFilterOption = { value: ProcessBrowserStatusFilter; label: string };
-const liveStatusFilters: StatusFilterOption[] = [
+const statusFilters: StatusFilterOption[] = [
 	{ value: "all", label: "All" },
 	{ value: "running", label: "Running" },
 	{ value: "scheduled", label: "Scheduled" },
 	{ value: "needs_attention", label: "Needs attention" },
-];
-const archiveStatusFilters: StatusFilterOption[] = [
 	{ value: "completed", label: "Completed" },
 	{ value: "aborted", label: "Aborted" },
 ];
@@ -73,7 +71,8 @@ $effect(() => {
 });
 
 $effect(() => {
-	const timer = setTimeout(() => void loadProcessBrowse(browseRequest()), query.trim() ? 180 : 0);
+	const request = browseRequest();
+	const timer = setTimeout(() => void loadProcessBrowse(request), request.query.trim() ? 180 : 0);
 	return () => clearTimeout(timer);
 });
 
@@ -132,12 +131,15 @@ function itemHref(item: ProcessBrowserItem): string {
 	return buildProcessPath(item.instanceId ?? item.id);
 }
 
-function followItem(item: ProcessBrowserItem, event: MouseEvent) {
-	event.preventDefault();
-	navigate(itemHref(item));
+function needsRecovery(item: ProcessBrowserItem): boolean {
+	return (
+		item.lifecycleStatus === "error" ||
+		(item.kind === "future" && item.statusFilter === "needs_attention")
+	);
 }
 
 function statusMark(item: ProcessBrowserItem): string {
+	if (needsRecovery(item)) return "!";
 	switch (item.statusFilter) {
 		case "running":
 			return "R";
@@ -159,6 +161,9 @@ function timestampLabel(item: ProcessBrowserItem): string {
 		return "No timestamp";
 	}
 	const formatted = formatLocalDateTime24Hour(item.sortAt);
+	if (item.kind === "future" && needsRecovery(item)) {
+		return `Scheduled for ${formatted}`;
+	}
 	if (item.statusFilter === "scheduled") {
 		return `Runs ${formatted}`;
 	}
@@ -188,24 +193,6 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-{#snippet filterChips(options: StatusFilterOption[], archive = false)}
-	{#each options as filter (filter.value)}
-		<button
-			type="button"
-			class="filter-chip"
-			class:archive-chip={archive}
-			class:is-active={statusFilter === filter.value}
-			data-filter-status={filter.value}
-			data-pressable="true"
-			aria-pressed={statusFilter === filter.value}
-			onclick={() => setStatusFilter(filter.value)}
-		>
-			<span>{filter.label}</span>
-			<span class="chip-count">{statusCounts[filter.value]}</span>
-		</button>
-	{/each}
-{/snippet}
-
 {#snippet sortHeader(key: ProcessBrowserSortKey, label: string)}
 	<button
 		type="button"
@@ -223,10 +210,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 {/snippet}
 
 <section class="processes-page" data-section="all-processes-page">
-	<PageHeader
-		title="All processes"
-		subtitle="Browse current, scheduled, and past process records. Search or filter to narrow the list."
-	/>
+	<PageHeader title="All processes" />
 
 	<div class="browser-panel" data-section="process-browser">
 		<div class="browser-toolbar" data-section="process-browse-controls">
@@ -236,7 +220,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 					bind:this={searchInputRef}
 					type="search"
 					value={query}
-					placeholder="Search processes by title or prompt"
+					placeholder="Search by title or prompt"
 					aria-label="Search processes by title or prompt"
 					oninput={updateQuery}
 				/>
@@ -279,13 +263,20 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		</div>
 
 		<div class="filter-row" role="group" aria-label="Process status filters">
-			<span class="filter-row-label">Status</span>
-			<div class="filter-group">
-				{@render filterChips(liveStatusFilters)}
-			</div>
-			<div class="filter-group archive-group">
-				{@render filterChips(archiveStatusFilters, true)}
-			</div>
+			{#each statusFilters as filter (filter.value)}
+				<button
+					type="button"
+					class="filter-chip"
+					class:is-active={statusFilter === filter.value}
+					data-filter-status={filter.value}
+					data-pressable="true"
+					aria-pressed={statusFilter === filter.value}
+					onclick={() => setStatusFilter(filter.value)}
+				>
+					<span>{filter.label}</span>
+					<span class="chip-count">{statusCounts[filter.value]}</span>
+				</button>
+			{/each}
 		</div>
 
 		{#if $browseState.error}
@@ -338,9 +329,13 @@ function handleWindowKeydown(event: KeyboardEvent) {
 								class="row-main"
 								data-pressable="true"
 								aria-label={rowSummary(item)}
-								onclick={(event) => followItem(item, event)}
+								onclick={(event) => followLink(event, itemHref(item))}
 							>
-								<span class={`status-mark ${item.statusFilter}`} aria-hidden="true">
+								<span
+									class={`status-mark ${item.statusFilter}`}
+									class:needs-recovery={needsRecovery(item)}
+									aria-hidden="true"
+								>
 									{statusMark(item)}
 								</span>
 
@@ -371,8 +366,6 @@ function handleWindowKeydown(event: KeyboardEvent) {
 										onDeleted={refreshProcesses}
 										presentation="list"
 									/>
-								{:else}
-									<span class="future-action-note">Scheduled start</span>
 								{/if}
 							</div>
 						</article>
@@ -395,13 +388,14 @@ function handleWindowKeydown(event: KeyboardEvent) {
 	.processes-page {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-lg);
+		gap: var(--space-md);
 		width: 100%;
 		min-height: 0;
 		height: 100%;
-		padding: var(--space-2xs) 2px var(--space-xl);
+		padding: var(--space-2xs) 2px;
 		box-sizing: border-box;
 		color: var(--chronicle-text);
+		container: process-list / inline-size;
 	}
 
 	.sr-only {
@@ -416,71 +410,64 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		border: 0;
 	}
 
-	/* The browser panel binds the toolbar, status chips, and table into one
-	   surface so the controls read as part of the table rather than floating cards. */
 	.browser-panel {
 		display: flex;
 		flex: 1 1 auto;
 		flex-direction: column;
 		min-height: 0;
-		border: 1px solid color-mix(in srgb, var(--chronicle-border) 88%, white 12%);
-		border-radius: 14px;
+		border: 1px solid var(--chronicle-border);
+		border-radius: 12px;
 		background: var(--chronicle-panel-surface);
-		overflow: visible;
-		box-shadow: var(--chronicle-shadow-soft);
+		--columns: 64px minmax(0, 1.25fr) minmax(0, 1fr) minmax(154px, 0.65fr);
+		--menu: 64px;
+		--gutter: var(--space-sm);
 	}
 
 	.browser-toolbar {
 		display: grid;
-		grid-template-columns: minmax(280px, 1fr) minmax(210px, 260px) auto auto auto;
+		grid-template-columns: minmax(0, 1fr) minmax(160px, 230px) repeat(3, auto);
 		align-items: center;
-		gap: var(--space-sm);
-		padding: var(--space-md);
+		gap: var(--space-xs);
+		padding: var(--space-sm);
 		border-bottom: 1px solid var(--chronicle-border);
-		border-radius: 14px 14px 0 0;
-		background: linear-gradient(180deg, var(--chronicle-card-surface), var(--chronicle-panel-muted));
+		border-radius: 12px 12px 0 0;
+		background: var(--chronicle-card-surface);
 	}
 
 	.result-count {
 		margin: 0;
 		display: inline-flex;
 		align-items: baseline;
-		justify-content: flex-end;
 		gap: 6px;
 		font-size: var(--type-caption);
-		font-weight: 800;
-		letter-spacing: 0.02em;
+		font-weight: 500;
 		color: var(--chronicle-text-muted);
 		white-space: nowrap;
+		justify-self: start;
 	}
 
 	.result-count span {
-		font-family: var(--font-mono);
-		font-size: 1.35rem;
-		line-height: 1;
-		letter-spacing: normal;
+		font-size: var(--type-body);
+		line-height: 1.5;
 		color: var(--chronicle-text);
+		font-weight: 650;
+		font-variant-numeric: tabular-nums;
 	}
 
-	.search-field {
-		flex: 1 1 auto;
-		min-width: 200px;
-	}
-
+	.search-field,
 	.type-filter {
-		flex: 0 0 auto;
+		min-width: 0;
 	}
 
 	.search-field input,
 	.type-filter select {
 		width: 100%;
 		min-height: 44px;
-		border: 1px solid var(--chronicle-border);
+		border: 1px solid var(--chronicle-border-strong);
 		border-radius: 10px;
 		background: var(--chronicle-card-surface);
 		color: var(--chronicle-text);
 		font-size: var(--type-body);
-		outline: none;
 	}
 
 	.search-field input {
@@ -501,51 +488,34 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: var(--space-sm);
-		padding: 10px var(--space-md);
-		border-bottom: 1px solid var(--chronicle-border);
-		background: color-mix(in srgb, var(--chronicle-panel-muted) 72%, white 28%);
-	}
-
-	.filter-row-label {
-		font-size: var(--type-label);
-		font-weight: 850;
-		letter-spacing: 0.1em;
-		text-transform: uppercase;
-		color: var(--chronicle-text-faint);
-	}
-
-	.filter-group {
-		display: inline-flex;
-		flex-wrap: wrap;
 		gap: 6px;
-		align-items: center;
-	}
-
-	.archive-group {
-		padding-left: var(--space-sm);
-		border-left: 1px solid var(--chronicle-border);
+		padding: var(--space-xs) var(--space-sm);
+		border-bottom: 1px solid var(--chronicle-border);
+		background: var(--chronicle-card-surface);
 	}
 
 	.filter-chip {
 		display: inline-flex;
 		align-items: center;
-		gap: 8px;
+		gap: 6px;
 		min-height: 34px;
-		padding: 0 11px;
+		padding: 0 9px;
 		border-radius: 9px;
-		border: 1px solid color-mix(in srgb, var(--chronicle-border) 92%, white 8%);
-		background: color-mix(in srgb, var(--chronicle-card-surface) 86%, var(--chronicle-panel-muted) 14%);
+		border: 1px solid transparent;
+		background: transparent;
 		color: var(--chronicle-text-muted);
 		font-size: var(--type-body-sm);
-		font-weight: 800;
+		font-weight: 600;
 		cursor: pointer;
 	}
 
-	.filter-chip:hover,
+	.filter-chip:hover {
+		background: var(--chronicle-panel-muted);
+	}
+
 	.filter-chip.is-active {
-		border-color: color-mix(in srgb, var(--chronicle-accent) 42%, var(--chronicle-border-strong) 58%);
-		background: color-mix(in srgb, var(--chronicle-card-surface) 80%, var(--chronicle-accent) 20%);
+		border-color: color-mix(in srgb, var(--chronicle-accent) 45%, white);
+		background: var(--chronicle-accent-soft);
 		color: var(--chronicle-text);
 	}
 
@@ -553,16 +523,14 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		min-width: 24px;
+		min-width: 1.4em;
 		height: 22px;
-		padding: 0 7px;
+		padding: 0 4px;
 		border-radius: 7px;
-		background: color-mix(in srgb, var(--chronicle-panel-muted) 78%, white 22%);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 850;
+		background: var(--chronicle-panel-muted);
+		font-size: var(--type-caption);
+		font-weight: 600;
 		font-variant-numeric: tabular-nums;
-		letter-spacing: -0.04em;
 		color: var(--chronicle-text-faint);
 	}
 
@@ -599,11 +567,11 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 	.process-table-heading {
 		display: grid;
-		grid-template-columns: 74px minmax(240px, 1.25fr) minmax(240px, 1fr) minmax(170px, 0.62fr) 76px;
-		gap: var(--space-md);
-		padding: 4px var(--space-md);
+		grid-template-columns: var(--columns) var(--menu);
+		gap: var(--gutter);
+		padding: 4px var(--gutter);
 		border-bottom: 1px solid var(--chronicle-border);
-		background: color-mix(in srgb, var(--chronicle-text) 5%, var(--chronicle-panel-muted) 95%);
+		background: var(--chronicle-panel-muted);
 	}
 
 	.column-sort {
@@ -617,10 +585,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		border-radius: 8px;
 		background: transparent;
 		color: var(--chronicle-text-muted);
-		font-size: var(--type-label);
-		font-weight: 800;
-		letter-spacing: 0.07em;
-		text-transform: uppercase;
+		font-size: var(--type-body-sm);
+		font-weight: 620;
 		cursor: pointer;
 	}
 
@@ -647,10 +613,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
 	.actions-heading {
 		display: inline-flex;
 		align-items: center;
-		font-size: var(--type-label);
-		font-weight: 800;
-		letter-spacing: 0.07em;
-		text-transform: uppercase;
+		font-size: var(--type-body-sm);
+		font-weight: 620;
 		color: var(--chronicle-text-muted);
 	}
 
@@ -662,7 +626,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 	.process-browser-row {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-columns: minmax(0, 1fr) calc(var(--menu) + var(--gutter));
 		align-items: stretch;
 		border-bottom: 1px solid color-mix(in srgb, var(--chronicle-border) 78%, transparent 22%);
 		background: var(--chronicle-card-surface);
@@ -678,13 +642,22 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 	.row-main {
 		display: grid;
-		grid-template-columns: 74px minmax(240px, 1.25fr) minmax(240px, 1fr) minmax(170px, 0.62fr);
-		gap: var(--space-md);
+		grid-template-columns: var(--columns);
+		gap: var(--gutter);
 		align-items: center;
 		min-width: 0;
-		padding: 15px var(--space-md);
+		padding: 13px var(--gutter);
 		color: inherit;
 		text-decoration: none;
+		overflow-wrap: anywhere;
+	}
+
+	.row-main:focus-visible {
+		outline-offset: -3px;
+	}
+
+	.actions-heading {
+		justify-self: center;
 	}
 
 	.status-mark {
@@ -696,9 +669,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		border-radius: 8px;
 		background: var(--chronicle-text-faint);
 		color: var(--chronicle-text-on-accent);
-		font-family: var(--font-mono);
-		font-size: 12px;
-		font-weight: 900;
+		font-size: var(--type-body);
+		font-weight: 700;
 		justify-self: start;
 		box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
 	}
@@ -717,6 +689,12 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		background: color-mix(in srgb, var(--chronicle-attention) 12%, white 88%);
 		color: color-mix(in srgb, var(--chronicle-attention) 76%, var(--chronicle-text) 24%);
 		box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--chronicle-attention) 76%, var(--chronicle-text) 24%);
+	}
+
+	.status-mark.needs-recovery {
+		background: var(--chronicle-danger-surface);
+		color: var(--chronicle-danger-text);
+		box-shadow: inset 0 0 0 2px var(--chronicle-danger);
 	}
 
 	.status-mark.completed {
@@ -740,7 +718,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 	.row-title {
 		font-size: var(--type-body-lg);
-		font-weight: 760;
+		font-weight: 660;
 		line-height: 1.35;
 		color: var(--chronicle-text);
 		display: -webkit-box;
@@ -750,12 +728,11 @@ function handleWindowKeydown(event: KeyboardEvent) {
 	}
 
 	.row-meta,
-	.time-cell,
-	.future-action-note {
-		font-size: var(--type-caption);
-		font-weight: 700;
+	.time-cell {
+		font-size: var(--type-body-sm);
+		font-weight: 450;
 		line-height: 1.45;
-		color: var(--chronicle-text-faint);
+		color: var(--chronicle-text-muted);
 	}
 
 	.prompt-cell {
@@ -769,7 +746,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 	}
 
 	.muted {
-		color: color-mix(in srgb, var(--chronicle-text-faint) 72%, white 28%);
+		color: var(--chronicle-text-faint);
 	}
 
 	.time-cell {
@@ -780,14 +757,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		min-width: 76px;
-		padding: 0 var(--space-md) 0 0;
-	}
-
-	.future-action-note {
-		padding: 6px 8px;
-		border-radius: 8px;
-		background: color-mix(in srgb, var(--chronicle-panel-muted) 76%, white 24%);
+		min-width: 0;
+		padding: 0 var(--gutter) 0 0;
 	}
 
 	.empty-state {
@@ -859,27 +830,92 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		}
 	}
 
-	@media (max-width: 1120px) {
-		.browser-toolbar {
-			grid-template-columns: minmax(260px, 1fr) minmax(200px, 240px) auto;
+	@container process-list (max-width: 840px) {
+		.browser-panel {
+			--columns: 58px minmax(0, 1.2fr) minmax(0, 1fr) 128px;
+			--menu: 50px;
 		}
 
-		.result-count,
-		.reset-view-button {
-			justify-self: start;
+		.browser-toolbar {
+			grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) repeat(3, auto);
+		}
+
+		.browser-toolbar .ui-button {
+			padding-inline: 10px;
+		}
+	}
+
+	@container process-list (max-width: 670px) {
+		.browser-toolbar {
+			grid-template-columns: minmax(0, 1fr) auto auto;
+		}
+
+		.search-field,
+		.type-filter {
+			grid-column: 1 / -1;
+		}
+
+		.search-field input,
+		.type-filter select {
+			font-size: 1rem;
+		}
+
+		.search-field input::placeholder {
+			font-size: var(--type-body-sm);
+		}
+
+		.browser-toolbar:not(:has(.reset-view-button)) .result-count {
+			grid-column: 1 / 3;
+		}
+
+		.browser-toolbar .ui-button {
+			width: auto;
+		}
+
+		.filter-row {
+			padding: 6px;
+			gap: 2px;
+		}
+
+		.filter-chip {
+			min-height: 40px;
+			padding: 0 5px;
+			gap: 4px;
+		}
+
+		.filter-chip .chip-count {
+			padding: 0 3px;
 		}
 
 		.process-table-heading {
+			display: flex;
+			flex-wrap: wrap;
+			justify-content: space-between;
+			padding-block: 1px;
+		}
+
+		.column-sort {
+			min-height: 40px;
+			gap: 3px;
+		}
+
+		.prompt-heading,
+		.actions-heading {
 			display: none;
 		}
 
 		.process-browser-row {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr) 50px;
 		}
 
 		.row-main {
-			grid-template-columns: 42px minmax(0, 1fr);
-			gap: var(--space-sm);
+			grid-template-columns: 30px minmax(0, 1fr);
+			gap: 6px 10px;
+			padding: 12px 4px 12px 10px;
+		}
+
+		.status-mark {
+			align-self: start;
 		}
 
 		.prompt-cell,
@@ -888,72 +924,42 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		}
 
 		.row-actions {
-			justify-content: flex-start;
-			padding: 0 var(--space-md) var(--space-md) 56px;
+			align-items: start;
+			padding: 6px 6px 0 0;
 		}
-	}
 
-	@media (max-width: 720px) {
-		.processes-page {
-			height: auto;
-			gap: var(--space-md);
+		.process-browser-row[data-item-kind="future"] {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.process-browser-row[data-item-kind="future"] .row-actions {
+			display: none;
 		}
 
 		.state-banner {
 			align-items: stretch;
 			flex-direction: column;
 		}
+	}
 
-		.browser-panel {
-			overflow: visible;
-			border-radius: 12px;
+	@container process-list (max-width: 330px) {
+		.browser-toolbar:has(.reset-view-button) {
+			grid-template-columns: 1fr auto;
 		}
 
-		.browser-toolbar {
-			grid-template-columns: 1fr;
-			padding: var(--space-sm);
+		.browser-toolbar:has(.reset-view-button) .result-count {
+			grid-column: 1 / -1;
 		}
 
-		.result-count {
+		.reset-view-button {
 			justify-self: start;
 		}
+	}
 
-		.refresh-button,
-		.reset-view-button,
-		.search-field,
-		.type-filter {
-			width: 100%;
-		}
-
-		.filter-row {
-			align-items: flex-start;
-			gap: var(--space-xs);
-			padding: var(--space-sm);
-		}
-
-		.filter-row-label {
-			width: 100%;
-		}
-
-		.archive-group {
-			width: 100%;
-			padding-left: 0;
-			padding-top: var(--space-xs);
-			border-left: 0;
-			border-top: 1px solid var(--chronicle-border);
-		}
-
-		.process-table,
-		.skeleton-list {
-			overflow: visible;
-		}
-
-		.row-main {
-			padding: var(--space-md) var(--space-sm) var(--space-sm);
-		}
-
-		.row-actions {
-			padding: 0 var(--space-sm) var(--space-md) 54px;
+	@media (max-width: 720px) {
+		.processes-page {
+			height: auto;
+			gap: var(--space-sm);
 		}
 	}
 </style>

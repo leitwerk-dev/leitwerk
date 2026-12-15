@@ -2,7 +2,7 @@
 
 ## What to do when a process pauses
 
-Open the process and look at the latest entry in the Chronicle. If you're looking for a run that needs you, use **Needs attention** in **All processes**.
+Open the process and look at the latest entry in the Chronicle. In **All processes**, use **Needs attention** to find waiting runs, errors and blocked launches. A turn that has asked a question can still appear under **Running**. Open the question notification or the run to answer it.
 
 | What you see | What to do |
 | --- | --- |
@@ -14,6 +14,8 @@ Open the process and look at the latest entry in the Chronicle. If you're lookin
 | **Error** | Read the failure message and use the [recovery options](#recover-from-an-error) offered on the process page. |
 
 ## Find a run and read its progress
+
+In **All processes**, choose a status or process type to update the results. Select **Status**, **Process**, or **Timeline** to sort the list. Select the same heading again to reverse the order. An exclamation mark identifies **Error** or **Blocked**. Open the row to review recovery options.
 
 1. Choose a type under **Processes** in the sidebar. In the collapsed sidebar, choose **Processes** first. Search the list or filter by status. **Err** includes process errors and blocked schedules, **Wait** shows waiting runs, **Run** includes queued runs, and **Fut** shows unblocked schedules. If a waiting run has an unblocked scheduled action, look for the action under **Fut**. It replaces the run in the sidebar results. For finished runs or to search the original prompt, use **All processes**.
 2. Open a result. The header shows the run's current status. Read the Chronicle for results and any decision that needs you.

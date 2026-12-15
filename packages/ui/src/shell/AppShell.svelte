@@ -462,7 +462,7 @@ $effect(() => {
 			inset: 0 auto 0 0;
 			z-index: 60;
 			display: block;
-			width: min(88vw, 360px);
+			width: min(390px, 100vw - 12px);
 			max-width: 100%;
 			background: var(--chronicle-sidebar-surface);
 			box-shadow: 18px 0 40px rgba(24, 33, 43, 0.14);

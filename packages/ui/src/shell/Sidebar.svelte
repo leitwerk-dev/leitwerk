@@ -813,8 +813,8 @@ async function toggleSidebar() {
 
 	.type-row {
 		width: 100%;
-		min-height: 36px;
-		padding-block: 5px;
+		min-height: 44px;
+		padding-block: 7px;
 		border: 1px solid transparent;
 		border-radius: var(--radius-sm);
 		background: transparent;
@@ -824,7 +824,13 @@ async function toggleSidebar() {
 		cursor: pointer;
 	}
 
-	.type-name,
+	.type-name {
+		min-width: 0;
+		line-height: 1.35;
+		font-weight: 620;
+		overflow-wrap: anywhere;
+	}
+
 	.instance-title {
 		min-width: 0;
 		font-weight: 620;
@@ -876,6 +882,7 @@ async function toggleSidebar() {
 
 	.popover-header {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 6px;
 		padding: 8px 10px;
 		border-bottom: 1px solid var(--chronicle-border);
@@ -916,8 +923,13 @@ async function toggleSidebar() {
 		font-size: var(--type-body-sm);
 	}
 
-	.popover-controls input { flex: 1; }
-	.popover-controls select { max-width: 53%; }
+	.popover-controls input { flex: 1; width: 0; }
+	.popover-controls input::placeholder { font-size: var(--type-body-sm); }
+	.popover-controls select {
+		flex: 0 0 auto;
+		max-width: min(53%, 9rem);
+		text-overflow: ellipsis;
+	}
 	.small-action { cursor: pointer; font-weight: 600; }
 	.small-action:hover { background: var(--chronicle-panel-muted); }
 	.small-action[aria-disabled="true"] { cursor: wait; }
@@ -1016,11 +1028,20 @@ async function toggleSidebar() {
 			max-height: calc(100% - 70px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
 		}
 
-		.type-row,
 		.popover-controls input,
 		.popover-controls select,
 		.small-action { min-height: 44px; }
 		.popover-controls input, .popover-controls select { font-size: 1rem; }
 		.icon-action { min-width: 44px; }
+	}
+
+	@media (max-width: 360px) {
+		.popover-controls { flex-wrap: wrap; }
+		.popover-controls input,
+		.popover-controls select {
+			width: 100%;
+			max-width: none;
+			flex-basis: 100%;
+		}
 	}
 </style>
