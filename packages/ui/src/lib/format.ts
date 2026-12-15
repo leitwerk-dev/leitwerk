@@ -47,14 +47,6 @@ export function formatLocalDateTime(iso: string): string {
 	}).format(new Date(iso));
 }
 
-export function formatUtcDateTime(iso: string): string {
-	return `${new Intl.DateTimeFormat(undefined, {
-		dateStyle: "medium",
-		timeStyle: "short",
-		timeZone: "UTC",
-	}).format(new Date(iso))} UTC`;
-}
-
 export function formatLocalDateTime24Hour(iso: string): string {
 	return new Intl.DateTimeFormat(undefined, {
 		year: "numeric",
