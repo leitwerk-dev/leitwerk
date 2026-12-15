@@ -371,7 +371,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 						<span>{repositoryName(project)} → {project.baseBranch}</span>
 					{/each}
 					{#if nextTurn?.effectiveModelProfileId}
-						<span>{nextTurn.description} · {nextTurn.effectiveModelProfileId}</span>
+						<span>{nextTurn.description} · {splitOptionsOpen ? "Default · " : ""}{nextTurn.effectiveModelProfileId}</span>
 					{/if}
 				</div>
 			{/if}
@@ -540,6 +540,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 								class:field-error-note={actionModelDisplay.helperTone === "error"}
 								class="field-note"
 								data-section="action-model-helper"
+								aria-live="polite"
 								data-tone={actionModelDisplay.helperTone}
 							>
 								{actionModelDisplay.helperText}

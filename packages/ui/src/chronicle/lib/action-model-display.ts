@@ -126,7 +126,9 @@ export function buildActionModelDisplay(input: {
 
 	return {
 		blankOptionLabel: `Default · ${resolvedModelDescription}`,
-		helperText: `Resolved model: ${resolvedModelDescription} from ${describeModelSource(resolvedModel.source as Exclude<ProcessActionModelResolutionPreview["source"], null>)}.`,
+		helperText: selectedModelOverrideValue
+			? `Selected for the next turn · ${describeModel(findModelProfile(input.availableProfiles, selectedModelOverrideValue), selectedModelOverrideValue)}`
+			: `${resolvedModelDescription} from ${describeModelSource(resolvedModel.source as Exclude<ProcessActionModelResolutionPreview["source"], null>)}.`,
 		helperTone: "muted",
 		switchCostWarningText,
 	};

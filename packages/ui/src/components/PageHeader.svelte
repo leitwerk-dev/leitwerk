@@ -146,4 +146,13 @@ let {
 			white-space: nowrap;
 		}
 	}
+	@media (max-width: 720px) and (min-height: 540px) {
+		.page-header[data-mobile-layout="compact"] h1 {
+			display: -webkit-box;
+			-webkit-box-orient: vertical;
+			-webkit-line-clamp: 2;
+			white-space: normal;
+			overflow-wrap: anywhere;
+		}
+	}
 </style>
