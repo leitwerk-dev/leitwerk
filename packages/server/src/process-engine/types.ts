@@ -30,13 +30,7 @@ import type { ProcessProductRefPatch } from "../product-ref-state.js";
 import type { ProcessSemanticEntryRefPatch } from "../semantic-entry-ref-state.js";
 import type { WorkerSupervisor } from "../supervisor/worker-supervisor.js";
 import type { Broadcaster } from "../ws/broadcast.js";
-import type { Reaction } from "./decision.js";
-import type {
-	OperationData,
-	OperationInput,
-	OperationInputBase,
-	OperationSpec,
-} from "./operation.js";
+import type { Mutation } from "./mutation.js";
 import type {
 	DeferredProcessActivationFailure,
 	DeferredProcessActivationOutcome,
@@ -44,21 +38,18 @@ import type {
 	DeferredProcessActivationSnapshotResult,
 	PreparedDeferredProcessActivation,
 } from "./ops/deferred-process-activation.js";
-import type { Writes } from "./writes.js";
+import type { createEngineRunner } from "./runner.js";
+import type { TurnStartPreflightResult } from "./turn-start-preflight.js";
 
 /** @internal */
 export interface ParkProcessLifecyclePayload {
-	/** @internal */
 	selectedTurnId?: string | null;
-	/** @internal */
 	reason?: string;
-	/** @internal */
 	errorClass?: WorkerErrorClass;
 }
 
 /** @internal */
 export interface ProcessEngineLogger {
-	/** @internal */
 	error(payload: Record<string, unknown>, message?: string): void;
 }
 
@@ -82,77 +73,41 @@ export interface ProcessEngineDeps
 	> {
 	/** Required for processes that declare mapped LLM turns. @internal */
 	mappedRuns?: RepositoryBundle["mappedRuns"];
-	/** @internal */
 	processOperations: ProcessOperationCoordinator;
-	/** @internal */
 	broadcaster: Broadcaster;
-	/** @internal */
 	config?: LeitwerkConfig;
-	/** @internal */
 	toastTtlMs?: number;
-	/** @internal */
 	getSupervisor: () => WorkerSupervisor | undefined;
-	/** @internal */
 	extensionHost?: ExtensionHost;
-	/** @internal */
 	processGraphs: ProcessGraphRegistry;
-	/** @internal */
 	sessionReader?: ProcessSessionReader;
-	/** @internal */
 	getProcessActionRegistry?: () => ProcessActionRegistry | undefined;
-	/** @internal */
 	logger?: ProcessEngineLogger;
 	/** Required by the server-owned engine; embedded callers adapt at construction. @internal */
 	processModelPolicy: ServerProcessModelPolicy;
-	/** @internal */
 	getModelAvailabilitySnapshot: () => ModelStatusCacheSnapshot;
-	/** @internal */
 	afterRecord?: (process: ProcessInstance) => void | Promise<void>;
-	/** @internal */
 	afterSuccessHooks?: Set<(instanceId: string) => void | Promise<void>>;
-	/** @internal */
 	isNewTurnBlocked?: (instanceId: string) => boolean;
-	/** @internal */
 	prepareTurnStarts?: (
-		process: ProcessInstance,
-		writes: Writes,
+		mutation: Mutation,
 		providerOptions?: Readonly<Record<string, string>>,
 		availabilitySnapshot?: ModelStatusCacheSnapshot,
-	) => Promise<
-		| {
-				/** @internal */
-				ok: true;
-		  }
-		| {
-				/** @internal */
-				ok: false;
-				/** @internal */
-				code: string;
-				/** @internal */
-				message: string;
-		  }
-	>;
+	) => Promise<TurnStartPreflightResult>;
 }
 
 /** @internal */
 export interface DecideContext {
-	/** @internal */
 	deps: ProcessEngineDeps;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	process: ProcessInstance;
 }
 
 /** @internal */
 export interface ProcessTurnSelectionChange {
-	/** @internal */
 	fromTurnId: string | null;
-	/** @internal */
 	toTurnId: string | null;
-	/** @internal */
 	fromLifecycleStatus: ProcessLifecycleStatus;
-	/** @internal */
 	toLifecycleStatus: ProcessLifecycleStatus;
 }
 
@@ -174,31 +129,20 @@ export type EngineFailureStage = "pre_commit" | "post_commit";
 
 /** @internal */
 export interface EngineSuccess<T> {
-	/** @internal */
 	ok: true;
-	/** @internal */
 	process: ProcessInstance;
-	/** @internal */
 	data: T;
-	/** @internal */
 	turnSelectionChange?: ProcessTurnSelectionChange;
 }
 
 /** @internal */
 export interface EngineFailure<T> {
-	/** @internal */
 	ok: false;
-	/** @internal */
 	code: EngineErrorCode;
-	/** @internal */
 	message: string;
-	/** @internal */
 	process?: ProcessInstance | null;
-	/** @internal */
 	data?: T;
-	/** @internal */
 	turnSelectionChange?: ProcessTurnSelectionChange;
-	/** @internal */
 	stage?: EngineFailureStage;
 }
 
@@ -206,142 +150,79 @@ export interface EngineFailure<T> {
 export type EngineResult<T = undefined> = EngineSuccess<T> | EngineFailure<T>;
 
 /** @internal */
-export type ActionExecutionFailureStage = "pre_commit" | "post_commit";
-/** @internal */
 export type ActionExecutionResult = ActionExecutionResultLike;
-
-export interface RecordedDecision<
-	TOp extends OperationSpec<string, OperationInputBase, unknown> = OperationSpec<
-		string,
-		OperationInputBase,
-		unknown
-	>,
-> {
-	operation: TOp;
-	operationKind: TOp["kind"];
-	input: OperationInput<TOp>;
-	process: ProcessInstance;
-	data: OperationData<TOp>;
-	turnSelectionChange?: ProcessTurnSelectionChange;
-	reactions: Reaction[];
-}
-
-export type RecordResult<TOp extends OperationSpec<string, OperationInputBase, unknown>> =
-	| { ok: true; recorded: RecordedDecision<TOp> }
-	| {
-			ok: false;
-			stage: "pre_commit";
-			code: EngineErrorCode;
-			message: string;
-	  }
-	| {
-			ok: false;
-			stage: "post_commit";
-			code: EngineErrorCode;
-			message: string;
-			recorded: RecordedDecision<TOp>;
-	  };
 
 /** @internal */
 export interface ProcessEngine {
-	/** @internal */
 	applyProcessObservation(
 		instanceId: string,
 		input: ProcessObservationUpdate,
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	getDeferredProcessActivationSnapshots(
 		query: DeferredProcessActivationSnapshotQuery,
 	): DeferredProcessActivationSnapshotResult;
-	/** @internal */
 	activateDeferredProcess(
 		instanceId: string,
 		prepared: PreparedDeferredProcessActivation,
 	): Promise<
 		EngineResult<{
-			/** @internal */
 			outcome: DeferredProcessActivationOutcome;
 		}>
 	>;
-	/** @internal */
 	parkDeferredProcessActivationFailure(
 		instanceId: string,
 		failure: DeferredProcessActivationFailure,
 	): Promise<
 		EngineResult<{
-			/** @internal */
 			outcome: "parked" | "stale" | "not_applicable" | "project_not_found";
 		}>
 	>;
-	/** @internal */
-	run<TOp extends OperationSpec<string, OperationInputBase, unknown>>(
-		operation: TOp,
-		input: OperationInput<TOp>,
-	): Promise<EngineResult<OperationData<TOp>>>;
+	run: ReturnType<typeof createEngineRunner>;
 
-	/** @internal */
 	startProcess(
 		instanceId: string,
 		startTurnId: TurnId,
 		opts?: {
-			/** @internal */
 			actor?: Actor;
-			/** @internal */
 			restart?: WaitingProcessRestart;
 		},
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	abortProcess(
 		instanceId: string,
 		opts?: {
-			/** @internal */
 			actor?: Actor;
-			/** @internal */
 			expectedTurnRecordId?: string;
 		},
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	abortTurn(
 		instanceId: string,
 		opts?: {
-			/** @internal */
 			reason?: string;
-			/** @internal */
 			actor?: Actor;
 		},
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	retryProcess(
 		instanceId: string,
 		opts?: {
-			/** @internal */
 			nextTurnModelProfileId?: string | null;
-			/** @internal */
 			providerOptions?: Readonly<Record<string, string>>;
-			/** @internal */
 			actor?: Actor;
 		},
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	retryFailedTurnAutomatically(
 		instanceId: string,
 		input: AutomaticFailedTurnRetry,
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	retryStartup(
 		instanceId: string,
 		startRecordId: string,
 		opts?: {
-			/** @internal */
 			actor?: Actor;
-			/** @internal */
 			nextTurnModelProfileId?: string | null;
-			/** @internal */
 			providerOptions?: Readonly<Record<string, string>>;
 		},
 	): Promise<
 		EngineResult<{
-			/** @internal */
 			startRecordId: string;
 		}>
 	>;
@@ -350,57 +231,39 @@ export interface ProcessEngine {
 		instanceId: string,
 		startRecordId: string,
 		opts?: {
-			/** @internal */
 			availabilityCause?: "availability_transition" | "startup_reconciliation";
 		},
 	): Promise<EngineResult<AutomaticStartupRecoverySummary>>;
-	/** @internal */
 	continueFailedTurn(
 		instanceId: string,
 		turnRecordId: string,
 		options?: {
-			/** @internal */
 			prompt?: string | null;
-			/** @internal */
 			nextTurnModelProfileId?: string | null;
-			/** @internal */
 			providerOptions?: Readonly<Record<string, string>>;
-			/** @internal */
 			actor?: Actor;
 		},
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	parkProcessLifecycle(
 		instanceId: string,
 		payload: ParkProcessLifecyclePayload,
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	recordWorkerFailure(
 		instanceId: string,
 		payload: {
-			/** @internal */
 			errorCode: string;
-			/** @internal */
 			message: string;
-			/** @internal */
 			errorClass?: WorkerErrorClass;
-			/** @internal */
 			workerLeaseId?: string | null;
-			/** @internal */
 			resultPiEntryId?: string | null;
-			/** @internal */
 			recoveryContext?: TurnFailedPayload["recoveryContext"];
 		},
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	acceptWorkerTurnStart(
 		instanceId: string,
 		input: {
-			/** @internal */
 			startRecordId: string;
-			/** @internal */
 			proposedTurnRecordId: string;
-			/** @internal */
 			workerLeaseId: string;
 		},
 		options?: {
@@ -409,47 +272,36 @@ export interface ProcessEngine {
 		},
 	): Promise<
 		EngineResult<{
-			/** @internal */
 			turnRecordId: string;
 		}>
 	>;
-	/** @internal */
 	recordTurnOutcome(
 		instanceId: string,
 		payload: TurnOutcomePayload,
 		options?: {
-			/** @internal */
 			onRecorded?: () => void;
 		},
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	recordTurnFailed(
 		instanceId: string,
 		payload: TurnFailedPayload,
 		options?: {
-			/** @internal */
 			onRecorded?: () => void;
 		},
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	updateSemanticEntryRefs(
 		instanceId: string,
 		patch: ProcessSemanticEntryRefPatch,
 	): Promise<EngineResult<void>>;
-	/** @internal */
 	updateProductRefs(instanceId: string, patch: ProcessProductRefPatch): Promise<EngineResult<void>>;
-	/** @internal */
 	queueInputs(
 		instanceId: string,
 		queued: QueuedProcessInput[],
 		opts?: {
-			/** @internal */
 			dispatchErrorMessage?: string;
-			/** @internal */
 			actor?: Actor;
 		},
 	): Promise<EngineResult<ProcessInput[]>>;
-	/** @internal */
 	dispatchExternalTurnTrigger(
 		instanceId: string,
 		actionId: string,
@@ -457,26 +309,19 @@ export interface ProcessEngine {
 	): Promise<
 		| ActionExecutionResult
 		| {
-				/** @internal */
 				ok: true;
-				/** @internal */
 				process: null;
-				/** @internal */
 				data: {
-					/** @internal */
 					ignored: true;
 				};
 		  }
 	>;
-	/** @internal */
 	executeProcessAction(
 		instanceId: string,
 		actionId: string,
 		input: Record<string, unknown>,
 		opts?: NonNullable<Parameters<ProcessActionServiceLike["executeAction"]>[3]> & {
-			/** @internal */
 			scheduledExecutionId?: string;
-			/** @internal */
 			consumeScheduledExecutionOnSuccess?: boolean;
 		},
 	): Promise<ActionExecutionResult>;

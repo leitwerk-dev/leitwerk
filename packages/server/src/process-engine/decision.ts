@@ -1,9 +1,18 @@
-import type { PostCommitEffect } from "../effects/post-commit-effect.js";
-import type { RecordCommit } from "./commit.js";
-import type { EngineErrorCode } from "./types.js";
-import { createWrites, type DecisionMetadata, type Writes } from "./writes.js";
+import type { DecisionMetadata, Mutation } from "./mutation.js";
+import type { DecideContext, EngineErrorCode } from "./types.js";
 
-export type Reaction = PostCommitEffect;
+/** @internal */
+export interface OperationSpec<Input extends { instanceId: string }, Data = void> {
+	kind: string;
+	admission?: "new_turn";
+	/** Plan under the lock. Only synchronous mutation callbacks may write durable state. */
+	decide(ctx: DecideContext, input: Input): DecideResult<Data> | Promise<DecideResult<Data>>;
+	/** Acknowledge the durable result after lock release, before any notifications. */
+	afterRecord?(input: Input, data: Data): void;
+	reconcileErrorMessage?: string;
+	dispatchErrorMessage?(input: Input): string | undefined;
+	reportBestEffortFailures?(input: Input): boolean;
+}
 
 /** @internal */
 export function modelOverrideMetadata(input: DecisionMetadata = {}): DecisionMetadata | undefined {
@@ -17,69 +26,35 @@ export function modelOverrideMetadata(input: DecisionMetadata = {}): DecisionMet
 
 /** @internal */
 export interface Decision<TData = void> {
-	/** @internal */
 	ok: true;
-	/** @internal */
-	writes: Writes;
-	/** @internal */
+	mutation?: Mutation;
 	data: TData;
-	/** @internal */
 	metadata?: DecisionMetadata;
-	/**
-	 * Used when operation data is only known after the durable commit. For example,
-	 * queued inputs receive durable sequence numbers while recording.
-	 */
-	/** @internal */
-	deriveData?: (commit: RecordCommit) => TData;
 }
 
 /** @internal */
-export interface RejectedDecision<TData = unknown> {
-	/** @internal */
+export interface RejectedDecision<TData = never> {
 	ok: false;
-	/** @internal */
 	code: EngineErrorCode;
-	/** @internal */
 	message: string;
-	/** @internal */
 	data?: TData;
 }
 
 /** @internal */
 export type DecideResult<TData> = Decision<TData> | RejectedDecision<TData>;
 
-export function accept<TData = void>(
-	input: {
-		writes?: Partial<Writes>;
-		data?: TData;
-		metadata?: DecisionMetadata;
-		deriveData?: (commit: RecordCommit) => TData;
-	} = {},
-): Decision<TData> {
-	return {
-		ok: true,
-		writes: createWrites(input.writes),
-		data: input.data as TData,
-		...(input.metadata ? { metadata: input.metadata } : {}),
-		...(input.deriveData ? { deriveData: input.deriveData } : {}),
-	};
+export function accept<T>(plan: Omit<Decision<T>, "ok">): Decision<T>;
+export function accept(plan?: Pick<Decision, "mutation" | "metadata">): Decision;
+export function accept(plan: Partial<Omit<Decision<unknown>, "ok">> = {}): Decision<unknown> {
+	return { ok: true, data: undefined, ...plan };
 }
 
-export function reject<TData = unknown>(
+export function reject<TData = never>(
 	code: EngineErrorCode,
 	message: string,
 	options: { data?: TData } = {},
 ): RejectedDecision<TData> {
-	return {
-		ok: false,
-		code,
-		message,
-		...(options.data !== undefined ? { data: options.data } : {}),
-	};
-}
-
-export function noWrites<TData = void>(input: { data?: TData } = {}): Decision<TData> {
-	return accept({ data: input.data });
+	return { ok: false, code, message, ...options };
 }
 
 /** @internal */

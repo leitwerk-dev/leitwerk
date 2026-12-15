@@ -1,476 +1,345 @@
 import { describe, expect, it, vi } from "vitest";
+import { createExtensionHost } from "../extensions/extension-host.js";
+import { buildProcessActionRegistry } from "../process-action-registry.js";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
-import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
-import { createDefaultTestProcessGraphRegistry } from "../test-helpers/process-fixtures.js";
-import { accept, reject } from "./decision.js";
-import { defineOperation } from "./operation.js";
-import { createEngineRunner } from "./runner.js";
+import { createFakeWorkerSupervisor } from "../test-helpers/fake-worker-supervisor.js";
+import { createOwnedTestDeps } from "../test-helpers/owned-test-deps.js";
+import {
+	createFixtureAutomaticTurn,
+	createFixtureHumanTurn,
+	createFixtureProcess,
+	createProcessGraphRegistry,
+} from "../test-helpers/process-fixtures.js";
+import { createProcessEngine } from "./engine.js";
+import { Mutation } from "./mutation.js";
 import type { ProcessEngineDeps } from "./types.js";
-import { createWrites } from "./writes.js";
 
-function createDeps(
-	overrides: Partial<ProcessEngineDeps> & { base?: ReturnType<typeof createTestDeps> } = {},
-): ProcessEngineDeps {
-	const { base, ...engineOverrides } = overrides;
-	const deps = base ?? createTestDeps();
-	return {
+const instruction = {
+	source: "action_prompt",
+	kind: "instruction",
+	bodyMarkdown: "Publish",
+} as const;
+const definition = createFixtureProcess({
+	id: "review_flow",
+	entry: "review",
+	turns: {
+		review: createFixtureHumanTurn({
+			actions: {
+				approve: {
+					label: "Approve",
+					acceptanceState: "accepted",
+					schedulable: true,
+					to: "publish",
+					effect: () => ({
+						queueInput: [instruction],
+						emit: [{ type: "plan_approved", data: { planRevision: 1, externalId: null } }],
+					}),
+				},
+			},
+		}),
+		publish: createFixtureAutomaticTurn(),
+	},
+});
+const processGraphs = createProcessGraphRegistry([definition]);
+const registry = buildProcessActionRegistry({ processes: processGraphs });
+
+function fixture(active = false) {
+	const deps = createOwnedTestDeps();
+	const process = deps.processes.create({
+		processId: definition.id,
+		selectedTurnId: active ? "publish" : "review",
+		lifecycleStatus: active ? "active" : "waiting",
+	});
+	const id = process.id;
+	const supervisor = createFakeWorkerSupervisor(active ? [id] : []);
+	const logger = { error: vi.fn() };
+	const host = createExtensionHost();
+	const afterSuccess = vi.fn();
+	const engineDeps: ProcessEngineDeps = {
 		...deps,
 		processOperations: createProcessOperationCoordinator(),
-		getSupervisor: () => undefined,
-		processGraphs: createDefaultTestProcessGraphRegistry(),
-		...engineOverrides,
+		processGraphs,
+		getProcessActionRegistry: () => registry,
+		getSupervisor: () => supervisor,
+		extensionHost: host,
+		afterSuccessHooks: new Set([afterSuccess]),
+		logger,
+	};
+	const engine = createProcessEngine(engineDeps);
+	function schedule() {
+		const execution = deps.futureExecutions.create({
+			kind: "action",
+			scheduleKind: "once",
+			processId: definition.id,
+			instanceId: id,
+			actionId: "approve",
+			payloadJson: "{}",
+			nextRunAt: "2099-01-01T00:00:00.000Z",
+		});
+		return {
+			source: "scheduled",
+			scheduledExecutionId: execution.id,
+			consumeScheduledExecutionOnSuccess: true,
+		} as const;
+	}
+	return {
+		deps,
+		id,
+		process,
+		engine,
+		engineDeps,
+		host,
+		supervisor,
+		logger,
+		afterSuccess,
+		schedule,
 	};
 }
 
-const AcceptedNoop = defineOperation<"accepted_noop", { instanceId: string }, void>({
-	kind: "accepted_noop",
-	decide() {
-		return accept();
-	},
-});
-
-function createTestLogger() {
-	return { error: vi.fn() };
-}
-
-describe("ProcessEngine runner", () => {
-	it("returns a pre-record failure when the process is missing", async () => {
-		const deps = createDeps();
-		const run = createEngineRunner(deps);
-
-		const result = await run(AcceptedNoop, { instanceId: "missing" });
-
-		expect(result).toMatchObject({
+describe("process command failures", () => {
+	it("rejects missing processes and blocks only commands that admit a new turn", async () => {
+		const { id, engine, engineDeps, deps } = fixture();
+		engineDeps.isNewTurnBlocked = (instanceId) => instanceId === id;
+		expect(await engine.queueInputs("missing", [instruction])).toMatchObject({
 			ok: false,
 			code: "process_not_found",
 			stage: "pre_commit",
 		});
-	});
-
-	it("blocks only operations at the central new-turn admission boundary", async () => {
-		const base = createTestDeps();
-		const process = base.processes.create({ processId: "ticket_issue_process" });
-		const decide = vi.fn(() => accept());
-		const NewTurn = defineOperation<"new_turn", { instanceId: string }, void>({
-			kind: "new_turn",
-			admission: "new_turn",
-			decide,
-		});
-		const run = createEngineRunner(
-			createDeps({ base, isNewTurnBlocked: (instanceId) => instanceId === process.id }),
-		);
-
-		expect(await run(NewTurn, { instanceId: process.id })).toMatchObject({
+		expect(await engine.executeProcessAction(id, "approve", {})).toMatchObject({
 			ok: false,
 			code: "session_transfer_in_progress",
 			stage: "pre_commit",
 		});
-		expect(decide).not.toHaveBeenCalled();
-		expect(await run(AcceptedNoop, { instanceId: process.id })).toMatchObject({ ok: true });
+		expect(deps.turnRecords.listByInstance(id)).toEqual([]);
+		expect((await engine.queueInputs(id, [instruction])).ok).toBe(true);
 	});
 
-	it("does not record rejected decisions", async () => {
-		const base = createTestDeps();
-		const process = base.processes.create({ processId: "ticket_issue_process" });
-		let transactionCalls = 0;
-		const deps = createDeps({
-			base,
-			transaction: ((callback: Parameters<typeof base.transaction>[0]) => {
-				transactionCalls += 1;
-				return base.transaction(callback);
-			}) as typeof base.transaction,
+	it("keeps decision failures out of storage and internal details out of the response", async () => {
+		const { id, engine, engineDeps, logger, afterSuccess } = fixture();
+		const transaction = vi.spyOn(engineDeps, "transaction");
+		const failure = new Error("secret provider token");
+		expect(await engine.retryProcess(id)).toMatchObject({
+			ok: false,
+			code: "retry_target_missing",
 		});
-		const Rejected = defineOperation<"rejected", { instanceId: string }, void>({
-			kind: "rejected",
-			decide() {
-				return reject("invalid_transition", "Nope");
-			},
-		});
-		const run = createEngineRunner(deps);
-
-		const result = await run(Rejected, { instanceId: process.id });
-
-		expect(result).toMatchObject({ ok: false, code: "invalid_transition" });
-		expect(transactionCalls).toBe(0);
-	});
-
-	it("sanitizes unexpected decision errors and does not record them", async () => {
-		const base = createTestDeps();
-		const process = base.processes.create({ processId: "ticket_issue_process" });
-		let transactionCalls = 0;
-		const logger = createTestLogger();
-		const thrown = new Error("secret provider token");
-		const deps = createDeps({
-			base,
-			transaction: ((callback: Parameters<typeof base.transaction>[0]) => {
-				transactionCalls += 1;
-				return base.transaction(callback);
-			}) as typeof base.transaction,
-			logger,
-		});
-		const Throws = defineOperation<"throws", { instanceId: string }, void>({
-			kind: "throws",
-			decide() {
-				throw thrown;
-			},
-		});
-		const run = createEngineRunner(deps);
-
-		const result = await run(Throws, { instanceId: process.id });
-
-		expect(result).toMatchObject({ ok: false, code: "operation_failed", stage: "pre_commit" });
-		if (result.ok) return;
-		expect(result.message).not.toContain("secret provider token");
-		expect(logger.error).toHaveBeenCalledWith(
-			expect.objectContaining({
-				err: thrown,
-				operationKind: "throws",
-				instanceId: process.id,
-				stage: "pre_commit",
-				code: "operation_failed",
-			}),
-			"ProcessEngine operation failed",
-		);
-		expect(transactionCalls).toBe(0);
-	});
-
-	it("does not dispatch reactions when recording fails", async () => {
-		const base = createTestDeps();
-		const process = base.processes.create({ processId: "ticket_issue_process" });
-		let spawnCalls = 0;
-		const logger = createTestLogger();
-		const databaseError = new Error(
-			"SQLITE_BUSY: database unavailable at /private/tmp/leitwerk.sqlite\n    at Database.prepare (/repo/internal.js:10:5)",
-		);
-		const deps = createDeps({
-			base,
-			transaction: (() => {
-				throw databaseError;
-			}) as typeof base.transaction,
-			logger,
-			getSupervisor: () =>
-				({
-					spawnWorker: async () => {
-						spawnCalls += 1;
-						return {} as never;
-					},
-					getWorker: () => undefined,
-				}) as never,
-		});
-		const StartsWorker = defineOperation<"starts_worker", { instanceId: string }, void>({
-			kind: "starts_worker",
-			decide() {
-				return accept({
-					writes: { workerIntent: { kind: "start_if_needed" } },
-					result: { ok: true, code: "accepted", message: "Accepted", data: undefined },
-				});
-			},
-		});
-		const run = createEngineRunner(deps);
-
-		const result = await run(StartsWorker, { instanceId: process.id });
-
-		expect(result).toMatchObject({ ok: false, code: "record_failed", stage: "pre_commit" });
-		if (result.ok) return;
-		expect(result.message).toBe("Process operation failed during durable recording");
-		expect(result.message).not.toContain("SQLITE_BUSY");
-		expect(result.message).not.toContain("/private/tmp/leitwerk.sqlite");
-		expect(logger.error).toHaveBeenCalledWith(
-			expect.objectContaining({
-				err: databaseError,
-				operationKind: "starts_worker",
-				instanceId: process.id,
-				stage: "pre_commit",
-				code: "record_failed",
-			}),
-			"ProcessEngine operation failed",
-		);
-		expect(spawnCalls).toBe(0);
-	});
-
-	it("returns a post-record failure with the committed process when record finalization fails", async () => {
-		const logger = createTestLogger();
-		const deps = createDeps({ logger });
-		const process = deps.processes.create({ processId: "ticket_issue_process" });
-		const finalizationError = new Error(
-			"could not derive result data from /repo/internal/finalizer.ts stack",
-		);
-		const afterRecord = vi.fn();
-		const FinalizationFails = defineOperation<"finalization_fails", { instanceId: string }, string>(
+		const result = await engine.run(
 			{
-				kind: "finalization_fails",
-				afterRecord,
+				kind: "broken",
 				decide() {
-					const writes = createWrites({
-						processPatch: { lifecycleStatus: "active" },
-					});
-					return accept({
-						writes,
-						data: "fallback",
-						deriveData() {
-							throw finalizationError;
-						},
-					});
+					throw failure;
 				},
 			},
+			{ instanceId: id },
 		);
-		const run = createEngineRunner(deps);
-
-		const result = await run(FinalizationFails, { instanceId: process.id });
-		expect(afterRecord).toHaveBeenCalledExactlyOnceWith({ instanceId: process.id }, "fallback");
-
 		expect(result).toMatchObject({
 			ok: false,
-			code: "post_commit_failed",
-			stage: "post_commit",
-			process: { id: process.id, lifecycleStatus: "active" },
+			code: "operation_failed",
+			stage: "pre_commit",
+			message: "Process operation failed before commit",
 		});
-		if (result.ok) return;
-		expect(result.message).toBe("Process operation failed after commit");
-		expect(result.message).not.toContain("could not derive result data");
-		expect(result.message).not.toContain("/repo/internal/finalizer.ts");
 		expect(logger.error).toHaveBeenCalledWith(
 			expect.objectContaining({
-				err: finalizationError,
-				operationKind: "finalization_fails",
-				instanceId: process.id,
-				stage: "post_commit",
-				code: "post_commit_failed",
+				err: failure,
+				operationKind: "broken",
+				instanceId: id,
+				stage: "pre_commit",
 			}),
-			"ProcessEngine operation failed",
+			expect.any(String),
 		);
-		expect(deps.processes.getById(process.id)?.lifecycleStatus).toBe("active");
+		expect(transaction).not.toHaveBeenCalled();
+		expect(afterSuccess).not.toHaveBeenCalled();
 	});
 
-	it("returns a post-record failure with the committed process when reactions fail", async () => {
-		const logger = createTestLogger();
-		const spawnError = new Error("spawn failed at /repo/internal/worker.ts");
-		const deps = createDeps({
-			logger,
-			getSupervisor: () =>
-				({
-					getWorker: () => undefined,
-					spawnWorker: async () => {
-						throw spawnError;
-					},
-				}) as never,
+	it("rejects a change for a process outside the held lock", async () => {
+		const { id, engine, deps } = fixture();
+		const other = deps.processes.create({ processId: definition.id });
+		const mutation = new Mutation(other);
+		mutation.patch.title = "Wrong process";
+		const result = await engine.run(
+			{ kind: "mismatched", decide: () => ({ ok: true, mutation, data: undefined }) },
+			{ instanceId: id },
+		);
+		expect(result).toMatchObject({ ok: false, stage: "pre_commit", code: "record_failed" });
+		expect(deps.processes.getById(other.id)).toEqual(other);
+	});
+
+	it("rolls back a scheduled action if its occurrence changes before commit", async () => {
+		const { id, deps, process, engine, engineDeps, schedule, supervisor, afterSuccess, host } =
+			fixture();
+		const options = schedule();
+		const nextRunAt = "2099-01-02T00:00:00.000Z";
+		engineDeps.transaction = (commit) => {
+			deps.futureExecutions.update(options.scheduledExecutionId, { nextRunAt });
+			return deps.transaction(commit);
+		};
+		const broadcast = vi.spyOn(deps.broadcaster, "broadcast");
+		const emit = vi.spyOn(host, "emit");
+		expect(await engine.executeProcessAction(id, "approve", {}, options)).toMatchObject({
+			ok: false,
+			stage: "pre_commit",
+			code: "record_failed",
 		});
-		const process = deps.processes.create({ processId: "ticket_issue_process" });
-		const StartsWorker = defineOperation<"starts_worker", { instanceId: string }, void>({
-			kind: "starts_worker",
-			decide() {
-				const writes = createWrites({ workerIntent: { kind: "start_if_needed" } });
-				writes.processPatch.lifecycleStatus = "active";
-				return accept({
-					writes,
-					result: { ok: true, code: "accepted", message: "Accepted", data: undefined },
-				});
+		expect(deps.futureExecutions.getById(options.scheduledExecutionId)?.nextRunAt).toBe(nextRunAt);
+		expect(deps.processes.getById(id)).toEqual(process);
+		expect(deps.turnRecords.listByInstance(id)).toEqual([]);
+		expect(deps.turnAnnotations.listByInstance(id)).toEqual([]);
+		expect(deps.turnStarts.listByInstance(id)).toEqual([]);
+		expect(deps.inputs.listByInstance(id)).toEqual([]);
+		expect(deps.events.listByInstance(id)).toEqual([]);
+		expect(supervisor.callLog).toEqual([]);
+		expect(broadcast).not.toHaveBeenCalled();
+		expect(emit).not.toHaveBeenCalled();
+		expect(afterSuccess).not.toHaveBeenCalled();
+	});
+
+	it("returns committed inputs in FIFO order when direct delivery fails", async () => {
+		const { id, engine, supervisor, deps, afterSuccess, logger } = fixture(true);
+		const failure = new Error("worker disconnected");
+		vi.spyOn(supervisor, "deliverInputs").mockImplementation(() => {
+			throw failure;
+		});
+		const result = await engine.queueInputs(
+			id,
+			[instruction, { ...instruction, bodyMarkdown: "Second" }],
+			{
+				dispatchErrorMessage: "Worker unavailable",
 			},
-		});
-		const run = createEngineRunner(deps);
-
-		const result = await run(StartsWorker, { instanceId: process.id });
-
+		);
 		expect(result).toMatchObject({
 			ok: false,
+			stage: "post_commit",
+			code: "input_dispatch_failed",
+			message: "Worker unavailable",
+			data: [
+				{ sequence: 1, bodyMarkdown: "Publish" },
+				{ sequence: 2, bodyMarkdown: "Second" },
+			],
+		});
+		expect(result.data).toEqual(deps.inputs.listByInstance(id));
+		expect(logger.error).toHaveBeenCalledWith(
+			expect.objectContaining({ err: failure, code: "input_dispatch_failed", instanceId: id }),
+			expect.any(String),
+		);
+		expect(afterSuccess).not.toHaveBeenCalled();
+	});
+
+	it("keeps the selected turn and input when worker startup fails", async () => {
+		const { id, engine, supervisor, deps, afterSuccess, host } = fixture();
+		const approved = vi.fn();
+		host.on("plan_approved", approved);
+		vi.spyOn(supervisor, "spawnWorker").mockRejectedValue(new Error("spawn failed"));
+		const result = await engine.executeProcessAction(id, "approve", {});
+		expect(result).toMatchObject({
+			ok: false,
+			stage: "post_commit",
 			code: "worker_reconcile_failed",
-			stage: "post_commit",
-			process: { id: process.id, lifecycleStatus: "active" },
+			process: { selectedTurnId: "publish", lifecycleStatus: "active" },
 		});
-		expect(logger.error).toHaveBeenCalledWith(
-			expect.objectContaining({
-				err: spawnError,
-				operationKind: "starts_worker",
-				instanceId: process.id,
-				stage: "post_commit",
-				code: "worker_reconcile_failed",
-			}),
-			"ProcessEngine operation failed",
-		);
-		expect(deps.processes.getById(process.id)?.lifecycleStatus).toBe("active");
+		expect(result.process).toEqual(deps.processes.getById(id));
+		expect(deps.inputs.listByInstance(id)).toMatchObject([instruction]);
+		expect(approved).not.toHaveBeenCalled();
+		expect(afterSuccess).not.toHaveBeenCalled();
 	});
 
-	it("logs and continues thrown extension event handler errors", async () => {
-		const logger = createTestLogger();
-		const extensionError = new Error(
-			"extension handler failed at /repo/internal/extensions/secret.ts",
-		);
-		const deps = createDeps({
-			logger,
-			extensionHost: {
-				on() {},
-				off() {},
-				emit: async () => {
-					throw extensionError;
-				},
-			} as never,
-		});
-		const process = deps.processes.create({ processId: "ticket_issue_process" });
-		const EmitsExtensionEvent = defineOperation<
-			"emits_extension_event",
-			{ instanceId: string },
-			void
-		>({
-			kind: "emits_extension_event",
-			decide() {
-				return accept({
-					writes: createWrites({
-						extensionEvents: [
-							{ type: "turn_outcome", payload: { instanceId: process.id } } as never,
-						],
-					}),
-					result: { ok: true, code: "accepted", message: "Accepted", data: undefined },
-				});
-			},
-		});
-		const run = createEngineRunner(deps);
-
-		const result = await run(EmitsExtensionEvent, { instanceId: process.id });
-
-		expect(result).toMatchObject({
-			ok: true,
-			process: { id: process.id },
-		});
-		expect(logger.error).toHaveBeenCalledWith(
-			expect.objectContaining({
-				err: extensionError,
-				operationKind: "emits_extension_event",
-				instanceId: process.id,
-				stage: "post_commit",
-				code: "extension_event_failed",
-			}),
-			"ProcessEngine operation failed",
-		);
-	});
-
-	it("runs after-record callbacks outside the lock and before reactions", async () => {
-		const base = createTestDeps();
-		const process = base.processes.create({ processId: "ticket_issue_process" });
-		let locked = false;
-		let observedLockedAfterRecord: boolean | null = null;
-		let observedLockedDuringSpawn: boolean | null = null;
-		const order: string[] = [];
-		const deps = createDeps({
-			base,
-			processOperations: {
-				async runExclusive(_instanceId, callback) {
-					locked = true;
-					try {
-						return await callback();
-					} finally {
-						locked = false;
-					}
-				},
-			},
-			getSupervisor: () =>
-				({
-					getWorker: () => undefined,
-					spawnWorker: async () => {
-						observedLockedDuringSpawn = locked;
-						order.push("reaction");
-						return {} as never;
-					},
-				}) as never,
-		});
-		const StartsWorker = defineOperation<"starts_worker", { instanceId: string }, void>({
-			kind: "starts_worker",
-			afterRecord() {
-				observedLockedAfterRecord = locked;
-				order.push("after_record");
-			},
-			decide() {
-				return accept({
-					writes: { workerIntent: { kind: "start_if_needed" } },
-					result: { ok: true, code: "accepted", message: "Accepted", data: undefined },
-				});
-			},
-		});
-		const run = createEngineRunner(deps);
-
-		const result = await run(StartsWorker, { instanceId: process.id });
-
-		expect(result.ok).toBe(true);
-		expect(observedLockedAfterRecord).toBe(false);
-		expect(observedLockedDuringSpawn).toBe(false);
-		expect(order).toEqual(["after_record", "reaction"]);
-	});
-
-	it("returns a post-commit failure when afterSuccess fails after a commit", async () => {
-		const logger = createTestLogger();
-		const deps = createDeps({ logger });
-		const process = deps.processes.create({ processId: "ticket_issue_process" });
-		const afterSuccessError = new Error("resolver exploded with secret details");
-		const run = createEngineRunner(deps, {
-			afterSuccess: async () => {
-				throw afterSuccessError;
-			},
-		});
-
-		const result = await run(AcceptedNoop, { instanceId: process.id });
-
+	it("reports a sanitized failure when a success hook throws after commit", async () => {
+		const { id, engine, deps, afterSuccess } = fixture();
+		afterSuccess.mockRejectedValue(new Error("secret hook error"));
+		const result = await engine.queueInputs(id, [instruction]);
 		expect(result).toMatchObject({
 			ok: false,
-			code: "post_commit_failed",
 			stage: "post_commit",
-			process: { id: process.id },
+			code: "post_commit_failed",
+			message: "Process operation failed after commit",
+			process: { id },
 		});
-		if (result.ok) return;
-		expect(result.message).toBe("Process operation failed after commit");
-		expect(result.message).not.toContain("secret details");
-		expect(logger.error).toHaveBeenCalledWith(
-			expect.objectContaining({
-				err: afterSuccessError,
-				operationKind: "accepted_noop",
-				instanceId: process.id,
+		expect(result.data).toEqual(deps.inputs.listByInstance(id));
+		expect(result.data).toMatchObject([instruction]);
+	});
+});
+
+describe("post-commit notifications", () => {
+	it.each([
+		"ui",
+		"scheduled",
+	])("continues after a failed broadcast for a %s action", async (source) => {
+		const { id, deps, engine, host, supervisor, afterSuccess, schedule, logger } = fixture();
+		const delivered = vi.spyOn(supervisor, "deliverInputs");
+		const options = source === "scheduled" ? schedule() : undefined;
+		const approved = vi.fn();
+		host.on("plan_approved", approved);
+		const broadcast = vi.spyOn(deps.broadcaster, "broadcast").mockImplementationOnce(() => {
+			throw new Error("websocket unavailable");
+		});
+		const result = await engine.executeProcessAction(id, "approve", {}, options);
+		if (options) {
+			expect(result).toMatchObject({
+				ok: false,
 				stage: "post_commit",
 				code: "post_commit_failed",
-			}),
-			"ProcessEngine operation failed",
+				error: "Process operation failed after commit",
+			});
+			expect(deps.futureExecutions.getById(options.scheduledExecutionId)).toBeNull();
+			expect(afterSuccess).not.toHaveBeenCalled();
+		} else {
+			expect(result.ok).toBe(true);
+			expect(afterSuccess).toHaveBeenCalledExactlyOnceWith(id);
+		}
+		expect(logger.error).toHaveBeenCalledWith(
+			expect.objectContaining({ code: "broadcast_failed", instanceId: id, stage: "post_commit" }),
+			expect.any(String),
 		);
+		expect(deps.inputs.listByInstance(id)).toMatchObject([instruction]);
+		expect(supervisor.spawnCalls).toEqual([id]);
+		expect(delivered).not.toHaveBeenCalled();
+		expect(broadcast).toHaveBeenCalledWith(
+			expect.objectContaining({ type: "process.input.queued", instanceId: id }),
+		);
+		expect(approved).toHaveBeenCalledExactlyOnceWith({
+			instanceId: id,
+			planRevision: 1,
+			externalId: null,
+		});
 	});
 
-	it("runs afterSuccess only after successful reactions", async () => {
-		const deps = createDeps();
-		const process = deps.processes.create({ processId: "ticket_issue_process" });
-		let afterSuccessCalls = 0;
-		const run = createEngineRunner(deps, {
-			afterSuccess: async () => {
-				afterSuccessCalls += 1;
+	it("continues after a failed acknowledgment callback or extension listener", async () => {
+		const { id, deps, engine, host, afterSuccess, logger } = fixture(true);
+		const turn = deps.turnRecords.create({
+			instanceId: id,
+			turnId: "publish",
+			turnType: "automatic",
+			status: "running",
+		});
+		const order: string[] = [];
+		host.on("turn_failed", ({ turnRecord }) => {
+			order.push(`failed:${turnRecord.id}`);
+			throw new Error("extension unavailable");
+		});
+		host.on("process_updated", ({ process }) => {
+			order.push(`status:${process.lifecycleStatus}`);
+		});
+		const result = await engine.recordTurnFailed(
+			id,
+			{
+				instanceId: id,
+				turnId: turn.turnId,
+				turnRecordId: turn.id,
+				turnType: turn.turnType,
+				pathType: turn.pathType,
+				errorSummary: "Publish failed",
 			},
-		});
-
-		await run(AcceptedNoop, { instanceId: process.id });
-
-		expect(afterSuccessCalls).toBe(1);
-
-		const failingDeps = createDeps({
-			getSupervisor: () =>
-				({
-					getWorker: () => undefined,
-					spawnWorker: async () => {
-						throw new Error("spawn failed");
-					},
-				}) as never,
-		});
-		const failingProcess = failingDeps.processes.create({ processId: "ticket_issue_process" });
-		let failingAfterSuccessCalls = 0;
-		const failingRun = createEngineRunner(failingDeps, {
-			afterSuccess: async () => {
-				failingAfterSuccessCalls += 1;
+			{
+				onRecorded() {
+					order.push("ack");
+					throw new Error("worker disconnected");
+				},
 			},
-		});
-		const StartsWorker = defineOperation<"starts_worker", { instanceId: string }, void>({
-			kind: "starts_worker",
-			decide() {
-				return accept({
-					writes: { workerIntent: { kind: "start_if_needed" } },
-					result: { ok: true, code: "accepted", message: "Accepted", data: undefined },
-				});
-			},
-		});
-
-		await failingRun(StartsWorker, { instanceId: failingProcess.id });
-
-		expect(failingAfterSuccessCalls).toBe(0);
+		);
+		expect(result.ok).toBe(true);
+		expect(order).toEqual(["ack", `failed:${turn.id}`, "status:error"]);
+		expect(logger.error.mock.calls.map(([details]) => details.code)).toEqual([
+			"after_record_callback_failed",
+			"extension_event_failed",
+		]);
+		expect(afterSuccess).toHaveBeenCalledExactlyOnceWith(id);
 	});
 });

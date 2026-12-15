@@ -1,26 +1,17 @@
 import type { ProcessObservationUpdate } from "@leitwerk-dev/process-sdk";
 import { planCancelScheduledAction } from "../../future-execution/transition-planner.js";
-import { resolveCurrentExecutionTurnRecordId } from "../../process-execution.js";
-import { accept, reject } from "../decision.js";
-import { defineOperation } from "../operation.js";
+import { accept, type OperationSpec, reject } from "../decision.js";
+import { Mutation } from "../mutation.js";
 import { reserveSelectedTurnStart } from "../transitions.js";
 import { writeTurnWait } from "../turn-wait-state.js";
-import {
-	appendProcessEvent,
-	applyMetadataPatch,
-	applyProcessPatchField,
-	createWrites,
-} from "../writes.js";
+
 import { supersedeExecution } from "./abort-process.js";
 
 /** Background reads happen outside the process lock; their writes never bypass coordination. @internal */
-export const ApplyProcessObservation = defineOperation<
-	"process_observation",
-	ProcessObservationUpdate & { instanceId: string },
-	void
->({
+export const ApplyProcessObservation: OperationSpec<
+	ProcessObservationUpdate & { instanceId: string }
+> = {
 	kind: "process_observation",
-	label: "Record integration observation",
 	decide({ process, deps }, input) {
 		const expected = input.expected;
 		const projects =
@@ -44,57 +35,39 @@ export const ApplyProcessObservation = defineOperation<
 			return reject("observation_superseded", "The process changed during the integration read");
 		const definition = deps.processGraphs.get(process.processId);
 		if (!definition) return reject("process_not_found", "Process definition is unavailable");
-		const writes = createWrites({ preserveUpdatedAt: input.preserveUpdatedAt });
+		const mutation = new Mutation(process);
+		mutation.preserveUpdatedAt = input.preserveUpdatedAt;
 		if (input.state !== undefined) {
 			const state = definition.stateCodec.parse(input.state);
-			applyProcessPatchField(
-				writes,
-				process,
-				"stateJson",
-				JSON.stringify(definition.stateCodec.serialize(state)),
-			);
+			mutation.patch.stateJson = JSON.stringify(definition.stateCodec.serialize(state));
 		}
 		if (input.project) {
 			const { id, ...coordinates } = input.project;
-			writes.projectWrite = { id, input: coordinates };
-			applyProcessPatchField(writes, process, "externalUrl", coordinates.externalUrl);
+			mutation.write((tx) => {
+				tx.updateProject(id, coordinates);
+			});
+			mutation.patch.externalUrl = coordinates.externalUrl;
 		}
-		if (input.metadata)
-			applyMetadataPatch(writes, process, { ...process.metadata, ...input.metadata });
+		if (input.metadata) mutation.patch.metadata = { ...process.metadata, ...input.metadata };
 		if (input.lifecycleStatus || input.interrupt) {
 			if (["completed", "aborted"].includes(process.lifecycleStatus))
 				return reject("invalid_transition", "Terminal processes cannot resume maintenance");
 			if (input.interrupt && !definition.turns.has(input.interrupt.turnId))
 				return reject("invalid_transition", "Maintenance recovery turn is unavailable");
-			const recordId = resolveCurrentExecutionTurnRecordId(process, deps.turnStarts);
-			const record = recordId ? deps.turnRecords.getById(recordId) : null;
-			const start =
-				process.currentExecution?.kind === "worker_start"
-					? deps.turnStarts.getById(process.currentExecution.id)
-					: null;
-			supersedeExecution(writes, record, start);
+			supersedeExecution(mutation, deps);
 			for (const execution of deps.futureExecutions.listByInstance(process.id)) {
 				const plan = planCancelScheduledAction(execution, process.id);
-				if (plan) writes.futureExecutionPlans.push(plan);
+				if (plan)
+					mutation.write((tx) => {
+						tx.applyFuture(plan);
+					});
 			}
-			writeTurnWait(
-				writes,
-				{ ...process, metadata: writes.processPatch.metadata ?? process.metadata },
-				null,
-			);
-			applyProcessPatchField(writes, process, "currentExecution", null);
-			applyProcessPatchField(
-				writes,
-				process,
-				"selectedTurnId",
-				input.lifecycleStatus ? null : (input.interrupt?.turnId ?? process.selectedTurnId),
-			);
-			applyProcessPatchField(
-				writes,
-				process,
-				"lifecycleStatus",
-				input.lifecycleStatus ?? "waiting",
-			);
+			writeTurnWait(mutation, null);
+			mutation.patch.currentExecution = null;
+			mutation.patch.selectedTurnId = input.lifecycleStatus
+				? null
+				: (input.interrupt?.turnId ?? process.selectedTurnId);
+			mutation.patch.lifecycleStatus = input.lifecycleStatus ?? "waiting";
 			if (input.interrupt && !input.lifecycleStatus) {
 				const turn = definition.turns.get(input.interrupt.turnId)?.definition;
 				if (!turn || (turn.kind !== "llm" && turn.kind !== "automatic") || !turn.waitFor)
@@ -102,18 +75,13 @@ export const ApplyProcessObservation = defineOperation<
 						"invalid_transition",
 						"Maintenance recovery requires an existing gated worker turn",
 					);
-				reserveSelectedTurnStart(
-					writes,
-					{ ...process, ...writes.processPatch },
-					input.interrupt.turnId,
-					turn.kind,
-				);
+				reserveSelectedTurnStart(mutation, input.interrupt.turnId, turn.kind);
 			}
-			writes.workerIntent = {
+			mutation.worker = {
 				kind: "stop_with_reason",
 				reason: input.interrupt?.reason ?? "MR maintenance finished",
 			};
-			appendProcessEvent(writes, process, {
+			mutation.event({
 				eventType: input.lifecycleStatus
 					? `process_${input.lifecycleStatus}`
 					: "maintenance_interrupted",
@@ -121,6 +89,6 @@ export const ApplyProcessObservation = defineOperation<
 				message: input.interrupt?.reason ?? "MR maintenance finished",
 			});
 		}
-		return accept({ writes });
+		return accept({ mutation });
 	},
-});
+};

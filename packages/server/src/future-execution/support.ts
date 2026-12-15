@@ -1,13 +1,7 @@
 import type { FutureExecution } from "@leitwerk-dev/domain";
-import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
-import type { ParsedScheduleRequest } from "@leitwerk-dev/protocol";
-import type { PostCommitEffect } from "../effects/post-commit-effect.js";
-import {
-	type PostCommitEffectResult,
-	runPostCommitEffectList,
-} from "../effects/post-commit-runner.js";
+import type { DurableWsFrameInput, ParsedScheduleRequest } from "@leitwerk-dev/protocol";
+import { createNotifications } from "../post-commit.js";
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
-import type { ProcessTitleGenerator } from "../process-title-generator.js";
 import type { Broadcaster } from "../ws/broadcast.js";
 
 export function resolveStoredScheduleRequest(
@@ -29,49 +23,27 @@ export function resolveStoredScheduleRequest(
 	return { ok: true, value: { mode: "once", runAt: execution.nextRunAt } };
 }
 
-export function buildFutureExecutionUpdatedEffect(
-	futureExecution: Pick<FutureExecution, "id" | "kind" | "instanceId">,
-	operation: "created" | "updated" | "deleted",
-): PostCommitEffect {
+/** @internal */
+export type FutureUpdatedFrame = Extract<DurableWsFrameInput, { type: "future.updated" }>;
+
+export function futureUpdatedFrame(
+	{ id, kind, instanceId }: Pick<FutureExecution, "id" | "kind" | "instanceId">,
+	operation: FutureUpdatedFrame["payload"]["operation"],
+): FutureUpdatedFrame {
 	return {
-		kind: "future_execution_updated",
-		futureExecution: {
-			id: futureExecution.id,
-			kind: futureExecution.kind,
-			instanceId: futureExecution.instanceId ?? null,
-		},
-		operation,
+		type: "future.updated",
+		payload: { futureExecutionId: id, operation, kind },
+		...(instanceId ? { instanceId } : {}),
 	};
 }
 
-export function buildQueueFutureExecutionTitleEffect(
-	futureExecution: Pick<FutureExecution, "id" | "payloadJson">,
-	launchPlan: ProcessLaunchPlan,
-): PostCommitEffect {
-	return {
-		kind: "queue_future_execution_title",
-		futureExecutionId: futureExecution.id,
-		launchPlan,
-		expectedPayloadJson: futureExecution.payloadJson,
-	};
-}
-
-export async function runFutureExecutionPostCommitEffects(
-	deps: { broadcaster: Broadcaster; processTitles?: ProcessTitleGenerator },
-	effects: readonly PostCommitEffect[],
-): Promise<PostCommitEffectResult> {
-	if (effects.length === 0) return { ok: true };
-	return runPostCommitEffectList(
-		{
-			broadcaster: deps.broadcaster,
-			getSupervisor: () => undefined,
-			processTitles: deps.processTitles,
-		},
-		effects,
-		{},
-		{ stage: "post_commit", operationKind: "future_execution" },
-		{ reportBestEffortFailures: true },
-	);
+export async function publishFutureUpdates(
+	broadcaster: Broadcaster,
+	frames: readonly FutureUpdatedFrame[],
+) {
+	const notifications = createNotifications(broadcaster);
+	for (const frame of frames) await notifications.broadcast(frame);
+	return notifications.result;
 }
 
 export function futureExecutionLockKey(futureExecutionId: string): string {

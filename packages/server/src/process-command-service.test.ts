@@ -57,7 +57,7 @@ const revisionForm = {
 			label: "Revision request",
 			kind: "textarea" as const,
 			required: true,
-			primaryPrompt: true,
+			primaryPrompt: true as const,
 		},
 	],
 };
@@ -457,14 +457,17 @@ describe("createProcessEngine retry lifecycle effects", () => {
 		});
 	});
 
-	it("preserves operator-added continuation instructions from the latest failed user leaf", async () => {
+	it("prefers instructions on the latest failed user leaf over a previously scheduled prompt", async () => {
 		const deps = createTestDeps();
 		const treeFilesDir = await createTempRoot();
 		const process = deps.processes.create({
 			processId: "ticket_issue_process",
 			selectedTurnId: "implement",
 			lifecycleStatus: "error",
-			metadata: genericFailedTurnRecovery("trn_impl_continue_custom_5"),
+			metadata: {
+				...genericFailedTurnRecovery("trn_impl_continue_custom_5"),
+				continuePrompt: "Stale instructions from an earlier continuation.",
+			},
 			stateJson: primaryLeafStateJson("primary-leaf-repeat-custom", "trn_impl_prev_repeat_custom"),
 		});
 		await writeInstanceTree(treeFilesDir, process.id, [
@@ -1578,8 +1581,7 @@ describe("createProcessEngine future action cleanup", () => {
 				},
 			});
 
-			expect(result.ok).toBe(false);
-			expect(result.code).toBe("worker_reconcile_failed");
+			expect(result).toMatchObject({ ok: false, code: "worker_reconcile_failed" });
 			expect(result.process).toMatchObject({
 				selectedTurnId: "plan_review",
 				lifecycleStatus: "waiting",
@@ -1693,8 +1695,7 @@ describe("createProcessEngine future action cleanup", () => {
 				errorClass: "infrastructure",
 			});
 
-			expect(result.ok).toBe(false);
-			expect(result.code).toBe("worker_reconcile_failed");
+			expect(result).toMatchObject({ ok: false, code: "worker_reconcile_failed" });
 			expect(result.process).toMatchObject({
 				selectedTurnId: "generate_plan",
 				lifecycleStatus: "error",

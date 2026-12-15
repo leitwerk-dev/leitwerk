@@ -5,20 +5,8 @@ import type {
 	RepositoryBundle,
 	UpdateProcessProjectInput,
 } from "./db/repositories.js";
-import type { PostCommitEffect } from "./effects/post-commit-effect.js";
-import { runPostCommitEffectList } from "./effects/post-commit-runner.js";
+import { createNotifications } from "./post-commit.js";
 import type { Broadcaster } from "./ws/broadcast.js";
-
-/** @internal */
-export type ProjectUpdatedFrameInput = Extract<DurableWsFrameInput, { type: "project.updated" }>;
-
-/** @internal */
-export interface ProjectMutationCommit {
-	/** @internal */
-	project: ProcessProject | null;
-	/** @internal */
-	effects: PostCommitEffect[];
-}
 
 /** @internal */
 export interface ProjectMutationService {
@@ -44,7 +32,7 @@ export interface ProjectMutationServiceDeps
 }
 
 /** @internal */
-export function buildProjectUpdatedFrame(project: ProcessProject): ProjectUpdatedFrameInput {
+export function projectUpdatedFrame(project: ProcessProject): DurableWsFrameInput {
 	return {
 		type: "project.updated",
 		payload: {
@@ -66,65 +54,25 @@ export function buildProjectUpdatedFrame(project: ProcessProject): ProjectUpdate
 }
 
 /** @internal */
-export function buildProjectUpdatedEffect(project: ProcessProject): PostCommitEffect {
-	return { kind: "broadcast", frame: buildProjectUpdatedFrame(project) };
-}
-
-/** @internal */
-export function commitProjectCreate(
-	deps: Pick<RepositoryBundle, "projects">,
-	input: CreateProcessProjectInput,
-): ProjectMutationCommit & {
-	/** @internal */
-	project: ProcessProject;
-} {
-	const project = deps.projects.create(input);
-	return { project, effects: [buildProjectUpdatedEffect(project)] };
-}
-
-/** @internal */
-export function commitProjectUpdate(
-	deps: Pick<RepositoryBundle, "projects">,
-	id: string,
-	input: UpdateProcessProjectInput,
-): ProjectMutationCommit {
-	const project = deps.projects.update(id, input);
-	return { project, effects: project ? [buildProjectUpdatedEffect(project)] : [] };
-}
-
-function runProjectMutationPostCommitEffects(
-	deps: Pick<ProjectMutationServiceDeps, "broadcaster">,
-	effects: readonly PostCommitEffect[],
-): void {
-	if (effects.length === 0) {
-		return;
-	}
-	void runPostCommitEffectList(
-		{
-			broadcaster: deps.broadcaster,
-			getSupervisor: () => undefined,
-		},
-		effects,
-	);
-}
-
-/** @internal */
 export function createProjectMutationService(
 	deps: ProjectMutationServiceDeps,
 ): ProjectMutationService {
+	function notify(project: ProcessProject) {
+		void createNotifications(deps.broadcaster).broadcast(projectUpdatedFrame(project));
+		deps.onProjectMutated?.(project);
+	}
+
 	return {
 		create(input) {
-			const commit = deps.transaction((repos) => commitProjectCreate(repos, input));
-			runProjectMutationPostCommitEffects(deps, commit.effects);
-			deps.onProjectMutated?.(commit.project);
-			return commit.project;
+			const project = deps.transaction(({ projects }) => projects.create(input));
+			notify(project);
+			return project;
 		},
 
 		update(id, input) {
-			const commit = deps.transaction((repos) => commitProjectUpdate(repos, id, input));
-			runProjectMutationPostCommitEffects(deps, commit.effects);
-			if (commit.project) deps.onProjectMutated?.(commit.project);
-			return commit.project;
+			const project = deps.transaction(({ projects }) => projects.update(id, input));
+			if (project) notify(project);
+			return project;
 		},
 
 		getById(id) {

@@ -1,12 +1,7 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
 import type { ProcessGraphRegistry, TurnWaitPredicate } from "@leitwerk-dev/process-sdk";
 import { generateId } from "../db/repo-helpers.js";
-import {
-	applyMetadataPatch,
-	type DecisionMetadata,
-	type TurnStartWrite,
-	type Writes,
-} from "./writes.js";
+import type { DecisionMetadata, Mutation, ReservedStart } from "./mutation.js";
 
 const KEY = "turnWait";
 
@@ -19,7 +14,7 @@ export interface PendingTurnWait {
 	nextCheckAt: number;
 	failures: number;
 	message: string | null;
-	start: Extract<TurnStartWrite, { kind: "create" }>["input"];
+	start: ReservedStart;
 	metadata?: DecisionMetadata;
 	initialSelection?: boolean;
 }
@@ -52,36 +47,22 @@ export function turnWaitPredicate(
 	return turn?.kind === "llm" || turn?.kind === "automatic" ? turn.waitFor : undefined;
 }
 
-export function writeTurnWait(
-	writes: Writes,
-	process: ProcessInstance,
-	wait: PendingTurnWait | null,
-): void {
-	const metadata = {
-		...((Object.hasOwn(writes.processPatch, "metadata")
-			? writes.processPatch.metadata
-			: process.metadata) ?? {}),
-	};
-	if (wait) metadata[KEY] = wait;
-	else delete metadata[KEY];
-	applyMetadataPatch(writes, process, Object.keys(metadata).length ? metadata : null);
+export function writeTurnWait(mutation: Mutation, wait: PendingTurnWait | null): void {
+	mutation.updateMetadata([], (metadata) => {
+		if (wait) metadata[KEY] = wait;
+		else delete metadata[KEY];
+	});
 }
 
 /** Every start-producing engine path passes here before a start is persisted. */
 export function deferTurnWaitStarts(
 	graphs: ProcessGraphRegistry,
-	process: ProcessInstance,
-	writes: Writes,
+	mutation: Mutation,
 	metadata?: DecisionMetadata,
 ): void {
-	const next = { ...process, ...writes.processPatch };
+	const { process: next, before: process, start } = mutation;
 	const previous = pendingTurnWait(process);
-	const predicate = turnWaitPredicate(graphs, next);
-	const index = writes.turnStartWrites.findIndex(
-		(write) => write.kind === "create" && write.input.turnId === next.selectedTurnId,
-	);
-	const start = index >= 0 ? writes.turnStartWrites[index] : undefined;
-	if (!predicate || !start || start.kind !== "create") {
+	if (!start || start.turnId !== next.selectedTurnId || !turnWaitPredicate(graphs, next)) {
 		const currentWait = pendingTurnWait(next);
 		if (
 			currentWait &&
@@ -89,36 +70,36 @@ export function deferTurnWaitStarts(
 				next.lifecycleStatus === "completed" ||
 				next.lifecycleStatus === "aborted")
 		)
-			writeTurnWait(writes, process, null);
+			writeTurnWait(mutation, null);
 		return;
 	}
-	if (writes.waitForAdmission === previous?.id && previous?.turnId === start.input.turnId) return;
+	if (mutation.waitForAdmission === previous?.id && previous?.turnId === start.turnId) return;
 	// Subsequent items belong to an already admitted mapped run. Explicit recovery still checks.
-	if (start.input.iteration && start.input.startKind === "selected_turn") return;
-	writes.turnStartWrites.splice(index, 1);
+	if (start.iteration && start.startKind === "selected_turn") return;
+	mutation.start = undefined;
 	const wait: PendingTurnWait =
 		previous &&
-		previous.turnId === start.input.turnId &&
-		start.input.startKind === "selected_turn" &&
+		previous.turnId === start.turnId &&
+		start.startKind === "selected_turn" &&
 		previous.status === "waiting"
 			? previous
 			: {
 					id: generateId("wait"),
-					turnId: start.input.turnId,
+					turnId: start.turnId,
 					revision: 0,
 					status: "waiting",
 					nextCheckAt: 0,
 					failures: 0,
 					message: null,
-					start: start.input,
+					start,
 					initialSelection:
 						process.selectedTurnId === null &&
 						process.lifecycleStatus === "discovered" &&
 						process.planRevision === 0,
 					...(metadata ? { metadata } : {}),
 				};
-	writeTurnWait(writes, process, wait);
-	writes.processPatch.currentExecution = null;
-	writes.processPatch.lifecycleStatus = "waiting";
-	writes.workerIntent = { kind: "reconcile" };
+	writeTurnWait(mutation, wait);
+	mutation.patch.currentExecution = null;
+	mutation.patch.lifecycleStatus = "waiting";
+	mutation.worker = undefined;
 }

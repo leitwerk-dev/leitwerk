@@ -1,4 +1,5 @@
 import type {
+	MappedItem,
 	MappedTurnItemRef,
 	ProcessInstance,
 	ProcessProject,
@@ -8,6 +9,7 @@ import {
 	collectMappedResults,
 	freezeMappedItems,
 	type MappedLlmTurnSpec,
+	type MappedTurnIteration,
 	type MappedTurnServerContext,
 	SafeOutcomePlanningError,
 	yieldMappedItemResult,
@@ -16,19 +18,10 @@ import { generateId } from "../db/repo-helpers.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
-import { buildServerTransitionWrites, reserveSelectedTurnStart } from "./transitions.js";
+import { type RejectedDecision, reject } from "./decision.js";
+import type { DecisionMetadata, Mutation } from "./mutation.js";
+import { applyTransition, reserveSelectedTurnStart } from "./transitions.js";
 import { deferTurnWaitStarts } from "./turn-wait-state.js";
-import {
-	appendProcessEvent,
-	applyProcessPatchField,
-	createWrites,
-	type DecisionMetadata,
-	isWriteBuildFailure,
-	mergeWrites,
-	type WriteBuildFailure,
-	type WriteBuildResult,
-	type Writes,
-} from "./writes.js";
 
 type MappedRunRepo = RepositoryBundle["mappedRuns"];
 type Registry = Pick<ProcessActionRegistry, "getTurnDefinition" | "resolveContextData">;
@@ -47,12 +40,23 @@ export function getMappedTurnSpec(
 	return turn?.kind === "llm" ? turn.forEach : undefined;
 }
 
-function failure(code: string, message: string): WriteBuildFailure {
-	return { ok: false, code, message };
+export function mappedIteration(
+	runId: string,
+	itemCount: number,
+	item: Pick<MappedItem, "itemIndex" | "itemKey" | "label" | "itemJson">,
+): MappedTurnIteration {
+	return {
+		runId,
+		itemCount,
+		itemKey: item.itemKey,
+		itemIndex: item.itemIndex,
+		itemLabel: item.label,
+		item: JSON.parse(item.itemJson),
+	};
 }
 
-function planningFailure(error: unknown, code: string): WriteBuildFailure {
-	if (error instanceof SafeOutcomePlanningError) return failure(error.code, error.message);
+function planningFailure(error: unknown, code: string): RejectedDecision {
+	if (error instanceof SafeOutcomePlanningError) return reject(error.code, error.message);
 	throw error instanceof Error ? error : new Error(`${code}: ${String(error)}`);
 }
 
@@ -65,19 +69,15 @@ function serverContext(
 	return { process, projects, params, state };
 }
 
-function appendInto(target: Writes, source: Writes): void {
-	Object.assign(target, mergeWrites(target, source));
-}
-
 async function collectAndRoute(input: {
 	processGraphs: ProcessGraphRegistry;
-	process: ProcessInstance;
+	mutation: Mutation;
 	ctx: MappedTurnServerContext;
 	spec: MappedLlmTurnSpec;
 	turnId: string;
 	runId: string;
 	resultJsons: readonly string[];
-}): Promise<WriteBuildResult> {
+}): Promise<RejectedDecision | undefined> {
 	let collected: Awaited<ReturnType<typeof collectMappedResults>>;
 	try {
 		collected = await collectMappedResults({
@@ -89,7 +89,7 @@ async function collectAndRoute(input: {
 	} catch (error) {
 		return planningFailure(error, "mapped_collect_failed");
 	}
-	const writes = buildServerTransitionWrites(input.processGraphs, input.process, {
+	const failure = applyTransition(input.mutation, input.processGraphs, {
 		turnId: collected.route.nextTurnId ?? null,
 		...(collected.route.lifecycleStatus
 			? { lifecycleStatus: collected.route.lifecycleStatus }
@@ -97,8 +97,8 @@ async function collectAndRoute(input: {
 		trigger: collected.route.trigger,
 		state: collected.state,
 	});
-	if (isWriteBuildFailure(writes)) return writes;
-	appendProcessEvent(writes, input.process, {
+	if (failure) return failure;
+	input.mutation.event({
 		eventType: "mapped_run_collected",
 		level: "info",
 		message: `Collected ${input.resultJsons.length} result(s) for ${input.turnId}`,
@@ -109,11 +109,10 @@ async function collectAndRoute(input: {
 			trigger: collected.route.trigger,
 		},
 	});
-	return writes;
 }
 
 /**
- * Freezes items for every newly selected mapped turn in `writes`, before model
+ * Freezes items for every newly selected mapped turn before model
  * preflight. A non-empty run reserves only its first item; an empty run collects
  * and routes immediately. Leaving a mapped turn by any other route aborts its run.
  * @internal
@@ -123,54 +122,44 @@ export async function planMappedTurnEntries(input: {
 	registry: Registry | undefined;
 	mappedRuns: MappedRunRepo | undefined;
 	projects: Pick<RepositoryBundle["projects"], "listByInstance">;
-	process: ProcessInstance;
-	writes: Writes;
+	mutation: Mutation;
 	metadata?: DecisionMetadata;
-}): Promise<{ ok: true } | WriteBuildFailure> {
-	const { writes } = input;
-	const active = input.mappedRuns?.getActiveByInstance(input.process.id) ?? null;
-	let activeAborted = false;
-	for (let entry = 0; entry <= MAX_EMPTY_MAPPED_ENTRIES; entry += 1) {
+}): Promise<RejectedDecision | undefined> {
+	const { mutation, registry, processGraphs, mappedRuns } = input;
+	const instanceId = mutation.before.id;
+	const active =
+		mutation.mappedResultJson === undefined ? mappedRuns?.getActiveByInstance(instanceId) : null;
+	for (let entry = 0; ; entry++) {
 		// An empty mapped run may route straight into another gated turn.
-		deferTurnWaitStarts(input.processGraphs, input.process, writes, input.metadata);
-		const candidate: ProcessInstance = { ...input.process, ...writes.processPatch };
-		const startIndex = writes.turnStartWrites.findIndex(
-			(write) =>
-				write.kind === "create" &&
-				write.input.turnType === "llm" &&
-				write.input.startKind === "selected_turn" &&
-				!write.input.iteration &&
-				write.input.turnId === candidate.selectedTurnId,
-		);
-		const start = startIndex >= 0 ? writes.turnStartWrites[startIndex] : undefined;
+		deferTurnWaitStarts(processGraphs, mutation, input.metadata);
+		const { process, start } = mutation;
 		const spec =
-			start?.kind === "create"
-				? getMappedTurnSpec(input.registry, candidate.processId, start.input.turnId)
+			start?.turnType === "llm" &&
+			start.startKind === "selected_turn" &&
+			!start.iteration &&
+			start.turnId === process.selectedTurnId
+				? getMappedTurnSpec(registry, process.processId, start.turnId)
 				: undefined;
-		if (!start || start.kind !== "create" || !spec || !input.registry) {
-			const leavesActiveRun =
-				active !== null &&
-				!activeAborted &&
-				!writes.mappedRunWrites.some((write) => write.kind === "complete_item") &&
-				(candidate.selectedTurnId !== active.turnId ||
-					candidate.lifecycleStatus === "completed" ||
-					candidate.lifecycleStatus === "aborted");
-			if (leavesActiveRun) writes.mappedRunWrites.push({ kind: "abort_active" });
-			return { ok: true };
+		if (
+			entry === 0 &&
+			active &&
+			(spec ||
+				process.selectedTurnId !== active.turnId ||
+				process.lifecycleStatus === "completed" ||
+				process.lifecycleStatus === "aborted")
+		) {
+			mutation.write(({ repos }) => {
+				repos.mappedRuns.abortActiveByInstance(instanceId);
+			});
 		}
-		if (entry === MAX_EMPTY_MAPPED_ENTRIES) {
-			return failure("mapped_turn_loop", "Too many consecutive empty mapped turns");
-		}
-		if (!input.mappedRuns) {
-			return failure("mapped_runs_unavailable", "Mapped turn storage is not available");
-		}
-		if (active && !activeAborted) {
-			writes.mappedRunWrites.push({ kind: "abort_active" });
-			activeAborted = true;
-		}
-		const turnId = start.input.turnId;
-		const projects = input.projects.listByInstance(input.process.id);
-		let ctx = serverContext(input.registry, candidate, projects);
+		if (!start || !spec || !registry) return;
+		if (entry === MAX_EMPTY_MAPPED_ENTRIES)
+			return reject("mapped_turn_loop", "Too many consecutive empty mapped turns");
+		if (!mappedRuns)
+			return reject("mapped_runs_unavailable", "Mapped turn storage is not available");
+
+		const turnId = start.turnId;
+		let ctx = serverContext(registry, process, input.projects.listByInstance(instanceId));
 		let frozen: ReturnType<typeof freezeMappedItems>;
 		try {
 			frozen = freezeMappedItems(turnId, spec, ctx);
@@ -178,45 +167,46 @@ export async function planMappedTurnEntries(input: {
 			return planningFailure(error, "invalid_mapped_items");
 		}
 		const runId = generateId("mlr");
-		writes.mappedRunWrites.push({
-			kind: "create",
-			input: {
+
+		const { items } = frozen;
+		mutation.write(({ repos }) => {
+			repos.mappedRuns.create({
 				id: runId,
-				instanceId: input.process.id,
+				instanceId,
 				turnId,
-				status: frozen.items.length > 0 ? "active" : "completed",
-				items: frozen.items,
-			},
+				status: items.length ? "active" : "completed",
+				items,
+			});
 		});
-		appendProcessEvent(writes, candidate, {
+		mutation.event({
 			eventType: "mapped_run_started",
 			level: "info",
-			message: `Froze ${frozen.items.length} item(s) for ${turnId}`,
-			data: { runId, turnId, itemCount: frozen.items.length },
+			message: `Froze ${items.length} item(s) for ${turnId}`,
+			data: { runId, turnId, itemCount: items.length },
 		});
 		if (frozen.state !== undefined) {
-			applyProcessPatchField(writes, candidate, "stateJson", JSON.stringify(frozen.state));
+			mutation.patch.stateJson = JSON.stringify(frozen.state);
 			ctx = { ...ctx, state: frozen.state };
 		}
-		const first = frozen.items[0];
+
+		const first = items[0];
 		if (first) {
-			start.input.iteration = { runId, itemKey: first.itemKey, itemIndex: 0 };
-			return { ok: true };
+			start.iteration = { runId, itemKey: first.itemKey, itemIndex: 0 };
+			mutation.mappedItem = mappedIteration(runId, items.length, first);
+			return;
 		}
-		writes.turnStartWrites.splice(startIndex, 1);
-		const routed = await collectAndRoute({
-			processGraphs: input.processGraphs,
-			process: { ...input.process, ...writes.processPatch },
+		mutation.start = undefined;
+		const failure = await collectAndRoute({
+			mutation,
+			processGraphs,
 			ctx,
 			spec,
 			turnId,
 			runId,
 			resultJsons: [],
 		});
-		if (isWriteBuildFailure(routed)) return routed;
-		appendInto(writes, routed);
+		if (failure) return failure;
 	}
-	return failure("mapped_turn_loop", "Too many consecutive empty mapped turns");
 }
 
 /**
@@ -225,23 +215,23 @@ export async function planMappedTurnEntries(input: {
  * collection route.
  * @internal
  */
-export async function buildMappedItemOutcomeWrites(input: {
+export async function applyMappedItemOutcome(input: {
 	processGraphs: ProcessGraphRegistry;
 	registry: Registry;
 	mappedRuns: MappedRunRepo | undefined;
-	process: ProcessInstance;
+	mutation: Mutation;
 	projects: readonly ProcessProject[];
 	payload: TurnOutcomePayload;
 	spec: MappedLlmTurnSpec;
 	iteration: MappedTurnItemRef | null | undefined;
 	prepared?: unknown;
-}): Promise<WriteBuildResult> {
-	const { payload, iteration } = input;
+}): Promise<RejectedDecision | undefined> {
+	const { payload, iteration, mutation } = input;
 	if (!input.mappedRuns) {
-		return failure("mapped_runs_unavailable", "Mapped turn storage is not available");
+		return reject("mapped_runs_unavailable", "Mapped turn storage is not available");
 	}
 	if (!iteration) {
-		return failure("mapped_item_missing", `Turn '${payload.turnId}' has no active mapped item`);
+		return reject("mapped_item_missing", `Turn '${payload.turnId}' has no active mapped item`);
 	}
 	const run = input.mappedRuns.getById(iteration.runId);
 	const item = input.mappedRuns.getItem(iteration.runId, iteration.itemIndex);
@@ -254,26 +244,19 @@ export async function buildMappedItemOutcomeWrites(input: {
 		item.itemKey !== iteration.itemKey ||
 		item.status !== "pending"
 	) {
-		return failure(
+		return reject(
 			"stale_mapped_item",
 			`Mapped item '${iteration.itemKey}' is no longer the current item of '${payload.turnId}'`,
 		);
 	}
-	const ctx = serverContext(input.registry, input.process, input.projects);
+	const ctx = serverContext(input.registry, mutation.process, input.projects);
 	let resultJson: string;
 	try {
 		resultJson = await yieldMappedItemResult({
 			turnId: payload.turnId,
 			spec: input.spec,
 			ctx,
-			iteration: {
-				runId: run.id,
-				itemKey: item.itemKey,
-				itemLabel: item.label,
-				itemIndex: item.itemIndex,
-				itemCount: run.itemCount,
-				item: JSON.parse(item.itemJson) as unknown,
-			},
+			iteration: mappedIteration(run.id, run.itemCount, item),
 			event: {
 				turnRecordId: payload.turnRecordId,
 				turnId: payload.turnId,
@@ -286,44 +269,41 @@ export async function buildMappedItemOutcomeWrites(input: {
 	} catch (error) {
 		return planningFailure(error, "invalid_mapped_result");
 	}
-	const writes = createWrites();
-	writes.mappedRunWrites.push({
-		kind: "complete_item",
-		input: {
+	mutation.mappedResultJson = resultJson;
+	mutation.write(({ repos }) => {
+		repos.mappedRuns.completeItem({
 			runId: run.id,
 			itemIndex: item.itemIndex,
 			outcome: payload.outcome,
 			resultJson,
 			turnRecordId: payload.turnRecordId,
-		},
+		});
 	});
 	const nextIndex = item.itemIndex + 1;
 	if (nextIndex < run.itemCount) {
 		const next = input.mappedRuns.getItem(run.id, nextIndex);
-		if (!next) return failure("stale_mapped_item", `Mapped run '${run.id}' lost item ${nextIndex}`);
-		reserveSelectedTurnStart(writes, input.process, payload.turnId, "llm", {
+		if (!next) return reject("stale_mapped_item", `Mapped run '${run.id}' lost item ${nextIndex}`);
+		reserveSelectedTurnStart(mutation, payload.turnId, "llm", {
 			runId: run.id,
 			itemKey: next.itemKey,
 			itemIndex: nextIndex,
 		});
-		writes.workerIntent = { kind: "reconcile" };
-		return writes;
+		mutation.worker = undefined;
+		return;
 	}
 	const resultJsons = input.mappedRuns
 		.listItems(run.id)
 		.map((stored) => (stored.itemIndex === item.itemIndex ? resultJson : stored.resultJson));
-	if (resultJsons.some((json) => json === null)) {
-		return failure("stale_mapped_item", `Mapped run '${run.id}' is missing item results`);
+	if (!resultJsons.every((json) => json !== null)) {
+		return reject("stale_mapped_item", `Mapped run '${run.id}' is missing item results`);
 	}
-	const routed = await collectAndRoute({
+	return collectAndRoute({
 		processGraphs: input.processGraphs,
-		process: input.process,
+		mutation,
 		ctx,
 		spec: input.spec,
 		turnId: payload.turnId,
 		runId: run.id,
-		resultJsons: resultJsons as string[],
+		resultJsons,
 	});
-	if (isWriteBuildFailure(routed)) return routed;
-	return mergeWrites(writes, routed);
 }

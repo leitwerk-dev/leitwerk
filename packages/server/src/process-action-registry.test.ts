@@ -1,9 +1,7 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
+import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
 import {
-	createTestProcessInstance,
-	createTestProcessProject,
-} from "@leitwerk-dev/extension-runtime/testing";
-import {
+	automaticTurn,
 	compileProcess,
 	type DefinedProcessInput,
 	emptyParamsCodec,
@@ -12,45 +10,32 @@ import {
 	humanTurn,
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
-import { collectProcessActionPlan } from "./process-action-planner.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
-import {
-	createDefaultTestProcessGraphRegistry,
-	createFixtureAutomaticTurn,
-	createFixtureLlmTurn,
-	withActionOverrides,
-} from "./test-helpers/process-fixtures.js";
+import { withActionOverrides } from "./test-helpers/process-fixtures.js";
+import { createTestLlmTurn } from "./test-helpers/turn-fixtures.js";
 
-const processGraphs = createDefaultTestProcessGraphRegistry();
-
-type TestProcessInput = DefinedProcessInput<Record<string, never>, Record<string, never>>;
-
-function makeProcess({ server, ...input }: Partial<TestProcessInput> = {}) {
-	const process = compileProcess({
+function buildRegistry({ server, ...input }: Partial<DefinedProcessInput>) {
+	const process = compileProcess<unknown, unknown>({
 		id: "ticket_issue_process",
 		displayName: "Test process",
 		entry: "plan_review",
 		paramsCodec: emptyParamsCodec,
 		stateCodec: {
-			parse: (value: unknown) => (value ?? {}) as Record<string, never>,
-			serialize: (value: Record<string, never>) => value,
+			parse: (value) => value ?? {},
+			serialize: (value) => value,
 		},
 		initialState: () => ({}),
 		...input,
 		turns: {
 			plan_review: createPlanReviewTurn(),
-			implement: createFixtureLlmTurn("Implement"),
-			generate_plan: createFixtureLlmTurn("Generate plan"),
+			implement: createTestLlmTurn("implement", {
+				done: { description: "Done", parameters: {}, complete: true },
+			}),
 			...input.turns,
 		},
 	});
-	return server?.actions ? withActionOverrides(process, server.actions) : process;
-}
-
-function buildRegistry(processes = [makeProcess()]) {
-	return buildProcessActionRegistry({
-		processes: new Map(processes.map((process) => [process.id, process])),
-	});
+	const graph = server?.actions ? withActionOverrides(process, server.actions) : process;
+	return buildProcessActionRegistry({ processes: new Map([[graph.id, graph]]) });
 }
 
 function makeFakeAgent(overrides: Partial<ProcessInstance> = {}): ProcessInstance {
@@ -61,30 +46,7 @@ function makeFakeAgent(overrides: Partial<ProcessInstance> = {}): ProcessInstanc
 	});
 }
 
-function createImplementationReviewProcess() {
-	return makeFakeAgent({
-		selectedTurnId: "implementation_review",
-		lifecycleStatus: "waiting",
-		stateJson: JSON.stringify({}),
-	});
-}
-
-function getActionOrThrow(
-	registry: ReturnType<typeof buildProcessActionRegistry>,
-	processId: string,
-	actionId: string,
-) {
-	const action = registry.getAction(processId, actionId);
-	expect(action).toBeDefined();
-	if (!action) {
-		throw new Error(`Missing action ${processId}.${actionId}`);
-	}
-	return action;
-}
-
-function createPlanReviewTurn(
-	overrides: Partial<HumanTurnDefinition<Record<string, never>, Record<string, never>>> = {},
-) {
+function createPlanReviewTurn(overrides: Partial<HumanTurnDefinition> = {}) {
 	return humanTurn({
 		description: "Review the plan",
 		reviewSemanticRef: "plan",
@@ -100,67 +62,34 @@ function createPlanReviewTurn(
 	});
 }
 
-function collectPlan(
-	process: ProcessInstance,
-	registry: ReturnType<typeof buildProcessActionRegistry>,
-	actionId: string,
-	input: Record<string, unknown> = {},
-) {
-	return collectProcessActionPlan({
-		process,
-		projects: [createTestProcessProject({ instanceId: process.id })],
-		processGraphs,
-		...registry.resolveContextData(process.processId, process),
-		turnRecords: { getById: () => null },
-		action: getActionOrThrow(registry, process.processId, actionId),
-		input,
-		isVisible: true,
-	});
-}
-
 describe("ProcessActionRegistry", () => {
-	it("builds server definitions from catalog processes", () => {
-		const registry = buildRegistry([
-			makeProcess({
-				id: "test_process",
-				displayName: "Test",
-				server: { actions: [{ id: "do_thing", label: "Do thing", async plan() {} }] },
-			}),
-		]);
+	it("registers standalone actions without surfacing them on the selected human turn", () => {
+		const registry = buildRegistry({
+			id: "test_process",
+			displayName: "Test",
+			server: { actions: [{ id: "do_thing", label: "Do thing", async plan() {} }] },
+		});
 
 		expect(registry.getAction("test_process", "do_thing")).toBeDefined();
 		expect(registry.getAction("test_process", "nonexistent")).toBeUndefined();
 		expect(registry.getAction("unknown_process", "do_thing")).toBeUndefined();
-	});
-
-	it("does not surface standalone actions absent from the selected human turn", () => {
-		const registry = buildRegistry([
-			makeProcess({
-				id: "test_process",
-				displayName: "Test",
-				server: { actions: [{ id: "do_thing", label: "Do thing", async plan() {} }] },
-			}),
-		]);
-
 		expect(registry.listVisibleActions("test_process", makeFakeAgent())).toEqual([]);
 	});
 
 	it("derives human-turn action visibility from the current turn without action-level mapping", () => {
-		const registry = buildRegistry([
-			makeProcess({
-				server: {
-					actions: [
-						{ id: "approve_plan", label: "Approve", async plan() {} },
-						{
-							id: "request_revision",
-							label: "Request revision",
-							form: { id: "request_revision_form", title: "Request revision", fields: [] },
-							async plan() {},
-						},
-					],
-				},
-			}),
-		]);
+		const registry = buildRegistry({
+			server: {
+				actions: [
+					{ id: "approve_plan", label: "Approve", async plan() {} },
+					{
+						id: "request_revision",
+						label: "Request revision",
+						form: { id: "request_revision_form", title: "Request revision", fields: [] },
+						async plan() {},
+					},
+				],
+			},
+		});
 
 		expect(registry.isTurnScopedAction("ticket_issue_process", "approve_plan")).toBe(true);
 		expect(registry.isTurnScopedAction("ticket_issue_process", "request_revision")).toBe(true);
@@ -181,37 +110,35 @@ describe("ProcessActionRegistry", () => {
 	});
 
 	it("resolves current-turn scheduling previews without executing the action", () => {
-		const registry = buildRegistry([
-			makeProcess({
-				server: {
-					actions: [
-						{
-							id: "approve_plan",
-							label: "Approve",
-							preview: { kind: "terminal", lifecycleStatus: "aborted" },
-							scheduling: { preview: { kind: "terminal", lifecycleStatus: "aborted" } },
-							plan: async () => {
-								throw new Error("Preview must not execute the action");
-							},
+		const registry = buildRegistry({
+			server: {
+				actions: [
+					{
+						id: "approve_plan",
+						label: "Approve",
+						preview: { kind: "terminal", lifecycleStatus: "aborted" },
+						scheduling: { preview: { kind: "terminal", lifecycleStatus: "aborted" } },
+						plan: async () => {
+							throw new Error("Preview must not execute the action");
 						},
-					],
-				},
-				turns: {
-					plan_review: createPlanReviewTurn({
-						actions: {
-							approve_plan: {
-								label: "Approve plan",
-								acceptanceState: "accepted",
-								trigger: "plan_approved",
-								to: "implement",
-								preview: { kind: "trigger", trigger: "plan_approved" },
-								schedulable: true,
-							},
+					},
+				],
+			},
+			turns: {
+				plan_review: createPlanReviewTurn({
+					actions: {
+						approve_plan: {
+							label: "Approve plan",
+							acceptanceState: "accepted",
+							trigger: "plan_approved",
+							to: "implement",
+							preview: { kind: "trigger", trigger: "plan_approved" },
+							schedulable: true,
 						},
-					}),
-				},
-			}),
-		]);
+					},
+				}),
+			},
+		});
 		const process = makeFakeAgent();
 
 		expect(
@@ -233,36 +160,34 @@ describe("ProcessActionRegistry", () => {
 		false,
 		true,
 	])("resolves unschedulable action previews (side effect: %s)", (sideEffect) => {
-		const registry = buildRegistry([
-			makeProcess({
-				server: {
-					actions: [
-						{
-							id: "approve_plan",
-							label: "Approve",
-							plan: async () => {},
-							...(sideEffect
-								? { executionMode: "side_effect" as const, execute: async () => {} }
-								: {}),
+		const registry = buildRegistry({
+			server: {
+				actions: [
+					{
+						id: "approve_plan",
+						label: "Approve",
+						plan: async () => {},
+						...(sideEffect
+							? { executionMode: "side_effect" as const, execute: async () => {} }
+							: {}),
+					},
+				],
+			},
+			turns: {
+				plan_review: createPlanReviewTurn({
+					actions: {
+						approve_plan: {
+							label: "Approve plan",
+							acceptanceState: "accepted",
+							description: "Approve the saved plan and continue.",
+							trigger: "plan_approved",
+							to: "implement",
+							preview: { kind: "trigger", trigger: "plan_approved" },
 						},
-					],
-				},
-				turns: {
-					plan_review: createPlanReviewTurn({
-						actions: {
-							approve_plan: {
-								label: "Approve plan",
-								acceptanceState: "accepted",
-								description: "Approve the saved plan and continue.",
-								trigger: "plan_approved",
-								to: "implement",
-								preview: { kind: "trigger", trigger: "plan_approved" },
-							},
-						},
-					}),
-				},
-			}),
-		]);
+					},
+				}),
+			},
+		});
 		const process = makeFakeAgent();
 		expect(
 			registry.resolveActionScheduling("ticket_issue_process", process, "approve_plan"),
@@ -306,22 +231,20 @@ describe("ProcessActionRegistry", () => {
 		],
 		[{ kind: "trigger", trigger: "unknown" }, null],
 	] as const)("resolves server preview and scheduling targets for %j", (preview, target) => {
-		const registry = buildRegistry([
-			makeProcess({
-				server: {
-					actions: [
-						{
-							id: "inspect",
-							label: "Inspect",
-							scheduling: { preview },
-							plan: async () => {
-								throw new Error("Preview must not execute the action");
-							},
+		const registry = buildRegistry({
+			server: {
+				actions: [
+					{
+						id: "inspect",
+						label: "Inspect",
+						scheduling: { preview },
+						plan: async () => {
+							throw new Error("Preview must not execute the action");
 						},
-					],
-				},
-			}),
-		]);
+					},
+				],
+			},
+		});
 		const process = makeFakeAgent();
 		expect(registry.resolveActionPreview("ticket_issue_process", process, "inspect")).toEqual(
 			target ? { definition: preview, ...target } : null,
@@ -332,26 +255,24 @@ describe("ProcessActionRegistry", () => {
 	});
 
 	it("resolves UI human-turn actions from the selected turn", () => {
-		const registry = buildRegistry([
-			makeProcess({
-				turns: {
-					implementation_review: humanTurn({
-						description: "Review the implementation",
-						reviewSemanticRef: "review",
-						actions: {
-							accept_change: { label: "Accept", acceptanceState: "accepted", complete: true },
-							apply_review: {
-								label: "Revise",
-								acceptanceState: "requires_changes",
-								complete: true,
-							},
+		const registry = buildRegistry({
+			turns: {
+				implementation_review: humanTurn({
+					description: "Review the implementation",
+					reviewSemanticRef: "review",
+					actions: {
+						accept_change: { label: "Accept", acceptanceState: "accepted", complete: true },
+						apply_review: {
+							label: "Revise",
+							acceptanceState: "requires_changes",
+							complete: true,
 						},
-					}),
-				},
-			}),
-		]);
+					},
+				}),
+			},
+		});
 		const planProcess = makeFakeAgent();
-		const implementationProcess = createImplementationReviewProcess();
+		const implementationProcess = makeFakeAgent({ selectedTurnId: "implementation_review" });
 
 		expect(
 			registry.resolveTurnScopedAction("ticket_issue_process", planProcess, "approve_plan", "ui"),
@@ -382,32 +303,30 @@ describe("ProcessActionRegistry", () => {
 	});
 
 	it("exposes external trigger summaries for the selected human turn", () => {
-		const registry = buildRegistry([
-			makeProcess({
-				id: "poem_creator_process",
-				entry: "poem_review",
-				turns: {
-					poem_review: humanTurn({
-						description: "Review the poem",
-						commentary: "Review the poem or trigger a revision externally.",
-						actions: {
-							request_poem_revision: {
-								label: "Request poem revision",
-								acceptanceState: "requires_changes",
-								complete: true,
-								externalTriggers: [
-									{
-										id: "poem_review_file",
-										label: "Configured poem review file",
-										description: "Write revision feedback to the poem review trigger file.",
-									},
-								],
-							},
+		const registry = buildRegistry({
+			id: "poem_creator_process",
+			entry: "poem_review",
+			turns: {
+				poem_review: humanTurn({
+					description: "Review the poem",
+					commentary: "Review the poem or trigger a revision externally.",
+					actions: {
+						request_poem_revision: {
+							label: "Request poem revision",
+							acceptanceState: "requires_changes",
+							complete: true,
+							externalTriggers: [
+								{
+									id: "poem_review_file",
+									label: "Configured poem review file",
+									description: "Write revision feedback to the poem review trigger file.",
+								},
+							],
 						},
-					}),
-				},
-			}),
-		]);
+					},
+				}),
+			},
+		});
 		const process = makeFakeAgent({
 			processId: "poem_creator_process",
 			selectedTurnId: "poem_review",
@@ -446,41 +365,41 @@ describe("ProcessActionRegistry", () => {
 	});
 
 	it("surfaces automatic selected turns as leitwerk-owned steps", () => {
-		const registry = buildRegistry([
-			makeProcess({
-				id: "automatic_process",
-				entry: "commit_and_merge",
-				turns: {
-					commit_and_merge: {
-						...createFixtureAutomaticTurn("Commit and merge"),
-						waitFor: () => false,
-						externalActions: {
-							change_merged: {
-								id: "change_merged",
-								source: {
-									kind: "example.change.merged",
-									label: "Change merged",
-									description: "Continue after the external change merges.",
-									config: {},
-								},
-								to: "commit_and_merge",
+		const registry = buildRegistry({
+			id: "automatic_process",
+			entry: "commit_and_merge",
+			turns: {
+				commit_and_merge: automaticTurn({
+					description: "Commit and merge",
+					run: () => ({ outcome: "done", params: {} }),
+					turnEnd: { outcome: "done", params: {}, complete: true },
+					waitFor: () => false,
+					externalActions: {
+						change_merged: {
+							id: "change_merged",
+							source: {
+								kind: "example.change.merged",
+								label: "Change merged",
+								description: "Continue after the external change merges.",
+								config: {},
 							},
-							private_pipeline_failed: {
-								id: "private_pipeline_failed",
-								source: {
-									kind: "example.pipeline.failed",
-									label: "Private pipeline failed",
-									description: "Repair the private pipeline.",
-									config: {},
-								},
-								when: ({ state }) => (state as { scope?: string }).scope !== "public-only",
-								to: "commit_and_merge",
+							to: "commit_and_merge",
+						},
+						private_pipeline_failed: {
+							id: "private_pipeline_failed",
+							source: {
+								kind: "example.pipeline.failed",
+								label: "Private pipeline failed",
+								description: "Repair the private pipeline.",
+								config: {},
 							},
+							when: ({ state }) => (state as { scope?: string }).scope !== "public-only",
+							to: "commit_and_merge",
 						},
 					},
-				},
-			}),
-		]);
+				}),
+			},
+		});
 		const process = makeFakeAgent({
 			processId: "automatic_process",
 			selectedTurnId: "commit_and_merge",
@@ -535,13 +454,11 @@ describe("ProcessActionRegistry", () => {
 			],
 		});
 
-		const registry = buildRegistry([
-			makeProcess({
-				id: "single_prompt_external_complete_process",
-				entry: "await_external_prompt_completion",
-				turns: { await_external_prompt_completion: externalCompletionTurn },
-			}),
-		]);
+		const registry = buildRegistry({
+			id: "single_prompt_external_complete_process",
+			entry: "await_external_prompt_completion",
+			turns: { await_external_prompt_completion: externalCompletionTurn },
+		});
 		const process = makeFakeAgent({
 			processId: "single_prompt_external_complete_process",
 			selectedTurnId: "await_external_prompt_completion",
@@ -575,114 +492,5 @@ describe("ProcessActionRegistry", () => {
 				"external",
 			),
 		).toBeNull();
-	});
-});
-
-describe("collectProcessActionPlan", () => {
-	it("collects turn selections and deferred events", async () => {
-		const process = makeFakeAgent();
-		const registry = buildRegistry([
-			makeProcess({
-				server: {
-					actions: [
-						{
-							id: "approve_plan",
-							label: "Approve plan",
-							async plan(_input, ctx) {
-								await ctx.transition({ turnId: "implement", trigger: "plan_approved" });
-								ctx.emitEvent("plan_approved", { externalId: null, planRevision: 1 });
-							},
-						},
-					],
-				},
-			}),
-		]);
-		const planned = await collectPlan(process, registry, "approve_plan");
-
-		expect("ok" in planned).toBe(false);
-		if ("ok" in planned) return;
-		expect(planned.processPatch.selectedTurnId).toBe("implement");
-		expect(planned.extensionEvents).toEqual([
-			{
-				type: "plan_approved",
-				payload: {
-					instanceId: process.id,
-					externalId: null,
-					planRevision: 1,
-				},
-			},
-		]);
-		expect(planned.workerIntent).toEqual({ kind: "reconcile" });
-	});
-
-	it("collects queued inputs", async () => {
-		const process = makeFakeAgent();
-		const registry = buildRegistry([
-			makeProcess({
-				server: {
-					actions: [
-						{
-							id: "request_revision",
-							label: "Request revision",
-							async plan(input, ctx) {
-								await ctx.transition({ turnId: "generate_plan", trigger: "revision_requested" });
-								ctx.queueInput({
-									source: "app_steer",
-									kind: "instruction",
-									bodyMarkdown: input.message as string,
-								});
-							},
-						},
-					],
-				},
-			}),
-		]);
-		const planned = await collectPlan(process, registry, "request_revision", {
-			message: "Please add error handling",
-		});
-
-		expect("ok" in planned).toBe(false);
-		if ("ok" in planned) return;
-		expect(planned.queuedInputs).toEqual([
-			{
-				source: "app_steer",
-				kind: "instruction",
-				target: null,
-				bodyMarkdown: "Please add error handling",
-			},
-		]);
-		expect(planned.processPatch.selectedTurnId).toBe("generate_plan");
-	});
-
-	it("preserves explicit restart-worker transition effects", async () => {
-		const process = createTestProcessInstance({
-			selectedTurnId: "handoff_review",
-			lifecycleStatus: "active",
-		});
-		const registry = buildRegistry([
-			makeProcess({
-				server: {
-					actions: [
-						{
-							id: "handoff_review",
-							label: "Handoff review",
-							async plan(_input, ctx) {
-								await ctx.transition({
-									turnId: "run_llm_review",
-									state: {},
-									effect: { runtime: "restart_worker" },
-								});
-							},
-						},
-					],
-				},
-			}),
-		]);
-		const planned = await collectPlan(process, registry, "handoff_review");
-
-		expect("ok" in planned).toBe(false);
-		if ("ok" in planned) return;
-		expect(planned.workerIntent).toEqual({ kind: "restart_worker" });
-		expect(planned.metadata).toBeUndefined();
 	});
 });

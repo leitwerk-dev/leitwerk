@@ -10,6 +10,7 @@ import {
 	createProcessGraphRegistry,
 } from "./test-helpers/process-fixtures.js";
 import { createTestLlmTurn } from "./test-helpers/turn-fixtures.js";
+import { prepareSuccessfulLlmTurnStarts } from "./test-helpers/turn-start-preflight-fixtures.js";
 
 const activeTurnChangeProcess = createFixtureProcess({
 	id: "active_turn_change_process",
@@ -57,31 +58,7 @@ describe("createProcessEngine active-turn reconciliation", () => {
 			getSupervisor: () => supervisor,
 			processGraphs,
 			getProcessActionRegistry: () => processActionRegistry,
-			async prepareTurnStarts(_current, writes) {
-				for (const write of writes.turnStartWrites) {
-					if (write.kind !== "create" || write.input.turnType !== "llm") continue;
-					write.input.state = {
-						kind: "starting",
-						start: {
-							kind: "llm",
-							model: {
-								profileId: "fixture-profile",
-								providerId: "fixture-provider",
-								modelId: "fixture-model",
-								thinkingLevel: "off",
-							},
-							providerOptions: {},
-							providerWorkerConfig: null,
-							piResourceSnapshotDigest: "fixture-digest",
-							workerRuntimeProfileId: "local",
-							piSettings: {},
-						},
-					};
-				}
-				writes.processPatch.lifecycleStatus = "active";
-				writes.workerIntent = { kind: "restart_worker" };
-				return { ok: true };
-			},
+			prepareTurnStarts: prepareSuccessfulLlmTurnStarts(),
 		});
 
 		deps.turnRecords.create({

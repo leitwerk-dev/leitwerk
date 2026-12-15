@@ -1,75 +1,80 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { commitWrites, deriveReactions } from "../process-engine/commit.js";
-import { createWrites } from "../process-engine/writes.js";
-import { closeDatabase, createDatabase } from "./database.js";
-import { createAllRepos } from "./repositories.js";
+import { expect, it, vi } from "vitest";
+import { createProcessEngine } from "../process-engine/engine.js";
+import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
+import { createDefaultTestProcessGraphRegistry } from "../test-helpers/process-fixtures.js";
+import { createTestDeps } from "../test-helpers/unit-deps.js";
+import { closeDatabase } from "./database.js";
 
-it("persists scheduling without activity or list movement across file-backed restarts", () => {
+function open(sqlitePath: string) {
+	const deps = createTestDeps({ sqlitePath });
+	const broadcast = vi.spyOn(deps.broadcaster, "broadcast");
+	const engine = createProcessEngine({
+		...deps,
+		processOperations: createProcessOperationCoordinator(),
+		processGraphs: createDefaultTestProcessGraphRegistry(),
+		getSupervisor: () => undefined,
+	});
+	return { ...deps, engine, broadcast };
+}
+
+it("persists scheduling without activity or list movement across file-backed restarts", async () => {
 	const root = mkdtempSync(join(tmpdir(), "process-activity-"));
 	const sqlitePath = join(root, "state.sqlite");
-	let db = createDatabase({ sqlitePath });
+	let deps = open(sqlitePath);
 	try {
-		let repos = createAllRepos(db);
-		const waiting = repos.processes.create({ processId: "waiting", lifecycleStatus: "waiting" });
-		const other = repos.processes.create({ processId: "other" });
+		const waiting = deps.processes.create({
+			processId: "ticket_issue_process",
+			lifecycleStatus: "waiting",
+		});
+		const other = deps.processes.create({ processId: "other" });
 		const timestamp = "2000-01-01T00:00:00.000Z";
-		db.$client
-			.prepare("UPDATE process_instances SET updated_at = ? WHERE id = ?")
-			.run(timestamp, waiting.id);
-		db.$client
-			.prepare("UPDATE process_instances SET updated_at = ? WHERE id = ?")
-			.run("2001-01-01T00:00:00.000Z", other.id);
+		const setTime = deps.db.$client.prepare(
+			"UPDATE process_instances SET updated_at = ? WHERE id = ?",
+		);
+		setTime.run(timestamp, waiting.id);
+		setTime.run("2001-01-01T00:00:00.000Z", other.id);
+
 		for (let revision = 1; revision <= 5; revision++) {
-			const writes = createWrites({
-				processPatch: { metadata: { revision, nextCheckAt: revision * 30_000 } },
+			const metadata = { revision, nextCheckAt: revision * 30_000 };
+			const expected = deps.processes.getById(waiting.id);
+			if (!expected) throw new Error("Missing waiting process");
+			const result = await deps.engine.applyProcessObservation(waiting.id, {
+				expected,
+				metadata,
 				preserveUpdatedAt: true,
 			});
-			const commit = commitWrites(repos, waiting.id, writes);
-			expect(commit.processAfter?.updatedAt).toBe(timestamp);
-			expect(deriveReactions(commit, writes)).toContainEqual(
+			expect(result).toMatchObject({ ok: true, process: { updatedAt: timestamp, metadata } });
+			expect(deps.broadcast).toHaveBeenLastCalledWith(
 				expect.objectContaining({
-					kind: "broadcast",
-					frame: expect.objectContaining({
-						type: "process.updated",
-						payload: {
-							process: {
-								metadata: { revision, nextCheckAt: revision * 30_000 },
-								updatedAt: timestamp,
-							},
-							changedFields: ["metadata"],
-						},
-					}),
+					type: "process.updated",
+					payload: { process: { metadata, updatedAt: timestamp }, changedFields: ["metadata"] },
 				}),
 			);
-			expect(repos.processes.listAll().map((p) => p.id)).toEqual([other.id, waiting.id]);
+			expect(deps.processes.listAll().map((p) => p.id)).toEqual([other.id, waiting.id]);
 		}
-		closeDatabase(db);
-		db = createDatabase({ sqlitePath });
-		repos = createAllRepos(db);
-		expect(repos.processes.getById(waiting.id)).toMatchObject({
+		closeDatabase(deps.db);
+		deps = open(sqlitePath);
+		expect(deps.processes.getById(waiting.id)).toMatchObject({
 			updatedAt: timestamp,
 			metadata: { revision: 5 },
 		});
-		const writes = createWrites({
-			processPatch: { stateJson: '{"status":"new evidence"}' },
+		const result = await deps.engine.updateSemanticEntryRefs(waiting.id, {
+			currentPrimaryPathLeaf: { entryId: "new-evidence", turnRecordId: null },
 		});
-		const commit = commitWrites(repos, waiting.id, writes);
-		expect(commit.processAfter?.updatedAt).not.toBe(timestamp);
-		expect(repos.processes.listAll().map((p) => p.id)).toEqual([waiting.id, other.id]);
-		expect(deriveReactions(commit, writes)).toContainEqual(
+		expect(result.ok).toBe(true);
+		expect(deps.processes.getById(waiting.id)?.updatedAt).not.toBe(timestamp);
+		expect(deps.processes.listAll().map((p) => p.id)).toEqual([waiting.id, other.id]);
+		expect(deps.broadcast).toHaveBeenCalledWith(
 			expect.objectContaining({
-				kind: "broadcast",
-				frame: expect.objectContaining({
-					type: "process.updated",
-					payload: expect.objectContaining({ changedFields: ["stateJson", "updatedAt"] }),
-				}),
+				type: "process.updated",
+				payload: expect.objectContaining({ changedFields: ["stateJson", "updatedAt"] }),
 			}),
 		);
 	} finally {
-		closeDatabase(db);
+		closeDatabase(deps.db);
 		rmSync(root, { recursive: true, force: true });
 	}
 });

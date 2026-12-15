@@ -1,8 +1,8 @@
-import { TURN_CONTINUATION_METADATA_KEYS, type WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
+import type { WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
 import type { LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
 import { getProcessTurnGraph } from "../../process-graph.js";
-import { accept, noWrites, reject } from "../decision.js";
-import { defineOperation } from "../operation.js";
+import { accept, type OperationSpec, reject } from "../decision.js";
+import { Mutation } from "../mutation.js";
 
 export interface AcceptWorkerTurnStartInput {
 	instanceId: string;
@@ -19,14 +19,6 @@ function receiptMatchesStart(
 	leaseId: string,
 ): boolean {
 	return receipt.startRecordId === startId && receipt.workerLeaseId === leaseId;
-}
-
-function metadataAfterAcceptedContinue(
-	metadata: Record<string, unknown> | null,
-): Record<string, unknown> | null {
-	const next = metadata ? { ...metadata } : {};
-	for (const key of TURN_CONTINUATION_METADATA_KEYS) delete next[key];
-	return Object.keys(next).length > 0 ? next : null;
 }
 
 function preparedStartMatchesDefinition(
@@ -49,13 +41,11 @@ function preparedStartMatchesDefinition(
 	}
 }
 
-export const AcceptWorkerTurnStart = defineOperation<
-	"accept_worker_turn_start",
+export const AcceptWorkerTurnStart: OperationSpec<
 	AcceptWorkerTurnStartInput,
 	{ turnRecordId: string }
->({
+> = {
 	kind: "accept_worker_turn_start",
-	label: "Accept worker turn start",
 	afterRecord(input, data) {
 		input.onRecorded?.(data.turnRecordId);
 	},
@@ -90,7 +80,7 @@ export const AcceptWorkerTurnStart = defineOperation<
 				start.state.turnRecordId === input.proposedTurnRecordId &&
 				start.state.acceptedWorkerLeaseId === lease.id
 			)
-				return noWrites({ data: { turnRecordId: start.state.turnRecordId } });
+				return accept({ data: { turnRecordId: start.state.turnRecordId } });
 			return reject(
 				"turn_start_already_accepted",
 				"Worker start was accepted with a different identity",
@@ -132,50 +122,38 @@ export const AcceptWorkerTurnStart = defineOperation<
 			: null;
 		const prepared =
 			lease.bootstrapReceipt.kind === "llm" ? lease.bootstrapReceipt.preparedStart : null;
-		const acceptedLlmStart = start.state.start.kind === "llm" ? start.state.start : null;
-		return accept({
-			writes: {
-				...(start.startKind === "continue"
-					? {
-							processPatch: { metadata: metadataAfterAcceptedContinue(ctx.process.metadata) },
-						}
-					: {}),
-				turnRecordWrites: [
-					{
-						kind: "create",
-						input: {
-							id: start.proposedTurnRecordId,
-							instanceId: start.instanceId,
-							turnId: start.turnId,
-							turnType: start.turnType,
-							status: "running",
-							attemptNumber: (parent?.attemptNumber ?? 0) + 1,
-							parentTurnRecordId: start.recoveryTurnRecordId,
-							pathType: prepared?.pathType ?? "primary",
-							forkPiEntryId: prepared?.forkPiEntryId ?? null,
-							turnStartRecordId: start.id,
-							acceptedWorkerLeaseId: lease.id,
-							modelProfileId: acceptedLlmStart?.model.profileId ?? null,
-							modelSelectionProvenance: acceptedLlmStart?.modelSelectionProvenance ?? null,
-							iteration: start.iteration ?? null,
-						},
-					},
-				],
-				turnStartWrites: [
-					{
-						kind: "cas_state",
-						id: start.id,
-						expectedKind: "starting",
-						state: {
-							kind: "accepted",
-							start: start.state.start,
-							turnRecordId: start.proposedTurnRecordId,
-							acceptedWorkerLeaseId: lease.id,
-						},
-					},
-				],
-			},
-			data: { turnRecordId: start.proposedTurnRecordId },
+		const { start: preparedStart } = start.state;
+		const acceptedLlmStart = preparedStart.kind === "llm" ? preparedStart : null;
+		const mutation = new Mutation(ctx.process);
+		if (start.startKind === "continue") mutation.updateMetadata(["continuation"]);
+		mutation.write((tx) => {
+			tx.changeStart({
+				id: start.id,
+				expectedKind: "starting",
+				state: {
+					kind: "accepted",
+					start: preparedStart,
+					turnRecordId: start.proposedTurnRecordId,
+					acceptedWorkerLeaseId: lease.id,
+				},
+			});
+			tx.createTurn({
+				id: start.proposedTurnRecordId,
+				instanceId: start.instanceId,
+				turnId: start.turnId,
+				turnType: start.turnType,
+				status: "running",
+				attemptNumber: (parent?.attemptNumber ?? 0) + 1,
+				parentTurnRecordId: start.recoveryTurnRecordId,
+				pathType: prepared?.pathType ?? "primary",
+				forkPiEntryId: prepared?.forkPiEntryId ?? null,
+				turnStartRecordId: start.id,
+				acceptedWorkerLeaseId: lease.id,
+				modelProfileId: acceptedLlmStart?.model.profileId ?? null,
+				modelSelectionProvenance: acceptedLlmStart?.modelSelectionProvenance ?? null,
+				iteration: start.iteration ?? null,
+			});
 		});
+		return accept({ mutation, data: { turnRecordId: start.proposedTurnRecordId } });
 	},
-});
+};

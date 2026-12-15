@@ -1,95 +1,88 @@
-import type { Actor, TurnStartRecordState } from "@leitwerk-dev/domain";
-import { generateId } from "../../db/repo-helpers.js";
-import { accept, modelOverrideMetadata, reject } from "../decision.js";
-import { defineOperation } from "../operation.js";
 import {
-	appendProcessEvent,
-	applyProcessPatchField,
-	createWrites,
-	stampActorOnEvents,
-} from "../writes.js";
+	type Actor,
+	type AutomaticStartupRecoverySummary,
+	type StartupRetryState,
+	SYSTEM_ACTOR,
+	type TurnStartRecord,
+	type TurnStartRecordState,
+} from "@leitwerk-dev/domain";
+import { generateId } from "../../db/repo-helpers.js";
+import { automaticStartupRecovery, startupRetryState } from "../../startup-retry-policy.js";
+import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
+import { type DecisionMetadata, Mutation } from "../mutation.js";
+import type { DecideContext } from "../types.js";
 
-export interface RetryStartupInput {
+interface StartupTarget {
 	instanceId: string;
 	startRecordId: string;
-	nextTurnModelProfileId?: string | null;
-	providerOptions?: Readonly<Record<string, string>>;
-	actor?: Actor;
-	/** Only the server's automatic recovery operation supplies inherited counters. */
-	automaticRetry?: import("@leitwerk-dev/domain").StartupRetryState;
 }
 
-/** Replaces only the current failed worker start; it never creates a turn attempt. */
-export const RetryStartup = defineOperation<
-	"retry_startup",
-	RetryStartupInput,
-	{ startRecordId: string }
->({
-	kind: "retry_startup",
-	label: "Retry startup",
-	admission: "new_turn",
-	decide(ctx, input) {
-		if (
-			ctx.process.lifecycleStatus !== "error" ||
-			ctx.process.currentExecution?.kind !== "worker_start" ||
-			ctx.process.currentExecution.id !== input.startRecordId
-		) {
-			return reject("stale_turn_start", "Startup retry target is no longer current");
-		}
-		const failed = ctx.deps.turnStarts.getById(input.startRecordId);
-		if (
-			!failed ||
-			(failed.state.kind !== "preparation_failed" && failed.state.kind !== "bootstrap_failed")
-		) {
-			return reject("retry_target_missing", "Startup retry requires a failed current start");
-		}
-		const id = generateId("tsr");
-		// Operator retries validate current inputs; the old failure stays on its record.
-		const preparation = {
-			code: "model_required" as const,
-			safeSummary: "LLM start requires retry preparation",
-		};
-		const state: TurnStartRecordState =
-			failed.state.kind === "preparation_failed"
-				? { ...failed.state, ...preparation }
-				: input.automaticRetry || failed.state.start.kind === "automatic"
-					? { kind: "starting", start: failed.state.start }
-					: {
-							kind: "preparation_failed",
-							requestedModelProfileId: failed.state.start.model.profileId,
-							providerOptions: { ...failed.state.start.providerOptions },
-							...(failed.state.start.modelSelectionProvenance
-								? { modelSelectionProvenance: failed.state.start.modelSelectionProvenance }
-								: {}),
-							...preparation,
-						};
-		state.automaticRetry = input.automaticRetry;
-		const writes = createWrites({
-			workerIntent: state.kind === "starting" ? { kind: "restart_worker" } : undefined,
-		});
-		writes.turnStartWrites.push({
-			kind: "create",
-			input: {
-				id,
-				instanceId: failed.instanceId,
-				turnId: failed.turnId,
-				turnType: failed.turnType,
-				proposedTurnRecordId: generateId("trn"),
-				startKind: "startup_retry",
-				recoveryTurnRecordId: failed.recoveryTurnRecordId,
-				continuation: failed.continuation,
-				state,
-				iteration: failed.iteration ?? null,
-			},
-		});
-		applyProcessPatchField(writes, ctx.process, "currentExecution", { kind: "worker_start", id });
-		applyProcessPatchField(
-			writes,
-			ctx.process,
-			"lifecycleStatus",
-			state.kind === "starting" ? "active" : "error",
-		);
-		appendProcessEvent(writes, ctx.process, {
+type FailedStart = TurnStartRecord & {
+	state: Extract<TurnStartRecordState, { kind: "preparation_failed" | "bootstrap_failed" }>;
+};
+
+function currentFailedStart({ process, deps }: DecideContext, id: string) {
+	if (
+		process.lifecycleStatus !== "error" ||
+		process.currentExecution?.kind !== "worker_start" ||
+		process.currentExecution.id !== id
+	)
+		return reject("stale_turn_start", "Startup retry target is no longer current");
+	const start = deps.turnStarts.getById(id);
+	if (
+		!start ||
+		(start.state.kind !== "preparation_failed" && start.state.kind !== "bootstrap_failed")
+	)
+		return reject("retry_target_missing", "Startup retry requires a failed current start");
+	return { ok: true as const, failed: { ...start, state: start.state } };
+}
+
+/** A replacement is a reservation, never an attempt. */
+function reserveRetry(
+	mutation: Mutation,
+	failed: FailedStart,
+	actor: Actor = SYSTEM_ACTOR,
+	automaticRetry?: StartupRetryState,
+) {
+	const id = generateId("tsr");
+	// Operator retries validate current inputs; the old failure stays on its record.
+	const preparation = {
+		code: "model_required" as const,
+		safeSummary: "LLM start requires retry preparation",
+	};
+	const state: TurnStartRecordState =
+		failed.state.kind === "preparation_failed"
+			? { ...failed.state, ...preparation }
+			: automaticRetry || failed.state.start.kind === "automatic"
+				? { kind: "starting", start: failed.state.start }
+				: {
+						kind: "preparation_failed",
+						requestedModelProfileId: failed.state.start.model.profileId,
+						providerOptions: { ...failed.state.start.providerOptions },
+						...(failed.state.start.modelSelectionProvenance
+							? { modelSelectionProvenance: failed.state.start.modelSelectionProvenance }
+							: {}),
+						...preparation,
+					};
+	state.automaticRetry = automaticRetry;
+
+	if (state.kind === "starting") mutation.worker = { kind: "restart_worker" };
+	mutation.start = {
+		id,
+		instanceId: failed.instanceId,
+		turnId: failed.turnId,
+		turnType: failed.turnType,
+		proposedTurnRecordId: generateId("trn"),
+		startKind: "startup_retry",
+		recoveryTurnRecordId: failed.recoveryTurnRecordId,
+		continuation: failed.continuation,
+		state,
+		iteration: failed.iteration ?? null,
+	};
+	mutation.patch.currentExecution = { kind: "worker_start", id };
+	mutation.patch.lifecycleStatus = state.kind === "starting" ? "active" : "error";
+	mutation.event(
+		{
 			eventType: "startup_retry_scheduled",
 			level: "info",
 			message: "Startup retry scheduled",
@@ -97,14 +90,95 @@ export const RetryStartup = defineOperation<
 				previousStartRecordId: failed.id,
 				startRecordId: id,
 				state: state.kind,
-				retrySource: input.automaticRetry ? "automatic" : "manual",
+				retrySource: automaticRetry ? "automatic" : "manual",
 			},
-		});
-		stampActorOnEvents(writes, input.actor, "startup_retry_scheduled");
+		},
+		actor,
+	);
+
+	return { startRecordId: id };
+}
+
+export const RetryStartup: OperationSpec<
+	StartupTarget & DecisionMetadata & { actor?: Actor },
+	{ startRecordId: string }
+> = {
+	kind: "retry_startup",
+	admission: "new_turn",
+	decide(ctx, input) {
+		const target = currentFailedStart(ctx, input.startRecordId);
+		if (!target.ok) return target;
+		const mutation = new Mutation(ctx.process);
 		return accept({
-			writes,
-			data: { startRecordId: id },
+			mutation,
+			data: reserveRetry(mutation, target.failed, input.actor),
 			metadata: modelOverrideMetadata(input),
 		});
 	},
-});
+};
+
+export const AutomaticRetryStartup: OperationSpec<
+	StartupTarget & { availabilityCause?: "availability_transition" | "startup_reconciliation" },
+	AutomaticStartupRecoverySummary
+> = {
+	kind: "automatic_retry_startup",
+	admission: "new_turn",
+	decide(ctx, input) {
+		const target = currentFailedStart(ctx, input.startRecordId);
+		if (!target.ok) return target;
+		const { failed: start } = target;
+		const mutation = new Mutation(ctx.process);
+		const retry =
+			start.state.automaticRetry ??
+			startupRetryState(
+				start,
+				ctx.deps.turnStarts.listByInstance(ctx.process.id),
+				ctx.deps.events.listByInstanceEventTypes(ctx.process.id, ["startup_retry_scheduled"], -1),
+			);
+		let modelRestored = false;
+		if (input.availabilityCause && start.state.kind === "preparation_failed") {
+			const evaluation = ctx.deps.processModelPolicy.evaluate({
+				kind: "preparation_recovery",
+				cause: input.availabilityCause,
+				process: ctx.process,
+				currentStart: start,
+				availability: ctx.deps.getModelAvailabilitySnapshot(),
+			});
+			modelRestored = evaluation.ok && evaluation.selection !== null;
+		}
+		const summary = automaticStartupRecovery(start, retry, Date.now(), modelRestored);
+		if (summary.status !== "ready") {
+			if (start.state.automaticRetry && retry.nextRetryAt === summary.nextRetryAt)
+				return accept({ data: summary });
+			const metadata = { ...retry, nextRetryAt: summary.nextRetryAt };
+
+			mutation.write((tx) => {
+				tx.changeStart({
+					id: start.id,
+					expectedKind: start.state.kind,
+					state: { ...start.state, automaticRetry: metadata },
+				});
+			});
+			// Refresh the recovery projection only when retained metadata changes.
+			mutation.patch.currentExecution = ctx.process.currentExecution;
+			mutation.refreshExecution = true;
+			return accept({ data: summary, mutation });
+		}
+
+		reserveRetry(mutation, start, SYSTEM_ACTOR, {
+			...retry,
+			starts: retry.starts + 1,
+			nextRetryAt: null,
+		});
+		return accept({
+			mutation,
+			data: {
+				...summary,
+				starts: retry.starts + 1,
+				status: "retried",
+				nextRetryAt: null,
+				reason: "Worker startup retry requested.",
+			},
+		});
+	},
+};

@@ -27,6 +27,7 @@ import {
 } from "../launch-pipeline.js";
 import type { LauncherRecentValuesService } from "../launcher-recent-values-service.js";
 import type { ModelStatusCache } from "../model-providers/model-status-cache.js";
+import { createNotifications } from "../post-commit.js";
 import {
 	createScheduledProcessFromLaunchPlan,
 	type PreparedResolvedLaunch,
@@ -40,11 +41,10 @@ import type { ServerProcessModelPolicy } from "../process-model-policy/index.js"
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { projectLaunchPlanModelState } from "./model-projection.js";
 import {
-	buildFutureExecutionUpdatedEffect,
-	buildQueueFutureExecutionTitleEffect,
+	futureUpdatedFrame,
+	publishFutureUpdates,
 	resolveStoredScheduleRequest,
 	runFutureExecutionExclusive,
-	runFutureExecutionPostCommitEffects,
 } from "./support.js";
 import { planConsumeFutureExecution } from "./transition-planner.js";
 
@@ -304,10 +304,16 @@ export function createFutureLaunchLifecycle(
 			: deps.futureExecutions.create({ kind: "launch", ...values });
 		if (!execution) return { kind: "not_found", target: "launch" };
 		const operation = input.existing ? "updated" : "created";
-		const reaction = await runFutureExecutionPostCommitEffects(deps, [
-			buildFutureExecutionUpdatedEffect(execution, operation),
-			buildQueueFutureExecutionTitleEffect(execution, input.launchPlan),
-		]);
+		const notifications = createNotifications(deps.broadcaster);
+		await notifications.broadcast(futureUpdatedFrame(execution, operation));
+		await notifications.attempt("queue_future_execution_title_failed", () =>
+			deps.processTitles?.queueFutureExecutionTitleGeneration({
+				futureExecutionId: execution.id,
+				launchPlan: input.launchPlan,
+				expectedPayloadJson: execution.payloadJson,
+			}),
+		);
+		const reaction = notifications.result;
 		recordLauncherRecentsBestEffort(deps, input.launcherId, input.launcherInput);
 		return reaction.ok
 			? { kind: "scheduled", execution, operation }
@@ -460,8 +466,8 @@ export function createFutureLaunchLifecycle(
 					},
 				);
 				if (committed.kind === "failed") return committed;
-				const reaction = await runFutureExecutionPostCommitEffects(deps, [
-					buildFutureExecutionUpdatedEffect(existing, "deleted"),
+				const reaction = await publishFutureUpdates(deps.broadcaster, [
+					futureUpdatedFrame(existing, "deleted"),
 				]);
 				if (!reaction.ok && created.ok) {
 					return {
@@ -602,8 +608,8 @@ export function createFutureLaunchLifecycle(
 						}),
 					);
 					if (!updated) return { kind: "superseded" };
-					const reaction = await runFutureExecutionPostCommitEffects(deps, [
-						buildFutureExecutionUpdatedEffect(updated, "updated"),
+					const reaction = await publishFutureUpdates(deps.broadcaster, [
+						futureUpdatedFrame(updated, "updated"),
 					]);
 					return reaction.ok
 						? { kind: "applied", execution: updated }

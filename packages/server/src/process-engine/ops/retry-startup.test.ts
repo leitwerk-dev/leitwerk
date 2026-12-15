@@ -3,18 +3,21 @@ import { createProcessOperationCoordinator } from "../../process-operation-coord
 import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
 import { createDefaultTestProcessGraphRegistry } from "../../test-helpers/process-fixtures.js";
 import { createSelectedTurnStart } from "../../test-helpers/unit-deps.js";
-import type { DecideContext, ProcessEngineDeps } from "../types.js";
+import { createEngineRunner } from "../runner.js";
 import { RetryStartup } from "./retry-startup.js";
 
-function setup(kind: "bootstrap_failed" | "preparation_failed") {
+function setup(
+	kind: "bootstrap_failed" | "preparation_failed",
+	iteration?: { runId: string; itemKey: string; itemIndex: number },
+) {
 	const base = createTestDeps();
-	const deps: ProcessEngineDeps = {
+	const run = createEngineRunner({
 		...base,
 		processOperations: createProcessOperationCoordinator(),
 		getSupervisor: () => undefined,
 		processGraphs: createDefaultTestProcessGraphRegistry(),
-	};
-	const process = deps.processes.create({
+	});
+	const process = base.processes.create({
 		processId: "ticket_issue_process",
 		selectedTurnId: "generate_plan",
 		lifecycleStatus: "error",
@@ -25,6 +28,7 @@ function setup(kind: "bootstrap_failed" | "preparation_failed") {
 		turnId: "generate_plan",
 		turnType: "llm",
 		proposedTurnRecordId: "trn_old",
+		iteration,
 		state:
 			kind === "bootstrap_failed"
 				? {
@@ -50,76 +54,45 @@ function setup(kind: "bootstrap_failed" | "preparation_failed") {
 						safeSummary: "x",
 					},
 	});
+
 	return {
-		deps,
-		process,
-		context: (): DecideContext => ({
-			deps,
-			instanceId: process.id,
-			process: deps.processes.getById(process.id) ?? process,
-		}),
+		deps: base,
+		instanceId: process.id,
+		retry: (startRecordId = "tsr_old") =>
+			run(RetryStartup, { instanceId: process.id, startRecordId }),
 	};
 }
 
 describe("RetryStartup", () => {
-	it("replaces an LLM bootstrap failure with latest-resource preparation without an attempt", () => {
-		const s = setup("bootstrap_failed");
-		const d = RetryStartup.decide(s.context(), {
-			instanceId: s.process.id,
-			startRecordId: "tsr_old",
-		});
-		expect(d).toMatchObject({ ok: true });
-		if (!d.ok) return;
-		expect(d.writes.turnStartWrites).toHaveLength(1);
-		expect(d.writes.turnStartWrites[0]).toMatchObject({
-			kind: "create",
-			input: {
-				startKind: "startup_retry",
-				state: {
-					kind: "preparation_failed",
-					requestedModelProfileId: "p",
-					providerOptions: {},
-					code: "model_required",
-				},
+	it("prepares current resources for an LLM bootstrap retry without creating an attempt", async () => {
+		const { deps, retry, instanceId } = setup("bootstrap_failed");
+		const result = await retry();
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		const replacement = deps.turnStarts.getById(result.data.startRecordId);
+		expect(replacement).toMatchObject({
+			startKind: "startup_retry",
+			state: {
+				kind: "preparation_failed",
+				requestedModelProfileId: "p",
+				providerOptions: {},
+				code: "model_required",
 			},
 		});
-		expect(d.writes.turnStartWrites[0]).not.toHaveProperty(
-			"input.state.start.piResourceSnapshotDigest",
-		);
-		expect(d.writes.turnRecordWrites).toEqual([]);
-		expect(d.writes.processPatch.lifecycleStatus ?? "error").toBe("error");
+		expect(replacement).not.toHaveProperty("state.start.piResourceSnapshotDigest");
+		expect(deps.turnStarts.getById("tsr_old")?.state.kind).toBe("bootstrap_failed");
+		expect(deps.turnRecords.listByInstance(instanceId)).toEqual([]);
+		expect(result.process.lifecycleStatus).toBe("error");
 	});
-	it("keeps the mapped item when a model-availability failure is retried", () => {
-		const s = setup("preparation_failed");
+	it("retains the mapped item on preparation retry and fences the old start", async () => {
 		const iteration = { runId: "mlr_1", itemKey: "b", itemIndex: 1 };
-		s.deps.turnStarts.create({
-			...(s.deps.turnStarts.getById("tsr_old") as NonNullable<
-				ReturnType<typeof s.deps.turnStarts.getById>
-			>),
-			id: "tsr_item",
-			proposedTurnRecordId: "trn_item",
-			iteration,
-		});
-		s.deps.processes.update(s.process.id, {
-			currentExecution: { kind: "worker_start", id: "tsr_item" },
-		});
-		const d = RetryStartup.decide(s.context(), {
-			instanceId: s.process.id,
-			startRecordId: "tsr_item",
-		});
-		expect(d).toMatchObject({ ok: true });
-		if (d.ok) expect(d.writes.turnStartWrites[0]).toMatchObject({ input: { iteration } });
-	});
-	it("keeps preparation retry in error and rejects stale IDs", () => {
-		const s = setup("preparation_failed");
-		const d = RetryStartup.decide(s.context(), {
-			instanceId: s.process.id,
-			startRecordId: "tsr_old",
-		});
-		expect(d).toMatchObject({ ok: true });
-		if (d.ok) expect(d.writes.processPatch.lifecycleStatus ?? "error").toBe("error");
-		expect(
-			RetryStartup.decide(s.context(), { instanceId: s.process.id, startRecordId: "other" }),
-		).toMatchObject({ ok: false, code: "stale_turn_start" });
+		const { deps, retry, instanceId } = setup("preparation_failed", iteration);
+		const result = await retry();
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(deps.turnStarts.getById(result.data.startRecordId)?.iteration).toEqual(iteration);
+		expect(result.process.lifecycleStatus).toBe("error");
+		expect(await retry()).toMatchObject({ ok: false, code: "stale_turn_start" });
+		expect(deps.turnStarts.listByInstance(instanceId)).toHaveLength(2);
 	});
 });

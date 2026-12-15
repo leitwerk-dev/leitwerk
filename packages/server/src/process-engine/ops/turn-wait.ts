@@ -1,22 +1,13 @@
-import type { Actor } from "@leitwerk-dev/domain";
+import { type Actor, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import type { InitialProcessBinding } from "@leitwerk-dev/process-sdk";
-import { accept, modelOverrideMetadata, noWrites, reject } from "../decision.js";
-import { defineOperation } from "../operation.js";
-import { buildTurnSelectionWrites } from "../transitions.js";
+import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
+import { type DecisionMetadata, Mutation } from "../mutation.js";
+import { selectTurn } from "../transitions.js";
 import { pendingTurnWait, turnWaitPredicate, writeTurnWait } from "../turn-wait-state.js";
-import {
-	appendProcessEvent,
-	applyProcessPatchField,
-	createWrites,
-	type DecisionMetadata,
-	isWriteBuildFailure,
-	stampActorOnEvents,
-} from "../writes.js";
 
 /** Initialize waiting after a compatible process-definition migration. */
-export const ArmTurnWait = defineOperation<"arm_turn_wait", { instanceId: string }, void>({
+export const ArmTurnWait: OperationSpec<{ instanceId: string }> = {
 	kind: "arm_turn_wait",
-	label: "Wait for turn readiness",
 	admission: "new_turn",
 	decide({ process, deps }) {
 		if (
@@ -26,13 +17,14 @@ export const ArmTurnWait = defineOperation<"arm_turn_wait", { instanceId: string
 			process.lifecycleStatus !== "active" ||
 			!turnWaitPredicate(deps.processGraphs, process)
 		)
-			return noWrites();
-		const writes = buildTurnSelectionWrites(deps.processGraphs, process, {
+			return accept();
+		const mutation = new Mutation(process);
+		const failure = selectTurn(mutation, deps.processGraphs, {
 			toTurnId: process.selectedTurnId,
 		});
-		return isWriteBuildFailure(writes) ? writes : accept({ writes });
+		return failure ?? accept({ mutation });
 	},
-});
+};
 
 interface ResolveTurnWaitInput {
 	instanceId: string;
@@ -51,12 +43,12 @@ interface ResolveTurnWaitInput {
 }
 
 /** Commit a check made outside the process lock, only if its inputs are still current. */
-export const ResolveTurnWait = defineOperation<"resolve_turn_wait", ResolveTurnWaitInput, void>({
+export const ResolveTurnWait: OperationSpec<ResolveTurnWaitInput> = {
 	kind: "resolve_turn_wait",
-	label: "Resolve turn readiness",
 	admission: "new_turn",
 	decide({ process, deps }, input) {
 		const wait = pendingTurnWait(process);
+		const projects = deps.projects.listByInstance(process.id);
 		if (
 			!wait ||
 			wait.id !== input.waitId ||
@@ -65,20 +57,20 @@ export const ResolveTurnWait = defineOperation<"resolve_turn_wait", ResolveTurnW
 			process.lifecycleStatus !== "waiting" ||
 			process.paramsJson !== input.paramsJson ||
 			process.stateJson !== input.stateJson ||
-			JSON.stringify(deps.projects.listByInstance(process.id)) !== input.projectsJson
+			JSON.stringify(projects) !== input.projectsJson
 		) {
 			return reject("turn_wait_superseded", "The waiting condition has changed");
 		}
-		const writes = createWrites();
+		const mutation = new Mutation(process);
 		if (input.nextStateJson !== undefined && !["retry", "error"].includes(input.result))
-			applyProcessPatchField(writes, process, "stateJson", input.nextStateJson);
+			mutation.patch.stateJson = input.nextStateJson;
 		if (input.result === "bind") {
 			const binding = input.initialBinding;
 			if (
 				!binding?.projects.length ||
 				!wait.initialSelection ||
 				process.currentExecution ||
-				deps.projects.listByInstance(process.id).length ||
+				projects.length ||
 				deps.turnStarts.listByInstance(process.id).length ||
 				deps.turnRecords.listByInstance(process.id).length
 			)
@@ -97,71 +89,57 @@ export const ResolveTurnWait = defineOperation<"resolve_turn_wait", ResolveTurnW
 				);
 			const definition = deps.processGraphs.get(process.processId);
 			if (!definition) return reject("process_not_found", "Process definition is unavailable");
-			applyProcessPatchField(
-				writes,
-				process,
-				"paramsJson",
-				JSON.stringify(
-					definition.paramsCodec.serialize(definition.paramsCodec.parse(binding.params)),
-				),
+
+			mutation.patch.paramsJson = JSON.stringify(
+				definition.paramsCodec.serialize(definition.paramsCodec.parse(binding.params)),
 			);
-			applyProcessPatchField(writes, process, "metadata", {
+			mutation.patch.metadata = {
 				...process.metadata,
 				...binding.metadata,
 				...(binding.settingsContext ? { settingsContext: binding.settingsContext } : {}),
+			};
+			mutation.write((tx) => {
+				for (const project of binding.projects)
+					tx.createProject({ ...project, instanceId: process.id });
 			});
-			writes.initialProjects = binding.projects.map((project) => ({
-				...project,
-				instanceId: process.id,
-			}));
-			writeTurnWait(writes, process, {
+			writeTurnWait(mutation, {
 				...wait,
 				revision: wait.revision + 1,
 				message: null,
 				failures: 0,
 				nextCheckAt: 0,
 			});
-			appendProcessEvent(writes, process, {
+			mutation.event({
 				eventType: "initial_repositories_bound",
 				level: "info",
 				message: "Startup repository bindings resolved",
 				data: { projectKeys: binding.projects.map((p) => p.key) },
 			});
-			return accept({ writes });
+			return accept({ mutation });
 		}
 		if (input.result === "ready") {
-			writeTurnWait(writes, process, null);
-			writes.waitForAdmission = wait.id;
-			writes.turnStartWrites.push({ kind: "create", input: wait.start });
-			applyProcessPatchField(writes, process, "currentExecution", {
-				kind: "worker_start",
-				id: wait.start.id as string,
-			});
-			applyProcessPatchField(writes, process, "lifecycleStatus", "active");
-			writes.workerIntent = { kind: "reconcile" };
-			return accept({ writes, metadata: wait.metadata });
+			writeTurnWait(mutation, null);
+			mutation.waitForAdmission = wait.id;
+			mutation.start = { ...wait.start };
+			mutation.patch.currentExecution = { kind: "worker_start", id: wait.start.id };
+			mutation.patch.lifecycleStatus = "active";
+			return accept({ mutation, metadata: wait.metadata });
 		}
 		if (input.result === "complete" || input.result === "abort") {
-			writeTurnWait(writes, process, null);
-			applyProcessPatchField(writes, process, "selectedTurnId", null);
-			applyProcessPatchField(writes, process, "currentExecution", null);
-			applyProcessPatchField(
-				writes,
-				process,
-				"lifecycleStatus",
-				input.result === "abort" ? "aborted" : "completed",
-			);
-			writes.workerIntent = { kind: "reconcile" };
-			appendProcessEvent(writes, process, {
+			writeTurnWait(mutation, null);
+			mutation.patch.selectedTurnId = null;
+			mutation.patch.currentExecution = null;
+			mutation.patch.lifecycleStatus = input.result === "abort" ? "aborted" : "completed";
+			mutation.event({
 				eventType: input.result === "abort" ? "process_aborted" : "process_completed",
 				level: "info",
 				message: input.message ?? "Waiting condition completed the process",
 			});
-			return accept({ writes });
+			return accept({ mutation });
 		}
 		const failures = input.result === "retry" ? wait.failures + 1 : 0;
 		const message = input.message ?? null;
-		writeTurnWait(writes, process, {
+		writeTurnWait(mutation, {
 			...wait,
 			revision: wait.revision + 1,
 			status: input.result === "error" ? "error" : "waiting",
@@ -173,37 +151,33 @@ export const ResolveTurnWait = defineOperation<"resolve_turn_wait", ResolveTurnW
 					? Math.min(300_000, input.pollIntervalMs * 2 ** Math.min(failures, 8))
 					: input.pollIntervalMs),
 		});
-		if (input.result === "error")
-			applyProcessPatchField(writes, process, "lifecycleStatus", "error");
+		if (input.result === "error") mutation.patch.lifecycleStatus = "error";
 		if (message !== wait.message)
-			appendProcessEvent(writes, process, {
+			mutation.event({
 				eventType: message ? "turn_wait_failed" : "turn_wait_recovered",
 				level: message ? "warn" : "info",
 				message: message ?? "Waiting condition recovered",
 				data: { turnId: wait.turnId, retryable: input.result === "retry", safeSummary: message },
 			});
-		writes.preserveUpdatedAt =
+		mutation.preserveUpdatedAt =
 			input.result !== "error" &&
 			message === wait.message &&
-			Object.keys(writes.processPatch).every((field) => field === "metadata");
-		return accept({ writes });
+			mutation.process.stateJson === process.stateJson;
+		return accept({ mutation });
 	},
-});
+};
 
-export const RetryTurnWait = defineOperation<
-	"retry_turn_wait",
-	DecisionMetadata & { instanceId: string; actor?: Actor },
-	void
->({
+export const RetryTurnWait: OperationSpec<
+	DecisionMetadata & { instanceId: string; actor?: Actor }
+> = {
 	kind: "retry_turn_wait",
-	label: "Retry waiting condition",
 	admission: "new_turn",
 	decide({ process }, input) {
 		const wait = pendingTurnWait(process);
 		if (!wait || wait.status !== "error" || process.lifecycleStatus !== "error")
 			return reject("retry_target_missing", "No failed waiting condition is current");
-		const writes = createWrites();
-		writeTurnWait(writes, process, {
+		const mutation = new Mutation(process);
+		writeTurnWait(mutation, {
 			...wait,
 			status: "waiting",
 			revision: wait.revision + 1,
@@ -212,14 +186,16 @@ export const RetryTurnWait = defineOperation<
 			message: null,
 			metadata: { ...wait.metadata, ...modelOverrideMetadata(input) },
 		});
-		applyProcessPatchField(writes, process, "lifecycleStatus", "waiting");
-		appendProcessEvent(writes, process, {
-			eventType: "turn_wait_retry",
-			level: "info",
-			message: "Waiting condition retry requested",
-			data: { turnId: wait.turnId },
-		});
-		stampActorOnEvents(writes, input.actor, "turn_wait_retry");
-		return accept({ writes });
+		mutation.patch.lifecycleStatus = "waiting";
+		mutation.event(
+			{
+				eventType: "turn_wait_retry",
+				level: "info",
+				message: "Waiting condition retry requested",
+				data: { turnId: wait.turnId },
+			},
+			input.actor ?? SYSTEM_ACTOR,
+		);
+		return accept({ mutation });
 	},
-});
+};

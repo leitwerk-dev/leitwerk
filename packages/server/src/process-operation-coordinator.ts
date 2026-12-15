@@ -1,7 +1,10 @@
 /** @internal */
 export interface ProcessOperationCoordinator {
-	/** @internal */
-	runExclusive<T>(instanceId: string, operation: () => Promise<T> | T): Promise<T>;
+	runExclusive<T>(
+		instanceId: string,
+		operation: () => Promise<T> | T,
+		onQueued?: () => void,
+	): Promise<T>;
 }
 
 /** @internal */
@@ -9,8 +12,9 @@ export function createProcessOperationCoordinator(): ProcessOperationCoordinator
 	const tails = new Map<string, Promise<void>>();
 
 	return {
-		async runExclusive<T>(instanceId: string, operation: () => Promise<T> | T): Promise<T> {
-			const previous = tails.get(instanceId) ?? Promise.resolve();
+		async runExclusive(instanceId, operation, onQueued) {
+			const previous = tails.get(instanceId);
+			if (previous) onQueued?.();
 			const { promise: current, resolve: release } = Promise.withResolvers<void>();
 			tails.set(instanceId, current);
 

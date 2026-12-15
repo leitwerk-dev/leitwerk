@@ -1,10 +1,4 @@
-import {
-	type Actor,
-	type ProcessInput,
-	type ProcessInstance,
-	SYSTEM_ACTOR,
-	type TurnId,
-} from "@leitwerk-dev/domain";
+import { type Actor, type ProcessInput, SYSTEM_ACTOR, type TurnId } from "@leitwerk-dev/domain";
 import type { WaitingProcessRestart } from "@leitwerk-dev/process-sdk";
 import type {
 	ProcessModelConfigPatch,
@@ -12,10 +6,7 @@ import type {
 } from "@leitwerk-dev/protocol/http-contracts";
 import { isQueuedInputBlockedByScheduledAction } from "../../domain-logic/scheduled-action-lock.js";
 import { resolveCurrentExecutionTurnRecordId } from "../../process-execution.js";
-import {
-	type QueuedProcessInput,
-	validateQueuedProcessInput,
-} from "../../process-input-dispatch.js";
+import type { QueuedProcessInput } from "../../process-input-dispatch.js";
 import { prepareProcessModelConfig } from "../../process-model-config.js";
 import {
 	mergeProductRefPatchIntoStateJson,
@@ -25,17 +16,10 @@ import {
 	mergeSemanticEntryRefPatchIntoStateJson as applySemanticEntryRefPatch,
 	type ProcessSemanticEntryRefPatch,
 } from "../../semantic-entry-ref-state.js";
-import { accept, noWrites, reject } from "../decision.js";
-import { defineOperation } from "../operation.js";
-import { buildTurnSelectionWrites } from "../transitions.js";
+import { accept, type OperationSpec, reject } from "../decision.js";
+import { Mutation } from "../mutation.js";
+import { selectTurn } from "../transitions.js";
 import type { ParkProcessLifecyclePayload } from "../types.js";
-import {
-	appendProcessEvent,
-	applyProcessPatchField,
-	createWrites,
-	stampActorOnEvents,
-	type WriteBuildResult,
-} from "../writes.js";
 
 export interface StartProcessInput {
 	instanceId: string;
@@ -45,9 +29,8 @@ export interface StartProcessInput {
 	restart?: WaitingProcessRestart;
 }
 
-export const StartProcess = defineOperation<"start_process", StartProcessInput, void>({
+export const StartProcess: OperationSpec<StartProcessInput> = {
 	kind: "start_process",
-	label: "Start process",
 	decide(ctx, input) {
 		const restart = input.restart;
 		if (
@@ -79,24 +62,27 @@ export const StartProcess = defineOperation<"start_process", StartProcessInput, 
 				ctx.process.selectedTurnId !== null ||
 				ctx.process.currentExecution !== null)
 		) {
-			return noWrites();
+			return accept();
 		}
-		const writes = buildTurnSelectionWrites(ctx.deps.processGraphs, ctx.process, {
-			fromTurnId: ctx.process.selectedTurnId,
+		const mutation = new Mutation(ctx.process);
+		const failure = selectTurn(mutation, ctx.deps.processGraphs, {
 			toTurnId: input.startTurnId,
 			trigger: "start",
+			actor: input.actor ?? SYSTEM_ACTOR,
 		});
-		if ("ok" in writes) return writes;
+		if (failure) return failure;
 		if (restart) {
-			applyProcessPatchField(writes, ctx.process, "stateJson", restart.stateJson);
+			mutation.patch.stateJson = restart.stateJson;
 			if (project && restart.project) {
-				writes.projectWrite = { id: project.id, input: { baseBranch: restart.project.baseBranch } };
+				const { baseBranch } = restart.project;
+				mutation.write((tx) => {
+					tx.updateProject(project.id, { baseBranch });
+				});
 			}
 		}
-		stampActorOnEvents(writes, input.actor, "turn_selected");
-		return accept({ writes });
+		return accept({ mutation });
 	},
-});
+};
 
 export interface AbortTurnInput {
 	instanceId: string;
@@ -104,10 +90,9 @@ export interface AbortTurnInput {
 	actor?: Actor;
 }
 
-export const AbortTurn = defineOperation<"abort_turn", AbortTurnInput, void>({
+export const AbortTurn: OperationSpec<AbortTurnInput> = {
 	kind: "abort_turn",
-	label: "Abort running turn",
-	async decide(ctx, input) {
+	decide(ctx, input) {
 		// Validate supervisor availability before lifecycle/turn state so the failure
 		// precedence matches the pre-engine route contract (supervisor 503 outranks
 		// invalid-state 400 when both conditions hold).
@@ -136,8 +121,9 @@ export const AbortTurn = defineOperation<"abort_turn", AbortTurnInput, void>({
 		}
 
 		const actor = input.actor ?? SYSTEM_ACTOR;
-		const writes = createWrites({ workerIntent: { kind: "abort_turn", reason: input.reason } });
-		appendProcessEvent(writes, ctx.process, {
+		const mutation = new Mutation(ctx.process);
+		mutation.worker = { kind: "abort_turn", reason: input.reason };
+		mutation.event({
 			eventType: "turn_abort_requested",
 			level: "info",
 			message: "Turn abort requested",
@@ -148,63 +134,30 @@ export const AbortTurn = defineOperation<"abort_turn", AbortTurnInput, void>({
 				actor,
 			},
 		});
-		return accept({ writes });
+		return accept({ mutation });
 	},
-});
+};
 
 /** @internal */
-interface ParkProcessWritesOptions {
-	/** @internal */
-	allowInactiveLifecycle?: boolean;
-}
-
-/** @internal */
-export function buildParkProcessWrites(
-	process: ProcessInstance,
-	payload: ParkProcessLifecyclePayload,
-	opts: ParkProcessWritesOptions = {},
-): WriteBuildResult {
-	if (
-		payload.selectedTurnId !== undefined &&
-		payload.selectedTurnId !== null &&
-		payload.selectedTurnId !== process.selectedTurnId
-	) {
-		return {
-			ok: false,
-			code: "stale_turn",
-			message: `Process selectedTurnId is '${process.selectedTurnId}', not '${payload.selectedTurnId}'`,
-		};
-	}
-
-	if (!opts.allowInactiveLifecycle && process.lifecycleStatus !== "active") {
-		return {
-			ok: false,
-			code: "invalid_transition",
-			message: `No lifecycle park transition from lifecycleStatus '${process.lifecycleStatus}'`,
-		};
-	}
-
-	const writes = createWrites({
-		workerIntent: {
-			kind: "stop_with_reason",
-			reason: `lifecycle_parked:${process.selectedTurnId ?? process.lifecycleStatus}`,
-		},
-	});
-	applyProcessPatchField(writes, process, "lifecycleStatus", "error");
-	appendProcessEvent(writes, process, {
+export function parkProcess(
+	mutation: Mutation,
+	{ reason, errorClass }: ParkProcessLifecyclePayload,
+	workerFailure?: { errorCode: string; turnRecordId?: string },
+) {
+	const { selectedTurnId, lifecycleStatus } = mutation.before;
+	mutation.worker = {
+		kind: "stop_with_reason",
+		reason: workerFailure
+			? `worker_failed:${workerFailure.errorCode}`
+			: `lifecycle_parked:${selectedTurnId ?? lifecycleStatus}`,
+	};
+	mutation.patch.lifecycleStatus = "error";
+	mutation.event({
 		eventType: "lifecycle_parked",
 		level: "warn",
-		message: payload.reason
-			? `Lifecycle parked with error: ${payload.reason}`
-			: "Lifecycle parked with error",
-		data: {
-			selectedTurnId: process.selectedTurnId,
-			reason: payload.reason,
-			errorClass: payload.errorClass,
-		},
+		message: reason ? `Lifecycle parked with error: ${reason}` : "Lifecycle parked with error",
+		data: { selectedTurnId, reason, errorClass, ...workerFailure },
 	});
-
-	return writes;
 }
 
 export interface ParkProcessInput {
@@ -212,16 +165,20 @@ export interface ParkProcessInput {
 	payload: ParkProcessLifecyclePayload;
 }
 
-export const ParkProcess = defineOperation<"park_process", ParkProcessInput, void>({
+export const ParkProcess: OperationSpec<ParkProcessInput> = {
 	kind: "park_process",
-	label: "Park process",
 	decide(ctx, input) {
-		const writes = buildParkProcessWrites(ctx.process, input.payload, {
-			allowInactiveLifecycle: true,
-		});
-		return "ok" in writes ? writes : accept({ writes });
+		const selected = input.payload.selectedTurnId;
+		if (selected != null && selected !== ctx.process.selectedTurnId)
+			return reject(
+				"stale_turn",
+				`Process selectedTurnId is '${ctx.process.selectedTurnId}', not '${selected}'`,
+			);
+		const mutation = new Mutation(ctx.process);
+		parkProcess(mutation, input.payload);
+		return accept({ mutation });
 	},
-});
+};
 
 export interface QueueInputsInput {
 	instanceId: string;
@@ -229,13 +186,9 @@ export interface QueueInputsInput {
 	opts?: { dispatchErrorMessage?: string; actor?: Actor };
 }
 
-export const QueueInputs = defineOperation<"queue_inputs", QueueInputsInput, ProcessInput[]>({
+export const QueueInputs: OperationSpec<QueueInputsInput, ProcessInput[]> = {
 	kind: "queue_inputs",
-	label: "Queue inputs",
-	messages: (input) => ({
-		dispatchErrorMessage:
-			input.opts?.dispatchErrorMessage ?? "Failed to deliver queued inputs to the worker",
-	}),
+	dispatchErrorMessage: (input) => input.opts?.dispatchErrorMessage,
 	decide(ctx, input) {
 		const scheduledAction = ctx.deps.futureExecutions.getScheduledActionByInstance(
 			input.instanceId,
@@ -246,38 +199,21 @@ export const QueueInputs = defineOperation<"queue_inputs", QueueInputsInput, Pro
 				"This process is locked until the scheduled action runs or is canceled",
 			);
 		}
-		for (const queuedInput of input.queued) {
-			const validationError = validateQueuedProcessInput(queuedInput);
-			if (validationError) {
-				return reject("invalid_process_input", validationError);
-			}
-		}
-		// Stamp the resolved actor onto inputs that did not already carry one so the
-		// durable queue records who steered/commented.
-		const actor = input.opts?.actor;
-		const queuedWithActor = actor
-			? input.queued.map((queuedInput) =>
-					queuedInput.actor ? queuedInput : { ...queuedInput, actor },
-				)
-			: input.queued;
-		return accept<ProcessInput[]>({
-			writes: { queuedInputs: queuedWithActor },
-			data: [],
-			deriveData: (record) => record.persistedInputs,
-		});
+		const mutation = new Mutation(ctx.process);
+		const failure = mutation.queue(input.queued, input.opts?.actor);
+		return failure ?? accept({ mutation, data: mutation.persistedInputs });
 	},
-});
+};
 
 /** @internal */
-export const UpdateModelConfig = defineOperation<
-	"update_model_config",
+export const UpdateModelConfig: OperationSpec<
 	{
 		instanceId: string;
 		patch: ProcessModelConfigPatch;
 		actor: Actor;
 	},
 	ProcessModelConfigResponseBody
->({
+> = {
 	kind: "update_model_config",
 	decide(ctx, input) {
 		let prepared: ReturnType<typeof prepareProcessModelConfig>;
@@ -294,20 +230,9 @@ export const UpdateModelConfig = defineOperation<
 				error instanceof Error ? error.message : "Invalid model configuration",
 			);
 		}
-		const writes = createWrites();
-		applyProcessPatchField(
-			writes,
-			ctx.process,
-			"defaultModelProfileId",
-			prepared.settings.defaultModelProfileId,
-		);
-		applyProcessPatchField(
-			writes,
-			ctx.process,
-			"turnConfigsJson",
-			prepared.settings.turnConfigsJson,
-		);
-		appendProcessEvent(writes, ctx.process, {
+		const mutation = new Mutation(ctx.process);
+		mutation.patch = prepared.settings;
+		mutation.event({
 			eventType: "model_configuration_changed",
 			level: "info",
 			message: "Model defaults updated for future executions",
@@ -321,52 +246,36 @@ export const UpdateModelConfig = defineOperation<
 				settings: prepared.settings,
 			},
 		});
-		return accept({ writes, data: { modelConfiguration: prepared.modelConfiguration } });
+		return accept({ mutation, data: { modelConfiguration: prepared.modelConfiguration } });
 	},
-});
+};
 
 export interface UpdateProductRefsInput {
 	instanceId: string;
 	patch: ProcessProductRefPatch;
 }
 
-export const UpdateProductRefs = defineOperation<
-	"update_product_refs",
-	UpdateProductRefsInput,
-	void
->({
+export const UpdateProductRefs: OperationSpec<UpdateProductRefsInput> = {
 	kind: "update_product_refs",
-	label: "Update product refs",
 	decide(ctx, input) {
 		const nextStateJson = mergeProductRefPatchIntoStateJson(ctx.process.stateJson, input.patch);
-		if (nextStateJson === null) {
-			return noWrites();
-		}
-		const writes = createWrites();
-		applyProcessPatchField(writes, ctx.process, "stateJson", nextStateJson);
-		return accept({ writes });
+		const mutation = new Mutation(ctx.process);
+		if (nextStateJson !== null) mutation.patch.stateJson = nextStateJson;
+		return accept({ mutation });
 	},
-});
+};
 
 export interface UpdateSemanticRefsInput {
 	instanceId: string;
 	patch: ProcessSemanticEntryRefPatch;
 }
 
-export const UpdateSemanticRefs = defineOperation<
-	"update_semantic_refs",
-	UpdateSemanticRefsInput,
-	void
->({
+export const UpdateSemanticRefs: OperationSpec<UpdateSemanticRefsInput> = {
 	kind: "update_semantic_refs",
-	label: "Update semantic refs",
 	decide(ctx, input) {
 		const nextStateJson = applySemanticEntryRefPatch(ctx.process.stateJson, input.patch);
-		if (nextStateJson === null) {
-			return noWrites();
-		}
-		const writes = createWrites();
-		applyProcessPatchField(writes, ctx.process, "stateJson", nextStateJson);
-		return accept({ writes });
+		const mutation = new Mutation(ctx.process);
+		if (nextStateJson !== null) mutation.patch.stateJson = nextStateJson;
+		return accept({ mutation });
 	},
-});
+};

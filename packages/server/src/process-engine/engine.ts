@@ -1,95 +1,44 @@
 import { broadcastProcessAttentionToast } from "../process-operator-attention.js";
 import { automaticStartupRecovery, startupRetryState } from "../startup-retry-policy.js";
-import { AutomaticRetryStartup } from "./ops/automatic-retry-startup.js";
+import { AbortProcess } from "./ops/abort-process.js";
+import { AcceptWorkerTurnStart } from "./ops/accept-worker-turn-start.js";
+import { ContinueFailedTurn } from "./ops/continue-failed-turn.js";
 import {
-	AbortProcess,
-	AbortTurn,
-	AcceptWorkerTurnStart,
 	ActivateDeferredProcess,
-	ContinueFailedTurn,
-	ExecuteAction,
 	ParkDeferredProcessActivationFailure,
+} from "./ops/deferred-process-activation.js";
+import { ExecuteAction } from "./ops/execute-action.js";
+import {
+	AbortTurn,
 	ParkProcess,
 	QueueInputs,
-	RetryFailedTurn,
-	RetryStartup,
 	StartProcess,
-	TurnFailed,
-	TurnOutcome,
 	UpdateProductRefs,
 	UpdateSemanticRefs,
-	WorkerFailure,
-} from "./ops/index.js";
+} from "./ops/lifecycle-ops.js";
 import { ApplyProcessObservation } from "./ops/process-observation.js";
+import { RetryFailedTurn } from "./ops/retry-failed-turn.js";
+import { AutomaticRetryStartup, RetryStartup } from "./ops/retry-startup.js";
+import { TurnFailed } from "./ops/turn-failed.js";
+import { TurnOutcome } from "./ops/turn-outcome.js";
 import { RetryTurnWait } from "./ops/turn-wait.js";
+import { WorkerFailure } from "./ops/worker-failure.js";
 import { createEngineRunner } from "./runner.js";
 import { pendingTurnWait } from "./turn-wait-state.js";
-import type {
-	ActionExecutionResult,
-	EngineResult,
-	ProcessEngine,
-	ProcessEngineDeps,
-	ProcessTurnSelectionChange,
-} from "./types.js";
-
-function buildActionPreCommitFailure(error: string, code?: string): ActionExecutionResult {
-	return { ok: false, stage: "pre_commit", error, ...(code ? { code } : {}) };
-}
-
-function buildActionPostCommitFailure(
-	process: NonNullable<EngineResult<unknown>["process"]>,
-	error: string,
-	code?: string,
-): ActionExecutionResult {
-	return { ok: false, stage: "post_commit", process, error, ...(code ? { code } : {}) };
-}
-
-function buildActionSuccess(
-	process: NonNullable<EngineResult<unknown>["process"]>,
-	data?: Record<string, unknown>,
-): ActionExecutionResult {
-	return { ok: true, process, ...(data ? { data } : {}) };
-}
-
-function attentionDeps(deps: ProcessEngineDeps) {
-	return {
-		projects: deps.projects,
-		futureExecutions: deps.futureExecutions,
-		turnRecords: deps.turnRecords,
-		turnStarts: deps.turnStarts,
-		processGraphs: deps.processGraphs,
-		processActionRegistry: deps.getProcessActionRegistry?.(),
-		broadcaster: deps.broadcaster,
-		toastTtlMs: deps.toastTtlMs,
-	};
-}
-
-function maybeBroadcastCommittedActionRequiredToast(
-	deps: ProcessEngineDeps,
-	process: NonNullable<EngineResult<unknown>["process"]> | null | undefined,
-	turnSelectionChange: ProcessTurnSelectionChange | undefined,
-): void {
-	if (!process || !turnSelectionChange || process.lifecycleStatus !== "waiting") {
-		return;
-	}
-	broadcastProcessAttentionToast(attentionDeps(deps), { process, kind: "action_required" });
-}
+import type { EngineResult, ProcessEngine, ProcessEngineDeps } from "./types.js";
 
 /** @internal */
 export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
-	let engine: ProcessEngine;
-	const run = createEngineRunner(deps, {
-		async afterSuccess(instanceId) {
-			for (const hook of deps.afterSuccessHooks ?? []) {
-				await hook(instanceId);
-			}
-		},
+	const run = createEngineRunner(deps);
+	const attentionDeps = () => ({
+		...deps,
+		processActionRegistry: deps.getProcessActionRegistry?.(),
 	});
 	const maybeBroadcastActionRequiredToast = <T>(result: EngineResult<T>): EngineResult<T> => {
 		if (!result.turnSelectionChange || result.process?.lifecycleStatus !== "waiting") {
 			return result;
 		}
-		broadcastProcessAttentionToast(attentionDeps(deps), {
+		broadcastProcessAttentionToast(attentionDeps(), {
 			process: result.process,
 			kind: "action_required",
 		});
@@ -102,7 +51,7 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 		if (result.process?.lifecycleStatus !== "error") {
 			return result;
 		}
-		broadcastProcessAttentionToast(attentionDeps(deps), {
+		broadcastProcessAttentionToast(attentionDeps(), {
 			process: result.process,
 			kind: "error",
 			errorCode: input.errorCode,
@@ -110,7 +59,7 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 		return result;
 	};
 
-	engine = {
+	const engine: ProcessEngine = {
 		run,
 		applyProcessObservation(instanceId, input) {
 			return run(ApplyProcessObservation, { instanceId, ...input });
@@ -184,11 +133,11 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 				const result = await run(RetryStartup, {
 					instanceId,
 					startRecordId: start.id,
-					...(opts ?? {}),
+					...opts,
 				});
 				return { ...result, data: undefined };
 			}
-			return run(RetryFailedTurn, { instanceId, ...(opts ?? {}) });
+			return run(RetryFailedTurn, { instanceId, ...opts });
 		},
 
 		retryFailedTurnAutomatically(instanceId, automatic) {
@@ -196,7 +145,7 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 		},
 
 		retryStartup(instanceId, startRecordId, opts) {
-			return run(RetryStartup, { instanceId, startRecordId, ...(opts ?? {}) });
+			return run(RetryStartup, { instanceId, startRecordId, ...opts });
 		},
 		async retryStartupAutomatically(instanceId, startRecordId, opts) {
 			const result = await run(AutomaticRetryStartup, { instanceId, startRecordId, ...opts });
@@ -265,20 +214,14 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 		},
 
 		async executeProcessAction(instanceId, actionId, input, opts) {
-			const result = await run(ExecuteAction, { instanceId, actionId, input, opts });
-			if (!result.ok) {
-				if (result.stage === "post_commit" && result.process) {
-					maybeBroadcastCommittedActionRequiredToast(
-						deps,
-						result.process,
-						result.turnSelectionChange,
-					);
-					return buildActionPostCommitFailure(result.process, result.message, String(result.code));
-				}
-				return buildActionPreCommitFailure(result.message, String(result.code));
-			}
-			maybeBroadcastCommittedActionRequiredToast(deps, result.process, result.turnSelectionChange);
-			return buildActionSuccess(result.process, result.data);
+			const result = maybeBroadcastActionRequiredToast(
+				await run(ExecuteAction, { instanceId, actionId, input, opts }),
+			);
+			if (result.ok) return { ok: true, process: result.process, data: result.data };
+			const { process, code, message: error } = result;
+			return result.stage === "post_commit" && process
+				? { ok: false, stage: "post_commit", process, error, code }
+				: { ok: false, stage: "pre_commit", error, code };
 		},
 	};
 

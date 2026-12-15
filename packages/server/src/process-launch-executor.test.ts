@@ -1,19 +1,17 @@
+import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
+import { createExtensionHost } from "./extensions/extension-host.js";
 import { planConsumeFutureExecution } from "./future-execution/transition-planner.js";
 import { initialLaunchSteps } from "./launch-pipeline.js";
-import {
-	buildProcessLaunchPostCommitEffects,
-	commitProcessLaunch,
-	createProcessFromLaunchPlan,
-} from "./process-launch-executor.js";
-import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
+import { commitProcessLaunch, createProcessFromLaunchPlan } from "./process-launch-executor.js";
+import { createOwnedTestDeps } from "./test-helpers/owned-test-deps.js";
 import { installTestSkill } from "./test-helpers/skill-fixtures.js";
 
-function withStartFailure(deps: ReturnType<typeof createTestDeps>) {
+function createTestDeps() {
 	return {
-		...deps,
+		...createOwnedTestDeps(),
 		commands: {
 			async startProcess() {
 				return {
@@ -23,7 +21,7 @@ function withStartFailure(deps: ReturnType<typeof createTestDeps>) {
 					stage: "pre_commit" as const,
 				};
 			},
-		} as never,
+		},
 	};
 }
 
@@ -183,7 +181,7 @@ describe("process launch durable boundary", () => {
 			relation: {
 				parentInstanceId: parent.id,
 				purpose: "ticket_creation",
-				createdBy: { id: "system", kind: "system" },
+				createdBy: SYSTEM_ACTOR,
 			},
 		});
 
@@ -305,7 +303,7 @@ describe("process launch durable boundary", () => {
 		};
 		commitProcessLaunch(deps, launchPlan);
 
-		const result = await createProcessFromLaunchPlan(withStartFailure(deps), launchPlan);
+		const result = await createProcessFromLaunchPlan(deps, launchPlan);
 
 		expect(result).toMatchObject({
 			ok: false,
@@ -320,67 +318,77 @@ describe("process launch durable boundary", () => {
 	it("persists launch project metadata as part of project creation", () => {
 		const deps = createTestDeps();
 		const launchPlan = createLaunchPlan();
-		launchPlan.projectInputs[0] = {
-			...launchPlan.projectInputs[0],
+		const metadata = {
 			externalId: "mr-123",
 			externalUrl: "https://codehost.example.com/team/app/-/merge_requests/123",
 			metadata: { source: "watcher" },
 		};
-
-		const commit = commitProcessLaunch(deps, launchPlan);
-
-		expect(commit.projects[0]).toMatchObject({
-			externalId: "mr-123",
-			externalUrl: "https://codehost.example.com/team/app/-/merge_requests/123",
-			metadata: { source: "watcher" },
+		const commit = commitProcessLaunch(deps, {
+			...launchPlan,
+			projectInputs: [{ ...launchPlan.projectInputs[0], ...metadata }],
 		});
-		expect(deps.projects.listByInstance(commit.process.id)[0]).toMatchObject({
-			externalId: "mr-123",
-			externalUrl: "https://codehost.example.com/team/app/-/merge_requests/123",
-			metadata: { source: "watcher" },
-		});
+		expect(commit.projects[0]).toMatchObject(metadata);
+		expect(deps.projects.listByInstance(commit.process.id)[0]).toMatchObject(metadata);
 	});
 
-	it("describes broadcasts and title work as post-commit effects", () => {
+	it("notifies once after commit and continues immediate startup after a broadcast failure", async () => {
 		const deps = createTestDeps();
-		const launchPlan = createLaunchPlan();
-		const commit = commitProcessLaunch(deps, launchPlan);
-
-		const effects = buildProcessLaunchPostCommitEffects(commit, launchPlan);
-
-		expect(effects).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					kind: "broadcast",
-					frame: expect.objectContaining({
-						type: "process.created",
-						instanceId: commit.process.id,
-					}),
-				}),
-				expect.objectContaining({
-					kind: "broadcast",
-					frame: expect.objectContaining({
-						type: "project.updated",
-						instanceId: commit.process.id,
-						payload: expect.objectContaining({
-							projectId: "app",
-						}),
-					}),
-				}),
-				{ kind: "queue_process_title", processId: commit.process.id, launchPlan },
-				expect.objectContaining({
-					kind: "extension_event",
-					event: expect.objectContaining({ type: "process_created" }),
-				}),
-			]),
-		);
+		const observed: unknown[] = [];
+		deps.broadcaster.broadcast = (frame) => {
+			observed.push(frame);
+			if (frame.type === "process.created") throw new Error("offline");
+		};
+		const extensionHost = createExtensionHost();
+		extensionHost.on("process_created", ({ instanceId }) => {
+			observed.push({
+				type: "process_created",
+				projects: deps.projects.listByInstance(instanceId),
+			});
+		});
+		const launchPlan = { ...createLaunchPlan(), startTurnId: "run", handoffDedupKey: "test" };
+		const launch = () =>
+			createProcessFromLaunchPlan(
+				{
+					...deps,
+					extensionHost,
+					processTitles: {
+						queueProcessTitleGeneration(job) {
+							observed.push(job);
+						},
+						queueFutureExecutionTitleGeneration() {},
+					},
+					commands: {
+						async startProcess(id, selectedTurnId) {
+							observed.push({ type: "start", selectedTurnId });
+							const process = deps.processes.update(id, {
+								selectedTurnId,
+								lifecycleStatus: "active",
+							});
+							if (!process) throw new Error("Missing committed process");
+							return { ok: true, process, data: undefined };
+						},
+					},
+				},
+				launchPlan,
+			);
+		const result = await launch();
+		if (!result.ok) throw new Error(JSON.stringify(result));
+		expect(await launch()).toMatchObject({ ok: true, reused: true });
+		const instanceId = result.process.id;
+		expect(observed).toMatchObject([
+			{ type: "process.created", instanceId },
+			{ type: "project.updated", instanceId, payload: { projectId: "app" } },
+			{ processId: instanceId, launchPlan },
+			{ type: "process_created", projects: result.projects },
+			{ type: "start", selectedTurnId: "run" },
+		]);
 	});
 
 	it("reports internal start failures as post-commit server errors", async () => {
 		const deps = createTestDeps();
 		const launchPlan = { ...createLaunchPlan(), startTurnId: "run" };
 
-		const result = await createProcessFromLaunchPlan(withStartFailure(deps), launchPlan);
+		const result = await createProcessFromLaunchPlan(deps, launchPlan);
 
 		expect(result).toMatchObject({
 			ok: false,
@@ -412,7 +420,7 @@ describe("process launch durable boundary", () => {
 							process,
 						};
 					},
-				} as never,
+				},
 			},
 			launchPlan,
 		);

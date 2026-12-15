@@ -20,12 +20,9 @@ export interface SuccessfulLlmTurnStartOptions {
 export function prepareSuccessfulLlmTurnStarts(
 	options: SuccessfulLlmTurnStartOptions = {},
 ): NonNullable<ProcessEngineDeps["prepareTurnStarts"]> {
-	return async (_current, writes) => {
-		let prepared = false;
-		for (const write of writes.turnStartWrites) {
-			if (write.kind !== "create" || write.input.turnType !== "llm") continue;
-			prepared = true;
-			write.input.state = {
+	return async (mutation) => {
+		if (mutation.start?.turnType === "llm") {
+			mutation.start.state = {
 				kind: "starting",
 				start: {
 					kind: "llm",
@@ -42,10 +39,8 @@ export function prepareSuccessfulLlmTurnStarts(
 					piSettings: {},
 				},
 			};
-		}
-		if (prepared) {
-			writes.processPatch.lifecycleStatus = "active";
-			writes.workerIntent = { kind: "restart_worker" };
+			mutation.patch.lifecycleStatus = "active";
+			mutation.worker = { kind: "restart_worker" };
 		}
 		return { ok: true };
 	};

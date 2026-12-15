@@ -166,7 +166,9 @@ To restart a waiting process with updated revision data, call `deps.commands.sta
 
 ## Subscription generations and observations
 
-External subscriptions (`deps.externalSources`) reflect committed process changes immediately without waiting for reactions.
+External subscriptions (`deps.externalSources`) reflect committed process changes before extension event handlers run. A handler can issue another command for the same process because the server has already released its lock.
+
+The server consumes a queued event and records the transition in the same transaction. If a later handler fails, the event remains consumed. Retrying the external action could repeat its effects.
 
 - **Fenced firing:** Pass the captured `generation` from `listArmed` to `fire`. If state changed in the meantime, the server returns `external_source_superseded` without queuing an event or recording a turn.
 - **Observations:** Report current external status with `deps.externalSources.observe` using the captured `generation`, an observation (`summary`, credential-free HTTPS `links`, valid `observedAt`, opaque `subject`/`revision`), or `refreshError`. Observations never fire transitions; rejected reports keep the last known facts.

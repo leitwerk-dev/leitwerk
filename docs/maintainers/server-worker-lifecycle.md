@@ -17,16 +17,26 @@ This distinction matters during recovery. A startup failure leaves the step sele
 
 Workers **never** open SQLite. State flows exclusively over authenticated WebSocket IPC (`/internal/workers/connect`) and `PUT /internal/workers/:instanceId/session-snapshot`.
 
+## Committing a process change
+
+The server holds the process lock while it checks the current execution, runs action or outcome handlers, and prepares the selected turn. If model availability changes during preparation, the server retries that preparation against the new revision. It keeps the original routing decision and frozen mapped items. Repeated changes reject the operation before commit.
+
+One synchronous SQLite transaction records the process change, execution history, and queued inputs. An empty mapped run can route directly to another turn. Timeline annotations identify the final target, including a start held for a readiness check.
+
+After releasing the lock, the server acknowledges the worker before sending notifications. Extension event handlers can then issue commands for the same process. A new worker reads the durable input queue at startup. An existing worker receives newly queued inputs in sequence. A `post_commit` failure leaves the recorded change in place.
+
 ## Start acceptance and recovery
 
-Worker starts pass the server's `.waitFor` readiness gate before reserving a start; see [Launchers and readiness](../extensions/launchers-and-readiness.md).
+When a turn declares `waitFor`, the server checks [readiness](../extensions/launchers-and-readiness.md) before reserving a worker start.
 
 1. **`TurnStartRecord` reservation:** Prepares a `TurnStartRecord` in SQLite, reserving a `turnRecordId` without creating a turn attempt.
 2. **`worker.turn_started` acceptance:** The worker prepares repositories (all declared repos by default, retained checkouts only for `repositoryCheckout: "on_demand"`, or none for `"none"`), verifies the Pi resource bundle, and sends `worker.turn_started`. Workers must not prompt Pi or run automatic handlers until receiving `worker.turn_start_accepted`.
-3. **Attempt increment:** Compare-and-set acceptance creates one `ProcessTurnRecord`, increments `attemptNumber` once, and sends `worker.turn_start_accepted` after durable commit and lock release (before post-commit reactions or Launch Run projections). Replays acknowledge idempotently without extra attempts.
+3. **Attempt increment** uses compare-and-set acceptance to create one `ProcessTurnRecord` and increment `attemptNumber` once. The server sends `worker.turn_start_accepted` before updating Launch Run projections. Replaying the same acceptance returns the acknowledgement without adding an attempt.
 4. **Accepted-start reconciliation:** Durable acceptance remains desired server state until the worker reports `busy`; outbound messages across a closing connection remain queued for reconnect. An idle reconnect or watchdog replays `worker.turn_start_accepted`; if the worker stays idle past a second timeout, the watchdog records an infrastructure failure and stops the worker.
 5. **Terminal acknowledgement:** After uploading the session snapshot, the worker keeps `worker.turn_outcome` / `worker.turn_failed` pending and replays it until `worker.turn_terminal_recorded` confirms durable commit. Server rejections or exceptions during terminal recording become infrastructure turn failures (preserving any produced result entry and continuation metadata so Continue and Retry remain available), and recovery retains the admitted lease ID so late failures cannot park a newer start.
-6. **Recovery:** Failures preserve `selectedTurnId` and park in `lifecycleStatus = error`. An owning runtime exit after `draining` or `cleanup` without a durable terminal outcome still fails and parks an accepted running turn; exits from non-owning workers or for already-terminal turns do not. `retryProcess()` routes unaccepted starts to startup recovery (re-assembling LLM resources without incrementing turn attempts) and accepted failures to turn retry. Eligible LLM failures also support Continue from the saved leaf. Explicit `abort_turn` reports `llm_error` with its reason and keeps Continue/Retry available.
+6. **Recovery** preserves `selectedTurnId` and parks failures in `lifecycleStatus = error`. An owning runtime exit during `draining` or `cleanup` still fails an accepted running turn if no terminal outcome was recorded. Exits from other workers leave that turn alone. `retryProcess()` prepares unaccepted starts again without incrementing attempts and retries accepted failures as new attempts. Explicit `abort_turn` reports `llm_error` with its reason and keeps Continue and Retry available.
+
+The server rejects a terminal report if its `turnRecordId` differs from the accepted start's record or that record is missing. A failure report must match the selected turn. If it omits the turn type, the accepted record supplies it. Continue requires a usable saved leaf for the current failed LLM attempt. This includes older infrastructure failures recorded while saving a terminal outcome, even when the record lacks explicit recovery metadata.
 
 During an LLM turn, automatic handler, or LLM preparation, `worker.integration_tool_request` validates the active turn record, selected turn, project, and tool authorization, replaying identical tool-call identities across reconnects. When stopped, `worker.integration_tool_cancel` aborts `ctx.signal`; committed external writes are not rolled back (see [External writes](../extensions/external-writes-and-adapters.md#typed-external-writes)).
 
