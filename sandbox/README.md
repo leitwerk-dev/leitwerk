@@ -237,8 +237,9 @@ LEITWERK_SANDBOX_COMPOSITION_ENTRY="$PWD/sandbox/jira-gitlab-composition.ts" npm
 ```
 
 It uses scripted models, a persistent local Jira installation, and three Atlas Git
-repositories. The normal GitLab launcher exposes **Skip plan approval** and
-**Skip simplification**. Both start unchecked. In Settings, select **Jira
+repositories. In the GitLab launcher, **Review the plan before implementation** and
+**Simplify the changes before publication** are both selected by default.
+In Settings, select **Jira
 components → ATLAS / Customer experience** to review a searchable mapping with
 two selected repositories. **Delivery API** and **Web checkout** each map to one
 of those repositories. Their union still launches only two checkouts.
