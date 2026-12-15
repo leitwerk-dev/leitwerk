@@ -111,17 +111,27 @@ function replacesDecision(frame: WsFrame): boolean {
 }
 
 export function handleToastFrame(frame: WsFrame): boolean {
-	if (frame.type !== WS_PROCESS_TYPES.TOAST) {
-		// The same decision can be resolved in another tab. Keep passing the
-		// update to the process views after retiring its notification.
-		if (frame.instanceId && replacesDecision(frame)) {
-			for (const toast of get(toastStore)) {
-				if (toast.instanceId === frame.instanceId && toast.eventType === "action_required")
-					dismissToast(toast.id);
-			}
-		}
-		return false;
+	if (frame.type === WS_PROCESS_TYPES.TOAST) {
+		pushToast(frame.payload);
+		return true;
 	}
-	pushToast(frame.payload);
-	return true;
+	// Another tab can resolve one request while other questions remain open.
+	const answered =
+		frame.type === "process.event" && frame.payload.eventType === "question_answered"
+			? frame.payload.questionRequestId
+			: undefined;
+	const replaced = replacesDecision(frame);
+	if (!frame.instanceId || (!answered && !replaced)) return false;
+	for (const toast of get(toastStore)) {
+		if (toast.instanceId !== frame.instanceId) continue;
+		const target = toast.focusTarget;
+		if (
+			(replaced && toast.eventType === "action_required") ||
+			(answered && target?.kind === "question_request" && target.requestId === answered)
+		) {
+			dismissToast(toast.id);
+		}
+	}
+	// Process views still need the update.
+	return false;
 }

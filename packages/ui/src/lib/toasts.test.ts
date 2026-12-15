@@ -178,6 +178,36 @@ describe("toasts", () => {
 		expect(get(toastStore).map((toast) => toast.dedupeKey)).toEqual(["agt_2", "worker"]);
 	});
 
+	it("retires the answered question across tabs and keeps other open requests", () => {
+		for (const requestId of ["qst_1", "qst_2"]) {
+			pushToast({
+				instanceId: "agt_1",
+				level: "warn",
+				message: "Answers needed",
+				eventType: "question_requested",
+				dedupeKey: requestId,
+				ttlMs: 10000,
+				focusTarget: { kind: "question_request", requestId },
+			});
+		}
+		const answer = (instanceId: string, questionRequestId?: string) =>
+			createDurableWsFrame({
+				type: "process.event",
+				instanceId,
+				payload: {
+					eventType: "question_answered",
+					level: "info",
+					message: "Answers sent",
+					questionRequestId,
+				},
+			});
+		handleToastFrame(answer("agt_2", "qst_1"));
+		handleToastFrame(answer("agt_1"));
+		expect(get(toastStore)).toHaveLength(2);
+		expect(handleToastFrame(answer("agt_1", "qst_1"))).toBe(false);
+		expect(get(toastStore).map((toast) => toast.dedupeKey)).toEqual(["qst_2"]);
+	});
+
 	it("returns false for non-toast frames", () => {
 		const result = handleToastFrame({
 			protocol: "leitwerk/ws/v1",

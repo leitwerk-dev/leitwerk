@@ -79,6 +79,7 @@ afterEach(async () => {
 describe("process question routes", () => {
 	it("accepts the first submission, attributes it, and rejects later submissions", async () => {
 		const h = createHarness();
+		const broadcast = vi.spyOn(h.deps.broadcaster, "sendDurable");
 		const url = `/api/processes/${h.process.id}/question-requests/${h.request.id}/answers`;
 
 		const accepted = await h.app.inject({ method: "POST", url, payload: { draft: h.draft() } });
@@ -95,6 +96,12 @@ describe("process question routes", () => {
 			answeredBy: actor,
 		});
 		expect(repeated.statusCode).toBe(409);
+		expect(broadcast).toHaveBeenCalledOnce();
+		expect(broadcast).toHaveBeenCalledWith(
+			"process.event",
+			expect.objectContaining({ eventType: "question_answered", questionRequestId: h.request.id }),
+			h.process.id,
+		);
 		expect(h.deps.questionRequests.getById(h.request.id)?.answers).toEqual([
 			"Safe\nContext: Prefer the smaller change",
 		]);

@@ -209,7 +209,12 @@ export function createProcessQuestionService(input: {
 				if (workerId) sendResponse(instanceId, workerId, result.request);
 				input.broadcaster.sendDurable(
 					"process.event",
-					{ eventType: "question_answered", level: "info", message: "Answers sent" },
+					{
+						eventType: "question_answered",
+						questionRequestId: result.request.id,
+						level: "info",
+						message: "Answers sent",
+					},
 					instanceId,
 				);
 				return result;
