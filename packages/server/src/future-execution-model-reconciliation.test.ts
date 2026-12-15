@@ -20,7 +20,8 @@ function availability(value: "available" | "unavailable", revision: number) {
 function scheduleLaunch(deps: ReturnType<typeof createTestDeps>) {
 	return deps.futureExecutions.create({
 		kind: "launch",
-		scheduleKind: "once",
+		scheduleKind: "cron",
+		cronExpression: "0 0 * * *",
 		processId: "policy",
 		launcherId: "policy.launcher",
 		payloadJson: serializeFutureLaunchPayload({
@@ -97,11 +98,18 @@ describe("future execution lifecycle model reconciliation", () => {
 		expect(deps.futureExecutions.getById(execution.id)?.blockedReason?.detectedAt).toBe(detectedAt);
 		expect(broadcast).toHaveBeenCalledTimes(calls);
 		currentAvailability = availability("available", 2);
-		await reconcileFutureExecutionModelBlocks({
+		const recovery = reconcileFutureExecutionModelBlocks({
 			...base,
 			availability: currentAvailability,
 		});
-		expect(deps.futureExecutions.getById(execution.id)?.blockedReason).toBeNull();
+		// The scheduler advances the blocked cron while recovery waits for the lock.
+		const nextRunAt = "2027-01-02T00:00:00.000Z";
+		deps.futureExecutions.update(execution.id, { nextRunAt });
+		await recovery;
+		expect(deps.futureExecutions.getById(execution.id)).toMatchObject({
+			nextRunAt,
+			blockedReason: null,
+		});
 		expect(broadcast.mock.calls.length).toBeGreaterThan(calls);
 	});
 

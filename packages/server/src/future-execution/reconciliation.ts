@@ -24,7 +24,7 @@ import {
 export async function reconcileFutureExecutionModelBlocks(input: {
 	futureExecutions: Pick<
 		RepositoryBundle["futureExecutions"],
-		"listAll" | "getOccurrence" | "applyOccurrence"
+		"listAll" | "getById" | "applyOccurrence"
 	>;
 	processes: Pick<RepositoryBundle["processes"], "getById">;
 	projects: Pick<RepositoryBundle["projects"], "listByInstance">;
@@ -43,16 +43,15 @@ export async function reconcileFutureExecutionModelBlocks(input: {
 	const frames: FutureUpdatedFrame[] = [];
 	for (const candidate of input.futureExecutions.listAll()) {
 		if (input.instanceId && candidate.instanceId !== input.instanceId) continue;
-		if (
-			candidate.modelSelection &&
-			input.profileIds &&
-			!input.profileIds.has(candidate.modelSelection.modelProfileId)
-		) {
-			continue;
-		}
 		await runFutureExecutionExclusive(input.processOperations, candidate.id, async () => {
-			const current = input.futureExecutions.getOccurrence(candidate);
+			const current = input.futureExecutions.getById(candidate.id);
 			if (!current) return;
+			if (
+				current.modelSelection &&
+				input.profileIds &&
+				!input.profileIds.has(current.modelSelection.modelProfileId)
+			)
+				return;
 			const evaluation = await evaluateAtStableAvailabilityRevision({
 				availability: input.availability,
 				getModelAvailabilitySnapshot: input.getModelAvailabilitySnapshot,
