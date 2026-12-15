@@ -40,6 +40,20 @@ export function formatRelativeTime(
 	return `${days}d ago`;
 }
 
+/** A temporary display name until the run has a title. @internal */
+export function requestExcerpt(prompt: string | null | undefined): string | null {
+	const line = prompt
+		?.trim()
+		.split(/\r?\n|(?<=[.!?])\s+/u, 1)[0]
+		.replace(/\s+/g, " ");
+	if (!line) return null;
+	const characters = Array.from(line);
+	if (characters.length <= 72) return line;
+	const short = characters.slice(0, 72).join("");
+	const boundary = short.lastIndexOf(" ");
+	return `${boundary > 36 ? short.slice(0, boundary) : short}…`;
+}
+
 export function formatLocalDateTime(iso: string): string {
 	return new Intl.DateTimeFormat(undefined, {
 		dateStyle: "medium",

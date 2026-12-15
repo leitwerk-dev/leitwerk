@@ -13,7 +13,17 @@ export interface LauncherCardMetadata {
 /** @public */
 export type LauncherFieldOptionDefinition = FormFieldOptionDefinition;
 /** @public */
-export type LauncherFieldDefinition = FormFieldDefinition;
+export type LauncherFieldDefinition = FormFieldDefinition & {
+	/** Launcher checkbox presentation. The stored value and field label keep their original meaning. @internal */
+	checkbox?: {
+		label: string;
+		checkedValue: boolean;
+		checkedDescription: string;
+		uncheckedDescription: string;
+		/** Steps to omit from model overrides when this checkbox is clear. @internal */
+		turnsWhenChecked?: readonly string[];
+	};
+};
 /** @public */
 export type LauncherSchemaDefinition = FormDefinition<LauncherFieldDefinition>;
 

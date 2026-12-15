@@ -14,7 +14,13 @@ import {
 	type SandboxRepositoryChangeParams,
 	sandboxRepositoryChangeProcessId,
 } from "./repository-change-process.js";
-import { notebookReview, scriptedTools } from "./scripted-turns.js";
+import {
+	gardenLog,
+	notebookReview,
+	quotedNote,
+	reviewerNote,
+	scriptedTools,
+} from "./scripted-turns.js";
 
 export const notebookDestinations = [
 	{ id: "garden", displayName: "Garden notebook" },
@@ -193,13 +199,31 @@ export function notebookScriptResolver(
 		if (progress.name === "failure" && progress.step === 1)
 			throw new Error("Scripted turn failure. Retry from the ordinary process UI.");
 		const topic = progress.destinationId === "workshop" ? "workshop" : "garden";
+		const revision = reviewerNote(context(), process.id);
+		const notes = (subject: string) => {
+			const review =
+				subject === "workshop"
+					? "Weekly workshop review: record tool maintenance and supplies."
+					: "Weekly review: record planting dates and watering observations.";
+			return review + revision;
+		};
 		if (process.selectedTurnId === "generate_plan") {
 			const planFor = (subject: string) =>
 				call("plan_saved", {
-					markdown:
-						progress.name === "long-message"
-							? `# Garden notebook\n\n${"A detailed observation for the next planting season.\n\n".repeat(400)}`
-							: `## Plan ${process.planRevision + 1}\n\nUpdate notes.txt with the weekly ${subject} review. Verify, commit and publish the change.`,
+					markdown: [
+						`## Plan ${process.planRevision + 1} · ${subject === "workshop" ? "Workshop" : "Garden"} notebook`,
+						"Update notes.txt on the work branch with this entry.",
+						quotedNote(notes(subject)),
+						"Check the diff for whitespace errors, commit the entry and publish the branch.",
+						...(progress.name === "long-message"
+							? [
+									"### Observation log for the review",
+									gardenLog()
+										.map((entry) => `- ${entry}`)
+										.join("\n"),
+								]
+							: []),
+					].join("\n\n"),
 					summary: `Document the weekly ${subject} review`,
 					acceptanceCriteria: [`notes.txt documents the weekly ${subject} review`],
 				});
@@ -223,10 +247,7 @@ export function notebookScriptResolver(
 			if (["streaming", "startup", "startup-cold"].includes(progress.name))
 				return {
 					...response([plan]),
-					textChunks: Array.from(
-						{ length: 80 },
-						(_, i) => `Observation ${i + 1}: planning the weekly garden review.\n`,
-					),
+					textChunks: gardenLog().map((entry) => `${entry}\n`),
 					chunkDelayMs: 200,
 				};
 			return response([plan]);
@@ -237,14 +258,11 @@ export function notebookScriptResolver(
 			notebook.git(directory, ["config", "user.name", "Sandbox Developer"]);
 			notebook.git(directory, ["config", "user.email", "developer@sandbox.invalid"]);
 			assertSandboxPath(notebook.directory, path.join(directory, "notes.txt"));
-			writeFileSync(
-				path.join(directory, "notes.txt"),
-				topic === "workshop"
-					? "Weekly workshop review: record tool maintenance and supplies.\n"
-					: `Weekly review: record planting dates and watering observations.\nRevision ${progress.step}\n`,
-			);
+			writeFileSync(path.join(directory, "notes.txt"), `${notes(topic)}\n`);
 			return response([
-				call("implementation_ready", { markdown: "Updated notes.txt with the weekly review." }),
+				call("implementation_ready", {
+					markdown: `Updated notes.txt in the ${topic} notebook.\n\n${quotedNote(notes(topic))}`,
+				}),
 			]);
 		}
 		return markdown(

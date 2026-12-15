@@ -191,7 +191,6 @@ export function createRepositoryChangeLauncher<
 				id: `${providerId}_repo_change_form`,
 				title: `${provider} Repo Change`,
 				fields: [
-					...repositoryChangeOptionFields,
 					{
 						id: profileField,
 						label: `${provider} profile`,
@@ -213,6 +212,7 @@ export function createRepositoryChangeLauncher<
 						required: true,
 						placeholder: "Describe the change to plan, implement, review, and publish.",
 					},
+					...repositoryChangeOptionFields,
 				],
 				submitLabel: "Start change",
 			},

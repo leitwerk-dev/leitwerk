@@ -560,6 +560,61 @@ describe("GenericLauncher", () => {
 		);
 	});
 
+	it("keeps an override while a step is off and omits it from launch until reenabled", async () => {
+		const launcher = createLauncher({
+			fields: [
+				{
+					id: "skipDraft",
+					label: "Skip draft",
+					kind: "boolean",
+					checkbox: {
+						label: "Draft a plan",
+						checkedValue: false,
+						checkedDescription: "Start with a draft.",
+						uncheckedDescription: "Start with implementation.",
+						turnsWhenChecked: ["draft_plan"],
+					},
+				},
+			],
+		});
+		const { target } = mountSubject({
+			launcher,
+			initialModelConfig: {
+				turnConfigs: { draft_plan: { modelProfileId: "local_qwen" } },
+			},
+		});
+		await flush();
+		const checkbox = (await waitForSelector(
+			target,
+			"#test-launcher-form-skipDraft",
+		)) as HTMLInputElement;
+		expect(checkbox.checked).toBe(true);
+		checkbox.click();
+		await waitForValidation(target);
+		expect(target.querySelector('[aria-label="Launch summary"]')?.textContent).toContain(
+			"Start with implementation.",
+		);
+		expect(target.querySelector('[aria-label="Draft plan model"]')).toBeNull();
+		expect(vi.mocked(validateLauncher).mock.calls.at(-1)?.[1]).toMatchObject({
+			launcherInput: { skipDraft: true },
+		});
+		checkbox.click();
+		await waitForValidation(target);
+		expect((await getModelSelect(target, "draft_plan")).value).toBe("local_qwen");
+		checkbox.click();
+		await waitForValidation(target);
+		((await waitForSelector(target, 'button[type="submit"]')) as HTMLButtonElement).click();
+		await flush();
+		expect(launchLauncher).toHaveBeenCalledWith(
+			"test-launcher",
+			null,
+			{ skipDraft: true },
+			{},
+			{ mode: "now" },
+			[],
+		);
+	});
+
 	it("preserves same-model step recommendations in the summary and full editor", async () => {
 		vi.mocked(fetchLauncherModelConfigPreview).mockResolvedValue(
 			createPreview({

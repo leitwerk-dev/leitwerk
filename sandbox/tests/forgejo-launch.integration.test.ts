@@ -11,7 +11,7 @@ const launcherInput = {
 	prompt: "Document the weekly garden review in notes.txt.",
 };
 
-async function launch(f: Fixture, named: boolean) {
+async function launch(f: Fixture, named: boolean, prompt = launcherInput.prompt) {
 	const requestId = named ? "named-scenario" : "direct-ui";
 	const admit = async () => {
 		if (named) return f.admitScenario("forgejo-change", { requestId });
@@ -19,7 +19,7 @@ async function launch(f: Fixture, named: boolean) {
 			method: "POST",
 			url: `/api/launchers/${launcher}/launch-runs`,
 			headers: { "idempotency-key": requestId },
-			payload: { launcherInput, schedule: { mode: "now" } },
+			payload: { launcherInput: { ...launcherInput, prompt }, schedule: { mode: "now" } },
 		});
 		return { statusCode: response.statusCode, body: response.json() };
 	};
@@ -38,6 +38,45 @@ async function launch(f: Fixture, named: boolean) {
 	);
 	return run;
 }
+
+test("the scripted Forgejo plan and branch both record a custom request as a note", async ({
+	onTestFinished,
+}) => {
+	const f = await fixture(onTestFinished, createProviderComposition());
+	const prompt = "Check the greenhouse before noon.\n# Water the beans and herbs.";
+	const run = await launch(f, false, prompt);
+	if (!run?.instanceId) throw new Error("Missing launched process");
+	const id = run.instanceId;
+	await f.wait(id, "plan_decision");
+	const plan = f.context.deps.turnRecords.listByInstance(id)[0].turnResultMarkdown;
+	expect(plan).toContain("Check the greenhouse before noon.");
+	expect(plan).toContain("    # Water the beans and herbs.");
+	expect(plan).not.toContain("weekly");
+	const message = "Also check the rain barrel.";
+	await f.action(id, "request_revision", { message });
+	await f.waitForProcess(
+		id,
+		(p) => p.planRevision === 2 && p.lifecycleStatus === "waiting",
+		"revised plan",
+	);
+	const next = f.context.deps.turnRecords
+		.listByInstance(id)
+		.filter((t) => t.turnId === "generate_plan")
+		.at(-1);
+	expect(next?.turnResultMarkdown).toContain(message);
+	expect(next?.turnResultMarkdown).toContain("Water the beans and herbs.");
+	await f.action(id, "approve_plan");
+	await f.wait(id, "deliver_change");
+	const implementation = f.context.deps.turnRecords
+		.listByInstance(id)
+		.find((turn) => turn.turnId === "implement");
+	expect(implementation?.turnResultMarkdown).toContain("Check the greenhouse before noon.");
+	const project = f.context.deps.projects.listByInstance(id)[0];
+	if (!project.workBranch) throw new Error("Missing work branch");
+	expect(
+		f.notebook.git(project.repoLocator, ["show", `${project.workBranch}:notes.txt`]),
+	).toContain(`${prompt}\nFollow-up from the reviewer: ${message}`);
+}, 60000);
 
 test("named and UI Forgejo launches both stop before creating a process when writes are denied", async ({
 	onTestFinished,

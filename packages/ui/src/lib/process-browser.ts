@@ -2,7 +2,7 @@ import type { ProcessLifecycleStatus } from "@leitwerk-dev/domain";
 import type { ProcessBrowseItem, ProcessOverviewItem } from "@leitwerk-dev/protocol";
 import * as v from "valibot";
 import type { StorageLike } from "./browser-storage.js";
-import { formatDefinition, formatStatus, formatTurnId } from "./format.js";
+import { formatDefinition, formatStatus, formatTurnId, requestExcerpt } from "./format.js";
 
 export const PROCESS_BROWSER_PAGE_SIZE = 100;
 
@@ -125,7 +125,10 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 		return {
 			id: item.instanceId,
 			kind: "process",
-			title: item.title,
+			title:
+				item.title === item.instanceId
+					? (requestExcerpt(item.initialPromptPreview) ?? item.title)
+					: item.title,
 			processId: item.processId,
 			processDisplayName: item.processDisplayName?.trim() || formatDefinition(item.processId),
 			statusFilter: statusFilterForProcess(item),

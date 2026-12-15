@@ -8,9 +8,10 @@ The UI launcher selects a GitLab profile, a visible project, and a requested cha
 It selects a matching Git SSH profile, checks project visibility and SSH read/write
 admission, pins the bot Git identity, and targets the default branch. Replaying a UI
 launch generates a new work branch. Plan approval starts implementation and MR
-publication automatically. The launcher offers unchecked **Skip plan approval**
-and **Skip simplification** options and preserves both on relaunch. Skipping
-approval still generates and retains a plan.
+publication automatically. **Review the plan before implementation** and
+**Simplify the changes before publication** are selected by default. Relaunch
+preserves both choices. Clearing the first option still generates a plan, then
+allows implementation and publication without approval.
 
 [Generated process graph](process.mmd). Dashed edges are external triggers; terminal
 outcomes are separate from the ten registered turns.

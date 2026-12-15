@@ -496,10 +496,26 @@ const visibleOptions = $derived(
 		background: color-mix(in srgb, white 94%, var(--chronicle-accent-soft) 6%);
 	}
 
-	@container (max-width: 760px) {
+	.form-field-group.is-split :is(input:not([type="checkbox"]), select, textarea) {
+		min-width: 0;
+		min-height: 44px;
+		border-radius: 10px;
+		padding: 9px 12px;
+	}
+
+	.form-field-group:has(> .checkbox-row [data-launcher-form-field]) {
+		gap: 2px;
+	}
+	.form-field-group:has(> .checkbox-row [data-launcher-form-field]) .field-description {
+		margin-inline-start: 32px;
+	}
+	.checkbox-label { cursor: pointer; }
+
+	@container (max-width: 590px) {
+		.form-field-group.is-split .field-description { max-width: none; }
 		.form-field-group.is-split {
-			grid-template-columns: 1fr;
-			gap: var(--space-xs);
+			grid-template-columns: minmax(0, 1fr);
+			gap: 6px;
 		}
 
 		.form-field-group.is-split .field-label,

@@ -32,6 +32,12 @@ Add `{ id, label, description, visibility: "ui", ui }` to the `launchers` array 
 
 `ui.readiness(input)` must be synchronous, read-only, and local: no network I/O, side effects, or credentials. Empty input requests an installation overview (`partial` means some selections work); concrete selections return `ready` or `blocked`. The gallery, launcher form, and server launch admission share this check; only `ready` launches proceed. Unexpected errors surface generic safe remediation with a correlation ID.
 
+### Boolean choices
+
+A boolean launcher field can supply `checkbox` presentation metadata. Set `label`, `checkedValue`, `checkedDescription` and `uncheckedDescription` to explain the choice in the operator's terms. Use `checkedValue: false` when the selected choice turns off a stored skip flag. The wire value and the field's original label retain their existing meaning.
+
+List step IDs in `turnsWhenChecked` only if clearing the checkbox always skips those steps. The browser excludes their model overrides from validation and submission while keeping the edits in the draft. The process still owns routing and the server still validates submissions.
+
 ### Multi-select fields and presets
 
 A `select` field with `multiple: true` encodes defaults and submitted values as newline-separated option IDs (IDs must not contain newlines). Set `searchable: true` for a filterable list. `presetsFrom` names another multi-select field whose options carry `selectionValues`: selected presets seed the target while preserving manual additions and exclusions across preset edits and draft restores. `resetOn` lists field IDs whose changes cascade-clear dependent selections. Server validation in `resolveLaunchConfig` remains authoritative.

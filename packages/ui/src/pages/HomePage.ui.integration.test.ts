@@ -123,6 +123,7 @@ vi.mock("../lib/api.js", () => ({
 	fetchLauncherModelConfigPreview: vi.fn(),
 	fetchLauncherOptions: vi.fn(),
 	launchLauncher: vi.fn(),
+	fetchLaunchRun: vi.fn().mockResolvedValue({ status: "preparing", steps: [] }),
 	previewCronExpression: vi.fn(),
 	updateScheduledLaunch: vi.fn(),
 	validateLauncher: vi.fn().mockResolvedValue([]),
@@ -337,6 +338,63 @@ describe("HomePage", () => {
 
 		expect(fetchProcessSidebar).toHaveBeenCalledOnce();
 		expect(navigate).toHaveBeenCalledWith("/future-launches/fut_scheduled_1");
+	});
+
+	it("resumes a separate draft for each launcher and clears only an accepted draft", async () => {
+		const { target } = mountTest(HomePage, {});
+		const click = async (selector: string) => {
+			((await waitForSelector(target, selector)) as HTMLButtonElement).click();
+			await flush();
+		};
+		const input = async (id: string) =>
+			(await waitForSelector(target, `#launcher-a-form-${id}`)) as HTMLInputElement;
+		await click('[data-process-card-id="launcher-a"]');
+		setInputValue(await input("repoPath"), "/work/repo");
+		setInputValue(await input("process-title"), "Release notes");
+		await click('[data-section="launcher-skills"] input[value="review"]');
+		await click('[data-action="toggle-model-config-editor"]');
+		setSelectValue(
+			(await waitForSelector(
+				target,
+				"#launcher-a-form-draft_plan-model-profile",
+			)) as HTMLSelectElement,
+			"local_qwen",
+		);
+		await click(".schedule-choice:last-child input");
+		setInputValue(await input("schedule-cron"), "0 6 * * 2");
+		await click(".page-header-button");
+		await click('[data-process-card-id="launcher-b"]');
+		const other = (await waitForSelector(target, "#launcher-b-form-repoPath")) as HTMLInputElement;
+		expect(other.value).toBe("/default/b");
+		setInputValue(other, "/work/another");
+		await click(".page-header-button");
+		await click('[data-process-card-id="launcher-a"]');
+		expect((await input("repoPath")).value).toBe("/work/repo");
+		expect((await input("process-title")).value).toBe("Release notes");
+		expect((await input("schedule-cron")).value).toBe("0 6 * * 2");
+		expect(target.querySelector<HTMLInputElement>('[value="review"]')?.checked).toBe(true);
+		await click('[data-action="toggle-model-config-editor"]');
+		expect((await input("draft_plan-model-profile")).value).toBe("local_qwen");
+		await click('button[type="submit"]:enabled');
+		expect(target.textContent).toContain("not implemented in test");
+		await click(".page-header-button");
+		expect(target.querySelector('[data-process-card-id="launcher-a"]')?.textContent).toContain(
+			"Resume draft",
+		);
+		await click('[data-process-card-id="launcher-a"]');
+		await click(".schedule-choice:first-child input");
+		vi.mocked(launchLauncher).mockResolvedValueOnce({
+			kind: "launch_started",
+			launchRunId: "launch-accepted",
+		});
+		await click('button[type="submit"]:enabled');
+		await click(".page-header-button");
+		expect(target.querySelector('[data-process-card-id="launcher-a"]')?.textContent).not.toContain(
+			"Resume draft",
+		);
+		expect(target.querySelector('[data-process-card-id="launcher-b"]')?.textContent).toContain(
+			"Resume draft",
+		);
 	});
 
 	it("clears retry prefill state when backing out and choosing another launcher", async () => {

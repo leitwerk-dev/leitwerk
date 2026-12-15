@@ -6,7 +6,9 @@ import type { AppContext } from "@leitwerk-dev/server";
 import { localPath, readLocalJson, writeLocalJson } from "@leitwerk-dev/test-support/local-git";
 import type { StubToolCallScriptResolver } from "@leitwerk-dev/test-support/worker-testing";
 
-import { notebookReview, scriptedTools } from "./scripted-turns.js";
+import { notebookReview, quotedNote, reviewerNote, scriptedTools } from "./scripted-turns.js";
+
+const weeklyPrompt = "Document the weekly garden review in notes.txt.";
 
 export const forgejoScenarioDescriptions = {
 	"forgejo-change":
@@ -48,7 +50,7 @@ export function forgejoScenarios(
 						...(scripted && { sandboxScenario: name }),
 						forgejoProfile: "local",
 						repository,
-						prompt: "Document the weekly garden review in notes.txt.",
+						prompt: weeklyPrompt,
 					};
 				},
 			}),
@@ -67,6 +69,18 @@ export function forgejoScripts(
 		const state = JSON.parse(process.stateJson ?? "{}");
 		const remote = state.extensionState?.forgejoRepoChange ?? {};
 		const turn = process.selectedTurnId;
+		const intent = context().deps.processes.getLaunchIntent(process.id);
+		const prompt = intent?.launcherInput.prompt;
+		const custom =
+			typeof prompt === "string" && prompt.trim() && prompt.trim() !== weeklyPrompt
+				? prompt.trim()
+				: null;
+		const subject = custom ? "requested garden note" : "weekly garden review";
+		const revision = reviewerNote(context(), process.id);
+		const entry = custom
+			? `Garden notebook request\n\n${custom}`
+			: "Weekly review: record planting dates and watering observations.";
+		const note = `${entry}${revision}\n`;
 		const call = scriptedTools(input);
 		const response = (...calls: Array<ReturnType<typeof call>>) => ({
 			calls,
@@ -79,9 +93,15 @@ export function forgejoScripts(
 			return response(
 				call("plan_saved", {
 					markdown:
-						"## Plan\n\nDocument the weekly garden review in notes.txt. Publish the approved change for review.",
-					summary: "Document the garden review",
-					acceptanceCriteria: ["The notes include the weekly review"],
+						custom || revision
+							? `## Record the request in notes.txt\n\nThis scripted run copies the request into the garden notebook. It cannot implement arbitrary changes.\n\n${quotedNote(note)}\n\nCheck the diff and open a local Forgejo pull request.`
+							: "## Weekly garden review\n\n1. Record planting dates and watering observations in notes.txt.\n2. Check the diff and open a local Forgejo pull request.",
+					summary: custom ? "Record the requested garden note" : "Document the garden review",
+					acceptanceCriteria: [
+						custom
+							? "notes.txt contains the submitted request"
+							: "The notes include the weekly review",
+					],
 				}),
 			);
 		if (!input.workspaceRoot) throw new Error("Missing workflow workspace");
@@ -93,21 +113,27 @@ export function forgejoScripts(
 		const write = (file: string, content: string) =>
 			writeFileSync(localPath(directory, file), content);
 		if (turn === "implement") {
-			write("notes.txt", "Weekly review: record planting dates and watering observations.\n");
+			write("notes.txt", note);
 			return response(
-				call("implementation_ready", { markdown: "Updated notes.txt with the weekly review." }),
+				call("implementation_ready", {
+					markdown: `Updated notes.txt with the ${subject}.\n\n${quotedNote(note)}`,
+				}),
 			);
 		}
 		if (turn !== "repair_woodpecker_pipeline" && turn !== "revise_from_pull_request_feedback")
 			return response(
 				markdown(
-					notebookReview(turn, "garden", () => {
-						git("diff", "--check");
-						git("diff", "--cached", "--check");
-					}),
+					notebookReview(
+						turn,
+						"garden",
+						() => {
+							git("diff", "--check");
+							git("diff", "--cached", "--check");
+						},
+						subject,
+					),
 				),
 			);
-		const intent = context().deps.processes.getLaunchIntent(process.id);
 		// Before named scenarios used the UI launcher, the launcher ID held the choice.
 		const scene =
 			intent?.launcherInput.sandboxScenario ?? intent?.launcherId.replace(/^sandbox\./, "");
@@ -143,10 +169,7 @@ export function forgejoScripts(
 					}),
 				);
 			write("check.txt", "pass\n");
-			write(
-				"notes.txt",
-				`Weekly review: record planting dates and watering observations.\nCI repair ${remote.ciRecoveryCycles}.\n`,
-			);
+			write("notes.txt", `${note}CI repair ${remote.ciRecoveryCycles}.\n`);
 			return response(
 				...reads,
 				call("changes_ready", { markdown: "Fixed check.txt after inspecting the failed check." }),
@@ -169,10 +192,7 @@ export function forgejoScripts(
 				for (const file of conflicts) {
 					// Preserve both seeded notebook edits, then continue Git's active rebase.
 					if (file !== "notes.txt") throw new Error("Unexpected conflict outside notebook notes");
-					write(
-						file,
-						"Weekly review: record planting dates and watering observations.\nBase update: preserve seasonal notes.\n",
-					);
+					write(file, `${note}Base update: preserve seasonal notes.\n`);
 					git("add", "--", file);
 				}
 				git("-c", "core.editor=true", "rebase", "--continue");
@@ -195,7 +215,7 @@ export function forgejoScripts(
 			);
 		write(
 			"notes.txt",
-			`Weekly review: record planting dates and watering observations.\nFeedback revision ${remote.conversationCursor ?? 0}/${remote.reviewCursor ?? 0}/${remote.inlineCursor ?? 0}.\n`,
+			`${note}Feedback revision ${remote.conversationCursor ?? 0}/${remote.reviewCursor ?? 0}/${remote.inlineCursor ?? 0}.\n`,
 		);
 		return response(
 			feedback,

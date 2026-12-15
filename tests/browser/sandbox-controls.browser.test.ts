@@ -146,5 +146,7 @@ test("Jira controls link to local issues and the GitLab launcher", async ({
 	await expect(page.getByText(/ATLAS-1.*Review plan/)).toBeVisible();
 	await page.goBack();
 	await page.getByRole("link", { name: "GitLab launcher" }).click();
-	await expect(page.getByLabel("Skip plan approval", { exact: true })).toBeVisible();
+	await expect(
+		page.getByRole("checkbox", { name: "Review the plan before implementation" }),
+	).toBeChecked();
 });

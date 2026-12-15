@@ -55,6 +55,26 @@ export interface LauncherModelSummaryView {
 	turns: LauncherModelSummaryTurn[];
 }
 
+/** Group identical resolutions without obscuring which steps use an exception. @internal */
+export function summarizeLauncherModels(turns: readonly LauncherModelSummaryTurn[]): string {
+	const groups = new Map<string, string[]>();
+	for (const turn of turns) {
+		const name = turn.modelName ?? "No model available";
+		const steps = groups.get(name) ?? [];
+		steps.push(turn.label);
+		groups.set(name, steps);
+	}
+	return [...groups]
+		.map(([model, steps]) =>
+			groups.size === 1
+				? `${model} · ${steps.length} ${steps.length === 1 ? "step" : "steps"}`
+				: steps.length > turns.length / 2
+					? `${model} · remaining ${steps.length} steps`
+					: `${model} · ${steps.join(", ")}`,
+		)
+		.join("\n");
+}
+
 export function countTurnModelOverrides(values: Record<string, string>): number {
 	return Object.values(values).filter((value) => value.trim() !== "").length;
 }

@@ -172,6 +172,13 @@ sources** discovers the Forgejo and GitHub repositories. The GitHub seed
 supports discovery and adapter testing. This composition runs the Forgejo
 change process.
 
+In scripted mode a custom Forgejo launcher request becomes a literal entry in
+`notes.txt`. The plan describes that limited change, and the implementation
+reports what was written. Use the named scenes for the weekly garden review.
+The notebook revision scene carries the most recent review instructions into
+the next plan and branch. The long and streaming scenes use a ten-week sample
+garden log with simulated moisture readings and follow-up tasks.
+
 | Scene | Behavior |
 | --- | --- |
 | `forgejo-change` | Approve the plan to implement and publish. Then handle review, CI and PR outcomes. |
