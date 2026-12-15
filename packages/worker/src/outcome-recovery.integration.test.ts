@@ -64,7 +64,10 @@ async function fixture(
 			reportFailedTurn,
 		});
 	const run = async () => {
-		const initialAttempt = await execute({ kind: "prompt", promptText: "Save the plan" });
+		const initialAttempt = await execute({
+			continueUserPrompt: "Save the plan",
+			identifiedPrompt: { kind: "turn_prompt", startRecordId: "plan-start", purpose: "kickoff" },
+		});
 		return runMissingToolRecovery({
 			turnId: "plan",
 			turnRecordId: "plan-record",

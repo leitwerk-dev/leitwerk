@@ -62,10 +62,7 @@ describe("worker runtime", () => {
 			payload,
 		});
 		expect(disposition.terminal.kind).toBe("worker_failed");
-		expect(disposition.snapshot).toEqual({
-			point: "before_worker_failed",
-			source: { kind: "llm", treeFile: "/tmp/primary.jsonl" },
-		});
+		expect(disposition.snapshotTreeFile).toBe("/tmp/primary.jsonl");
 		expect(
 			JSON.stringify({
 				diagnostic: disposition.diagnostic,
@@ -85,7 +82,6 @@ describe("worker runtime", () => {
 			error: new Error("delivery failed"),
 			state: "busy",
 			session: {
-				snapshotSource: { kind: "automatic", treeFile: "/tmp/primary.jsonl" },
 				selectedTurnId: "review",
 				lifecycleStatus: "running",
 			},

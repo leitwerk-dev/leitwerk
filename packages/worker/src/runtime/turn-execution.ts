@@ -13,7 +13,6 @@ import {
 	isTurnPreparationSupersededError,
 	resolveOutcomeContract,
 } from "@leitwerk-dev/process-sdk";
-import { createAutomaticTurnExecutor } from "../automatic-turn-executor.js";
 import type { WorkerOperationEmitter } from "../diagnostics.js";
 import type { PiTreeHandle } from "../pi-adapter.js";
 import type {
@@ -21,8 +20,10 @@ import type {
 	PreTurnTargetedInput,
 } from "../pre-turn-targeted-inputs.js";
 import type { WorkerQuestionRequest } from "../question-tool.js";
-import { TurnExecutionError } from "../turn-execution-error.js";
+import { classifyRuntimeError, TurnExecutionError } from "../turn-execution-error.js";
 import { TurnExecutionFailure, type TurnExecutionMeta } from "../turn-execution-result.js";
+import { resolveRootEntryIdFromHandle } from "../turn-tree-planning.js";
+import { readProcessSemanticEntryRefs } from "../worker-payloads.js";
 import type { ResultImageToolFactory, WorkerRuntimeScheduler } from "./adapters.js";
 import type { PreparedWorkerSession } from "./bootstrap-session.js";
 import { executeLlmTurn } from "./llm-turn-execution.js";
@@ -90,7 +91,7 @@ export async function executeSelectedTurn(
 	input: SelectedTurnExecutionInput,
 ): Promise<SelectedTurnExecutionResult> {
 	const { resolvedWorkerProcess, processSnapshot, projectSnapshots } = input.session;
-	const { piHandle } = input;
+	const { piHandle, turnRecordId } = input;
 	const currentTurnId = input.session.selectedTurnId;
 	const selectedTurnType = input.session.kind;
 	if (selectedTurnType === "llm" && !piHandle) {
@@ -105,7 +106,7 @@ export async function executeSelectedTurn(
 	const supplyId = randomUUID();
 	input.emit({
 		kind: "inspection",
-		turnRecordId: input.turnRecordId,
+		turnRecordId,
 		capture: {
 			id: supplyId,
 			version: 1,
@@ -130,7 +131,7 @@ export async function executeSelectedTurn(
 				consumedProducts.add(name);
 				input.emit({
 					kind: "inspection",
-					turnRecordId: input.turnRecordId,
+					turnRecordId,
 					capture: {
 						id: `${supplyId}:product:${name}`,
 						version: 1,
@@ -146,7 +147,7 @@ export async function executeSelectedTurn(
 	let latestProgressReport: TurnProgressReport | null = null;
 	const reportProgress = (report: TurnProgressReport) => {
 		latestProgressReport = report;
-		input.emit({ kind: "progress", turnRecordId: input.turnRecordId, report });
+		input.emit({ kind: "progress", turnRecordId, report });
 	};
 	const callIntegrationTool = async (name: string, args: Record<string, unknown>) => {
 		const tool = input.integrationTools?.find((candidate) => candidate.name === name);
@@ -157,8 +158,8 @@ export async function executeSelectedTurn(
 		return tool.execute(args, {
 			toolCallId:
 				selectedTurnType === "automatic"
-					? `${input.turnRecordId}:${automaticIntegrationCallIndex}:${name}`
-					: `${input.turnRecordId}:prepare:${automaticIntegrationCallIndex}:${name}`,
+					? `${turnRecordId}:${automaticIntegrationCallIndex}:${name}`
+					: `${turnRecordId}:prepare:${automaticIntegrationCallIndex}:${name}`,
 			signal: input.signal,
 		});
 	};
@@ -169,7 +170,7 @@ export async function executeSelectedTurn(
 				kind: "trace",
 				payload: {
 					...report,
-					turnRecordId: input.turnRecordId,
+					turnRecordId,
 					turnId: currentTurnId,
 					timestamp: input.scheduler.now().toISOString(),
 				},
@@ -195,17 +196,6 @@ export async function executeSelectedTurn(
 	const appliedTargetedInputs: AppliedTargetedInput[] = [];
 	let parked = false;
 	let parkReason: string | undefined;
-	const automaticExecutor =
-		selectedTurnType === "automatic"
-			? createAutomaticTurnExecutor({
-					currentTurnId,
-					processSnapshot,
-					acceptedTurnRecordId: input.turnRecordId,
-					state: ctx.state,
-					piHandle,
-				})
-			: null;
-
 	const run: WorkerRunHandle = {
 		ctx,
 		async turn<TOutcome extends string>(
@@ -249,12 +239,12 @@ export async function executeSelectedTurn(
 							callIntegrationTool,
 						}),
 					);
-					input.emit({ kind: "prepared", turnRecordId: input.turnRecordId, data: prepared });
+					input.emit({ kind: "prepared", turnRecordId, data: prepared });
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					const superseded = isTurnPreparationSupersededError(error);
 					throw new TurnExecutionFailure({
-						turnRecordId: input.turnRecordId,
+						turnRecordId,
 						turnId: currentTurnId,
 						turnType: "llm",
 						pathType: turnDef.branchType,
@@ -273,16 +263,14 @@ export async function executeSelectedTurn(
 				}
 			}
 			const completed = await executeLlmTurn({
-				resolvedWorkerProcess,
 				ctx,
 				...(turnDef.prepare ? { prepared } : {}),
 				piHandle,
 				turnDef,
 				turnId: currentTurnId,
-				acceptedTurnRecordId: input.turnRecordId,
+				turnRecordId,
 				turnStartRecordId: llmSession.startRecordId,
 				preparedTurnStart: llmSession.preparedTurnStart,
-				configSnapshot: llmSession.configSnapshot,
 				preTurnTargetedInputs: input.targetedInputs,
 				scheduler: input.scheduler,
 				resultImageTools: input.resultImageTools,
@@ -311,15 +299,40 @@ export async function executeSelectedTurn(
 			};
 			return completed.turnResult;
 		},
-		async complete(completeInput) {
-			if (!automaticExecutor) {
+		async complete({ outcome, params, markdown, resultSummary }) {
+			if (selectedTurnType !== "automatic") {
 				throw new TurnExecutionError(
 					currentTurnId,
 					"protocol_error",
 					`Selected turn '${currentTurnId}' cannot call run.complete()`,
 				);
 			}
-			await automaticExecutor.complete(completeInput);
+			if (terminal)
+				throw new TurnExecutionError(
+					currentTurnId,
+					"protocol_error",
+					`Automatic turn '${currentTurnId}' completed more than once`,
+				);
+			terminal = {
+				kind: "outcome",
+				turnId: currentTurnId,
+				outcome,
+				params: params ?? {},
+				appliedTargetedInputs,
+				meta: {
+					turnRecordId,
+					turnType: "automatic",
+					pathType: "primary",
+					forkPiEntryId: null,
+					resultPiEntryId: null,
+					turnResultMarkdown: markdown ?? null,
+					resultSummary,
+					rootEntryId: piHandle
+						? resolveRootEntryIdFromHandle(piHandle)
+						: (readProcessSemanticEntryRefs(resolvedWorkerProcess.state)?.rootEntry?.entryId ??
+							null),
+				},
+			};
 		},
 		park(reason?: string) {
 			parked = true;
@@ -329,16 +342,14 @@ export async function executeSelectedTurn(
 
 	try {
 		await handler(run);
-		automaticExecutor?.assertCompletedUnlessParked(parked);
 		if (parked) return { kind: "parked", reason: parkReason, appliedTargetedInputs };
-		if (automaticExecutor?.result) {
-			return { kind: "outcome", ...automaticExecutor.result, appliedTargetedInputs };
-		}
 		if (!terminal) {
 			throw new TurnExecutionError(
 				currentTurnId,
 				"protocol_error",
-				`Selected turn '${currentTurnId}' returned without an outcome or park`,
+				selectedTurnType === "automatic"
+					? `Automatic turn '${currentTurnId}' returned without calling run.complete()`
+					: `Selected turn '${currentTurnId}' returned without an outcome or park`,
 			);
 		}
 		return terminal;
@@ -355,13 +366,25 @@ export async function executeSelectedTurn(
 			latestProgressReport = report;
 			input.emit({
 				kind: "progress",
-				turnRecordId: input.turnRecordId,
+				turnRecordId,
 				report,
 			});
 		}
 		if (error instanceof TurnExecutionFailure) return failedResult(error, appliedTargetedInputs);
-		if (automaticExecutor)
-			return failedResult(automaticExecutor.failure(error), appliedTargetedInputs);
-		throw error;
+		if (selectedTurnType !== "automatic") throw error;
+		const { errorClass, message } = classifyRuntimeError(error);
+		return failedResult(
+			new TurnExecutionFailure({
+				turnRecordId,
+				turnId: currentTurnId,
+				turnType: "automatic",
+				pathType: "primary",
+				failure:
+					error instanceof TurnExecutionError
+						? error
+						: new TurnExecutionError(currentTurnId, errorClass, message),
+			}),
+			appliedTargetedInputs,
+		);
 	}
 }

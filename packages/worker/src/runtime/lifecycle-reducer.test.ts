@@ -62,19 +62,12 @@ function readySnapshotState(): WorkerRuntimeStateMachine {
 			kind: "readying",
 			startRecordId: "start_1",
 			proposedTurnRecordId: "record_1",
-			acceptedId: null,
+			accepted: false,
 		},
 		session: llmSession(),
 		work: {
 			deliveryHeadSequence: null,
-			publication: {
-				kind: "ready_snapshot",
-				snapshot: {
-					point: "after_worker_ready",
-					turnRecordId: null,
-					required: false,
-				},
-			},
+			publication: { kind: "after_worker_ready" },
 		},
 	};
 }
@@ -183,7 +176,8 @@ describe("worker runtime reducer", () => {
 		});
 
 		expect(protocolTypes(failed.outputs)).not.toContain("worker.turn_started");
-		expect(failed.state.phase.kind).not.toBe("active");
+		expect(protocolTypes(failed.outputs)).toContain("worker.failed");
+		expect(outputsOfKind(failed.outputs, "upload_snapshot")).toEqual([]);
 	});
 
 	it("ignores stale command completions by domain identity", () => {
@@ -199,13 +193,19 @@ describe("worker runtime reducer", () => {
 	it.each([
 		"snapshot_succeeded",
 		"snapshot_failed",
-	] as const)("continues readying after %s", (kind) => {
-		const state = readySnapshotState();
+	] as const)("still requests acceptance after a stale acknowledgement and %s", (kind) => {
+		const { state } = reduceWorkerRuntime(readySnapshotState(), {
+			kind: "server_message",
+			message: {
+				type: "worker.turn_start_accepted",
+				payload: { startRecordId: "start_1", turnRecordId: "stale" },
+			} as ServerToWorkerMessage,
+		});
 		const reduced = reduceWorkerRuntime(state, {
 			kind,
 			point: "after_worker_ready",
 			turnRecordId: null,
-			...(kind === "snapshot_failed" ? { error: new Error("ignored") } : {}),
+			error: new Error("ignored"),
 		});
 		expect(reduced.state.work.publication).toEqual({ kind: "none" });
 		expect(reduced.state.phase.kind).toBe("waiting_for_acceptance");
@@ -241,16 +241,10 @@ describe("worker runtime reducer", () => {
 		});
 
 		expect(completed.state.phase).toMatchObject({ kind: "active", turnStatus: "completed" });
-		expect(completed.state.work.publication).toMatchObject({
-			kind: "terminal_snapshot",
-			snapshot: {
-				point: "before_turn_outcome",
-				turnRecordId: "record_1",
-				required: true,
-			},
-		});
 		expect(deriveReportedWorkerState(completed.state)).toBe("busy");
-		expect(outputsOfKind(completed.outputs, "upload_snapshot")).toHaveLength(1);
+		expect(outputsOfKind(completed.outputs, "upload_snapshot")).toMatchObject([
+			{ point: "before_turn_outcome", turnRecordId: "record_1", required: true },
+		]);
 		expect(protocolTypes(completed.outputs)).not.toContain("worker.turn_outcome");
 
 		for (const kind of ["snapshot_succeeded", "snapshot_failed"] as const) {
@@ -299,12 +293,22 @@ describe("worker runtime reducer", () => {
 		const rejected = reject("record_1");
 		expect(protocolTypes(rejected.outputs)).toContain("worker.cleanup_started");
 		expect(rejected.state.timers.terminal_ack).toBeNull();
+		expect(rejected.outputs).toContainEqual({ kind: "cancel_timer", name: "terminal_ack" });
 		expect(
 			protocolTypes(reduceWorkerRuntime(rejected.state, { kind: "transport_connected" }).outputs),
 		).not.toContain("worker.turn_outcome");
 
 		const reconnected = reduceWorkerRuntime(retried.state, { kind: "transport_connected" });
 		expect(protocolTypes(reconnected.outputs)).toContain("worker.turn_outcome");
+
+		const stale = reduceWorkerRuntime(reconnected.state, {
+			kind: "server_message",
+			message: {
+				type: "worker.turn_terminal_recorded",
+				payload: { turnRecordId: "old_record" },
+			} as ServerToWorkerMessage,
+		});
+		expect(stale).toEqual({ state: reconnected.state, outputs: [] });
 
 		const acknowledged = reduceWorkerRuntime(reconnected.state, {
 			kind: "server_message",
@@ -318,11 +322,15 @@ describe("worker runtime reducer", () => {
 		expect(protocolTypes(acknowledged.outputs)).toContain("worker.state");
 	});
 
-	it("replaces a terminal fact when its mandatory snapshot fails", () => {
+	it("retains the accepted turn and branch when its mandatory snapshot fails", () => {
+		const result = outcomeResult();
 		const completed = reduceWorkerRuntime(activeLlmState(), {
 			kind: "turn_completed",
 			turnRecordId: "record_1",
-			result: outcomeResult(),
+			result: {
+				...result,
+				meta: { ...result.meta, forkPiEntryId: "fork", resultPiEntryId: "leaf" },
+			},
 		});
 		const failed = reduceWorkerRuntime(completed.state, {
 			kind: "snapshot_failed",
@@ -332,7 +340,17 @@ describe("worker runtime reducer", () => {
 		});
 
 		expect(failed.state.work.publication).toEqual({ kind: "none" });
-		expect(protocolTypes(failed.outputs)).toContain("worker.turn_failed");
+		expect(failed.outputs).toContainEqual(
+			expect.objectContaining({
+				type: "worker.turn_failed",
+				payload: expect.objectContaining({
+					turnRecordId: "record_1",
+					turnId: "turn_definition",
+					forkPiEntryId: "fork",
+					resultPiEntryId: "leaf",
+				}),
+			}),
+		);
 		expect(protocolTypes(failed.outputs)).not.toContain("worker.lifecycle_parked");
 		expect(protocolTypes(failed.outputs)).not.toContain("worker.turn_outcome");
 	});
@@ -369,7 +387,9 @@ describe("worker runtime reducer", () => {
 			} as ServerToWorkerMessage,
 		});
 		expect(acknowledged.state.phase).toMatchObject({ kind: "cleaning", stage: "publication" });
-		expect(acknowledged.state.work.publication.kind).toBe("cleanup_snapshot");
+		expect(outputsOfKind(acknowledged.outputs, "upload_snapshot")).toMatchObject([
+			{ point: "before_cleanup_completed", required: true, turnRecordId: null },
+		]);
 		expect(protocolTypes(acknowledged.outputs)).toContain("worker.cleanup_started");
 	});
 
@@ -380,7 +400,6 @@ describe("worker runtime reducer", () => {
 		const cleanupStarted = reduceWorkerRuntime(drainingLlmState(), {
 			kind: "operator_abort_observed",
 		});
-		expect(cleanupStarted.state.work.publication.kind).toBe("cleanup_snapshot");
 
 		const cleanupSnapshotFailed = reduceWorkerRuntime(cleanupStarted.state, {
 			kind: "snapshot_failed",
@@ -388,8 +407,9 @@ describe("worker runtime reducer", () => {
 			turnRecordId: null,
 			error: new Error("final upload failed"),
 		});
-		expect(cleanupSnapshotFailed.state.work.publication.kind).toBe("fatal_snapshot");
-		expect(outputsOfKind(cleanupSnapshotFailed.outputs, "upload_snapshot")).toHaveLength(1);
+		expect(outputsOfKind(cleanupSnapshotFailed.outputs, "upload_snapshot")).toMatchObject([
+			{ point: "before_worker_failed", required: false, turnRecordId: null },
+		]);
 
 		const fatalSnapshotSettled = reduceWorkerRuntime(cleanupSnapshotFailed.state, {
 			kind,
@@ -513,7 +533,7 @@ describe("worker runtime reducer", () => {
 			kind: "invariant_failed",
 			error: Object.assign(new Error("first"), { code: "first_failure" }),
 		});
-		expect(first.state.work.publication.kind).toBe("fatal_snapshot");
+		expect(outputsOfKind(first.outputs, "upload_snapshot")).toHaveLength(1);
 
 		const repeated = reduceWorkerRuntime(first.state, {
 			kind: "invariant_failed",
