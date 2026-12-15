@@ -20,7 +20,7 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import type { ModelProfileSnapshot } from "@leitwerk-dev/protocol";
 import { DEFAULT_SESSION_TRANSFER_LIMITS } from "@leitwerk-dev/session-transfer";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import { createAuthService } from "./auth/auth-service.js";
 import { getDefaultConfig, type LeitwerkConfig, validateResolvedConfig } from "./config/index.js";
 import {
@@ -162,7 +162,7 @@ export interface AppOptions {
 	/** @internal */
 	db?: LeitwerkDb;
 	/** @internal */
-	logger?: boolean;
+	logger?: FastifyServerOptions["logger"];
 	/** @internal */
 	extensionCatalog?: ExtensionCatalog | Promise<ExtensionCatalog>;
 	/** @internal */

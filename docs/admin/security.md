@@ -60,7 +60,7 @@ auth:
 
 For Helm, create a Secret with keys `private-key.pem` and `webhook-secret` in the server namespace. Set `server.githubLogin.existingSecret` to its name. The server and upgrade preflight mount those files at the paths above. Restart the server after rotating the files.
 
-**Before enabling**, sign in again and issue replacement tokens from the new session. Each token inherits the numeric GitHub ID verified for its issuing session. Enabling this rule retires older, unverified sessions and their tokens, even tokens issued after a fresh sign-in in another browser.
+**Before enabling**, deploy the updated server with organization-only login. Sign in again and issue replacement tokens from the new session. Each token inherits the numeric GitHub ID verified for its issuing session. Enabling this rule retires older, unverified sessions and their tokens, even tokens issued after a fresh sign-in in another browser.
 
 Verify sign-in with an active member, an accepted collaborator and an unrelated account. The last account should see **Access denied** with a retry link. If the App loses access to the repository, verification of repository access pauses. Affected users can retry when the installation recovers. Their credentials remain intact.
 
@@ -102,7 +102,7 @@ Personal (or anonymous, when `auth.enabled: false`) API tokens authenticate appl
 - **Binding**: User tokens bind to the issuing provider ID/kind and OIDC issuer/identity claim or GitHub organization; changing identity configuration invalidates existing tokens. Logout ends the browser session, not its API tokens.
 - **Anonymous mode**: All visitors share one anonymous owner. Every startup with `auth.enabled: true` permanently revokes anonymous tokens (even if `auth.api_tokens.enabled: false`); disabling auth later does not revive them.
 - **Storage**: SQLite stores public ID, prefix, SHA-256 hash of the 32-byte secret, binding, name, and lifecycle timestamps. The raw secret is returned once on creation and never stored in process state, worker inputs, or logs.
-- Structured `api_token_audit` records capture issuance, revocation and request outcomes. HTTP records include request ID, timestamp, operation, actor or owner, known public token ID, status and route identifiers. Automatic GitHub revocations record `source: github_admission`, timestamp, owner and public token ID. Audit records exclude headers, hashes and secret bodies.
+- Structured `api_token_audit` records capture issuance, revocation and request outcomes. HTTP records include request ID, timestamp, operation, actor or owner, known public token ID, status and route identifiers. Automatic GitHub revocations record `source: github_admission`, timestamp, owner and public token ID. Records with `deploymentPreflight: true` describe the scratch database only. Audit records exclude headers, hashes and secret bodies.
 - **Disabling**: Set `auth.api_tokens.enabled: false` to block issuance and Bearer auth while retaining listing and revocation. Never roll back to an older database backup solely to disable tokens.
 
 ### Management HTTP API
