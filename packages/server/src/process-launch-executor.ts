@@ -13,8 +13,6 @@ import type {
 	SkillSelection,
 } from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "./db/repositories.js";
-import { buildExtensionEventEffect, type PostCommitEffect } from "./effects/post-commit-effect.js";
-import { runPostCommitEffectList } from "./effects/post-commit-runner.js";
 import type { ExtensionHost } from "./extensions/extension-host.js";
 import {
 	applyRequiredFutureExecutionTransitionPlan,
@@ -25,8 +23,10 @@ import type {
 	ModelStatusCache,
 	ModelStatusCacheSnapshot,
 } from "./model-providers/model-status-cache.js";
+import { createNotifications } from "./post-commit.js";
 import {
 	isInternalEngineFailureCode,
+	logProcessEngineError,
 	publicInternalEngineFailureMessage,
 } from "./process-engine/internal-failures.js";
 import type { EngineFailure, ProcessEngine, ProcessEngineLogger } from "./process-engine/types.js";
@@ -40,9 +40,8 @@ import {
 	type ServerProcessModelPolicy,
 } from "./process-model-policy/index.js";
 import type { ProcessTitleGenerator } from "./process-title-generator.js";
-import { buildProjectUpdatedEffect } from "./project-mutation-service.js";
+import { projectUpdatedFrame } from "./project-mutation-service.js";
 import { type LaunchSkillDefaults, resolveLaunchSkills } from "./skills/launch-skills.js";
-import type { WorkerSupervisor } from "./supervisor/worker-supervisor.js";
 import type { Broadcaster } from "./ws/broadcast.js";
 
 export interface ProcessLaunchCommit {
@@ -71,11 +70,10 @@ export interface ProcessLaunchExecutorDeps
 		| "transaction"
 	> {
 	broadcaster: Broadcaster;
-	commands: ProcessEngine;
+	commands: Pick<ProcessEngine, "startProcess">;
 	processTitles?: ProcessTitleGenerator;
 	extensionHost?: ExtensionHost;
 	logger?: ProcessEngineLogger;
-	getSupervisor?: () => WorkerSupervisor | undefined;
 	repositoryCredentials?: import("./repository-credentials/service.js").RepositoryCredentialService;
 	/** Runner requirement check executed before the durable launch transaction. */
 	assertRuntimeAvailable?: (processId: string) => Promise<void>;
@@ -447,37 +445,40 @@ function createProcessLaunchCommit(
 	return { process, projects, reused: false };
 }
 
-export function buildProcessLaunchPostCommitEffects(
-	commit: ProcessLaunchCommit,
+async function notifyProcessCreated(
+	deps: ProcessLaunchExecutorDeps,
+	{ process, projects }: ProcessLaunchCommit,
 	launchPlan: ProcessLaunchPlan,
 	launchRunId?: string,
-): PostCommitEffect[] {
-	return [
-		{
-			kind: "broadcast",
-			frame: {
-				type: "process.created",
-				payload: {
-					process: commit.process,
-					processId: commit.process.processId,
-					launcherId: launchPlan.launcherId,
-				},
-				instanceId: commit.process.id,
-			},
-		},
-		...commit.projects.map((project) => buildProjectUpdatedEffect(project)),
-		{
-			kind: "queue_process_title",
-			processId: commit.process.id,
-			launchPlan,
-			...(launchRunId ? { launchRunId } : {}),
-		},
-		buildExtensionEventEffect(commit.process.id, "process_created", {
-			process: commit.process,
-			projects: commit.projects,
-			launcherId: launchPlan.launcherId,
+) {
+	const instanceId = process.id;
+	const { launcherId } = launchPlan;
+	const notifications = createNotifications(deps.broadcaster, (code, err) =>
+		logProcessEngineError(deps.logger, {
+			err,
+			operationKind: "process_launch",
+			instanceId,
+			stage: "post_commit",
+			code,
 		}),
-	];
+	);
+	await notifications.broadcast({
+		type: "process.created",
+		payload: { process, processId: process.processId, launcherId },
+		instanceId,
+	});
+	for (const project of projects) await notifications.broadcast(projectUpdatedFrame(project));
+	await notifications.attempt("queue_process_title_failed", () =>
+		deps.processTitles?.queueProcessTitleGeneration({
+			processId: instanceId,
+			launchPlan,
+			launchRunId,
+		}),
+	);
+	await notifications.attempt("extension_event_failed", () =>
+		deps.extensionHost?.emit("process_created", { instanceId, process, projects, launcherId }),
+	);
+	return notifications.result;
 }
 
 export async function createProcessFromLaunchPlan(
@@ -596,27 +597,9 @@ async function createProcessFromLaunchPlanWithDisposition(
 
 	try {
 		if (!commit.reused) {
-			const postCommit = await runPostCommitEffectList(
-				{
-					broadcaster: deps.broadcaster,
-					getSupervisor: deps.getSupervisor ?? (() => undefined),
-					processTitles: deps.processTitles,
-					extensionHost: deps.extensionHost,
-				},
-				buildProcessLaunchPostCommitEffects(commit, launchPlan, opts?.launchRunId),
-				{},
-				{ logger: deps.logger, operationKind: "process_launch", stage: "post_commit" },
-				{ reportBestEffortFailures: futureExecutionPlan !== undefined },
-			);
-			if (!postCommit.ok) {
-				return postCommitFailure(
-					commit,
-					postCommit.code === "worker_reconcile_failed" ? 503 : 500,
-					{
-						error: postCommit.message,
-					},
-				);
-			}
+			const result = await notifyProcessCreated(deps, commit, launchPlan, opts?.launchRunId);
+			if (futureExecutionPlan && !result.ok)
+				return postCommitFailure(commit, 500, { error: result.message });
 		}
 
 		const canStart =

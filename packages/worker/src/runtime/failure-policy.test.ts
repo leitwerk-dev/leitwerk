@@ -33,7 +33,7 @@ describe("worker runtime", () => {
 		expect(redacted).toBe("Failed to authenticate with token <redacted> and apiKey <redacted>");
 	});
 
-	it("normalizes accepted turn failures to one correlated failure and park disposition", () => {
+	it("normalizes accepted turn failures to one correlated failure", () => {
 		const disposition = normalizeWorkerFailure({
 			kind: "turn",
 			error: new TurnExecutionError("review", "model", "model unavailable"),
@@ -47,7 +47,6 @@ describe("worker runtime", () => {
 				errorClass: "model",
 				errorSummary: "model unavailable",
 			},
-			park: { selectedTurnId: "review", errorClass: "model" },
 		});
 	});
 

@@ -1,554 +1,529 @@
-import type { ProcessInstance } from "@leitwerk-dev/domain";
+import type { ResolvedTurnStart, TurnOutcomePayload } from "@leitwerk-dev/domain";
 import {
 	automaticTurn,
-	compileProcess,
-	type DefinedProcessInput,
+	type ExtensionProcessDefinition,
+	emptyParamsCodec,
 	llmTurn,
+	mappedLlmTurn,
 	requiredOutcomeMarkdown,
 	resolveOutcomeContract,
 	SafeOutcomePlanningError,
 } from "@leitwerk-dev/process-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createExtensionHost } from "../../extensions/extension-host.js";
 import { buildProcessActionRegistry } from "../../process-action-registry.js";
-import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
+import { createProcessOperationCoordinator } from "../../process-operation-coordinator.js";
+import { createAcceptedWorkerTurn } from "../../test-helpers/accepted-turn-start.js";
+import { createFakeWorkerSupervisor } from "../../test-helpers/fake-worker-supervisor.js";
+import { createOwnedTestDeps } from "../../test-helpers/owned-test-deps.js";
 import {
-	createDefaultTestProcessGraphRegistry,
+	createFixtureAutomaticTurn,
 	createFixtureProcess,
 	createProcessGraphRegistry,
 	createTicketFixture,
 } from "../../test-helpers/process-fixtures.js";
-import { buildTurnOutcomeWrites } from "./turn-outcome.js";
+import { createProcessEngine } from "../engine.js";
 
-const processGraphs = createDefaultTestProcessGraphRegistry();
-
-function makeProcess(server: DefinedProcessInput["server"]) {
-	return compileProcess({ ...createTicketFixture(), server });
-}
-
-function createAgent(overrides: Partial<ProcessInstance> = {}): {
-	deps: ReturnType<typeof createTestDeps>;
-	process: ProcessInstance;
-} {
-	const deps = createTestDeps();
-	const process = deps.processes.create({
-		processId: "ticket_issue_process",
-		selectedTurnId: "generate_plan",
+function fixture(
+	definition: ExtensionProcessDefinition,
+	turnId: string,
+	preparedStart?: Extract<ResolvedTurnStart, { kind: "llm" }>,
+) {
+	const deps = createOwnedTestDeps();
+	const processGraphs = createProcessGraphRegistry([definition]);
+	const registry = buildProcessActionRegistry({ processes: processGraphs });
+	const extensionHost = createExtensionHost();
+	const emit = vi.spyOn(extensionHost, "emit");
+	const { id } = deps.processes.create({
+		processId: definition.id,
+		selectedTurnId: turnId,
 		lifecycleStatus: "active",
-		...overrides,
 	});
-	return { deps, process };
+	const supervisor = createFakeWorkerSupervisor([id]);
+	const engine = createProcessEngine({
+		...deps,
+		processGraphs,
+		extensionHost,
+		processOperations: createProcessOperationCoordinator(),
+		getSupervisor: () => supervisor,
+		getProcessActionRegistry: () => registry,
+	});
+	const turnType = definition.turns[turnId]?.kind === "automatic" ? "automatic" : "llm";
+	const record = createAcceptedWorkerTurn(
+		{ deps },
+		{ instanceId: id, id: "attempt", status: "running", turnId, turnType },
+		{ preparedStart },
+	);
+	const submit = (
+		outcome: string,
+		params: Record<string, unknown>,
+		fields?: Partial<TurnOutcomePayload>,
+	) =>
+		engine.recordTurnOutcome(id, {
+			instanceId: id,
+			turnRecordId: record.id,
+			turnId,
+			turnType,
+			outcome,
+			params,
+			turnResultMarkdown: "Result",
+			...fields,
+		});
+	return { deps, id, submit, emit, supervisor };
 }
 
-describe("buildTurnOutcomeWrites", () => {
-	it("plans generate_plan.plan_saved from process turn outcome handlers", async () => {
-		const { deps, process } = createAgent();
-		const prepared = { evidence: ["ev-1"] };
-		deps.events.create({
-			instanceId: process.id,
-			eventType: "turn.prepared",
-			data: { turnRecordId: "trn_plan_1", data: prepared },
-		});
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					makeProcess({
-						turnOutcomeHandlers: {
-							generate_plan: [
-								async (event, ctx) => {
-									if (event.outcome !== "plan_saved") {
-										return;
-									}
-									expect(event.prepared).toEqual(prepared);
-									await ctx.transition({
-										turnId: "plan_review",
-										lifecycleStatus: "waiting",
-										state: {},
-									});
-									const summary =
-										typeof event.params.summary === "string" ? event.params.summary : "";
-									const planMarkdown =
-										typeof event.params.planMarkdown === "string" ? event.params.planMarkdown : "";
-									const acceptanceCriteria = Array.isArray(event.params.acceptanceCriteria)
-										? event.params.acceptanceCriteria.filter(
-												(value): value is string => typeof value === "string",
-											)
-										: [];
-									ctx.applyLifecycleEffects?.({
-										processPatch: { planRevision: 1 },
-									});
-									ctx.emitEvent("plan_saved", {
-										planRevision: 1,
-										summary,
-										planMarkdown,
-										acceptanceCriteria,
-									});
-									ctx.queueInput({
-										source: "action_prompt",
-										kind: "instruction",
-										bodyMarkdown: "First",
-									});
-								},
-								async (_event, ctx) => {
-									ctx.applyLifecycleEffects?.({ processPatch: { planRevision: 2 } });
-									ctx.queueInput({
-										source: "action_prompt",
-										kind: "instruction",
-										bodyMarkdown: "Second",
-									});
-								},
-							],
-						},
-					}),
-				],
-			]),
-		});
-		const planned = await buildTurnOutcomeWrites({
-			process,
-			projects: [],
-			turnRecords: deps.turnRecords,
-			events: deps.events,
-			processGraphs,
-			payload: {
-				instanceId: process.id,
-				turnRecordId: "trn_plan_1",
-				turnId: "generate_plan",
-				turnType: "llm",
-				outcome: "plan_saved",
-				params: {
-					planMarkdown: "## Plan",
-					acceptanceCriteria: ["A"],
-					summary: "Initial plan",
-				},
-			},
-			processActionRegistry: registry,
-		});
-		expect("ok" in planned).toBe(false);
-		if ("ok" in planned) return;
-		expect(planned.processPatch).toMatchObject({
-			selectedTurnId: "plan_review",
-			lifecycleStatus: "waiting",
-			planRevision: 2,
-			stateJson: JSON.stringify({}),
-		});
-		expect(planned.queuedInputs.map((input) => input.bodyMarkdown)).toEqual(["First", "Second"]);
-		expect(planned.events.slice(0, 2).map((event) => event.eventType)).toEqual([
-			"turn_outcome_recorded",
-			"plan_saved",
-		]);
-		expect(deps.processes.getById(process.id)).toEqual(process);
-		expect(planned.extensionEvents).toEqual(
-			expect.arrayContaining([
-				{
-					type: "plan_saved",
-					payload: {
-						instanceId: process.id,
-						planRevision: 1,
-						summary: "Initial plan",
-						planMarkdown: "## Plan",
-						acceptanceCriteria: ["A"],
-					},
-				},
-				{
-					type: "turn_outcome",
-					payload: {
-						instanceId: process.id,
-						turnRecordId: "trn_plan_1",
-						turnId: "generate_plan",
-						outcome: "plan_saved",
-						params: {
-							planMarkdown: "## Plan",
-							acceptanceCriteria: ["A"],
-							summary: "Initial plan",
-						},
-						turnResultMarkdown: null,
-					},
-				},
-			]),
-		);
-	});
+const plan = { summary: "Initial plan", planMarkdown: "## Plan", acceptanceCriteria: ["A"] };
 
-	it("preserves a waiting lifecycle effect instead of restarting a same-turn outcome", async () => {
-		const processId = "awaitable_delivery_process";
-		const turnId = "deliver";
-		const definition = createFixtureProcess({
-			id: processId,
-			entry: turnId,
-			turns: {
-				[turnId]: automaticTurn({
-					description: "Deliver",
-					run: () => ({ outcome: "created" }),
-					outcomes: {
-						created: {
-							description: "Wait for an external event",
-							parameters: {},
-							effect: () => ({ processPatch: { lifecycleStatus: "waiting" } }),
-						},
-					},
-				}),
-			},
-		});
-		const processGraphs = createProcessGraphRegistry([definition]);
-		const registry = buildProcessActionRegistry({ processes: processGraphs });
-		const deps = createTestDeps();
-		const process = deps.processes.create({
-			processId,
-			selectedTurnId: turnId,
-			lifecycleStatus: "active",
-		});
-
-		const planned = await buildTurnOutcomeWrites({
-			process,
-			projects: [],
-			turnRecords: deps.turnRecords,
-			processGraphs,
-			payload: {
-				instanceId: process.id,
-				turnRecordId: "trn_awaiting_delivery",
-				turnId,
-				turnType: "automatic",
-				outcome: "created",
-				params: {},
-			},
-			processActionRegistry: registry,
-		});
-
-		expect("ok" in planned).toBe(false);
-		if ("ok" in planned) return;
-		expect(planned.processPatch).toMatchObject({ lifecycleStatus: "waiting" });
-		expect(planned.processPatch.selectedTurnId).toBeUndefined();
-		expect(planned.processPatch.currentExecution).toBeUndefined();
-		expect(planned.turnStartWrites).toEqual([]);
-		expect(planned.workerIntent).toBeUndefined();
-	});
-
-	it("records outcomes without applying fallback effects when no turn outcome handler is registered", async () => {
-		const { deps, process } = createAgent({
-			selectedTurnId: "address_review",
-			lifecycleStatus: "active",
-		});
-		const registry = buildProcessActionRegistry({ processes: processGraphs });
-		const planned = await buildTurnOutcomeWrites({
-			process,
-			projects: [],
-			turnRecords: deps.turnRecords,
-			processGraphs,
-			payload: {
-				instanceId: process.id,
-				turnRecordId: "trn_polish_1",
-				turnId: "address_review",
-				turnType: "llm",
-				outcome: "comments_addressed",
-				params: { summary: "Addressed comments" },
-			},
-			processActionRegistry: registry,
-		});
-		expect("ok" in planned).toBe(false);
-		if ("ok" in planned) return;
-		expect(planned.processPatch).toMatchObject({
-			selectedTurnId: "verify_build",
-			lifecycleStatus: "error",
-			currentExecution: { kind: "worker_start" },
-		});
-		expect(planned.turnStartWrites).toEqual([
-			expect.objectContaining({
-				kind: "create",
-				input: expect.objectContaining({
-					turnId: "verify_build",
-					state: expect.objectContaining({ kind: "preparation_failed" }),
-				}),
-			}),
-		]);
-		expect(planned.extensionEvents).toEqual([
+describe("turn outcomes", () => {
+	it("checks worker state against the codec even on a static route without handlers", async () => {
+		const { submit, deps, id, emit } = fixture(
 			{
-				type: "turn_outcome",
-				payload: {
-					instanceId: process.id,
-					turnRecordId: "trn_polish_1",
-					turnId: "address_review",
-					outcome: "comments_addressed",
-					params: { summary: "Addressed comments" },
-					turnResultMarkdown: null,
+				...createFixtureProcess({
+					id: "check",
+					entry: "verify",
+					turns: {
+						verify: automaticTurn({
+							description: "Verify",
+							run: () => ({ outcome: "done" }),
+							turnEnd: { outcome: "done", params: {}, complete: true },
+						}),
+					},
+				}),
+				stateCodec: {
+					parse(value) {
+						if (value === "invalid") throw new Error("Invalid state");
+						return value;
+					},
+					serialize: (value) => value,
 				},
 			},
-		]);
+			"verify",
+		);
+		expect(await submit("done", {}, { state: "invalid" })).toMatchObject({
+			ok: false,
+			stage: "pre_commit",
+		});
+		expect(deps.processes.getById(id)?.stateJson).toBeNull();
+		expect(deps.turnRecords.getById("attempt")?.status).toBe("running");
+		expect(emit).not.toHaveBeenCalled();
 	});
 
-	it("rejects outcomes not declared by the selected turn", async () => {
-		const { deps, process } = createAgent({
-			processId: "mr_polish_process",
-			selectedTurnId: "fix_build",
-			lifecycleStatus: "active",
-		});
-		const registry = buildProcessActionRegistry({ processes: processGraphs });
-		const planned = await buildTurnOutcomeWrites({
-			process,
-			projects: [],
-			turnRecords: deps.turnRecords,
-			processGraphs,
-			payload: {
-				instanceId: process.id,
-				turnRecordId: "trn_fix_1",
-				turnId: "fix_build",
-				turnType: "llm",
-				outcome: "build_unfixable",
-				params: {},
-			},
-			processActionRegistry: registry,
-		});
-		expect("ok" in planned).toBe(true);
-		if (!("ok" in planned)) return;
-		expect(planned.code).toBe("outcome_not_registered");
-	});
-
-	it("emits review_requested from process turn outcome handlers", async () => {
-		const { deps, process } = createAgent({
-			selectedTurnId: "implement",
-			lifecycleStatus: "active",
-		});
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					makeProcess({
-						turnOutcomeHandlers: {
-							implement: async (event, ctx) => {
-								if (event.outcome === "done") {
-									ctx.emitEvent("review_requested", {
-										changedProjects: Array.isArray(event.params.changedProjects)
-											? event.params.changedProjects.filter(
-													(value): value is string => typeof value === "string",
-												)
-											: [],
-									});
-								}
+	it("uses the declared markdown parameter when the worker sends malformed optional text", async () => {
+		const { submit, deps, id } = fixture(
+			createFixtureProcess({
+				id: "report",
+				entry: "publish",
+				turns: {
+					publish: automaticTurn({
+						description: "Publish",
+						run: () => ({ outcome: "done" }),
+						outcomes: {
+							done: {
+								description: "Done",
+								parameters: { body: { type: "string", required: true, description: "Body" } },
+								publishedProduct: "report",
+								turnResultMarkdownParameter: "body",
+								complete: true,
 							},
 						},
 					}),
-				],
-			]),
+				},
+			}),
+			"publish",
+		);
+		const malformed = JSON.parse(
+			'{"turnResultMarkdown":42,"resultSummary":true,"resultPiEntryId":42}',
+		);
+		expect(await submit("done", { body: "  Body  " }, malformed)).toMatchObject({ ok: true });
+		expect(deps.turnRecords.getById("attempt")).toMatchObject({
+			turnResultMarkdown: "  Body  ",
+			resultPiEntryId: "automatic:attempt:report",
 		});
-		const project = deps.projects.create({
-			instanceId: process.id,
+		expect(
+			deps.turnAnnotations.findByKey(id, "turn_milestone:attempt")?.payload,
+		).not.toHaveProperty("resultSummary");
+	});
+
+	it("applies handlers in order and persists their inputs and events before notifying extensions", async () => {
+		const prepared = { evidence: ["ev-1"] };
+		const definition: ExtensionProcessDefinition = {
+			...createTicketFixture(),
+			server: {
+				turnOutcomeHandlers: {
+					generate_plan: [
+						async (event, ctx) => {
+							expect(event.prepared).toEqual(prepared);
+							await ctx.transition({
+								turnId: "plan_review",
+								lifecycleStatus: "waiting",
+								state: {},
+							});
+							ctx.applyLifecycleEffects?.({ processPatch: { planRevision: 1 } });
+							ctx.emitEvent("plan_saved", { planRevision: 1, ...plan });
+							ctx.queueInput({
+								source: "action_prompt",
+								kind: "instruction",
+								bodyMarkdown: "First",
+							});
+						},
+						async (_event, ctx) => {
+							ctx.applyLifecycleEffects?.({ processPatch: { planRevision: 2 } });
+							ctx.queueInput({
+								source: "action_prompt",
+								kind: "instruction",
+								bodyMarkdown: "Second",
+							});
+						},
+					],
+				},
+			},
+		};
+		const { deps, id, submit, emit } = fixture(definition, "generate_plan");
+		deps.events.create({
+			instanceId: id,
+			eventType: "turn.prepared",
+			data: { turnRecordId: "attempt", data: prepared },
+		});
+		const result = await submit("plan_saved", plan);
+		expect(result).toMatchObject({
+			ok: true,
+			process: {
+				selectedTurnId: "plan_review",
+				lifecycleStatus: "waiting",
+				planRevision: 2,
+				stateJson: "{}",
+			},
+		});
+		expect(deps.inputs.listByInstance(id).map((input) => input.bodyMarkdown)).toEqual([
+			"First",
+			"Second",
+		]);
+		expect(
+			deps.events
+				.listByInstance(id)
+				.reverse()
+				.map((e) => e.eventType),
+		).toEqual([
+			"turn.prepared",
+			"turn_outcome_recorded",
+			"plan_saved",
+			"turn_selected",
+			"turn.lifecycle",
+		]);
+		expect(emit).toHaveBeenCalledWith("plan_saved", { instanceId: id, planRevision: 1, ...plan });
+		expect(emit).toHaveBeenCalledWith("turn_outcome", {
+			instanceId: id,
+			turnRecordId: "attempt",
+			turnId: "generate_plan",
+			outcome: "plan_saved",
+			params: plan,
+			turnResultMarkdown: "Result",
+		});
+	});
+
+	it("follows a declared route when a handler reselects the active LLM turn", async () => {
+		const { submit, deps, id } = fixture(
+			{
+				...createTicketFixture(),
+				server: {
+					turnOutcomeHandlers: {
+						generate_plan: async (_event, ctx) => {
+							await ctx.transition({ turnId: "generate_plan" });
+						},
+					},
+				},
+			},
+			"generate_plan",
+		);
+		expect(await submit("plan_saved", plan)).toMatchObject({
+			ok: true,
+			process: {
+				selectedTurnId: "plan_review",
+				lifecycleStatus: "waiting",
+				currentExecution: null,
+			},
+		});
+		expect(deps.turnStarts.listByInstance(id)).toHaveLength(1);
+	});
+
+	it.each(["automatic", "llm"])("honors a wait on the same %s turn", async (kind) => {
+		const created = {
+			description: "Wait for an external event",
+			parameters: {},
+			effect: () => ({ processPatch: { lifecycleStatus: "waiting" as const } }),
+		};
+		const definition = createFixtureProcess({
+			id: "delivery",
+			entry: "deliver",
+			turns: {
+				deliver:
+					kind === "automatic"
+						? automaticTurn({
+								description: "Deliver",
+								run: () => ({ outcome: "created" }),
+								outcomes: { created },
+							})
+						: llmTurn({
+								description: "Deliver",
+								prompt: "Deliver",
+								outcomes: {
+									created: {
+										...created,
+										branches: { again: { to: "deliver" } },
+										choose: () => "again",
+									},
+								},
+							}),
+			},
+		});
+		const { submit, deps, id, supervisor } = fixture(definition, "deliver");
+		expect(await submit("created", {})).toMatchObject({
+			ok: true,
+			process: { selectedTurnId: "deliver", lifecycleStatus: "waiting", currentExecution: null },
+		});
+		expect(deps.turnStarts.listByInstance(id)).toHaveLength(1);
+		expect(supervisor.spawnCalls).toEqual([]);
+	});
+
+	it.each([
+		true,
+		false,
+	])("applies the declared automatic route after reselection (complete=%s)", async (complete) => {
+		const deliver = createFixtureAutomaticTurn();
+		deliver.turnEnd = { outcome: "done", complete };
+		const { submit, deps, id, supervisor } = fixture(
+			{
+				...createFixtureProcess({ id: "delivery", entry: "deliver", turns: { deliver } }),
+				server: {
+					turnOutcomeHandlers: {
+						deliver: (_event, ctx) => ctx.transition({ turnId: "deliver" }),
+					},
+				},
+			},
+			"deliver",
+		);
+		expect(await submit("done", {})).toMatchObject({
+			ok: true,
+			process: {
+				selectedTurnId: complete ? null : "deliver",
+				lifecycleStatus: complete ? "completed" : "active",
+				currentExecution: complete ? null : { kind: "worker_start" },
+			},
+		});
+		expect(deps.turnStarts.listByInstance(id)).toHaveLength(complete ? 1 : 2);
+		expect(supervisor.stopCalls).toHaveLength(1);
+		expect(supervisor.spawnCalls).toEqual(complete ? [] : [id]);
+	});
+
+	it("links the milestone to the start reached after skipping an empty mapped turn", async () => {
+		const { submit, deps, id } = fixture(
+			createFixtureProcess({
+				id: "delivery",
+				entry: "load",
+				turns: {
+					load: automaticTurn({
+						description: "Load",
+						run: () => ({ outcome: "done" }),
+						turnEnd: { outcome: "done", to: "review" },
+					}),
+					review: mappedLlmTurn({
+						description: "Review",
+						prompt: "Review",
+						outcomes: { done: { description: "Done", parameters: {} } },
+						forEach: {
+							items: () => [],
+							itemCodec: emptyParamsCodec,
+							resultCodec: emptyParamsCodec,
+							key: () => "item",
+							yields: { done: () => ({}) },
+							collect: ({ state }) => state,
+							routing: { kind: "static", to: "publish" },
+						},
+					}),
+					publish: createFixtureAutomaticTurn(),
+				},
+			}),
+			"load",
+		);
+		expect(await submit("done", {})).toMatchObject({
+			ok: true,
+			process: { selectedTurnId: "publish" },
+		});
+		const start = deps.turnStarts.listByInstance(id).find((start) => start.turnId === "publish");
+		expect(start).toBeDefined();
+		expect(deps.turnAnnotations.findByKey(id, "turn_milestone:attempt")?.payload).toMatchObject({
+			selectedTurnIdAfter: "publish",
+			targetStartId: start?.id,
+			targetTurnRecordId: start?.proposedTurnRecordId,
+		});
+	});
+
+	it("reserves the next LLM start without creating an attempt when no handler overrides the route", async () => {
+		const { submit, deps, id, emit } = fixture(createTicketFixture(), "address_review");
+		const result = await submit("comments_addressed", { summary: "Addressed comments" });
+		expect(result).toMatchObject({
+			ok: true,
+			process: { selectedTurnId: "verify_build", currentExecution: { kind: "worker_start" } },
+		});
+		const current = result.process?.currentExecution;
+		expect(current?.kind === "worker_start" && deps.turnStarts.getById(current.id)).toMatchObject({
+			turnId: "verify_build",
+			state: { kind: "preparation_failed" },
+		});
+		expect(deps.turnRecords.listByInstance(id)).toMatchObject([
+			{ id: "attempt", status: "succeeded" },
+		]);
+		expect(emit).toHaveBeenCalledWith(
+			"turn_outcome",
+			expect.objectContaining({ outcome: "comments_addressed" }),
+		);
+	});
+
+	it("rejects undeclared outcomes without completing the attempt", async () => {
+		const { submit, deps } = fixture(createTicketFixture(), "fix_build");
+		expect(await submit("build_unfixable", {})).toMatchObject({
+			ok: false,
+			code: "outcome_not_registered",
+		});
+		expect(deps.turnRecords.getById("attempt")?.status).toBe("running");
+	});
+
+	it("validates changed projects before emitting a review request", async () => {
+		const { submit, deps, id, emit } = fixture(
+			{
+				...createTicketFixture(),
+				server: {
+					turnOutcomeHandlers: {
+						implement: async (event, ctx) => {
+							ctx.emitEvent("review_requested", {
+								changedProjects: event.params.changedProjects as string[],
+							});
+						},
+					},
+				},
+			},
+			"implement",
+		);
+		const params = { summary: "done", changedProjects: ["backend"] };
+		expect(await submit("done", params)).toMatchObject({ ok: false });
+		expect(emit).not.toHaveBeenCalled();
+		deps.projects.create({
+			instanceId: id,
 			key: "backend",
 			repoLocator: "https://example.com/backend.git",
 			baseBranch: "main",
 			workBranch: "feature/test",
 		});
-		const planned = await buildTurnOutcomeWrites({
-			process,
-			projects: [project],
-			turnRecords: deps.turnRecords,
-			processGraphs,
-			payload: {
-				instanceId: process.id,
-				turnRecordId: "trn_impl_1",
-				turnId: "implement",
-				turnType: "llm",
-				outcome: "done",
-				params: { summary: "done", changedProjects: ["backend"] },
-			},
-			processActionRegistry: registry,
+		expect(await submit("done", params)).toMatchObject({ ok: true });
+		expect(emit).toHaveBeenCalledWith("review_requested", {
+			instanceId: id,
+			changedProjects: ["backend"],
 		});
-		expect("ok" in planned).toBe(false);
-		if ("ok" in planned) return;
-		expect(planned.extensionEvents).toEqual(
-			expect.arrayContaining([
-				{
-					type: "review_requested",
-					payload: { instanceId: process.id, changedProjects: ["backend"] },
-				},
-				{
-					type: "turn_outcome",
-					payload: {
-						instanceId: process.id,
-						turnRecordId: "trn_impl_1",
-						turnId: "implement",
-						outcome: "done",
-						params: { summary: "done", changedProjects: ["backend"] },
-						turnResultMarkdown: null,
+		expect(emit).toHaveBeenCalledWith("turn_outcome", expect.objectContaining({ params }));
+	});
+
+	it("applies a state-only handler before following the declared outcome route", async () => {
+		const { submit } = fixture(
+			{
+				...createTicketFixture(),
+				server: {
+					turnOutcomeHandlers: {
+						commit_and_complete: async (_event, ctx) => {
+							await ctx.transition({ state: { readyForHumanReview: true } });
+						},
 					},
 				},
-			]),
-		);
-	});
-
-	it("applies outcome state before following the declared outcome transition", async () => {
-		const { deps } = createAgent({ selectedTurnId: "address_review", lifecycleStatus: "active" });
-		const process = deps.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "commit_and_complete",
-			lifecycleStatus: "active",
-			stateJson: JSON.stringify({ readyForHumanReview: false }),
-		});
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					compileProcess({
-						...createTicketFixture(),
-						stateCodec: {
-							parse: (value: unknown) => {
-								const record =
-									typeof value === "object" && value !== null
-										? (value as Record<string, unknown>)
-										: {};
-								return {
-									readyForHumanReview: record.readyForHumanReview === true,
-								};
-							},
-							serialize: (v: unknown) => v,
-						},
-						initialState: () => ({ readyForHumanReview: false }),
-						server: {
-							turnOutcomeHandlers: {
-								commit_and_complete: async (_event, ctx) => {
-									await ctx.transition({
-										state: {
-											readyForHumanReview: true,
-										},
-									});
-								},
-							},
-						},
-					}),
-				],
-			]),
-		});
-		const planned = await buildTurnOutcomeWrites({
-			process,
-			projects: [],
-			turnRecords: deps.turnRecords,
-			processGraphs,
-			payload: {
-				instanceId: process.id,
-				turnRecordId: "trn_commit_1",
-				turnId: "commit_and_complete",
-				turnType: "llm",
-				outcome: "committed",
-				params: { summary: "committed" },
 			},
-			processActionRegistry: registry,
-		});
-		expect("ok" in planned).toBe(false);
-		if ("ok" in planned) return;
-		expect(planned.processPatch).toMatchObject({
-			selectedTurnId: "implementation_review",
-			lifecycleStatus: "waiting",
-			stateJson: JSON.stringify({
-				readyForHumanReview: true,
-			}),
+			"commit_and_complete",
+		);
+		expect(await submit("committed", { summary: "committed" })).toMatchObject({
+			ok: true,
+			process: {
+				selectedTurnId: "implementation_review",
+				lifecycleStatus: "waiting",
+				stateJson: JSON.stringify({ readyForHumanReview: true }),
+			},
 		});
 	});
 
-	it("returns safe outcome-planning failures without reducing them to operation_failed", async () => {
-		const { deps, process } = createAgent();
-		const registry = buildProcessActionRegistry({
-			processes: new Map([
-				[
-					"ticket_issue_process",
-					makeProcess({
-						turnOutcomeHandlers: {
-							generate_plan: () => {
-								throw new SafeOutcomePlanningError(
-									"invalid_candidates",
-									"Candidate evidence is invalid",
-								);
-							},
+	it("reports safe handler errors without committing partial work", async () => {
+		const { submit, deps, id, emit } = fixture(
+			{
+				...createTicketFixture(),
+				server: {
+					turnOutcomeHandlers: {
+						generate_plan: (_event, ctx) => {
+							ctx.queueInput({
+								source: "action_prompt",
+								kind: "instruction",
+								bodyMarkdown: "Discard",
+							});
+							throw new SafeOutcomePlanningError(
+								"invalid_candidates",
+								"Candidate evidence is invalid",
+							);
 						},
-					}),
-				],
-			]),
-		});
-		const planned = await buildTurnOutcomeWrites({
-			process,
-			projects: [],
-			turnRecords: deps.turnRecords,
-			processGraphs,
-			payload: {
-				instanceId: process.id,
-				turnRecordId: "trn_plan_1",
-				turnId: "generate_plan",
-				turnType: "llm",
-				outcome: "plan_saved",
-				params: {
-					planMarkdown: "## Plan",
-					acceptanceCriteria: ["A"],
-					summary: "Initial plan",
+					},
 				},
 			},
-			processActionRegistry: registry,
-		});
-		expect(planned).toEqual({
+			"generate_plan",
+		);
+		expect(await submit("plan_saved", plan)).toMatchObject({
 			ok: false,
+			stage: "pre_commit",
 			code: "invalid_candidates",
 			message: "Candidate evidence is invalid",
 		});
+		expect(deps.inputs.listByInstance(id)).toEqual([]);
+		expect(deps.events.listByInstance(id)).toEqual([]);
+		expect(emit).not.toHaveBeenCalled();
 	});
-});
 
-it("rejects direct terminal submissions against the frozen union before running effects", async () => {
-	const variant = (tag: string) => ({
-		type: "object" as const,
-		properties: { kind: { type: "string" as const, enum: [tag] } },
-		required: ["kind"],
-		additionalProperties: false,
-	});
-	let effects = 0;
-	const turn = llmTurn<Record<string, never>, Record<string, never>>({
-		description: "Decide",
-		prompt: "Decide",
-		turnResultMarkdown: requiredOutcomeMarkdown,
-		outcomes: {
-			done: {
-				description: "Done",
-				parameters: {
-					action: { description: "", anyOf: [variant("skip"), variant("write")], required: true },
+	it("validates the frozen union on the accepted start before running effects", async () => {
+		const variant = (tag: string) => ({
+			type: "object" as const,
+			properties: { kind: { type: "string" as const, enum: [tag] } },
+			required: ["kind"],
+			additionalProperties: false,
+		});
+		const effect = vi.fn(() => undefined);
+		const turn = llmTurn({
+			description: "Decide",
+			prompt: "Decide",
+			turnResultMarkdown: requiredOutcomeMarkdown,
+			outcomes: {
+				done: {
+					description: "Done",
+					parameters: {
+						action: { description: "", anyOf: [variant("skip"), variant("write")], required: true },
+					},
+					strictSchema: true,
+					effect,
+					complete: true,
 				},
-				strictSchema: true,
-				effect: () => {
-					effects += 1;
-					return undefined;
-				},
-				complete: true,
-			},
-		},
-	});
-	const definition = createFixtureProcess({
-		id: "union_terminal_test",
-		entry: "decide",
-		turns: { decide: turn },
-	});
-	const graphs = createProcessGraphRegistry([definition]);
-	const registry = buildProcessActionRegistry({ processes: graphs });
-	const deps = createTestDeps();
-	const process = deps.processes.create({
-		processId: definition.id,
-		selectedTurnId: "decide",
-		lifecycleStatus: "active",
-	});
-	const contract = resolveOutcomeContract(turn, { params: {}, state: {} });
-	contract.outcomes.done.parameters.action.anyOf = [variant("skip")];
-	const submit = (action: unknown) =>
-		buildTurnOutcomeWrites({
-			process,
-			projects: [],
-			turnRecords: deps.turnRecords,
-			processGraphs: graphs,
-			processActionRegistry: registry,
-			outcomeContract: { ...contract },
-			payload: {
-				instanceId: process.id,
-				turnRecordId: "terminal",
-				turnId: "decide",
-				outcome: "done",
-				params: { action },
 			},
 		});
-	for (const invalid of [{ kind: "skip", placeholder: "none" }, { kind: "write" }, {}])
-		expect(await submit(invalid)).toMatchObject({ ok: false, code: "invalid_action" });
-	expect(effects).toBe(0);
-	const accepted = await submit({ kind: "skip" });
-	expect(accepted).not.toHaveProperty("ok", false);
-	expect(effects).toBe(1);
+		const definition = createFixtureProcess({
+			id: "union_terminal_test",
+			entry: "decide",
+			turns: { decide: turn },
+		});
+		const contract = resolveOutcomeContract(turn, { params: {}, state: {} });
+		contract.outcomes.done.parameters.action.anyOf = [variant("skip")];
+		const { submit } = fixture(definition, "decide", {
+			kind: "llm",
+			outcomeContract: JSON.parse(JSON.stringify(contract)),
+			model: { profileId: "p", providerId: "provider", modelId: "m", thinkingLevel: "off" },
+			providerOptions: {},
+			providerWorkerConfig: null,
+			piResourceSnapshotDigest: "digest",
+			workerRuntimeProfileId: "local",
+			piSettings: {},
+		});
+		for (const action of [{ kind: "skip", placeholder: "none" }, { kind: "write" }, {}])
+			expect(await submit("done", { action })).toMatchObject({ ok: false, code: "invalid_action" });
+		expect(effect).not.toHaveBeenCalled();
+		expect(await submit("done", { action: { kind: "skip" } })).toMatchObject({ ok: true });
+		expect(effect).toHaveBeenCalledOnce();
+	});
 });

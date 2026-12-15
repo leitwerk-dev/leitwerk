@@ -827,7 +827,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			},
 			afterSuccessHooks,
 			isNewTurnBlocked: (instanceId) => isNewTurnBlocked(instanceId),
-			prepareTurnStarts: (process, writes, providerOptions, availabilitySnapshot) =>
+			prepareTurnStarts: (...args) =>
 				prepareCreatedTurnStarts(
 					{
 						config,
@@ -842,10 +842,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 						scopedSettings,
 						processModelPolicy,
 					},
-					process,
-					writes,
-					providerOptions,
-					availabilitySnapshot,
+					...args,
 				),
 		});
 
@@ -1171,7 +1168,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			extensionHost,
 			logger: app.log,
 			repositoryCredentials,
-			getSupervisor: () => supervisor,
 			assertRuntimeAvailable,
 		};
 		const createProcess = createProcessFromLaunchPlan.bind(null, processLaunchDeps);

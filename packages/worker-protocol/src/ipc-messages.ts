@@ -338,6 +338,12 @@ export type ServerToWorkerMessage =
 	  })
 	| (Omit<IpcEnvelope, "type" | "payload"> & {
 			/** @internal */
+			type: "worker.turn_terminal_rejected";
+			/** @internal */
+			payload: { turnRecordId: string };
+	  })
+	| (Omit<IpcEnvelope, "type" | "payload"> & {
+			/** @internal */
 			type: "worker.turn_terminal_recorded";
 			/** @internal */
 			payload: WorkerTurnTerminalRecordedPayload;
@@ -532,11 +538,7 @@ export interface WorkerTurnOutcomePayload
 	extends Omit<TurnOutcomePayload, "instanceId" | "state"> {}
 
 /** @internal */
-export interface WorkerTurnFailedPayload
-	extends Omit<TurnFailedPayload, "instanceId" | "errorClass"> {
-	/** @internal */
-	errorClass?: string;
-}
+export interface WorkerTurnFailedPayload extends Omit<TurnFailedPayload, "instanceId"> {}
 
 /** @internal */
 export interface WorkerLifecycleParkedPayload {

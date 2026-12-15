@@ -8,8 +8,8 @@ import { createModelProviderRegistry } from "./model-providers/registry.js";
 import { createPiResourceBundleCache } from "./pi-resources/index.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessEngine } from "./process-engine/engine.js";
+import { Mutation } from "./process-engine/mutation.js";
 import { prepareCreatedTurnStarts } from "./process-engine/turn-start-preflight.js";
-import { createWrites } from "./process-engine/writes.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { createFakeWorkerSupervisor } from "./test-helpers/fake-worker-supervisor.js";
 import { ownedProviderSet } from "./test-helpers/model-provider-fixtures.js";
@@ -27,7 +27,7 @@ async function setup() {
 	const provider = defineModelProvider({
 		id: "test",
 		parseConfig: () => ({ config: {} }),
-		worker: { kind: "builtin_pi_provider", provider: "test" },
+		worker: { kind: "builtin_pi_provider", providerId: "test" },
 		models: async () =>
 			["one", "two"].map((modelId) => ({ modelId, availability: "available" as const })),
 		secrets: () => ({}),
@@ -61,7 +61,6 @@ async function setup() {
 			subjectId: "instance",
 			key,
 			value,
-			mode: "replace",
 			reset: false,
 			expectedRevision: fixture.repos.scopedSettings.getOverride("instance", key)?.revision ?? 0,
 			actor: ADMIN_ACTOR,
@@ -70,20 +69,18 @@ async function setup() {
 		process: ProcessInstance,
 		startKind: TurnStartRecord["startKind"] = "selected_turn",
 	) {
-		const writes = createWrites({
-			turnStartWrites: [
-				{
-					kind: "create",
-					input: createTestTurnStart({
-						id: crypto.randomUUID(),
-						instanceId: process.id,
-						proposedTurnRecordId: crypto.randomUUID(),
-						startKind,
-					}),
-				},
-			],
+		const mutation = new Mutation(process);
+		mutation.start = createTestTurnStart({
+			id: crypto.randomUUID(),
+			instanceId: process.id,
+			proposedTurnRecordId: crypto.randomUUID(),
+			startKind,
 		});
-		return { writes, done: prepareCreatedTurnStarts(deps, process, writes) };
+		return {
+			mutation,
+			start: mutation.start,
+			done: prepareCreatedTurnStarts(deps, mutation),
+		};
 	}
 	function createCommands() {
 		const registry = buildProcessActionRegistry(fixture.catalog);
@@ -97,8 +94,7 @@ async function setup() {
 			getProcessActionRegistry: () => registry,
 			processModelPolicy: fixture.policy,
 			getModelAvailabilitySnapshot: () => modelStatusCache.snapshot(),
-			prepareTurnStarts: (process, writes, options) =>
-				prepareCreatedTurnStarts(deps, process, writes, options),
+			prepareTurnStarts: (...args) => prepareCreatedTurnStarts(deps, ...args),
 		});
 	}
 	return { ...fixture, deps, write, prepare, createCommands };
@@ -129,20 +125,12 @@ describe("scoped settings at the turn preparation boundary", () => {
 					worker_runtime_profile: "generic",
 				};
 			}
-			const writes = createWrites({
-				turnStartWrites: [
-					{
-						kind: "create",
-						input: createTestTurnStart({ instanceId: process.id, turnId: "run" }),
-					},
-				],
+			const mutation = new Mutation(process);
+			mutation.start = createTestTurnStart({ instanceId: process.id, turnId: "run" });
+			expect(await prepareCreatedTurnStarts({ ...deps, processActionRegistry }, mutation)).toEqual({
+				ok: true,
 			});
-			expect(
-				await prepareCreatedTurnStarts({ ...deps, processActionRegistry }, process, writes),
-			).toEqual({ ok: true });
-			const write = writes.turnStartWrites[0];
-			if (write.kind !== "create") throw new Error("Expected prepared turn start");
-			expect(write.input.state).toMatchObject({
+			expect(mutation.start.state).toMatchObject({
 				kind: "starting",
 				start: { kind: "llm", workerRuntimeProfileId: expected },
 			});
@@ -157,11 +145,10 @@ describe("scoped settings at the turn preparation boundary", () => {
 		});
 		const pending = prepare(process);
 		expect(await pending.done).toEqual({ ok: true });
-		const prepared = pending.writes.turnStartWrites[0];
-		if (prepared.kind !== "create" || prepared.input.state.kind !== "starting") {
+		if (pending.start.state.kind !== "starting") {
 			throw new Error("Expected prepared turn start");
 		}
-		const start = prepared.input.state.start;
+		const start = pending.start.state.start;
 		if (start.kind !== "llm") throw new Error("Expected LLM start");
 		const bundle = deps.bundleCache.get(start.piResourceSnapshotDigest);
 		if (!bundle) throw new Error("Expected resource bundle");
@@ -227,7 +214,7 @@ describe("scoped settings at the turn preparation boundary", () => {
 		]);
 	});
 	it("captures model and settings together, retains recovery snapshots, and resolves edits for a new operator retry", async () => {
-		const { repos, write, prepare, deps, policy } = await setup();
+		const { repos, write, prepare, deps, policy, catalog } = await setup();
 		const process = repos.processes.create({
 			processId: "settings_process",
 			selectedTurnId: "run",
@@ -239,9 +226,7 @@ describe("scoped settings at the turn preparation boundary", () => {
 		write(model.key, "first");
 		write(repositoryLabel.key, "After preparation");
 		expect(await first.done).toEqual({ ok: true });
-		const firstWrite = first.writes.turnStartWrites[0];
-		if (firstWrite.kind !== "create") throw new Error("Expected created start");
-		const retained = repos.turnStarts.create(firstWrite.input);
+		const retained = repos.turnStarts.create(first.start);
 		expect(retained.state).toMatchObject({
 			kind: "starting",
 			start: {
@@ -255,29 +240,38 @@ describe("scoped settings at the turn preparation boundary", () => {
 			},
 		});
 		const fingerprint = policy.fingerprint({ process, currentStart: retained });
-		const recovery = createWrites({
-			turnStartWrites: [
-				{ kind: "cas_state", id: retained.id, expectedKind: "starting", state: retained.state },
-			],
+
+		const recovery = new Mutation(process);
+		recovery.start = createTestTurnStart({
+			instanceId: process.id,
+			startKind: "startup_retry",
+			state: {
+				...retained.state,
+				automaticRetry: { episodeStartRecordId: retained.id, starts: 2, nextRetryAt: null },
+			},
 		});
-		await prepareCreatedTurnStarts(deps, process, recovery);
-		expect(recovery.turnStartWrites[0]).toMatchObject({ state: retained.state });
-		expect(
-			policy.fingerprint({ process, currentStart: repos.turnStarts.getById(retained.id) }),
-		).toBe(fingerprint);
+		const processActionRegistry = buildProcessActionRegistry(catalog);
+		processActionRegistry.resolveContextData = () => {
+			throw new Error("The replacement must reuse its prepared outcome contract");
+		};
+		expect(await prepareCreatedTurnStarts({ ...deps, processActionRegistry }, recovery)).toEqual({
+			ok: true,
+		});
+		expect(recovery.start.state).toMatchObject(retained.state);
+		const currentStart = repos.turnStarts.getById(retained.id);
+		if (!currentStart) throw new Error("Missing retained start");
+		expect(policy.fingerprint({ process, currentStart })).toBe(fingerprint);
 		const retry = prepare(process, "retry");
 		expect(await retry.done).toEqual({ ok: true });
-		expect(retry.writes.turnStartWrites[0]).toMatchObject({
-			input: {
-				state: {
-					kind: "starting",
-					start: {
-						model: { profileId: "first" },
-						scopedSettings: {
-							values: expect.arrayContaining([
-								expect.objectContaining({ key: repositoryLabel.key, value: "After preparation" }),
-							]),
-						},
+		expect(retry.start).toMatchObject({
+			state: {
+				kind: "starting",
+				start: {
+					model: { profileId: "first" },
+					scopedSettings: {
+						values: expect.arrayContaining([
+							expect.objectContaining({ key: repositoryLabel.key, value: "After preparation" }),
+						]),
 					},
 				},
 			},
@@ -302,15 +296,13 @@ describe("scoped settings at the turn preparation boundary", () => {
 		});
 		const pending = prepare(process);
 		expect(await pending.done).toEqual({ ok: true });
-		expect(pending.writes.processPatch.lifecycleStatus).toBe("error");
-		expect(pending.writes.workerIntent).toEqual({ kind: "reconcile" });
-		expect(pending.writes.turnStartWrites[0]).toMatchObject({
-			input: {
-				state: {
-					kind: "preparation_failed",
-					code: "invalid_model_configuration",
-					safeSummary: expect.stringContaining("Correct"),
-				},
+		expect(pending.mutation.process.lifecycleStatus).toBe("error");
+		expect(pending.mutation.worker).toBeUndefined();
+		expect(pending.start).toMatchObject({
+			state: {
+				kind: "preparation_failed",
+				code: "invalid_model_configuration",
+				safeSummary: expect.stringContaining("Correct"),
 			},
 		});
 	});
@@ -380,41 +372,33 @@ describe("scoped settings at the turn preparation boundary", () => {
 		});
 		write(model.key, "second");
 		for (const automatic of [true, false]) {
-			const writes = createWrites({
-				turnStartWrites: [
-					{
-						kind: "create",
-						input: createTestTurnStart({
-							instanceId: process.id,
-							startKind: "startup_retry",
-							state: {
-								kind: "preparation_failed",
-								requestedModelProfileId: "first",
-								modelSelectionProvenance: { kind: "inherited", source: "catalog_default" },
-								providerOptions: {},
-								code: "model_required",
-								safeSummary: "Retry preparation",
-								...(automatic
-									? {
-											automaticRetry: {
-												episodeStartRecordId: "previous",
-												starts: 2,
-												nextRetryAt: null,
-											},
-										}
-									: {}),
-							},
-						}),
-					},
-				],
+			const mutation = new Mutation(process);
+			mutation.start = createTestTurnStart({
+				instanceId: process.id,
+				startKind: "startup_retry",
+				state: {
+					kind: "preparation_failed",
+					requestedModelProfileId: "first",
+					modelSelectionProvenance: { kind: "inherited", source: "catalog_default" },
+					providerOptions: {},
+					code: "model_required",
+					safeSummary: "Retry preparation",
+					...(automatic
+						? {
+								automaticRetry: {
+									episodeStartRecordId: "previous",
+									starts: 2,
+									nextRetryAt: null,
+								},
+							}
+						: {}),
+				},
 			});
-			expect(await prepareCreatedTurnStarts(deps, process, writes)).toEqual({ ok: true });
-			expect(writes.turnStartWrites[0]).toMatchObject({
-				input: {
-					state: {
-						kind: "starting",
-						start: { model: { profileId: automatic ? "first" : "second" } },
-					},
+			expect(await prepareCreatedTurnStarts(deps, mutation)).toEqual({ ok: true });
+			expect(mutation.start).toMatchObject({
+				state: {
+					kind: "starting",
+					start: { model: { profileId: automatic ? "first" : "second" } },
 				},
 			});
 		}
@@ -439,8 +423,8 @@ describe("scoped settings at the turn preparation boundary", () => {
 		});
 		const pending = prepare(process);
 		expect(await pending.done).toEqual({ ok: true });
-		expect(pending.writes.turnStartWrites[0]).toMatchObject({
-			input: { state: { kind: "starting", start: { model: { profileId: "first" } } } },
+		expect(pending.start).toMatchObject({
+			state: { kind: "starting", start: { model: { profileId: "first" } } },
 		});
 	});
 });

@@ -32,14 +32,12 @@ export type WorkerFailure =
 			kind: "turn";
 			error: TurnExecutionError;
 			correlation: WorkerTurnFailureCorrelation;
-			session?: WorkerFailureSessionContext | null;
 	  }
 	| {
 			kind: "mandatory_snapshot";
 			error: unknown;
 			point: WorkerSnapshotPoint;
 			correlation: WorkerTurnFailureCorrelation;
-			session?: WorkerFailureSessionContext | null;
 	  }
 	| {
 			kind: "dispatch";
@@ -54,7 +52,6 @@ export type WorkerFailureTerminal =
 	| {
 			kind: "turn_failed";
 			payload: WorkerTurnFailedPayload;
-			park: WorkerLifecycleParkedPayload;
 	  }
 	| { kind: "worker_failed"; payload: WorkerFailedPayload }
 	| { kind: "park"; payload: WorkerLifecycleParkedPayload }
@@ -193,15 +190,7 @@ export function normalizeWorkerFailure(failure: WorkerFailure): WorkerFailureDis
 					: {}),
 			},
 			stderrMessage: summary,
-			terminal: {
-				kind: "turn_failed",
-				payload,
-				park: {
-					selectedTurnId: failure.session?.selectedTurnId ?? correlation.turnId,
-					reason: summary,
-					errorClass,
-				},
-			},
+			terminal: { kind: "turn_failed", payload },
 		};
 	}
 

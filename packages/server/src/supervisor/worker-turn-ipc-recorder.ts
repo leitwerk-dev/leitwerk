@@ -1,8 +1,4 @@
-import {
-	createGenericFailedTurnRecoveryContext,
-	isTurnFailureCode,
-	isWorkerErrorClass,
-} from "@leitwerk-dev/domain";
+import { createGenericFailedTurnRecoveryContext, isTurnFailureCode } from "@leitwerk-dev/domain";
 import type {
 	WorkerTurnFailedPayload,
 	WorkerTurnOutcomePayload,
@@ -19,6 +15,8 @@ export interface WorkerTurnIpcRecorderDeps
 
 /** @internal */
 export interface WorkerTurnIpcRecorderCallbacks {
+	/** @internal */
+	onTurnTerminalRejected?: (instanceId: string, workerId: string, turnRecordId: string) => void;
 	/** @internal */
 	onTurnTerminalRecorded?: (instanceId: string, workerId: string, turnRecordId: string) => void;
 	/** @internal */
@@ -96,6 +94,8 @@ export function createWorkerTurnIpcRecorder(
 	callbacks: WorkerTurnIpcRecorderCallbacks,
 ) {
 	const acknowledge = (instanceId: string, workerId: string, turnRecordId: string): void => {
+		if (deps.eventIngestor.getLiveTurnRecordId(instanceId) === turnRecordId)
+			deps.eventIngestor.clearLiveTurnState(instanceId);
 		callbacks.onTurnTerminalRecorded?.(instanceId, workerId, turnRecordId);
 	};
 	const reportRecordingFailure = (
@@ -140,6 +140,11 @@ export function createWorkerTurnIpcRecorder(
 				acknowledge(input.instanceId, input.workerId, input.turnRecordId);
 				return;
 			}
+			// A rejected correlation cannot authorize failure recovery for the running attempt.
+			if (["stale_turn", "stale_turn_record", "missing_turn_record_id"].includes(details.code)) {
+				callbacks.onTurnTerminalRejected?.(input.instanceId, input.workerId, input.turnRecordId);
+				return;
+			}
 			const fallback = await deps.commands.recordWorkerFailure(input.instanceId, {
 				workerLeaseId: input.workerLeaseId,
 				errorCode: details.code,
@@ -172,25 +177,27 @@ export function createWorkerTurnIpcRecorder(
 			});
 		}
 	};
-	const recordTerminal = async <T>(input: {
+	const recordTerminal = async (input: {
 		instanceId: string;
 		workerId: string;
 		workerLeaseId: string;
 		turnRecordId: string;
 		terminalType: TerminalType;
-		record: () => Promise<T>;
-		isSuccess: (result: T) => boolean;
-		onSuccess?: (result: T) => void | Promise<void>;
+		record: (options: { onRecorded: () => void }) => Promise<{ ok: boolean }>;
+		onSuccess?: () => void;
 		resultPiEntryId?: string | null;
 		recoveryContext?: import("@leitwerk-dev/domain").FailedTurnRecoveryContext | null;
 	}): Promise<void> => {
 		try {
-			const result = await input.record();
-			if (!input.isSuccess(result)) {
+			const { instanceId, workerId, turnRecordId, terminalType } = input;
+			const onRecorded = () => acknowledge(instanceId, workerId, turnRecordId);
+			if (terminalWasAlreadyRecorded(deps, turnRecordId, terminalType)) return onRecorded();
+			const result = await input.record({ onRecorded });
+			if (!result.ok) {
 				await recoverRecordingFailure({ ...input, failure: result });
 				return;
 			}
-			await input.onSuccess?.(result);
+			input.onSuccess?.();
 		} catch (error: unknown) {
 			await recoverRecordingFailure({ ...input, failure: error });
 		}
@@ -203,32 +210,15 @@ export function createWorkerTurnIpcRecorder(
 			workerLeaseId: string,
 			payload: WorkerTurnOutcomePayload,
 		): void {
-			const { turnId, ...rest } = payload;
-			if (terminalWasAlreadyRecorded(deps, rest.turnRecordId, "outcome")) {
-				acknowledge(instanceId, workerId, rest.turnRecordId);
-				return;
-			}
-			if (deps.eventIngestor.getLiveTurnRecordId(instanceId) === rest.turnRecordId) {
-				deps.eventIngestor.clearLiveTurnState(instanceId);
-			}
 			void recordTerminal({
 				instanceId,
 				workerId,
 				workerLeaseId,
-				turnRecordId: rest.turnRecordId,
+				turnRecordId: payload.turnRecordId,
 				terminalType: "outcome",
-				record: () =>
-					deps.commands.recordTurnOutcome(
-						instanceId,
-						{
-							instanceId,
-							turnId,
-							...rest,
-						},
-						{ onRecorded: () => acknowledge(instanceId, workerId, rest.turnRecordId) },
-					),
-				isSuccess: (result) => result.ok,
-				resultPiEntryId: rest.resultPiEntryId,
+				record: (options) =>
+					deps.commands.recordTurnOutcome(instanceId, { ...payload, instanceId }, options),
+				resultPiEntryId: payload.resultPiEntryId,
 				recoveryContext: createGenericFailedTurnRecoveryContext(),
 			});
 		},
@@ -239,33 +229,15 @@ export function createWorkerTurnIpcRecorder(
 			payload: WorkerTurnFailedPayload,
 		): void {
 			const { errorClass, failureCode, failureDetails: details, ...rest } = payload;
-			if (errorClass !== undefined && !isWorkerErrorClass(errorClass)) {
-				void recoverRecordingFailure({
-					instanceId,
-					workerId,
-					workerLeaseId,
-					turnRecordId: rest.turnRecordId,
-					terminalType: "failure",
-					failure: new Error(`Invalid worker error class '${errorClass}'`),
-				});
-				return;
-			}
-			if (terminalWasAlreadyRecorded(deps, rest.turnRecordId, "failure")) {
-				acknowledge(instanceId, workerId, rest.turnRecordId);
-				return;
-			}
 			const normalizedFailureCode =
 				failureCode && isTurnFailureCode(failureCode) ? failureCode : undefined;
-			if (deps.eventIngestor.getLiveTurnRecordId(instanceId) === rest.turnRecordId) {
-				deps.eventIngestor.clearLiveTurnState(instanceId);
-			}
 			void recordTerminal({
 				instanceId,
 				workerId,
 				workerLeaseId,
 				turnRecordId: rest.turnRecordId,
 				terminalType: "failure",
-				record: () =>
+				record: (options) =>
 					deps.commands.recordTurnFailed(
 						instanceId,
 						{
@@ -276,9 +248,8 @@ export function createWorkerTurnIpcRecorder(
 								: {}),
 							...rest,
 						},
-						{ onRecorded: () => acknowledge(instanceId, workerId, rest.turnRecordId) },
+						options,
 					),
-				isSuccess: (result) => result.ok,
 				onSuccess: () =>
 					reportRecordedTurnFailure({
 						instanceId,

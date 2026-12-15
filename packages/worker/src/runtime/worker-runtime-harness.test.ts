@@ -874,7 +874,7 @@ describe("worker runtime harness", () => {
 			failures[0]?.type === "worker.turn_failed" && failures[0].payload.errorSummary,
 		).toContain("snapshot");
 		expect(types(harness)).not.toContain("worker.turn_outcome");
-		expect(types(harness)).toContain("worker.lifecycle_parked");
+		expect(types(harness)).not.toContain("worker.lifecycle_parked");
 	});
 
 	it("materializes null-revision credentials without sampling or synchronizing them", async () => {

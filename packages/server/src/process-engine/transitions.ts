@@ -1,4 +1,5 @@
 import {
+	type Actor,
 	isWorkerOwnedTurnType,
 	lifecycleStatusForSelectedTurnType,
 	type MappedTurnItemRef,
@@ -9,34 +10,19 @@ import {
 	type TurnId,
 	type TurnStartRecord,
 } from "@leitwerk-dev/domain";
-import type {
-	ProcessLifecycleEffects,
-	ServerProcessContext,
-	ServerTransitionRequest,
-} from "@leitwerk-dev/process-sdk";
+import type { ServerProcessContext, ServerTransitionRequest } from "@leitwerk-dev/process-sdk";
 import { generateId } from "../db/repo-helpers.js";
 import { tryTransition } from "../domain-logic/process-state-machine.js";
-import {
-	createDeferredExtensionEvent,
-	type DeferredProcessExtensionEvent,
-} from "../effects/post-commit-effect.js";
 import { getProcessTurnGraph, type ProcessGraphRegistry } from "../process-graph.js";
-import type { QueuedProcessInput } from "../process-input-dispatch.js";
+
 import {
 	resolveProductTurnResultMarkdown,
 	resolveSemanticTurnResultMarkdown,
 	type TurnRecordMarkdownLookup,
 } from "../turn-result-markdown.js";
+import { type RejectedDecision, reject } from "./decision.js";
+import { createDeferredExtensionEvent, type Mutation, type WorkerIntent } from "./mutation.js";
 import { pendingTurnWait } from "./turn-wait-state.js";
-import {
-	appendProcessEvent,
-	applyProcessPatchField,
-	createWrites,
-	isWriteBuildFailure,
-	type WorkerIntent,
-	type WriteBuildResult,
-	type Writes,
-} from "./writes.js";
 
 type ProcessWorkerRequirementInput = Pick<ProcessInstance, "selectedTurnId" | "lifecycleStatus"> & {
 	processId?: string | null;
@@ -60,257 +46,186 @@ export function selectedTurnRequiresWorker(
 
 /** Reserves a worker start without creating an attempt; acceptance creates the record. @internal */
 export function reserveSelectedTurnStart(
-	writes: Writes,
-	process: ProcessInstance,
+	mutation: Mutation,
 	turnId: string,
 	turnType: "llm" | "automatic",
 	iteration?: MappedTurnItemRef,
 ): void {
 	const startId = generateId("tsr");
-	writes.turnStartWrites.push({
-		kind: "create",
-		input: {
-			id: startId,
-			instanceId: process.id,
-			turnId,
-			turnType,
-			proposedTurnRecordId: generateId("trn"),
-			startKind: "selected_turn",
-			recoveryTurnRecordId: null,
-			continuation: null,
-			state:
-				turnType === "automatic"
-					? { kind: "starting", start: { kind: "automatic" } }
-					: {
-							kind: "preparation_failed",
-							requestedModelProfileId: process.selectedTurnModelProfileId ?? null,
-							providerOptions: {},
-							code: "model_required",
-							safeSummary: "LLM start requires model preflight",
-						},
-			...(iteration ? { iteration } : {}),
-		},
-	});
-	applyProcessPatchField(writes, process, "currentExecution", {
-		kind: "worker_start",
+	const process = mutation.process;
+	mutation.start = {
 		id: startId,
-	});
-	// Model preflight activates LLM starts before the worker can accept them.
-	if (turnType === "llm") applyProcessPatchField(writes, process, "lifecycleStatus", "error");
-}
-
-/** @internal */
-export interface TurnSelectionWritesInput {
-	/** @internal */
-	fromTurnId?: TurnId | null;
-	/** @internal */
-	toTurnId: TurnId | null;
-	/** @internal */
-	trigger?: TransitionTrigger | string;
-	/** @internal */
-	lifecycleStatus?: ProcessLifecycleStatus;
-	/** @internal */
-	workerIntent?: WorkerIntent;
-	/** @internal */
-	state?: unknown;
-}
-
-function deriveLifecycleStatusForSelectedTurn(
-	processGraphs: ProcessGraphRegistry,
-	processId: string,
-	turnId: TurnId,
-): ProcessLifecycleStatus {
-	const turn = getProcessTurnGraph(processGraphs, processId, turnId);
-	return turn ? lifecycleStatusForSelectedTurnType(turn.turnType) : "active";
-}
-
-/** @internal */
-export function buildTurnSelectionWrites(
-	processGraphs: ProcessGraphRegistry,
-	process: ProcessInstance,
-	input: TurnSelectionWritesInput,
-): WriteBuildResult {
-	if (input.fromTurnId !== undefined && input.fromTurnId !== process.selectedTurnId) {
-		return {
-			ok: false,
-			code: "stale_turn",
-			message: `Process selectedTurnId is '${process.selectedTurnId}', not '${input.fromTurnId}'`,
-		};
-	}
-
-	const targetLifecycleStatus =
-		input.lifecycleStatus ??
-		(input.toTurnId === null
-			? process.lifecycleStatus
-			: deriveLifecycleStatusForSelectedTurn(processGraphs, process.processId, input.toTurnId));
-
+		instanceId: process.id,
+		turnId,
+		turnType,
+		proposedTurnRecordId: generateId("trn"),
+		startKind: "selected_turn",
+		recoveryTurnRecordId: null,
+		continuation: null,
+		state:
+			turnType === "automatic"
+				? { kind: "starting", start: { kind: "automatic" } }
+				: {
+						kind: "preparation_failed",
+						requestedModelProfileId: process.selectedTurnModelProfileId ?? null,
+						providerOptions: {},
+						code: "model_required",
+						safeSummary: "LLM start requires model preflight",
+					},
+		...(iteration ? { iteration } : {}),
+	};
+	mutation.patch.currentExecution = { kind: "worker_start", id: startId };
 	if (
-		input.workerIntent?.kind === "restart_worker" &&
+		turnType === "automatic" &&
+		turnId === mutation.before.selectedTurnId &&
+		mutation.before.lifecycleStatus === "active"
+	)
+		mutation.worker = { kind: "restart_worker" };
+}
+
+type TurnSelection = {
+	fromTurnId?: TurnId | null;
+	toTurnId: TurnId | null;
+	trigger?: TransitionTrigger | string;
+	lifecycleStatus?: ProcessLifecycleStatus;
+	workerIntent?: WorkerIntent;
+	actor?: Actor;
+};
+
+function invalidRestart() {
+	return reject(
+		"invalid_transition",
+		"restart_worker requires a target selected turn that uses a worker",
+	);
+}
+
+/** @internal */
+export function selectTurn(
+	mutation: Mutation,
+	processGraphs: ProcessGraphRegistry,
+	input: TurnSelection,
+): RejectedDecision | undefined {
+	const process = mutation.process;
+	const { toTurnId, trigger, workerIntent } = input;
+	if (input.fromTurnId !== undefined && input.fromTurnId !== process.selectedTurnId)
+		return reject(
+			"stale_turn",
+			`Process selectedTurnId is '${process.selectedTurnId}', not '${input.fromTurnId}'`,
+		);
+
+	const target =
+		toTurnId === null ? undefined : getProcessTurnGraph(processGraphs, process.processId, toTurnId);
+	const lifecycleStatus =
+		input.lifecycleStatus ??
+		(target
+			? lifecycleStatusForSelectedTurnType(target.turnType)
+			: toTurnId === null
+				? process.lifecycleStatus
+				: "active");
+	if (
+		workerIntent?.kind === "restart_worker" &&
 		!selectedTurnRequiresWorker(processGraphs, {
 			processId: process.processId,
-			selectedTurnId: input.toTurnId,
-			lifecycleStatus: targetLifecycleStatus,
+			selectedTurnId: toTurnId,
+			lifecycleStatus,
 		})
-	) {
-		return {
-			ok: false,
-			code: "invalid_transition",
-			message: "restart_worker requires a target selected turn that uses a worker",
-		};
-	}
+	)
+		return invalidRestart();
 
-	if (input.toTurnId === null) {
-		if (
-			targetLifecycleStatus !== "completed" &&
-			targetLifecycleStatus !== "aborted" &&
-			targetLifecycleStatus !== "discovered"
-		) {
-			return {
-				ok: false,
-				code: "invalid_transition",
-				message:
-					"Clearing selectedTurnId requires lifecycleStatus discovered, completed, or aborted",
-			};
-		}
-	} else if (input.toTurnId !== process.selectedTurnId) {
+	if (toTurnId === null) {
+		if (!["discovered", "completed", "aborted"].includes(lifecycleStatus))
+			return reject(
+				"invalid_transition",
+				"Clearing selectedTurnId requires lifecycleStatus discovered, completed, or aborted",
+			);
+	} else if (toTurnId !== process.selectedTurnId) {
 		const transition = tryTransition(
 			processGraphs,
 			process.processId,
 			process.selectedTurnId,
-			input.trigger,
-			input.toTurnId,
+			trigger,
+			toTurnId,
 			process.lifecycleStatus,
 		);
-		if (!transition.ok) {
-			return {
-				ok: false,
-				code: transition.code,
-				message: transition.message,
-			};
-		}
+		if (!transition.ok) return reject(transition.code, transition.message);
 	}
 
-	const writes = createWrites({ workerIntent: input.workerIntent ?? { kind: "reconcile" } });
-	applyProcessPatchField(writes, process, "selectedTurnId", input.toTurnId);
-	applyProcessPatchField(writes, process, "lifecycleStatus", targetLifecycleStatus);
-	// A worker-owned turn reserves its future record before a worker is allowed
-	// to run. This deliberately creates no attempt/turn record.
-	if (input.toTurnId && targetLifecycleStatus === "active") {
-		const target = getProcessTurnGraph(processGraphs, process.processId, input.toTurnId);
-		if (target?.turnType === "llm" || target?.turnType === "automatic") {
-			reserveSelectedTurnStart(writes, process, input.toTurnId, target.turnType);
-		}
-	} else if (
-		input.toTurnId === null ||
-		targetLifecycleStatus === "waiting" ||
-		targetLifecycleStatus === "completed" ||
-		targetLifecycleStatus === "aborted"
-	) {
-		applyProcessPatchField(writes, process, "currentExecution", null);
+	mutation.worker = workerIntent;
+	mutation.patch.selectedTurnId = toTurnId;
+	mutation.patch.lifecycleStatus = lifecycleStatus;
+	if (toTurnId && lifecycleStatus === "active") {
+		if (target?.turnType === "llm" || target?.turnType === "automatic")
+			reserveSelectedTurnStart(mutation, toTurnId, target.turnType);
+	} else if (toTurnId === null || ["waiting", "completed", "aborted"].includes(lifecycleStatus)) {
+		mutation.patch.currentExecution = null;
 	}
 
-	if (process.selectedTurnId !== input.toTurnId) {
-		appendProcessEvent(writes, process, {
-			eventType: "turn_selected",
-			level: "info",
-			message:
-				input.toTurnId === null
-					? `Lifecycle moved to ${targetLifecycleStatus}`
-					: `Selected turn ${input.toTurnId}`,
-			data: {
-				fromTurnId: process.selectedTurnId,
-				toTurnId: input.toTurnId,
-				fromLifecycleStatus: process.lifecycleStatus,
-				toLifecycleStatus: targetLifecycleStatus,
-				...(input.trigger !== undefined ? { trigger: input.trigger } : {}),
+	if (process.selectedTurnId !== toTurnId) {
+		mutation.event(
+			{
+				eventType: "turn_selected",
+				level: "info",
+				message:
+					toTurnId === null ? `Lifecycle moved to ${lifecycleStatus}` : `Selected turn ${toTurnId}`,
+				data: {
+					fromTurnId: process.selectedTurnId,
+					toTurnId,
+					fromLifecycleStatus: process.lifecycleStatus,
+					toLifecycleStatus: lifecycleStatus,
+					...(trigger !== undefined ? { trigger } : {}),
+				},
 			},
-		});
+			input.actor,
+		);
 	}
-
-	return writes;
 }
 
-export function buildServerTransitionWrites<TState = unknown>(
+export function applyTransition<TState = unknown>(
+	mutation: Mutation,
 	processGraphs: ProcessGraphRegistry,
-	process: ProcessInstance,
 	request: ServerTransitionRequest<TState>,
-): WriteBuildResult {
-	const targetTurnId = request.turnId;
+): RejectedDecision | undefined {
+	const { turnId, lifecycleStatus, state, trigger } = request;
 	const runtime = request.effect?.runtime;
-	const workerIntent: WorkerIntent | undefined =
-		runtime === "reconcile" || runtime === "restart_worker" ? { kind: runtime } : undefined;
-
-	if (targetTurnId !== undefined) {
-		const selectionWrites = buildTurnSelectionWrites(processGraphs, process, {
-			fromTurnId: process.selectedTurnId,
-			toTurnId: targetTurnId,
-			trigger: request.trigger,
-			lifecycleStatus: request.lifecycleStatus,
+	const workerIntent = runtime === "restart_worker" ? ({ kind: runtime } as const) : undefined;
+	if (turnId !== undefined) {
+		const failure = selectTurn(mutation, processGraphs, {
+			toTurnId: turnId,
+			trigger,
+			lifecycleStatus,
 			workerIntent,
-			state: request.state,
 		});
-		if (isWriteBuildFailure(selectionWrites)) {
-			return selectionWrites;
-		}
-		if (request.state !== undefined) {
-			applyProcessPatchField(selectionWrites, process, "stateJson", JSON.stringify(request.state));
-		}
-		return selectionWrites;
+		if (failure) return failure;
+	} else {
+		const process = mutation.process;
+		if (
+			runtime === "restart_worker" &&
+			!selectedTurnRequiresWorker(processGraphs, {
+				processId: process.processId,
+				selectedTurnId: process.selectedTurnId,
+				lifecycleStatus: lifecycleStatus ?? process.lifecycleStatus,
+			})
+		)
+			return invalidRestart();
+		if (runtime) mutation.worker = workerIntent;
+		if (lifecycleStatus !== undefined) mutation.patch.lifecycleStatus = lifecycleStatus;
 	}
-
-	const stateWrites = createWrites();
-	if (request.state !== undefined) {
-		applyProcessPatchField(stateWrites, process, "stateJson", JSON.stringify(request.state));
-	}
-
-	if (
-		runtime === "restart_worker" &&
-		!selectedTurnRequiresWorker(processGraphs, {
-			processId: process.processId,
-			selectedTurnId: process.selectedTurnId,
-			lifecycleStatus: request.lifecycleStatus ?? process.lifecycleStatus,
-		})
-	) {
-		return {
-			ok: false,
-			code: "invalid_transition",
-			message: "restart_worker requires a target selected turn that uses a worker",
-		};
-	}
-	if (workerIntent) {
-		stateWrites.workerIntent = workerIntent;
-	}
-
-	if (request.lifecycleStatus !== undefined) {
-		applyProcessPatchField(stateWrites, process, "lifecycleStatus", request.lifecycleStatus);
-	}
-
-	return stateWrites;
+	if (state !== undefined) mutation.patch.stateJson = JSON.stringify(state);
 }
 
-/** Correlate a transition with the worker start it reserves, before worker acceptance. */
-export function transitionStartReferences(writes: Writes): {
+/** Read the final target during commit. An empty mapped run can skip a provisional start. */
+export function transitionStartReferences(mutation: Mutation): {
 	targetStartId?: string;
 	targetTurnRecordId?: string;
 } {
-	const start = writes.turnStartWrites.find((write) => write.kind === "create");
-	return start
-		? { targetStartId: start.input.id, targetTurnRecordId: start.input.proposedTurnRecordId }
-		: {};
+	const start = mutation.start ?? pendingTurnWait(mutation.process)?.start;
+	return start ? { targetStartId: start.id, targetTurnRecordId: start.proposedTurnRecordId } : {};
 }
 
-/** @internal */
-export interface RecoveryStartWritesInput {
-	/** @internal */
-	process: ProcessInstance;
-	/** @internal */
-	failedRun: ProcessTurnRecord;
-	/** @internal */
-	acceptedStart: TurnStartRecord;
-}
-
-export function buildRecoveryStartWrites(
-	{ process, failedRun, acceptedStart }: RecoveryStartWritesInput,
+export function reserveRecoveryStart(
+	mutation: Mutation,
+	failedRun: ProcessTurnRecord,
+	acceptedStart: TurnStartRecord,
 	recovery:
 		| { startKind: "retry"; turnType: "llm" | "automatic"; continuation: null }
 		| {
@@ -318,7 +233,7 @@ export function buildRecoveryStartWrites(
 				turnType: "llm";
 				continuation: NonNullable<TurnStartRecord["continuation"]>;
 		  },
-): Writes {
+): void {
 	if (
 		acceptedStart.state.kind !== "accepted" ||
 		(recovery.startKind === "continue" && acceptedStart.state.start.kind !== "llm")
@@ -329,75 +244,78 @@ export function buildRecoveryStartWrites(
 				: "Continue requires an accepted LLM start",
 		);
 	}
-	const plan = createWrites({ workerIntent: { kind: "restart_worker" } });
+	mutation.worker = { kind: "restart_worker" };
 	const startId = generateId("tsr");
 	const provenance = failedRun.modelSelectionProvenance ?? {
 		kind: "inherited" as const,
 		source: "legacy_persisted" as const,
 	};
-	plan.turnStartWrites.push({
-		kind: "create",
-		input: {
-			...recovery,
-			id: startId,
-			instanceId: process.id,
-			turnId: failedRun.turnId,
-			proposedTurnRecordId: generateId("trn"),
-			recoveryTurnRecordId: failedRun.id,
-			iteration: failedRun.iteration ?? null,
-			state:
-				recovery.turnType === "automatic"
-					? { kind: "starting", start: { kind: "automatic" } }
-					: {
-							kind: "preparation_failed",
-							requestedModelProfileId: failedRun.modelProfileId,
-							providerOptions:
-								acceptedStart.state.start.kind === "llm"
-									? { ...acceptedStart.state.start.providerOptions }
-									: {},
-							code: "model_required",
-							safeSummary: `Model selection is pending ${recovery.startKind} preparation`,
-							modelSelectionProvenance: provenance,
-						},
-		},
-	});
-	applyProcessPatchField(plan, process, "selectedTurnId", failedRun.turnId);
-	applyProcessPatchField(plan, process, "lifecycleStatus", "active");
-	applyProcessPatchField(plan, process, "currentExecution", { kind: "worker_start", id: startId });
+	mutation.start = {
+		...recovery,
+		id: startId,
+		instanceId: mutation.before.id,
+		turnId: failedRun.turnId,
+		proposedTurnRecordId: generateId("trn"),
+		recoveryTurnRecordId: failedRun.id,
+		iteration: failedRun.iteration ?? null,
+		state:
+			recovery.turnType === "automatic"
+				? { kind: "starting", start: { kind: "automatic" } }
+				: {
+						kind: "preparation_failed",
+						requestedModelProfileId: failedRun.modelProfileId,
+						providerOptions:
+							acceptedStart.state.start.kind === "llm"
+								? { ...acceptedStart.state.start.providerOptions }
+								: {},
+						code: "model_required",
+						safeSummary: `Model selection is pending ${recovery.startKind} preparation`,
+						modelSelectionProvenance: provenance,
+					},
+	};
+	mutation.patch.selectedTurnId = failedRun.turnId;
+	mutation.patch.lifecycleStatus = "active";
+	mutation.patch.currentExecution = { kind: "worker_start", id: startId };
 	if (failedRun.modelProfileId !== null) {
-		applyProcessPatchField(plan, process, "selectedTurnModelProfileId", failedRun.modelProfileId);
-		applyProcessPatchField(plan, process, "selectedTurnModelKind", provenance.kind);
-		applyProcessPatchField(plan, process, "selectedTurnModelSource", provenance.source);
+		mutation.patch.selectedTurnModelProfileId = failedRun.modelProfileId;
+		mutation.patch.selectedTurnModelKind = provenance.kind;
+		mutation.patch.selectedTurnModelSource = provenance.source;
 	}
-	return plan;
 }
 
-export function createProcessPlanCollector<TParams, TState>(
-	input: Pick<
-		ServerProcessContext<TParams, TState>,
-		"process" | "projects" | "params" | "state"
-	> & {
+/** Both server actions and turn outcomes plan against one stable context. @internal */
+export function createProcessPlan<TParams, TState>(
+	mutation: Mutation,
+	input: Pick<ServerProcessContext<TParams, TState>, "projects" | "params" | "state"> & {
 		turnRecords: TurnRecordMarkdownLookup;
+		processGraphs: ProcessGraphRegistry;
 	},
+	source: { kind: "action"; actor?: Actor } | { kind: "outcome" },
 ) {
-	const queuedInputs: QueuedProcessInput[] = [];
-	const emittedEvents: DeferredProcessExtensionEvent[] = [];
-	const lifecycleEffects: ProcessLifecycleEffects[] = [];
-	let transitionRequest: ServerTransitionRequest<TState> | null = null;
+	const { process } = mutation;
+	let transition: ServerTransitionRequest<TState> | undefined;
+	let lifecycleStatus: ProcessLifecycleStatus | undefined;
+	let invalidInput: RejectedDecision | undefined;
 	const context: ServerProcessContext<TParams, TState> = {
-		process: input.process,
+		process,
 		projects: input.projects,
 		params: input.params,
 		state: input.state,
 		async transition(next) {
-			transitionRequest = next;
+			transition = next;
 		},
 		emitEvent(eventType, data) {
-			emittedEvents.push(createDeferredExtensionEvent(input.process.id, eventType, data));
+			const event = createDeferredExtensionEvent(process.id, eventType, data);
+			mutation.extensionEvents.push(event);
+			if (source.kind === "outcome") {
+				mutation.write(({ repos }) => {
+					repos.events.create({ instanceId: process.id, eventType, data: { ...event.payload } });
+				});
+			}
 		},
 		readSemanticTurnResultMarkdown(ref) {
 			return resolveSemanticTurnResultMarkdown({
-				process: input.process,
+				process,
 				semanticEntryRefKey: ref,
 				turnRecords: input.turnRecords,
 				required: false,
@@ -405,31 +323,44 @@ export function createProcessPlanCollector<TParams, TState>(
 		},
 		readProductTurnResultMarkdown(productName) {
 			return resolveProductTurnResultMarkdown({
-				process: input.process,
+				process,
 				productName,
 				turnRecords: input.turnRecords,
 				required: false,
 			});
 		},
-		queueInput(queued) {
-			queuedInputs.push({
-				source: queued.source,
-				kind: queued.kind,
-				target: queued.target ?? null,
-				bodyMarkdown: queued.bodyMarkdown,
-			});
+		queueInput({ source: origin, kind, target, bodyMarkdown }) {
+			invalidInput ??= mutation.queue(
+				[{ source: origin, kind, target: target ?? null, bodyMarkdown }],
+				source.kind === "action" ? source.actor : undefined,
+			);
 		},
-		applyLifecycleEffects(effects) {
-			lifecycleEffects.push(effects);
+		applyLifecycleEffects({ processPatch, broadcasts }) {
+			const { lifecycleStatus: status, ...patch } = processPatch ?? {};
+			if (status !== undefined) lifecycleStatus = status;
+			mutation.effects({ processPatch: patch, broadcasts });
 		},
 	};
 	return {
 		context,
-		queuedInputs,
-		emittedEvents,
-		lifecycleEffects,
-		get transitionRequest() {
-			return transitionRequest;
+		finish() {
+			if (invalidInput) return reject("invalid_process_state", invalidInput.message);
+			if (transition) {
+				const failure = applyTransition(mutation, input.processGraphs, transition);
+				if (failure) return failure;
+			}
+			// A route that leaves the lifecycle unchanged must preserve an authored wait.
+			if (
+				lifecycleStatus !== undefined &&
+				mutation.process.lifecycleStatus === process.lifecycleStatus
+			) {
+				mutation.patch.lifecycleStatus = lifecycleStatus;
+				if (lifecycleStatus !== "active" && mutation.start) {
+					mutation.start = undefined;
+					mutation.patch.currentExecution = null;
+					mutation.worker = undefined;
+				}
+			}
 		},
 	};
 }

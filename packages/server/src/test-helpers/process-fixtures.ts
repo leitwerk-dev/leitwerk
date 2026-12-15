@@ -18,8 +18,8 @@ import { createTestLlmTurn } from "./turn-fixtures.js";
 
 export function createFixtureLlmTurn(
 	description: string,
-	overrides: Partial<LlmTurnDefinition<string, Record<string, never>, Record<string, never>>> = {},
-): LlmTurnDefinition<string, Record<string, never>, Record<string, never>> {
+	overrides: Partial<LlmTurnDefinition> = {},
+): LlmTurnDefinition {
 	return llmTurn({
 		availableTools: [],
 		description,
@@ -33,8 +33,8 @@ export function createFixtureLlmTurn(
 }
 
 export function createFixtureHumanTurn(
-	overrides: Partial<HumanTurnDefinition<Record<string, never>, Record<string, never>>> = {},
-): HumanTurnDefinition<Record<string, never>, Record<string, never>> {
+	overrides: Partial<HumanTurnDefinition> = {},
+): HumanTurnDefinition {
 	return humanTurn({
 		description: "Review",
 		reviewSemanticRef: "plan",
@@ -51,17 +51,15 @@ export function createFixtureHumanTurn(
 
 export function createFixtureAutomaticTurn(
 	description = "Automatic turn",
-): AutomaticTurnDefinition<"done", Record<string, never>, Record<string, never>> {
-	return automaticTurn<Record<string, never>, Record<string, never>, "done">({
+): AutomaticTurnDefinition<"done"> {
+	return automaticTurn({
 		description,
 		run: async () => ({ outcome: "done", params: {} }),
 		turnEnd: { outcome: "done", params: {}, complete: true },
 	});
 }
 
-function ensureFixtureTurnIsValid(
-	definition: TurnDefinition<Record<string, never>, Record<string, never>>,
-): TurnDefinition<Record<string, never>, Record<string, never>> {
+function ensureFixtureTurnIsValid(definition: TurnDefinition): TurnDefinition {
 	if (definition.kind === "human" && Object.keys(definition.actions).length === 0) {
 		return {
 			...definition,
@@ -78,7 +76,7 @@ function ensureFixtureTurnIsValid(
 		return {
 			...definition,
 			turnEnd: { outcome: "done", params: {}, complete: true },
-		} as TurnDefinition<Record<string, never>, Record<string, never>>;
+		};
 	}
 	return definition;
 }
@@ -87,11 +85,11 @@ export function createFixtureProcess(input: {
 	id: string;
 	entry: TurnId;
 	alternateEntries?: readonly TurnId[];
-	turns?: Record<string, TurnDefinition<Record<string, never>, Record<string, never>>>;
-}): ExtensionProcessDefinition<Record<string, never>, Record<string, never>> {
+	turns?: Record<string, TurnDefinition>;
+}): ExtensionProcessDefinition {
 	const turns = input.turns ?? {};
 	const entries = [input.entry, ...(input.alternateEntries ?? [])];
-	return defineProcess<Record<string, never>, Record<string, never>>({
+	return defineProcess({
 		id: input.id,
 		displayName: input.id,
 		entry: input.entry,
@@ -129,7 +127,7 @@ export function withActionOverrides<P, S>(
 
 export function createTurnOwnershipFixtureProcess(
 	id = "turn_ownership_process",
-): ExtensionProcessDefinition<Record<string, never>, Record<string, never>> {
+): ExtensionProcessDefinition {
 	return createFixtureProcess({
 		id,
 		entry: "llm_turn",

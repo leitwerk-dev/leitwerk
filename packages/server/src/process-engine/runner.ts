@@ -1,324 +1,239 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
-import { runPostCommitEffectList } from "../effects/post-commit-runner.js";
-import { type DecideResult, type Decision, type RejectedDecision, reject } from "./decision.js";
+import { createNotifications } from "../post-commit.js";
+import { buildInputQueuedFrames, dispatchProcessInputs } from "../process-input-dispatch.js";
 import {
-	logProcessEngineError,
-	publicEngineFailureMessage,
-	publicInternalEngineFailureMessage,
-} from "./internal-failures.js";
-import type {
-	OperationData,
-	OperationInput,
-	OperationInputBase,
-	OperationMessages,
-	OperationSpec,
-} from "./operation.js";
-import { record } from "./recorder.js";
-import type { EngineFailure, EngineResult, ProcessEngineDeps, RecordedDecision } from "./types.js";
+	createProcessOperationCoordinator,
+	type ProcessOperationCoordinator,
+} from "../process-operation-coordinator.js";
+import type { WorkerSupervisor } from "../supervisor/worker-supervisor.js";
+import { type OperationSpec, type RejectedDecision, reject } from "./decision.js";
+import { logProcessEngineError, publicEngineFailureMessage } from "./internal-failures.js";
+import {
+	commitMutation,
+	type DeferredEffects,
+	type DeferredProcessExtensionEvent,
+	Mutation,
+	type WorkerIntent,
+} from "./mutation.js";
+import { prepareMutation } from "./preparation.js";
+import { selectedTurnRequiresWorker } from "./transitions.js";
+import type { EngineFailure, EngineResult, EngineSuccess, ProcessEngineDeps } from "./types.js";
 
-/** @internal */
-export type ReactionFailureCode =
-	| "input_dispatch_failed"
-	| "worker_reconcile_failed"
-	| "post_commit_failed";
+// A committed restart can overtake an earlier graceful shutdown. Serialize worker
+// changes separately from the durable lock, preempting that shutdown on restart.
+const workerOperations = new WeakMap<WorkerSupervisor, ProcessOperationCoordinator>();
 
-/** @internal */
-export type ReactionResult =
-	| { ok: true }
-	| { ok: false; code: ReactionFailureCode; message: string };
-
-/** @internal */
-export async function dispatchReactions<
-	TOp extends OperationSpec<string, OperationInputBase, unknown>,
->(
-	deps: ProcessEngineDeps,
-	recorded: RecordedDecision<TOp>,
-	messages: OperationMessages = {},
-	options: { reportBestEffortFailures?: boolean } = {},
-): Promise<ReactionResult> {
-	/**
-	 * Reaction invariant: outside-world work runs only after durable recording and
-	 * after the per-process lock has been released. Extension events are reactions;
-	 * they are never emitted while the engine holds the process lock.
-	 *
-	 * Worker/input invariant: worker reconciliation and input dispatch happen here,
-	 * after inputs have already been persisted by record(...).
-	 */
-	const result = await runPostCommitEffectList(
-		deps,
-		recorded.reactions,
-		messages,
-		{
-			logger: deps.logger,
-			operationKind: recorded.operationKind,
-			stage: "post_commit",
-		},
-		options,
+// An extension listener may have committed a retry while notifications were in flight.
+function stillCurrent(deps: ProcessEngineDeps, process: ProcessInstance) {
+	const current = deps.processes.getById(process.id);
+	return (
+		current?.selectedTurnId === process.selectedTurnId &&
+		current.lifecycleStatus === process.lifecycleStatus &&
+		current.currentExecution?.id === process.currentExecution?.id
 	);
-	if (result.ok) return result;
-	if (result.code === "input_dispatch_failed" || result.code === "worker_reconcile_failed") {
-		return { ok: false, code: result.code, message: result.message };
-	}
-	return { ok: false, code: "post_commit_failed", message: result.message };
 }
 
-function resolveMessages<TOp extends OperationSpec<string, OperationInputBase, unknown>>(
-	operation: TOp,
-	input: OperationInput<TOp>,
-): OperationMessages {
-	if (!operation.messages) {
-		return {};
-	}
-	return typeof operation.messages === "function" ? operation.messages(input) : operation.messages;
-}
-
-function shouldReportBestEffortFailures<
-	TOp extends OperationSpec<string, OperationInputBase, unknown>,
->(operation: TOp, input: OperationInput<TOp>): boolean {
-	return typeof operation.reportBestEffortFailures === "function"
-		? operation.reportBestEffortFailures(input)
-		: operation.reportBestEffortFailures === true;
-}
-
-function mapPreCommitFailure<T>(
-	failure: RejectedDecision<T>,
-	initialProcess: EngineFailure<T>["process"],
-): EngineFailure<T> {
-	return {
-		ok: false,
-		code: failure.code,
-		message: publicEngineFailureMessage({
-			code: failure.code,
-			message: failure.message,
-			stage: "pre_commit",
-		}),
-		...(initialProcess ? { process: initialProcess } : {}),
-		...(failure.data !== undefined ? { data: failure.data } : {}),
-		stage: "pre_commit",
-	};
-}
-
-function mapPostCommitFailure<T>(
-	recorded: RecordedDecision<OperationSpec<string, OperationInputBase, T>>,
-	failure: { code: string; message: string },
-): EngineFailure<T> {
-	return {
-		ok: false,
-		code: failure.code,
-		message: publicEngineFailureMessage({
-			code: failure.code,
-			message: failure.message,
-			stage: "post_commit",
-		}),
-		process: recorded.process,
-		data: recorded.data,
-		...(recorded.turnSelectionChange ? { turnSelectionChange: recorded.turnSelectionChange } : {}),
-		stage: "post_commit",
-	};
-}
-
-function mapSuccess<T>(recorded: RecordedDecision<OperationSpec<string, OperationInputBase, T>>) {
-	return {
-		ok: true as const,
-		process: recorded.process,
-		data: recorded.data,
-		...(recorded.turnSelectionChange ? { turnSelectionChange: recorded.turnSelectionChange } : {}),
-	};
-}
-
-export function createEngineRunner(
+async function reconcileWorker(
 	deps: ProcessEngineDeps,
-	options: {
-		afterSuccess?: (instanceId: string) => Promise<void>;
-	} = {},
+	process: ProcessInstance,
+	intent?: WorkerIntent,
 ) {
-	return async function run<TOp extends OperationSpec<string, OperationInputBase, unknown>>(
-		operation: TOp,
-		input: OperationInput<TOp>,
-	): Promise<EngineResult<OperationData<TOp>>> {
-		/**
-		 * Engine invariant: one operation for a process instance is serialized from
-		 * decision through durable recording. Reactions are intentionally dispatched
-		 * after runExclusive(...) returns, so broadcasts, worker supervision, input
-		 * dispatch, and extension events cannot deadlock the process lock.
-		 */
-		type LockedOutcome =
-			| {
-					kind: "pre_commit_failed";
-					failure: RejectedDecision<OperationData<TOp>>;
-					initialProcess: ProcessInstance | null;
-			  }
-			| {
-					kind: "post_commit_failed";
-					failure: { code: string; message: string };
-					recorded: RecordedDecision<TOp>;
-			  }
-			| { kind: "recorded"; recorded: RecordedDecision<TOp> };
-
-		const lockedOutcome = await deps.processOperations.runExclusive(
-			input.instanceId,
-			async (): Promise<LockedOutcome> => {
-				const process = deps.processes.getById(input.instanceId);
-				if (!process) {
-					return {
-						kind: "pre_commit_failed",
-						failure: reject("process_not_found", "Process not found"),
-						initialProcess: null,
-					};
+	const supervisor = deps.getSupervisor();
+	if (!supervisor) {
+		if (intent?.kind === "abort_turn" || intent?.kind === "restart_worker")
+			throw new Error("worker supervisor not available");
+		return false;
+	}
+	let operations = workerOperations.get(supervisor);
+	if (!operations) {
+		operations = createProcessOperationCoordinator();
+		workerOperations.set(supervisor, operations);
+	}
+	const { id } = process;
+	const restart = intent?.kind === "restart_worker";
+	return operations.runExclusive(
+		id,
+		async () => {
+			if (!stillCurrent(deps, process)) return false;
+			if (intent?.kind === "stop_with_reason") {
+				await supervisor.stopWorker(id, intent.reason);
+				return false;
+			}
+			const worker = supervisor.getWorker(id);
+			if (intent?.kind === "abort_turn") {
+				if (!worker) throw new Error("no active worker available");
+				supervisor.abortTurn(id, intent.reason);
+				return false;
+			}
+			if (worker) {
+				const reason = restart
+					? "restart_worker"
+					: (process.selectedTurnId ?? process.lifecycleStatus);
+				await supervisor.stopWorker(id, `turn_changed:${reason}`);
+				if (!stillCurrent(deps, process)) return false;
+			}
+			if (!restart && !selectedTurnRequiresWorker(deps.processGraphs, process)) return false;
+			await supervisor.spawnWorker(id);
+			return true;
+		},
+		restart
+			? () => {
+					if (stillCurrent(deps, process)) supervisor.getWorker(id)?.kill("SIGKILL");
 				}
-				if (operation.admission === "new_turn" && deps.isNewTurnBlocked?.(input.instanceId)) {
-					return {
-						kind: "pre_commit_failed",
-						failure: reject(
+			: undefined,
+	);
+}
+
+async function dispatch<Input extends { instanceId: string }, Data>(
+	deps: ProcessEngineDeps,
+	{ process, turnSelectionChange }: EngineSuccess<Data>,
+	{ frames, events, inputs, worker, afterInputs }: DeferredEffects,
+	log: (code: string, err: unknown) => void,
+	operation: OperationSpec<Input, Data>,
+	input: Input,
+) {
+	const notifications = createNotifications(deps.broadcaster, log);
+	const emit = (event: DeferredProcessExtensionEvent) =>
+		notifications.attempt("extension_event_failed", () =>
+			deps.extensionHost?.emit(event.type, event.payload),
+		);
+	for (const frame of frames) await notifications.broadcast(frame);
+	let started = false;
+	try {
+		// Selection changes reconcile before notifying extensions. Explicit worker
+		// requests run after input frames, so subscribers see the durable queue first.
+		if (!worker && turnSelectionChange) started = await reconcileWorker(deps, process);
+		for (const event of events) await emit(event);
+		for (const frame of buildInputQueuedFrames(process.id, inputs))
+			await notifications.broadcast(frame);
+		if (worker) started = await reconcileWorker(deps, process, worker);
+	} catch (error) {
+		log("worker_reconcile_failed", error);
+		return {
+			code: "worker_reconcile_failed",
+			message:
+				operation.reconcileErrorMessage ?? "Failed to reconcile worker for selected-turn change",
+		};
+	}
+	// A newly spawned worker reads the persisted queue during startup.
+	if (inputs.length && !started && stillCurrent(deps, process)) {
+		try {
+			// A later commit can finish its hooks first. Replay pending rows in sequence;
+			// the worker deduplicates by input ID and ignores consumed sequences.
+			await dispatchProcessInputs(
+				{ supervisor: deps.getSupervisor() },
+				process.id,
+				deps.inputs.listUnconsumed(process.id),
+				{
+					spawnIfMissing: selectedTurnRequiresWorker(deps.processGraphs, process),
+				},
+			);
+		} catch (error) {
+			log("input_dispatch_failed", error);
+			return {
+				code: "input_dispatch_failed",
+				message:
+					operation.dispatchErrorMessage?.(input) ??
+					"Failed to deliver queued inputs to the worker",
+			};
+		}
+	}
+	for (const event of afterInputs) await emit(event);
+	if (operation.reportBestEffortFailures?.(input) && !notifications.result.ok)
+		return { code: "post_commit_failed", message: notifications.result.message };
+}
+
+function preCommitFailure<Data>(
+	failure: RejectedDecision<Data>,
+	process?: ProcessInstance,
+): EngineFailure<Data> {
+	return {
+		...failure,
+		stage: "pre_commit",
+		message: publicEngineFailureMessage({ ...failure, stage: "pre_commit" }),
+		...(process ? { process } : {}),
+	};
+}
+
+export function createEngineRunner(deps: ProcessEngineDeps) {
+	return async function run<Input extends { instanceId: string }, Data>(
+		operation: OperationSpec<Input, Data>,
+		input: NoInfer<Input>,
+	): Promise<EngineResult<Data>> {
+		const { instanceId } = input;
+		const context = { instanceId, operationKind: operation.kind };
+		const outcome = await deps.processOperations.runExclusive(
+			instanceId,
+			async (): Promise<
+				EngineFailure<Data> | { ok: true; result: EngineSuccess<Data>; effects: DeferredEffects }
+			> => {
+				const before = deps.processes.getById(instanceId);
+				if (!before) return preCommitFailure(reject("process_not_found", "Process not found"));
+				if (operation.admission === "new_turn" && deps.isNewTurnBlocked?.(instanceId))
+					return preCommitFailure(
+						reject(
 							"session_transfer_in_progress",
 							"A local session transfer is waiting for a stable process snapshot",
 						),
-						initialProcess: process,
-					};
-				}
-
-				let decision: DecideResult<OperationData<TOp>>;
-				try {
-					decision = (await operation.decide(
-						{
-							deps,
-							instanceId: input.instanceId,
-							process,
-						},
-						input,
-					)) as DecideResult<OperationData<TOp>>;
-				} catch (error) {
-					logProcessEngineError(deps.logger, {
-						err: error,
-						operationKind: operation.kind,
-						instanceId: input.instanceId,
-						stage: "pre_commit",
-						code: "operation_failed",
-					});
-					return {
-						kind: "pre_commit_failed",
-						failure: reject(
-							"operation_failed",
-							publicInternalEngineFailureMessage("operation_failed", "pre_commit"),
-						),
-						initialProcess: process,
-					};
-				}
-
-				if (!decision.ok) {
-					return {
-						kind: "pre_commit_failed",
-						failure: decision as RejectedDecision<OperationData<TOp>>,
-						initialProcess: process,
-					};
-				}
-
-				try {
-					const recordResult = await record(
-						deps,
-						operation,
-						input,
-						process,
-						decision as Decision<OperationData<TOp>>,
+						before,
 					);
-					if (!recordResult.ok) {
-						if (recordResult.stage === "post_commit") {
-							return {
-								kind: "post_commit_failed",
-								failure: {
-									code: recordResult.code,
-									message: recordResult.message,
-								},
-								recorded: recordResult.recorded,
-							};
-						}
-						return {
-							kind: "pre_commit_failed",
-							failure: reject(recordResult.code, recordResult.message),
-							initialProcess: process,
+
+				let code = "operation_failed";
+				try {
+					const decision = await operation.decide({ deps, instanceId, process: before }, input);
+					if (!decision.ok) return preCommitFailure(decision, before);
+					code = "record_failed";
+					const mutation = decision.mutation ?? new Mutation(before);
+					if (mutation.before.id !== instanceId)
+						throw new Error("Cannot commit a mutation for a different process");
+					const failure = await prepareMutation(deps, mutation, decision.metadata);
+					if (failure) return preCommitFailure(failure, before);
+					const { process, effects } = commitMutation(deps, mutation);
+					const result: EngineSuccess<Data> = { ok: true, process, data: decision.data };
+					if (
+						before.selectedTurnId !== process.selectedTurnId ||
+						before.lifecycleStatus !== process.lifecycleStatus
+					) {
+						result.turnSelectionChange = {
+							fromTurnId: before.selectedTurnId,
+							toTurnId: process.selectedTurnId,
+							fromLifecycleStatus: before.lifecycleStatus,
+							toLifecycleStatus: process.lifecycleStatus,
 						};
 					}
-					return { kind: "recorded", recorded: recordResult.recorded };
-				} catch (error) {
-					logProcessEngineError(deps.logger, {
-						err: error,
-						operationKind: operation.kind,
-						instanceId: input.instanceId,
-						stage: "pre_commit",
-						code: "record_failed",
-					});
-					return {
-						kind: "pre_commit_failed",
-						failure: reject(
-							"record_failed",
-							publicInternalEngineFailureMessage("record_failed", "pre_commit"),
-						),
-						initialProcess: process,
-					};
+					return { ok: true, result, effects };
+				} catch (err) {
+					logProcessEngineError(deps.logger, { ...context, stage: "pre_commit", code, err });
+					return preCommitFailure(reject(code, ""), before);
 				}
 			},
 		);
-
-		if (lockedOutcome.kind === "pre_commit_failed") {
-			return mapPreCommitFailure(lockedOutcome.failure, lockedOutcome.initialProcess);
-		}
-
-		const { recorded } = lockedOutcome;
+		if (!outcome.ok) return outcome;
+		// ADR-023: release the lock before acknowledging the worker or calling any handlers.
+		const { result, effects } = outcome;
+		const log = (code: string, err: unknown) =>
+			logProcessEngineError(deps.logger, { ...context, stage: "post_commit", code, err });
+		const failed = ({ code, message }: { code: string; message: string }): EngineFailure<Data> => ({
+			...result,
+			ok: false,
+			stage: "post_commit",
+			code,
+			message: publicEngineFailureMessage({ code, message, stage: "post_commit" }),
+		});
 		try {
-			operation.afterRecord?.(input, recorded.data);
-		} catch (error) {
-			logProcessEngineError(deps.logger, {
-				err: error,
-				operationKind: operation.kind,
-				instanceId: input.instanceId,
-				stage: "post_commit",
-				code: "after_record_callback_failed",
-			});
-		}
-		if (lockedOutcome.kind === "post_commit_failed") {
-			return mapPostCommitFailure(
-				lockedOutcome.recorded as RecordedDecision<
-					OperationSpec<string, OperationInputBase, OperationData<TOp>>
-				>,
-				lockedOutcome.failure,
-			);
+			operation.afterRecord?.(input, result.data);
+		} catch (err) {
+			log("after_record_callback_failed", err);
 		}
 		try {
-			await deps.afterRecord?.(recorded.process);
-			const dispatchResult = await dispatchReactions(
-				deps,
-				recorded,
-				resolveMessages(operation, input),
-				{ reportBestEffortFailures: shouldReportBestEffortFailures(operation, input) },
-			);
-			if (!dispatchResult.ok) {
-				return mapPostCommitFailure(
-					recorded as RecordedDecision<
-						OperationSpec<string, OperationInputBase, OperationData<TOp>>
-					>,
-					dispatchResult,
-				);
-			}
-			await options.afterSuccess?.(input.instanceId);
-		} catch (error) {
-			logProcessEngineError(deps.logger, {
-				err: error,
-				operationKind: operation.kind,
-				instanceId: input.instanceId,
-				stage: "post_commit",
-				code: "post_commit_failed",
-			});
-			return mapPostCommitFailure(
-				recorded as RecordedDecision<OperationSpec<string, OperationInputBase, OperationData<TOp>>>,
-				{
-					code: "post_commit_failed",
-					message: publicInternalEngineFailureMessage("post_commit_failed", "post_commit"),
-				},
-			);
+			await deps.afterRecord?.(result.process);
+			const failure = await dispatch(deps, result, effects, log, operation, input);
+			if (failure) return failed(failure);
+			for (const hook of deps.afterSuccessHooks ?? []) await hook(instanceId);
+			return result;
+		} catch (err) {
+			log("post_commit_failed", err);
+			return failed({ code: "post_commit_failed", message: "" });
 		}
-
-		return mapSuccess(
-			recorded as RecordedDecision<OperationSpec<string, OperationInputBase, OperationData<TOp>>>,
-		);
 	};
 }

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { createOwnedTestDeps } from "../test-helpers/owned-test-deps.js";
 import {
@@ -191,6 +191,7 @@ it("updates repository coordinates and rejects writes based on stale project coo
 it("ends maintenance and cancels scheduled actions without a terminal Deliver attempt", async () => {
 	const f = fixture();
 	const before = f.read();
+	const broadcast = vi.spyOn(f.deps.broadcaster, "broadcast");
 	f.deps.futureExecutions.create({
 		id: "scheduled",
 		kind: "action",
@@ -214,4 +215,11 @@ it("ends maintenance and cancels scheduled actions without a terminal Deliver at
 	});
 	expect(f.deps.turnRecords.getById("record")?.status).toBe("superseded");
 	expect(f.deps.futureExecutions.getById("scheduled")).toBeNull();
+	expect(broadcast).toHaveBeenCalledWith(
+		expect.objectContaining({
+			type: "future.updated",
+			instanceId: before.id,
+			payload: { futureExecutionId: "scheduled", operation: "deleted", kind: "action" },
+		}),
+	);
 });

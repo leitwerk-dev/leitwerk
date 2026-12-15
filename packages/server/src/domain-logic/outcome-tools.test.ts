@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultTestProcessGraphRegistry } from "../test-helpers/process-fixtures.js";
 import { createTestLlmTurn } from "../test-helpers/turn-fixtures.js";
-import {
-	checkTurnOutcomeAvailability,
-	isTurnAvailableForSelectedTurn,
-	validateChangedProjects,
-	validateTurnOutcome,
-} from "./outcome-tools.js";
+import { validateChangedProjects, validateTurnOutcome } from "./outcome-tools.js";
 
 const registry = createDefaultTestProcessGraphRegistry();
 
@@ -18,65 +13,6 @@ describe("turn-outcomes", () => {
 	describe("validateChangedProjects", () => {
 		it("skips validation when known project keys are unavailable", () => {
 			expect(validateChangedProjects(["svc-a", "missing"], undefined)).toBeNull();
-		});
-	});
-
-	describe("isTurnAvailableForSelectedTurn", () => {
-		it("returns true only for the currently selected turn", () => {
-			expect(isTurnAvailableForSelectedTurn("generate_plan", "generate_plan")).toBe(true);
-			expect(isTurnAvailableForSelectedTurn("generate_plan", "implement")).toBe(false);
-			expect(isTurnAvailableForSelectedTurn(null, "generate_plan")).toBe(false);
-		});
-	});
-
-	describe("checkTurnOutcomeAvailability", () => {
-		it("returns null when the turn matches the current selection", () => {
-			expect(
-				checkTurnOutcomeAvailability(
-					registry,
-					getTurnDefinition("generate_plan"),
-					"generate_plan",
-					"plan_saved",
-					"ticket_issue_process",
-					"generate_plan",
-				),
-			).toBeNull();
-		});
-
-		it("returns turn_not_in_definition when turn is not on process definition", () => {
-			const err = checkTurnOutcomeAvailability(
-				registry,
-				getTurnDefinition("generate_plan"),
-				"generate_plan",
-				"plan_saved",
-				"mr_polish_process",
-				"generate_plan",
-			);
-			expect(err?.code).toBe("turn_not_in_definition");
-		});
-
-		it("returns turn_unavailable_for_selected_turn when the selected turn differs", () => {
-			const err = checkTurnOutcomeAvailability(
-				registry,
-				getTurnDefinition("generate_plan"),
-				"generate_plan",
-				"plan_saved",
-				"ticket_issue_process",
-				"implement",
-			);
-			expect(err?.code).toBe("turn_unavailable_for_selected_turn");
-		});
-
-		it("returns outcome_not_registered for unknown outcomes", () => {
-			const err = checkTurnOutcomeAvailability(
-				registry,
-				getTurnDefinition("implement"),
-				"implement",
-				"committed",
-				"ticket_issue_process",
-				"implement",
-			);
-			expect(err?.code).toBe("outcome_not_registered");
 		});
 	});
 

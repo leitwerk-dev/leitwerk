@@ -7,7 +7,6 @@ import {
 } from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { nextCronOccurrenceUtc } from "../domain-logic/cron.js";
-import type { PostCommitEffect } from "../effects/post-commit-effect.js";
 import type { ExtensionHost } from "../extensions/extension-host.js";
 import { type LaunchPipeline, toLaunchPipelineCommit } from "../launch-pipeline.js";
 import type { ModelStatusCache } from "../model-providers/model-status-cache.js";
@@ -16,10 +15,7 @@ import type { ProcessEngine, ProcessEngineLogger } from "../process-engine/types
 import type { ProcessGraphRegistry } from "../process-graph.js";
 import { createScheduledProcessFromLaunchPlan } from "../process-launch-executor.js";
 import { scheduledLaunchOccurrenceKey } from "../process-launch-plan.js";
-import {
-	isPinnedModelSelection,
-	type ServerProcessModelPolicy,
-} from "../process-model-policy/index.js";
+import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import type { ProcessTitleGenerator } from "../process-title-generator.js";
 import type { LaunchSkillDefaults } from "../skills/launch-skills.js";
@@ -29,9 +25,10 @@ import {
 	toFutureExecutionBlockReason,
 } from "./model-projection.js";
 import {
-	buildFutureExecutionUpdatedEffect,
+	type FutureUpdatedFrame,
+	futureUpdatedFrame,
+	publishFutureUpdates,
 	runFutureExecutionExclusive,
-	runFutureExecutionPostCommitEffects,
 } from "./support.js";
 import {
 	applyFutureExecutionTransitionPlan,
@@ -327,12 +324,12 @@ async function executeScheduledAction(
 export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps) {
 	function applyTransition(
 		plan: FutureExecutionTransitionPlan,
-		effects: PostCommitEffect[],
+		frames: FutureUpdatedFrame[],
 	): FutureExecution | null | undefined {
 		const applied = applyFutureExecutionTransitionPlan(deps.futureExecutions, plan);
 		if (applied.kind === "stale") return undefined;
-		effects.push(
-			buildFutureExecutionUpdatedEffect(
+		frames.push(
+			futureUpdatedFrame(
 				applied.execution ?? applied.previous,
 				applied.execution ? "updated" : "deleted",
 			),
@@ -372,16 +369,16 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 	function deferOneTimeExecutionAfterFailure(
 		execution: FutureExecution,
 		operationTime: Date,
-		effects: PostCommitEffect[],
+		frames: FutureUpdatedFrame[],
 	): void {
 		const nextRunAt = new Date(
 			operationTime.getTime() + ONE_TIME_FAILURE_RETRY_DELAY_MS,
 		).toISOString();
-		applyTransition(planRetryFutureExecution(execution, nextRunAt), effects);
+		applyTransition(planRetryFutureExecution(execution, nextRunAt), frames);
 	}
 
 	async function advanceCronRows(rows: readonly FutureExecution[], currentIso: string) {
-		const effects: PostCommitEffect[] = [];
+		const frames: FutureUpdatedFrame[] = [];
 		for (const execution of rows) {
 			if (execution.scheduleKind !== "cron" || execution.nextRunAt > currentIso) continue;
 			await runFutureExecutionExclusive(deps.processOperations, execution.id, async () => {
@@ -389,10 +386,10 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 				if (!existing || existing.scheduleKind !== "cron" || existing.nextRunAt > currentIso)
 					return;
 				const nextRunAt = computeNextCronRun(existing, new Date(currentIso));
-				applyTransition(planAdvanceFutureExecution(existing, nextRunAt), effects);
+				applyTransition(planAdvanceFutureExecution(existing, nextRunAt), frames);
 			});
 		}
-		return runFutureExecutionPostCommitEffects(deps, effects);
+		return publishFutureUpdates(deps.broadcaster, frames);
 	}
 
 	return {
@@ -436,7 +433,7 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 			asOf: string,
 		): Promise<FutureExecutionItemOutcome> {
 			const operationTime = new Date(asOf);
-			const effects: PostCommitEffect[] = [];
+			const frames: FutureUpdatedFrame[] = [];
 			let outcome: FutureExecutionItemOutcome = { kind: "no_work" };
 			await runFutureExecutionExclusive(deps.processOperations, futureExecutionId, async () => {
 				let latest = deps.futureExecutions.getById(futureExecutionId);
@@ -461,7 +458,7 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 						const updated = deps.futureExecutions.update(latest.id, projected);
 						if (updated) {
 							latest = updated;
-							effects.push(buildFutureExecutionUpdatedEffect(updated, "updated"));
+							frames.push(futureUpdatedFrame(updated, "updated"));
 						}
 					}
 				}
@@ -482,7 +479,7 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 							policyState.selection,
 							latest.scheduleKind === "cron" ? nextRunAt : undefined,
 						),
-						effects,
+						frames,
 					);
 					outcome =
 						latest.scheduleKind === "cron" ? { kind: "occurrence_advanced" } : { kind: "blocked" };
@@ -515,21 +512,18 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 						: { kind: "durable_work_committed" };
 					if (result.dispositionApplied) {
 						if (latest.kind === "launch") {
-							effects.push(
-								buildFutureExecutionUpdatedEffect(
-									latest,
-									latest.scheduleKind === "cron" ? "updated" : "deleted",
-								),
+							frames.push(
+								futureUpdatedFrame(latest, latest.scheduleKind === "cron" ? "updated" : "deleted"),
 							);
 						}
 						return;
 					}
 					if (latest.scheduleKind === "cron") {
 						const nextRunAt = computeNextCronRun(latest, new Date(latest.nextRunAt));
-						applyTransition(planAdvanceFutureExecution(latest, nextRunAt), effects);
+						applyTransition(planAdvanceFutureExecution(latest, nextRunAt), frames);
 						return;
 					}
-					applyTransition(planConsumeFutureExecution(latest), effects);
+					applyTransition(planConsumeFutureExecution(latest), frames);
 					return;
 				}
 				deps.logger?.error?.(
@@ -545,14 +539,14 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 					"Failed to execute future execution",
 				);
 				if (result.kind === "remove") {
-					applyTransition(planConsumeFutureExecution(latest), effects);
+					applyTransition(planConsumeFutureExecution(latest), frames);
 					outcome = { kind: "terminal_invalid_removed" };
 					return;
 				}
 				if (latest.scheduleKind === "cron") {
 					try {
 						const nextRunAt = computeNextCronRun(latest, operationTime);
-						applyTransition(planAdvanceFutureExecution(latest, nextRunAt), effects);
+						applyTransition(planAdvanceFutureExecution(latest, nextRunAt), frames);
 					} catch (advanceError) {
 						deps.logger?.error?.(
 							{ err: advanceError, futureExecutionId: latest.id },
@@ -562,11 +556,11 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 					outcome = { kind: "occurrence_advanced" };
 					return;
 				}
-				deferOneTimeExecutionAfterFailure(latest, operationTime, effects);
+				deferOneTimeExecutionAfterFailure(latest, operationTime, frames);
 				outcome = { kind: "retry_scheduled" };
 			});
-			const reaction = await runFutureExecutionPostCommitEffects(deps, effects);
-			return reaction.ok || effects.length === 0
+			const reaction = await publishFutureUpdates(deps.broadcaster, frames);
+			return reaction.ok
 				? outcome
 				: {
 						kind: "durable_work_committed_with_reaction_error",

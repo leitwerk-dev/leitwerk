@@ -13,11 +13,7 @@ import type {
 	PreparedWorkerSession,
 	WorkerBootstrapCompletion,
 } from "./bootstrap-session.js";
-import {
-	normalizeWorkerFailure,
-	type WorkerFailure,
-	type WorkerTurnFailureCorrelation,
-} from "./failure-policy.js";
+import { normalizeWorkerFailure, type WorkerFailure } from "./failure-policy.js";
 import { resolveWorkerSnapshotPolicy, type WorkerSnapshotPoint } from "./snapshot-policy.js";
 import type { AppliedTargetedInput, SelectedTurnExecutionResult } from "./turn-execution.js";
 
@@ -78,11 +74,9 @@ interface CredentialState {
 	enabled: boolean;
 }
 
-interface PendingTerminal {
-	fact: WorkerProtocolFact<"worker.turn_outcome"> | WorkerProtocolFact<"worker.turn_failed">;
-	park: Extract<WorkerToServerMessage, { type: "worker.lifecycle_parked" }>["payload"] | null;
-	correlation: WorkerTurnFailureCorrelation;
-}
+type PendingTerminal =
+	| WorkerProtocolFact<"worker.turn_outcome">
+	| WorkerProtocolFact<"worker.turn_failed">;
 
 interface PendingFatal {
 	payload: Extract<WorkerToServerMessage, { type: "worker.failed" }>["payload"];
@@ -433,8 +427,7 @@ function publishTerminalAndAwaitAcknowledgement(
 	terminal: PendingTerminal,
 	outputs: WorkerRuntimeOutput[],
 ): WorkerRuntimeStateMachine {
-	outputs.push(terminal.fact);
-	if (terminal.park) outputs.push(protocol("worker.lifecycle_parked", terminal.park));
+	outputs.push(terminal);
 	return armTimer(
 		{
 			...state,
@@ -446,7 +439,7 @@ function publishTerminalAndAwaitAcknowledgement(
 		outputs,
 		"terminal_ack",
 		TERMINAL_ACK_RETRY_MS,
-		terminal.correlation.turnRecordId,
+		terminal.payload.turnRecordId,
 	);
 }
 
@@ -486,7 +479,6 @@ function failureOutputs(
 	switch (disposition.terminal.kind) {
 		case "turn_failed":
 			outputs.push(protocol("worker.turn_failed", disposition.terminal.payload));
-			outputs.push(protocol("worker.lifecycle_parked", disposition.terminal.park));
 			break;
 		case "park":
 			outputs.push(protocol("worker.lifecycle_parked", disposition.terminal.payload));
@@ -933,11 +925,14 @@ export function reduceWorkerRuntime(
 				);
 				break;
 			}
-			if (message.type === "worker.turn_terminal_recorded") {
+			if (
+				message.type === "worker.turn_terminal_recorded" ||
+				message.type === "worker.turn_terminal_rejected"
+			) {
 				const publication = state.work.publication;
 				if (
 					publication.kind !== "terminal_pending_ack" ||
-					publication.terminal.correlation.turnRecordId !== message.payload.turnRecordId
+					publication.terminal.payload.turnRecordId !== message.payload.turnRecordId
 				)
 					break;
 				outputs.push({ kind: "cancel_timer", name: "terminal_ack" });
@@ -946,6 +941,12 @@ export function reduceWorkerRuntime(
 					work: { ...state.work, publication: { kind: "none" } },
 					timers: { ...state.timers, terminal_ack: null },
 				};
+				if (message.type === "worker.turn_terminal_rejected")
+					return reduceWorkerRuntime(next, {
+						kind: "stop_requested",
+						reason: "Terminal report rejected",
+						exitAfterCleanup: true,
+					});
 				break;
 			}
 			if (message.type === "worker.credential_update_accepted") {
@@ -1203,44 +1204,28 @@ export function reduceWorkerRuntime(
 			}
 			let pending: PendingTerminal;
 			if (event.result.kind === "outcome") {
-				pending = {
-					fact: protocol("worker.turn_outcome", {
-						turnRecordId: event.result.meta.turnRecordId,
-						turnId: event.result.turnId,
-						turnType: event.result.meta.turnType ?? "llm",
-						outcome: event.result.outcome,
-						params: event.result.params,
-						pathType: event.result.meta.pathType,
-						forkPiEntryId: event.result.meta.forkPiEntryId ?? null,
-						resultPiEntryId: event.result.meta.resultPiEntryId ?? null,
-						turnResultMarkdown: event.result.meta.turnResultMarkdown ?? null,
-						resultSummary: event.result.meta.resultSummary,
-						rootEntryId: event.result.meta.rootEntryId ?? null,
-					} as never),
-					park: null,
-					correlation: {
-						turnRecordId: event.result.meta.turnRecordId,
-						turnId: event.result.turnId,
-						turnType: event.result.meta.turnType,
-						pathType: event.result.meta.pathType,
-						forkPiEntryId: event.result.meta.forkPiEntryId,
-						resultPiEntryId: event.result.meta.resultPiEntryId,
-					},
-				};
+				pending = protocol("worker.turn_outcome", {
+					turnRecordId: event.result.meta.turnRecordId,
+					turnId: event.result.turnId,
+					turnType: event.result.meta.turnType ?? "llm",
+					outcome: event.result.outcome,
+					params: event.result.params,
+					pathType: event.result.meta.pathType,
+					forkPiEntryId: event.result.meta.forkPiEntryId ?? null,
+					resultPiEntryId: event.result.meta.resultPiEntryId ?? null,
+					turnResultMarkdown: event.result.meta.turnResultMarkdown ?? null,
+					resultSummary: event.result.meta.resultSummary,
+					rootEntryId: event.result.meta.rootEntryId ?? null,
+				});
 			} else {
 				const disposition = normalizeWorkerFailure({
 					kind: "turn",
 					error: event.result.failure.failure,
 					correlation: event.result.failure,
-					session: failureContext(state),
 				});
 				if (disposition.terminal.kind !== "turn_failed")
 					throw new Error("Turn failure policy did not produce a turn failure");
-				pending = {
-					fact: protocol("worker.turn_failed", disposition.terminal.payload),
-					park: disposition.terminal.park,
-					correlation: event.result.failure,
-				};
+				pending = protocol("worker.turn_failed", disposition.terminal.payload);
 			}
 			next = {
 				...next,
@@ -1294,8 +1279,7 @@ export function reduceWorkerRuntime(
 						kind: "mandatory_snapshot",
 						error: event.error,
 						point: event.point,
-						correlation: publication.terminal.correlation,
-						session: failureContext(state),
+						correlation: publication.terminal.payload,
 					});
 					next = failed.state;
 					outputs.push(...failed.outputs);
@@ -1376,7 +1360,7 @@ export function reduceWorkerRuntime(
 			} else if (
 				event.name === "terminal_ack" &&
 				state.work.publication.kind === "terminal_pending_ack" &&
-				state.work.publication.terminal.correlation.turnRecordId === event.correlation
+				state.work.publication.terminal.payload.turnRecordId === event.correlation
 			) {
 				next = publishTerminalAndAwaitAcknowledgement(
 					next,

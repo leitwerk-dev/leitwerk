@@ -46,14 +46,5 @@ export function logProcessEngineError(
 		code: EngineErrorCode;
 	},
 ): void {
-	logger?.error(
-		{
-			err: input.err,
-			operationKind: input.operationKind,
-			instanceId: input.instanceId,
-			stage: input.stage,
-			code: input.code,
-		},
-		"ProcessEngine operation failed",
-	);
+	logger?.error(input, "ProcessEngine operation failed");
 }

@@ -174,7 +174,7 @@ export function createTestModelPolicy(
 			},
 		},
 	};
-	const turn = createTestLlmTurn<string, Record<string, never>, Record<string, never>>(
+	const turn = createTestLlmTurn(
 		"run",
 		{},
 		{
@@ -185,9 +185,9 @@ export function createTestModelPolicy(
 		},
 	);
 	const graph = createProcessGraphRegistry([
-		createFixtureProcess({ id: "policy", entry: "run", turns: { run: turn } }) as never,
+		createFixtureProcess({ id: "policy", entry: "run", turns: { run: turn } }),
 	]);
-	const processActionRegistry = { getTurnDefinition: () => turn as never };
+	const processActionRegistry = { getTurnDefinition: () => turn };
 	return {
 		config,
 		graph,

@@ -1,6 +1,5 @@
 import type { FutureExecution } from "@leitwerk-dev/domain";
 import type { RepositoryBundle } from "../db/repositories.js";
-import type { PostCommitEffect } from "../effects/post-commit-effect.js";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
@@ -9,7 +8,6 @@ import {
 	type ServerProcessModelPolicy,
 } from "../process-model-policy/index.js";
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
-import type { ProcessTitleGenerator } from "../process-title-generator.js";
 import type { Broadcaster } from "../ws/broadcast.js";
 import {
 	projectFutureExecutionModelState,
@@ -17,9 +15,10 @@ import {
 	toFutureExecutionBlockReason,
 } from "./model-projection.js";
 import {
-	buildFutureExecutionUpdatedEffect,
+	type FutureUpdatedFrame,
+	futureUpdatedFrame,
+	publishFutureUpdates,
 	runFutureExecutionExclusive,
-	runFutureExecutionPostCommitEffects,
 } from "./support.js";
 
 /** Revalidates durable future blocks after startup or an availability transition. */
@@ -37,11 +36,10 @@ export async function reconcileFutureExecutionModelBlocks(input: {
 	profileIds?: ReadonlySet<string>;
 	instanceId?: string;
 	broadcaster: Broadcaster;
-	processTitles?: ProcessTitleGenerator;
 	asOf: string;
 }) {
 	let changed = 0;
-	const effects: PostCommitEffect[] = [];
+	const frames: FutureUpdatedFrame[] = [];
 	for (const candidate of input.futureExecutions.listAll()) {
 		if (input.instanceId && candidate.instanceId !== input.instanceId) continue;
 		if (
@@ -61,7 +59,7 @@ export async function reconcileFutureExecutionModelBlocks(input: {
 				if (!updated) return;
 				current = updated;
 				changed += 1;
-				effects.push(buildFutureExecutionUpdatedEffect(updated, "updated"));
+				frames.push(futureUpdatedFrame(updated, "updated"));
 			};
 			const parkStaleEvaluation = () => {
 				const blockedReason = toFutureExecutionBlockReason(
@@ -104,6 +102,6 @@ export async function reconcileFutureExecutionModelBlocks(input: {
 			await projectCurrent();
 		});
 	}
-	const reaction = await runFutureExecutionPostCommitEffects(input, effects);
+	const reaction = await publishFutureUpdates(input.broadcaster, frames);
 	return { changed, reaction };
 }

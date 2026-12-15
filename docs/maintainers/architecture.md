@@ -22,7 +22,7 @@ Operators launch, review, and recover work. Extension authors define workflow be
 - **Hard package boundary:** Core packages under `packages/` never import `extensions/` in runtime code, tests, or types.
 - **Single SQLite writer:** The server is the only SQLite writer; workers never access the database.
 - **Single instance tree:** Multi-component processes still share one durable instance tree.
-- **Deferred extension reactions (ADR-023):** Per-process lifecycle mutations run under exclusive coordination; extension host events emitted during a mutation run after the lock releases.
+- **Process coordination (ADR-023)** covers the decision and its SQLite transaction. The server releases the process lock before acknowledging the worker, broadcasting changes, or calling extension event handlers. See [Committing a process change](server-worker-lifecycle.md#committing-a-process-change).
 - **Configuration boundary:** Configuration supplies wiring and runtime defaults, not process graphs, transitions, or actions.
 - **Single-server scope:** Per-tenant isolation and multi-server coordination are not implied by authentication or idempotency.
 

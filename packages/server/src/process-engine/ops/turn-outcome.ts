@@ -1,331 +1,45 @@
 import {
-	type MappedTurnItemRef,
+	areSemanticEntryRefsEqual,
 	type ProcessInstance,
 	type ProcessProject,
+	type ProcessSemanticEntryRefKey,
 	type ProcessTurnRecord,
-	parseProcessStateJsonLenient,
-	areSemanticEntryRefsEqual as sameEntryRef,
+	parseSemanticEntryRefsFromStateJsonLenient,
+	type TurnAnnotationReference,
 	type TurnOutcomePayload,
+	type TurnStartRecord,
+	trimString,
 } from "@leitwerk-dev/domain";
 import {
 	applyOutcomeContract,
-	isAutomaticTurnDefinition,
-	isLlmTurnDefinition,
-	parseStructuralProcessState,
-	type ResolvedOutcomeContract,
+	type MappedLlmTurnSpec,
 	resolveOutcomeContract,
 	SafeOutcomePlanningError,
+	type TurnDefinition,
 } from "@leitwerk-dev/process-sdk";
-import type { RepositoryBundle } from "../../db/repositories.js";
-import {
-	checkTurnOutcomeAvailability,
-	validateTurnOutcome,
-} from "../../domain-logic/outcome-tools.js";
+import { validateTurnOutcome } from "../../domain-logic/outcome-tools.js";
 import { findOutcomeTransition } from "../../domain-logic/process-state-machine.js";
-import { createDeferredExtensionEvent } from "../../effects/post-commit-effect.js";
 import { captureLeafOutcomeSnapshot } from "../../leaf-outcome-snapshot-capture.js";
 import type { ProcessActionRegistry } from "../../process-action-registry.js";
-import { getProcessTurnGraph, type ProcessGraphRegistry } from "../../process-graph.js";
-import { validateQueuedProcessInput } from "../../process-input-dispatch.js";
 import {
-	mergeProductRefPatchIntoStateJson as applyProductRefPatch,
 	deriveTurnOutcomeProductRefPatch,
+	mergeProductRefPatchIntoStateJson,
 } from "../../product-ref-state.js";
 import {
-	mergeSemanticEntryRefPatchIntoStateJson as applySemanticEntryRefPatch,
 	deriveTurnOutcomeSemanticEntryRefPatch,
+	mergeSemanticEntryRefPatchIntoStateJson,
 } from "../../semantic-entry-ref-state.js";
-import type { TurnRecordMarkdownLookup } from "../../turn-result-markdown.js";
-import { accept, reject, validateTurnCorrelation } from "../decision.js";
-import { buildMappedItemOutcomeWrites } from "../mapped-turns.js";
-import { defineOperation } from "../operation.js";
 import {
-	buildServerTransitionWrites,
-	buildTurnSelectionWrites,
-	createProcessPlanCollector,
-	transitionStartReferences,
-} from "../transitions.js";
-import {
-	appendProcessEffects,
-	appendProcessEvent,
-	applyProcessPatchField,
-	createWrites,
-	isWriteBuildFailure,
-	mergeWrites,
-	type WriteBuildFailure,
-	type WriteBuildResult,
-	type Writes,
-} from "../writes.js";
-
-function hasExplicitTurnSelectionChange(process: ProcessInstance, writes: Writes): boolean {
-	return (
-		writes.processPatch.selectedTurnId !== undefined &&
-		writes.processPatch.selectedTurnId !== process.selectedTurnId
-	);
-}
-
-function loadPreparedData(
-	process: ProcessInstance,
-	payload: TurnOutcomePayload,
-	events?: Pick<RepositoryBundle, "events">["events"],
-): unknown {
-	const preparationEvent = events
-		?.listByInstanceTurnRecordEventTypes(process.id, payload.turnRecordId, ["turn.prepared"])
-		.at(-1);
-	return preparationEvent?.data &&
-		typeof preparationEvent.data === "object" &&
-		"data" in preparationEvent.data
-		? preparationEvent.data.data
-		: undefined;
-}
-
-async function buildProcessTurnOutcomeEffectWrites(
-	processGraphs: ProcessGraphRegistry,
-	process: ProcessInstance,
-	projects: readonly ProcessProject[],
-	payload: TurnOutcomePayload,
-	processActionRegistry: ProcessActionRegistry,
-	turnRecords: TurnRecordMarkdownLookup,
-	events?: Pick<RepositoryBundle, "events">["events"],
-): Promise<WriteBuildResult> {
-	const serverDef = processActionRegistry.getProcessGraph(process.processId)?.server;
-	const handlers = serverDef?.turnOutcomeHandlers.get(payload.turnId) ?? [];
-
-	const { params, state } = processActionRegistry.resolveContextData(process.processId, process);
-	const plan = createProcessPlanCollector({ process, projects, params, state, turnRecords });
-	const prepared = loadPreparedData(process, payload, events);
-
-	for (const handler of handlers) {
-		try {
-			await handler(
-				{
-					turnRecordId: payload.turnRecordId,
-					turnId: payload.turnId,
-					outcome: payload.outcome,
-					params: payload.params ?? {},
-					turnResultMarkdown: payload.turnResultMarkdown ?? null,
-					...(prepared !== undefined ? { prepared } : {}),
-				},
-				plan.context,
-			);
-		} catch (error) {
-			if (error instanceof SafeOutcomePlanningError) {
-				return { ok: false, code: error.code, message: error.message };
-			}
-			throw error;
-		}
-	}
-
-	for (const queuedInput of plan.queuedInputs) {
-		const validationError = validateQueuedProcessInput(queuedInput);
-		if (validationError) {
-			return { ok: false, code: "invalid_process_state", message: validationError };
-		}
-	}
-
-	const effectWrites = createWrites({ queuedInputs: plan.queuedInputs });
-	const transitionRequest = plan.transitionRequest;
-	const transitionWrites = transitionRequest
-		? buildServerTransitionWrites(processGraphs, process, transitionRequest)
-		: createWrites();
-	if (isWriteBuildFailure(transitionWrites)) {
-		return transitionWrites;
-	}
-
-	for (const effects of plan.lifecycleEffects) {
-		appendProcessEffects(effectWrites, { ...process, ...effectWrites.processPatch }, effects);
-	}
-	for (const emitted of plan.emittedEvents) {
-		effectWrites.events.push({
-			instanceId: process.id,
-			eventType: emitted.type,
-			data: { ...emitted.payload },
-		});
-		effectWrites.extensionEvents.push(emitted);
-	}
-
-	return mergeWrites(effectWrites, transitionWrites);
-}
-
-/** @internal */
-export interface TurnOutcomePlanningInput {
-	/** Frozen declarations from the accepted start. @internal */
-	outcomeContract?: Record<string, unknown>;
-	/** @internal */
-	process: ProcessInstance;
-	/** @internal */
-	projects: readonly ProcessProject[];
-	/** @internal */
-	payload: TurnOutcomePayload;
-	/** @internal */
-	turnRecords: TurnRecordMarkdownLookup;
-	/** @internal */
-	processGraphs: ProcessGraphRegistry;
-	/** @internal */
-	processActionRegistry: ProcessActionRegistry;
-	/** @internal */
-	events?: Pick<RepositoryBundle, "events">["events"];
-	/** @internal */
-	mappedRuns?: RepositoryBundle["mappedRuns"];
-	/** Mapped item executed by the accepted start, when any. @internal */
-	iteration?: MappedTurnItemRef | null;
-}
-
-/** @internal */
-export async function buildTurnOutcomeWrites(
-	input: TurnOutcomePlanningInput,
-): Promise<WriteBuildResult> {
-	const knownProjectKeys = new Set(input.projects.map((project) => project.key));
-	let turnDefinition = input.processActionRegistry.getTurnDefinition(
-		input.process.processId,
-		input.payload.turnId,
-	);
-	if (turnDefinition?.kind === "llm") {
-		try {
-			let snapshot = input.outcomeContract;
-			if (!snapshot) {
-				const ref = input.iteration;
-				const item = ref ? input.mappedRuns?.getItem(ref.runId, ref.itemIndex) : undefined;
-				const run = ref ? input.mappedRuns?.getById(ref.runId) : undefined;
-				snapshot = {
-					...resolveOutcomeContract(
-						turnDefinition,
-						input.processActionRegistry.resolveContextData(input.process.processId, input.process),
-						ref && item && run
-							? {
-									...ref,
-									item: JSON.parse(item.itemJson),
-									itemLabel: item.label,
-									itemCount: run.itemCount,
-								}
-							: undefined,
-					),
-				};
-			}
-			turnDefinition = applyOutcomeContract(turnDefinition, snapshot);
-		} catch (error) {
-			return {
-				ok: false,
-				code: "invalid_outcome_contract",
-				message: error instanceof Error ? error.message : "Invalid outcome contract",
-			};
-		}
-	}
-	const availabilityError = checkTurnOutcomeAvailability(
-		input.processGraphs,
-		turnDefinition,
-		input.payload.turnId,
-		input.payload.outcome,
-		input.process.processId,
-		input.process.selectedTurnId,
-	);
-	if (availabilityError) {
-		return availabilityError;
-	}
-	const validationError = validateTurnOutcome(input.payload, turnDefinition, knownProjectKeys);
-	if (validationError) {
-		return validationError;
-	}
-
-	const baseWrites = createWrites();
-	appendProcessEvent(baseWrites, input.process, {
-		eventType: "turn_outcome_recorded",
-		level: "info",
-		message: `Recorded turn outcome ${input.payload.turnId}.${input.payload.outcome}`,
-		data: {
-			turnRecordId: input.payload.turnRecordId,
-			turnId: input.payload.turnId,
-			outcome: input.payload.outcome,
-			params: input.payload.params,
-		},
-	});
-
-	if (input.payload.state !== undefined) {
-		applyProcessPatchField(
-			baseWrites,
-			{ stateJson: input.process.stateJson },
-			"stateJson",
-			JSON.stringify(input.payload.state),
-		);
-	}
-	const processForEffects: ProcessInstance = { ...input.process, ...baseWrites.processPatch };
-	const outcomeEvent = createDeferredExtensionEvent(input.process.id, "turn_outcome", {
-		turnRecordId: input.payload.turnRecordId,
-		turnId: input.payload.turnId,
-		outcome: input.payload.outcome,
-		params: input.payload.params ?? {},
-		turnResultMarkdown: input.payload.turnResultMarkdown ?? null,
-	});
-
-	const mappedSpec = turnDefinition?.kind === "llm" ? turnDefinition.forEach : undefined;
-	if (mappedSpec) {
-		const mappedWrites = await buildMappedItemOutcomeWrites({
-			processGraphs: input.processGraphs,
-			registry: input.processActionRegistry,
-			mappedRuns: input.mappedRuns,
-			process: processForEffects,
-			projects: input.projects,
-			payload: input.payload,
-			spec: mappedSpec,
-			iteration: input.iteration,
-			prepared: loadPreparedData(processForEffects, input.payload, input.events),
-		});
-		if (isWriteBuildFailure(mappedWrites)) {
-			return mappedWrites;
-		}
-		const writes = mergeWrites(baseWrites, mappedWrites);
-		writes.extensionEvents.push(outcomeEvent);
-		return writes;
-	}
-
-	const effectWrites = await buildProcessTurnOutcomeEffectWrites(
-		input.processGraphs,
-		processForEffects,
-		input.projects,
-		input.payload,
-		input.processActionRegistry,
-		input.turnRecords,
-		input.events,
-	);
-	if (isWriteBuildFailure(effectWrites)) {
-		return effectWrites;
-	}
-
-	let writes = mergeWrites(baseWrites, effectWrites);
-	let candidateProcess: ProcessInstance = { ...input.process, ...writes.processPatch };
-
-	if (
-		candidateProcess.selectedTurnId === input.payload.turnId &&
-		candidateProcess.lifecycleStatus === "active" &&
-		!hasExplicitTurnSelectionChange(input.process, effectWrites)
-	) {
-		const outcomeTransition = findOutcomeTransition(
-			input.processGraphs,
-			candidateProcess.processId,
-			input.payload.turnId,
-			input.payload.outcome,
-		);
-		if (outcomeTransition) {
-			const transitionWrites = buildTurnSelectionWrites(input.processGraphs, candidateProcess, {
-				fromTurnId: candidateProcess.selectedTurnId,
-				toTurnId: outcomeTransition.toTurnId,
-				...(outcomeTransition.lifecycleStatus !== undefined
-					? { lifecycleStatus: outcomeTransition.lifecycleStatus }
-					: {}),
-				state: undefined,
-			});
-			if (isWriteBuildFailure(transitionWrites)) {
-				return transitionWrites;
-			}
-			writes = mergeWrites(writes, transitionWrites);
-			candidateProcess = { ...candidateProcess, ...transitionWrites.processPatch };
-		}
-	}
-
-	writes.extensionEvents.push(outcomeEvent);
-
-	return writes;
-}
+	accept,
+	admitTerminalReport,
+	type OperationSpec,
+	type RejectedDecision,
+	reject,
+} from "../decision.js";
+import { applyMappedItemOutcome, mappedIteration } from "../mapped-turns.js";
+import { createDeferredExtensionEvent, Mutation } from "../mutation.js";
+import { createProcessPlan, selectTurn, transitionStartReferences } from "../transitions.js";
+import type { ProcessEngineDeps } from "../types.js";
 
 export interface TurnOutcomeInput {
 	instanceId: string;
@@ -333,441 +47,363 @@ export interface TurnOutcomeInput {
 	onRecorded?: () => void;
 }
 
-function writeBuildFailure(code: string, message: string): WriteBuildFailure {
-	return { ok: false, code, message };
+function resolveDefinition(
+	deps: ProcessEngineDeps,
+	registry: ProcessActionRegistry,
+	process: ProcessInstance,
+	start: TurnStartRecord,
+	turnId: string,
+) {
+	const definition = registry.getTurnDefinition(process.processId, turnId);
+	if (definition?.kind !== "llm") return definition;
+	// Validate against exactly the tools the worker saw. Older accepted starts
+	// can lack a frozen contract and need the same mapped item as at preparation.
+	const accepted = start.state.kind === "accepted" ? start.state.start : undefined;
+	if (accepted?.kind === "llm" && accepted.outcomeContract)
+		return applyOutcomeContract(definition, accepted.outcomeContract);
+	const ref = start.iteration;
+	const item = ref ? deps.mappedRuns?.getItem(ref.runId, ref.itemIndex) : undefined;
+	const run = ref ? deps.mappedRuns?.getById(ref.runId) : undefined;
+	const snapshot = resolveOutcomeContract(
+		definition,
+		registry.resolveContextData(process.processId, process),
+		item && run ? mappedIteration(run.id, run.itemCount, item) : undefined,
+	);
+	return applyOutcomeContract(definition, snapshot);
 }
 
-function validateRequiredTurnResultMarkdown(input: {
-	payload: TurnOutcomePayload;
-	required: boolean;
-}): WriteBuildFailure | null {
-	if (!input.required) {
-		return null;
+function resolvePublication(payload: TurnOutcomePayload, definition: TurnDefinition) {
+	const llm = definition.kind === "llm" ? definition : undefined;
+	const outcome = (definition.kind === "automatic" ? definition : llm)?.outcomes?.[payload.outcome];
+	const publishedProduct = outcome?.publishedProduct ?? llm?.publishedProduct ?? null;
+	const summary =
+		outcome?.resultSummaryParameter && payload.params?.[outcome.resultSummaryParameter];
+	if (typeof summary === "string") payload.resultSummary = summary;
+	if (!trimString(payload.turnResultMarkdown) && outcome?.turnResultMarkdownParameter) {
+		const value = payload.params?.[outcome.turnResultMarkdownParameter];
+		if (typeof value === "string" && value.trim()) payload.turnResultMarkdown = value;
 	}
+	if (publishedProduct && payload.turnType === "automatic" && !trimString(payload.resultPiEntryId))
+		payload.resultPiEntryId = `automatic:${payload.turnRecordId}:${publishedProduct}`;
+	const markdown = llm?.turnResultMarkdown;
 	if (
-		typeof input.payload.turnResultMarkdown !== "string" ||
-		input.payload.turnResultMarkdown.trim() === ""
-	) {
-		return writeBuildFailure(
+		markdown &&
+		"required" in markdown &&
+		markdown.required &&
+		!trimString(payload.turnResultMarkdown)
+	)
+		return reject(
 			"turn_result_markdown_missing",
-			`Turn '${input.payload.turnId}' requires non-empty turn-result markdown`,
+			`Turn '${payload.turnId}' requires non-empty turn-result markdown`,
 		);
-	}
-	return null;
-}
-
-function validatePublishedProductOutcome(input: {
-	process: Pick<ProcessInstance, "id" | "processId">;
-	payload: TurnOutcomePayload;
-	publishedProduct: string | null;
-}): WriteBuildFailure | null {
-	if (!input.publishedProduct) {
-		return null;
-	}
-	const resultPiEntryId = input.payload.resultPiEntryId?.trim();
-	if (!resultPiEntryId) {
-		return writeBuildFailure(
+	if (publishedProduct && !trimString(payload.resultPiEntryId))
+		return reject(
 			"published_product_result_entry_missing",
-			`Turn '${input.payload.turnId}' publishes product '${input.publishedProduct}' but did not report a result entry`,
+			`Turn '${payload.turnId}' publishes product '${publishedProduct}' but did not report a result entry`,
 		);
-	}
-	if (
-		typeof input.payload.turnResultMarkdown !== "string" ||
-		input.payload.turnResultMarkdown.trim() === ""
-	) {
-		return writeBuildFailure(
+	if (publishedProduct && !trimString(payload.turnResultMarkdown))
+		return reject(
 			"published_product_markdown_missing",
-			`Turn '${input.payload.turnId}' publishes product '${input.publishedProduct}' but did not report non-empty turn-result markdown`,
+			`Turn '${payload.turnId}' publishes product '${publishedProduct}' but did not report non-empty turn-result markdown`,
 		);
-	}
-	return null;
-}
-
-function resolveOutcomePublication(input: {
-	processGraphs: TurnOutcomeContextProcessGraphs;
-	processId: string;
-	turnId: string;
-	outcome: string;
-	turnPublishedProduct: string | null;
-	outcomeContract?: ResolvedOutcomeContract;
-}): {
-	productName: string | null;
-	markdownParameterName: string | null;
-	resultSummaryParameter?: string;
-} {
-	if (input.outcomeContract) {
-		const outcome = input.outcomeContract.outcomes[input.outcome];
-		return {
-			productName: outcome?.publishedProduct ?? input.outcomeContract.publishedProduct,
-			markdownParameterName: outcome?.turnResultMarkdownParameter ?? null,
-			resultSummaryParameter: outcome?.resultSummaryParameter,
-		};
-	}
-	const definition = input.processGraphs.get(input.processId)?.turns.get(input.turnId)?.definition;
-	if (!definition || (!isLlmTurnDefinition(definition) && !isAutomaticTurnDefinition(definition))) {
-		return { productName: input.turnPublishedProduct, markdownParameterName: null };
-	}
-	const outcome = definition.outcomes?.[input.outcome];
 	return {
-		productName: outcome?.publishedProduct ?? input.turnPublishedProduct,
-		markdownParameterName: outcome?.turnResultMarkdownParameter ?? null,
-		resultSummaryParameter: outcome?.resultSummaryParameter,
+		ok: true as const,
+		payload,
+		publishedProduct,
+		resultSemanticRef: llm?.resultSemanticRef ?? null,
 	};
 }
 
-function resolveEffectiveOutcomePayload(input: {
-	payload: TurnOutcomePayload;
-	publication: {
-		productName: string | null;
-		markdownParameterName: string | null;
-		resultSummaryParameter?: string;
+async function applyOutcome(
+	mutation: Mutation,
+	deps: ProcessEngineDeps,
+	registry: ProcessActionRegistry,
+	projects: readonly ProcessProject[],
+	payload: TurnOutcomePayload,
+	start: TurnStartRecord,
+	spec?: MappedLlmTurnSpec,
+): Promise<RejectedDecision | undefined> {
+	const { turnRecordId, turnId, outcome, params } = payload;
+	mutation.event({
+		eventType: "turn_outcome_recorded",
+		level: "info",
+		message: `Recorded turn outcome ${turnId}.${outcome}`,
+		data: { turnRecordId, turnId, outcome, params },
+	});
+	if (payload.state !== undefined) mutation.patch.stateJson = JSON.stringify(payload.state);
+	const { process } = mutation;
+	const preparation = deps.events
+		.listByInstanceTurnRecordEventTypes(process.id, turnRecordId, ["turn.prepared"])
+		.at(-1)?.data;
+	const prepared =
+		preparation && typeof preparation === "object" && "data" in preparation
+			? preparation.data
+			: undefined;
+	const event = {
+		turnRecordId,
+		turnId,
+		outcome,
+		params: params ?? {},
+		turnResultMarkdown: payload.turnResultMarkdown ?? null,
 	};
-}): TurnOutcomePayload {
-	let turnResultMarkdown = input.payload.turnResultMarkdown;
-	if (
-		(typeof turnResultMarkdown !== "string" || turnResultMarkdown.trim() === "") &&
-		input.publication.markdownParameterName
-	) {
-		const value = input.payload.params[input.publication.markdownParameterName];
-		if (typeof value === "string" && value.trim() !== "") {
-			turnResultMarkdown = value;
+	const { processGraphs, mappedRuns, turnRecords } = deps;
+	if (spec) {
+		const failure = await applyMappedItemOutcome({
+			mutation,
+			processGraphs,
+			registry,
+			projects,
+			mappedRuns,
+			payload,
+			spec,
+			iteration: start.iteration,
+			prepared,
+		});
+		if (failure) return failure;
+	} else {
+		const handlers =
+			registry.getProcessGraph(process.processId)?.server?.turnOutcomeHandlers.get(turnId) ?? [];
+		// The state codec also guards worker outcomes that follow a static route.
+		const { params, state } = registry.resolveContextData(process.processId, process);
+		if (handlers.length) {
+			const plan = createProcessPlan(
+				mutation,
+				{ processGraphs, projects, turnRecords, params, state },
+				{ kind: "outcome" },
+			);
+			try {
+				for (const handler of handlers)
+					await handler(
+						{ ...event, ...(prepared !== undefined ? { prepared } : {}) },
+						plan.context,
+					);
+			} catch (error) {
+				if (error instanceof SafeOutcomePlanningError) return reject(error.code, error.message);
+				throw error;
+			}
+			const failure = plan.finish();
+			if (failure) return failure;
+		}
+		const candidate = mutation.process;
+		if (candidate.selectedTurnId === turnId && candidate.lifecycleStatus === "active") {
+			const route = findOutcomeTransition(processGraphs, process.processId, turnId, outcome);
+			if (route && (!mutation.start || route.toTurnId !== turnId)) {
+				// A same-turn handler reservation is provisional until the declared route is applied.
+				mutation.start = undefined;
+				const failure = selectTurn(mutation, processGraphs, route);
+				if (failure) return failure;
+			}
 		}
 	}
-	let resultPiEntryId = input.payload.resultPiEntryId;
-	if (
-		input.publication.productName &&
-		(typeof resultPiEntryId !== "string" || resultPiEntryId.trim() === "") &&
-		input.payload.turnType === "automatic"
-	) {
-		resultPiEntryId = `${input.payload.turnType}:${input.payload.turnRecordId}:${input.publication.productName}`;
-	}
-	return {
-		...input.payload,
-		...(input.publication.resultSummaryParameter &&
-		typeof input.payload.params[input.publication.resultSummaryParameter] === "string"
-			? { resultSummary: String(input.payload.params[input.publication.resultSummaryParameter]) }
-			: {}),
-		...(turnResultMarkdown !== input.payload.turnResultMarkdown ? { turnResultMarkdown } : {}),
-		...(resultPiEntryId !== input.payload.resultPiEntryId ? { resultPiEntryId } : {}),
-	};
+	mutation.extensionEvents.push(createDeferredExtensionEvent(process.id, "turn_outcome", event));
 }
 
-type TurnOutcomeContextProcessGraphs = Parameters<typeof getProcessTurnGraph>[0];
+function recordMilestone(
+	mutation: Mutation,
+	payload: TurnOutcomePayload,
+	resultSemanticRef: ProcessSemanticEntryRefKey | null,
+) {
+	const { turnRecordId, turnId, turnType, pathType, outcome, resultPiEntryId } = payload;
+	const instanceId = mutation.before.id;
+	const annotationKey = `turn_milestone:${turnRecordId}`;
+	const references: TurnAnnotationReference[] = [
+		{ kind: "turn_record", turnRecordId, role: "subject" },
+	];
+	if (resultPiEntryId)
+		references.push({ kind: "entry", entryId: resultPiEntryId, role: "subject" });
+	const resultSummary = trimString(payload.resultSummary);
+	mutation.write((tx) => {
+		const selectedTurnIdAfter = mutation.process.selectedTurnId;
+		const existing = tx.repos.turnAnnotations.findByKey(instanceId, annotationKey);
+		const annotation = {
+			annotationType: "turn_milestone",
+			annotationKey,
+			references,
+			payload: {
+				...existing?.payload,
+				turnId,
+				turnType: turnType ?? "llm",
+				pathType: pathType ?? "primary",
+				outcome,
+				...(resultSummary ? { resultSummary } : {}),
+				...(resultSemanticRef ? { resultSemanticRef } : {}),
+				...(selectedTurnIdAfter !== mutation.before.selectedTurnId ? { selectedTurnIdAfter } : {}),
+				...transitionStartReferences(mutation),
+			},
+		};
+		if (existing) tx.updateAnnotation(existing.id, annotation);
+		else tx.createAnnotation({ instanceId, ...annotation });
+	});
+}
 
-export const TurnOutcome = defineOperation<"turn_outcome", TurnOutcomeInput, void>({
+function updateReferences(
+	mutation: Mutation,
+	payload: TurnOutcomePayload,
+	resultSemanticRef: ProcessSemanticEntryRefKey | null,
+	publishedProduct: string | null,
+) {
+	const { turnRecordId, rootEntryId } = payload;
+	const resultPiEntryId = payload.resultPiEntryId ?? null;
+	const original = { fallbackStateJson: mutation.before.stateJson };
+	const stateJson = mutation.patch.stateJson ?? mutation.before.stateJson;
+	const semantic = mergeSemanticEntryRefPatchIntoStateJson(
+		stateJson,
+		deriveTurnOutcomeSemanticEntryRefPatch({
+			turnRecordId,
+			resultSemanticRef,
+			pathType: payload.pathType ?? "primary",
+			resultPiEntryId,
+			rootEntryId,
+		}),
+		original,
+	);
+	const next =
+		mergeProductRefPatchIntoStateJson(
+			semantic ?? stateJson,
+			deriveTurnOutcomeProductRefPatch({
+				turnRecordId,
+				publishedProduct,
+				resultPiEntryId,
+			}),
+			original,
+		) ?? semantic;
+	if (next !== null) mutation.patch.stateJson = next;
+}
+
+async function captureLeaf(
+	mutation: Mutation,
+	deps: ProcessEngineDeps,
+	processActionRegistry: ProcessActionRegistry,
+	projects: readonly ProcessProject[],
+	turnRecord: ProcessTurnRecord & { endedAt: string },
+	resultSemanticRef: ProcessSemanticEntryRefKey | null,
+) {
+	const { process, before } = mutation;
+	const leafOutcomeDefinition = deps.processGraphs.get(process.processId)?.ui?.leafOutcome;
+	if (!leafOutcomeDefinition || !deps.sessionReader) return;
+	const previous = parseSemanticEntryRefsFromStateJsonLenient(before.stateJson);
+	const next = parseSemanticEntryRefsFromStateJsonLenient(process.stateJson);
+	const changed = (key: ProcessSemanticEntryRefKey) =>
+		areSemanticEntryRefsEqual(previous[key], next[key]) ? null : next[key];
+	const candidates = [
+		turnRecord.pathType === "primary" ? changed("currentPrimaryPathLeaf") : null,
+		resultSemanticRef ? changed(resultSemanticRef) : null,
+		turnRecord.turnType === "automatic"
+			? { entryId: `automatic:${turnRecord.id}`, turnRecordId: turnRecord.id }
+			: null,
+	];
+	const leaf = candidates.find(
+		(ref) => ref && !deps.leafOutcomeSnapshots.getByInstanceAndLeafEntryId(process.id, ref.entryId),
+	);
+	if (!leaf) return;
+	const snapshot = await captureLeafOutcomeSnapshot({
+		...(mutation.mappedResultJson !== undefined
+			? { mappedResult: JSON.parse(mutation.mappedResultJson) }
+			: {}),
+		process,
+		projects,
+		processActionRegistry,
+		leafOutcomeDefinition,
+		turnRecords: deps.turnRecords,
+		sessionReader: deps.sessionReader,
+		leaf,
+		turnRecord,
+		anchoredAt: turnRecord.endedAt,
+	});
+	if (snapshot)
+		mutation.write((tx) => {
+			tx.captureLeaf(snapshot);
+		});
+}
+
+export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 	kind: "turn_outcome",
-	label: "Turn outcome",
 	afterRecord(input) {
 		input.onRecorded?.();
 	},
 	async decide(ctx, input) {
-		const currentStart =
-			ctx.process.currentExecution?.kind === "worker_start"
-				? ctx.deps.turnStarts.getById(ctx.process.currentExecution.id)
-				: null;
-		const outcomeContract =
-			currentStart?.state.kind === "accepted" && currentStart.state.start?.kind === "llm"
-				? (currentStart.state.start.outcomeContract as unknown as
-						| ResolvedOutcomeContract
-						| undefined)
-				: undefined;
-		const initialPayload = input.payload;
-		const turnGraph = getProcessTurnGraph(
-			ctx.deps.processGraphs,
-			ctx.process.processId,
-			initialPayload.turnId,
-		);
-		const resultSemanticRef = turnGraph?.resultSemanticRef ?? null;
-		const publication = resolveOutcomePublication({
-			processGraphs: ctx.deps.processGraphs,
-			processId: ctx.process.processId,
-			turnId: initialPayload.turnId,
-			outcome: initialPayload.outcome,
-			turnPublishedProduct: turnGraph?.publishedProduct ?? null,
-			outcomeContract,
-		});
-		const payload = resolveEffectiveOutcomePayload({ payload: initialPayload, publication });
-		const publishedProduct = publication.productName;
-		const expected =
-			currentStart?.state.kind === "accepted" ? currentStart.state.turnRecordId : null;
-		const correlationError = validateTurnCorrelation("outcome", payload.turnRecordId, expected);
-		if (correlationError) return correlationError;
-		const leitwerkMetadata = ctx.process.metadata?._leitwerk as Record<string, unknown> | undefined;
+		const admission = admitTerminalReport(ctx, input.payload);
+		if (!admission.ok) return admission;
+		const { process, deps } = ctx;
+		const { start, record } = admission;
+		const { processId } = process;
+		const { turnId, turnRecordId } = input.payload;
+		const leitwerkMetadata = process.metadata?._leitwerk as Record<string, unknown> | undefined;
 		if (
 			leitwerkMetadata?.requiresExternalReceipt === true &&
-			(!ctx.process.externalId || !ctx.process.externalUrl)
-		) {
+			(!process.externalId || !process.externalUrl)
+		)
 			return reject(
 				"ticket_receipt_missing",
 				"Ticket creation cannot complete until a valid ticket receipt has been recorded",
 			);
-		}
-		const requiredMarkdownError = validateRequiredTurnResultMarkdown({
-			payload,
-			required: outcomeContract
-				? outcomeContract.turnResultMarkdown?.mode !== "none" &&
-					outcomeContract.turnResultMarkdown?.required === true
-				: turnGraph?.turnResultMarkdownRequired === true,
-		});
-		if (requiredMarkdownError) {
-			return reject(requiredMarkdownError.code, requiredMarkdownError.message);
-		}
-		const publishedProductError = validatePublishedProductOutcome({
-			process: ctx.process,
-			payload,
-			publishedProduct,
-		});
-		if (publishedProductError) {
-			return reject(publishedProductError.code, publishedProductError.message);
-		}
-
-		const processActionRegistry = ctx.deps.getProcessActionRegistry?.();
-		if (!processActionRegistry) {
+		const registry = deps.getProcessActionRegistry?.();
+		if (!registry)
 			return reject(
 				"registry_not_ready",
-				`Turn outcome handlers are not available for process '${ctx.process.processId}'`,
+				`Turn outcome handlers are not available for process '${processId}'`,
+			);
+
+		const mutation = new Mutation(process);
+		mutation.patch.currentExecution = null;
+		if (process.lifecycleStatus === "error") mutation.patch.lifecycleStatus = "active";
+		let definition: TurnDefinition | undefined;
+		try {
+			definition = resolveDefinition(deps, registry, mutation.process, start, turnId);
+		} catch (error) {
+			return reject(
+				"invalid_outcome_contract",
+				error instanceof Error ? error.message : "Invalid outcome contract",
 			);
 		}
-		const projects = ctx.deps.projects.listByInstance(input.instanceId);
-		const recordedAt = new Date().toISOString();
-		const baseWrites = createWrites();
-		const milestoneAnnotationKey = `turn_milestone:${payload.turnRecordId}`;
-		const milestoneReferences = [
-			{ kind: "turn_record" as const, turnRecordId: payload.turnRecordId, role: "subject" },
-			...(payload.resultPiEntryId
-				? [
-						{
-							kind: "entry" as const,
-							entryId: payload.resultPiEntryId,
-							role: "subject",
-						},
-					]
-				: []),
-		];
-		const existingMilestone = ctx.deps.turnAnnotations.findByKey(
-			input.instanceId,
-			milestoneAnnotationKey,
+		if (!definition)
+			return reject(
+				"turn_not_in_definition",
+				`'${turnId}' is not available for process '${processId}'`,
+			);
+		const publication = resolvePublication(
+			{
+				...input.payload,
+				turnType: record.turnType,
+				pathType: record.pathType,
+			},
+			definition,
 		);
-		const milestonePayload = {
-			...existingMilestone?.payload,
-			turnId: payload.turnId,
-			turnType: payload.turnType ?? "llm",
-			pathType: payload.pathType ?? "primary",
-			outcome: payload.outcome,
-			...(typeof payload.resultSummary === "string" && payload.resultSummary.trim()
-				? { resultSummary: payload.resultSummary.trim() }
-				: {}),
-			...(resultSemanticRef ? { resultSemanticRef } : {}),
-		};
+		if (!publication.ok) return publication;
+		const { payload, resultSemanticRef, publishedProduct } = publication;
+		const projects = deps.projects.listByInstance(process.id);
+		const invalid = validateTurnOutcome(payload, definition, new Set(projects.map((p) => p.key)));
+		if (invalid) return invalid;
 
-		if (existingMilestone) {
-			baseWrites.turnAnnotationWrites.push({
-				kind: "update",
-				id: existingMilestone.id,
-				input: {
-					annotationType: "turn_milestone",
-					annotationKey: milestoneAnnotationKey,
-					references: milestoneReferences,
-					payload: milestonePayload,
-				},
-			});
-		} else {
-			baseWrites.turnAnnotationWrites.push({
-				kind: "create",
-				input: {
-					instanceId: input.instanceId,
-					annotationType: "turn_milestone",
-					annotationKey: milestoneAnnotationKey,
-					references: milestoneReferences,
-					payload: milestonePayload,
-				},
-			});
-		}
-		const existing = ctx.deps.turnRecords.getById(payload.turnRecordId);
 		const completion = {
-			turnType: payload.turnType,
 			status: "succeeded" as const,
 			resultPiEntryId: payload.resultPiEntryId ?? null,
 			turnResultMarkdown: payload.turnResultMarkdown ?? null,
-			endedAt: recordedAt,
+			endedAt: new Date().toISOString(),
 		};
-		const completedTurnRecord: ProcessTurnRecord = {
-			...(existing ?? {
-				id: payload.turnRecordId,
-				instanceId: input.instanceId,
-				turnId: payload.turnId,
-				attemptNumber: 1,
-				parentTurnRecordId: null,
-				pathType: payload.pathType ?? "primary",
-				forkPiEntryId: payload.forkPiEntryId ?? null,
-				modelProfileId: null,
-				startedAt: recordedAt,
-			}),
-			...completion,
-			turnType: existing ? (payload.turnType ?? existing.turnType) : payload.turnType,
-			errorSummary: null,
-			errorClass: null,
-		};
-		if (existing) {
-			baseWrites.turnRecordWrites.push({
-				kind: "update",
-				id: payload.turnRecordId,
-				input: completion,
-			});
-		} else {
-			const { modelProfileId, ...recordInput } = completedTurnRecord;
-			baseWrites.turnRecordWrites.push({
-				kind: "create",
-				input: {
-					...recordInput,
-					...(modelProfileId !== null ? { modelProfileId } : {}),
-				},
-			});
-		}
-		applyProcessPatchField(baseWrites, ctx.process, "currentExecution", null);
-		if (ctx.process.lifecycleStatus === "error") {
-			applyProcessPatchField(baseWrites, ctx.process, "lifecycleStatus", "active");
-		}
-
-		const candidateProcess = { ...ctx.process, ...baseWrites.processPatch };
-		const outcomeWrites = await buildTurnOutcomeWrites({
-			process: candidateProcess,
+		mutation.write((tx) => {
+			tx.updateTurn(turnRecordId, completion);
+		});
+		const failure = await applyOutcome(
+			mutation,
+			deps,
+			registry,
 			projects,
 			payload,
-			turnRecords: ctx.deps.turnRecords,
-			events: ctx.deps.events,
-			processGraphs: ctx.deps.processGraphs,
-			processActionRegistry,
-			mappedRuns: ctx.deps.mappedRuns,
-			iteration: currentStart?.iteration ?? null,
-			outcomeContract: outcomeContract ? { ...outcomeContract } : undefined,
-		});
-		if (isWriteBuildFailure(outcomeWrites)) {
-			return reject(outcomeWrites.code, outcomeWrites.message);
-		}
-
-		Object.assign(milestonePayload, {
-			...(outcomeWrites.processPatch.selectedTurnId !== undefined
-				? { selectedTurnIdAfter: outcomeWrites.processPatch.selectedTurnId }
-				: {}),
-			...transitionStartReferences(outcomeWrites),
-		});
-		const mergedWrites = mergeWrites(baseWrites, outcomeWrites);
-		const semanticEntryRefPatch = deriveTurnOutcomeSemanticEntryRefPatch({
-			turnRecordId: payload.turnRecordId,
+			start,
+			definition?.kind === "llm" ? definition.forEach : undefined,
+		);
+		if (failure) return failure;
+		recordMilestone(mutation, payload, resultSemanticRef);
+		updateReferences(mutation, payload, resultSemanticRef, publishedProduct);
+		await captureLeaf(
+			mutation,
+			deps,
+			registry,
+			projects,
+			{ ...record, ...completion, errorSummary: null, errorClass: null },
 			resultSemanticRef,
-			pathType: payload.pathType ?? "primary",
-			resultPiEntryId: payload.resultPiEntryId ?? null,
-			rootEntryId: payload.rootEntryId,
-		});
-		const productRefPatch = deriveTurnOutcomeProductRefPatch({
-			turnRecordId: payload.turnRecordId,
-			publishedProduct,
-			resultPiEntryId: payload.resultPiEntryId ?? null,
-		});
-		const semanticStateJson = applySemanticEntryRefPatch(
-			mergedWrites.processPatch.stateJson ?? ctx.process.stateJson,
-			semanticEntryRefPatch,
-			{ fallbackStateJson: ctx.process.stateJson },
 		);
-		const productStateJson = applyProductRefPatch(
-			semanticStateJson ?? mergedWrites.processPatch.stateJson ?? ctx.process.stateJson,
-			productRefPatch,
-			{ fallbackStateJson: ctx.process.stateJson },
-		);
-		const nextStateJson = productStateJson ?? semanticStateJson;
-		if (nextStateJson !== null) {
-			applyProcessPatchField(
-				mergedWrites,
-				{ stateJson: mergedWrites.processPatch.stateJson ?? ctx.process.stateJson },
-				"stateJson",
-				nextStateJson,
-			);
-		}
-
-		const previousState = parseStructuralProcessState(
-			parseProcessStateJsonLenient(ctx.process.stateJson),
-		);
-		const nextState = parseStructuralProcessState(
-			parseProcessStateJsonLenient(mergedWrites.processPatch.stateJson ?? ctx.process.stateJson),
-		);
-		const previousSemanticEntryRefs = previousState.semanticEntryRefs;
-		const nextSemanticEntryRefs = nextState.semanticEntryRefs;
-		const previousPrimaryLeaf = previousSemanticEntryRefs.currentPrimaryPathLeaf;
-		const nextPrimaryLeaf = nextSemanticEntryRefs.currentPrimaryPathLeaf;
-		const previousResultSemanticRef = resultSemanticRef
-			? previousSemanticEntryRefs[resultSemanticRef]
-			: null;
-		const nextResultSemanticRef = resultSemanticRef
-			? nextSemanticEntryRefs[resultSemanticRef]
-			: null;
-		const automaticLeafOutcomeCaptureTarget =
-			payload.turnType === "automatic"
-				? {
-						entryId: `automatic:${payload.turnRecordId}`,
-						turnRecordId: payload.turnRecordId,
-					}
-				: null;
-		const leafOutcomeDefinition = ctx.deps.processGraphs.get(ctx.process.processId)?.ui
-			?.leafOutcome;
-		const leafOutcomeCaptureTarget =
-			leafOutcomeDefinition && ctx.deps.sessionReader
-				? (payload.pathType ?? "primary") === "primary" &&
-					nextPrimaryLeaf &&
-					!sameEntryRef(previousPrimaryLeaf, nextPrimaryLeaf) &&
-					ctx.deps.leafOutcomeSnapshots.getByInstanceAndLeafEntryId(
-						input.instanceId,
-						nextPrimaryLeaf.entryId,
-					) === null
-					? nextPrimaryLeaf
-					: resultSemanticRef &&
-							nextResultSemanticRef &&
-							!sameEntryRef(previousResultSemanticRef, nextResultSemanticRef) &&
-							ctx.deps.leafOutcomeSnapshots.getByInstanceAndLeafEntryId(
-								input.instanceId,
-								nextResultSemanticRef.entryId,
-							) === null
-						? nextResultSemanticRef
-						: automaticLeafOutcomeCaptureTarget &&
-								ctx.deps.leafOutcomeSnapshots.getByInstanceAndLeafEntryId(
-									input.instanceId,
-									automaticLeafOutcomeCaptureTarget.entryId,
-								) === null
-							? automaticLeafOutcomeCaptureTarget
-							: null
-				: null;
-		if (leafOutcomeCaptureTarget && leafOutcomeDefinition && ctx.deps.sessionReader) {
-			const capturedProcess = {
-				...ctx.process,
-				...mergedWrites.processPatch,
-				stateJson: mergedWrites.processPatch.stateJson ?? ctx.process.stateJson,
-			};
-			const mappedWrite = mergedWrites.mappedRunWrites.find(
-				(write) =>
-					write.kind === "complete_item" && write.input.turnRecordId === completedTurnRecord.id,
-			);
-			const snapshotInput = await captureLeafOutcomeSnapshot({
-				...(mappedWrite?.kind === "complete_item"
-					? { mappedResult: JSON.parse(mappedWrite.input.resultJson) as unknown }
-					: {}),
-				process: capturedProcess,
-				projects,
-				processActionRegistry,
-				leafOutcomeDefinition,
-				turnRecords: ctx.deps.turnRecords,
-				sessionReader: ctx.deps.sessionReader,
-				leaf: leafOutcomeCaptureTarget,
-				turnRecord: completedTurnRecord,
-				anchoredAt: completedTurnRecord.endedAt ?? recordedAt,
-			});
-			if (snapshotInput) {
-				mergedWrites.leafOutcomeSnapshotWrites.push({
-					kind: "create",
-					input: snapshotInput,
-				});
-			}
-		}
-
-		return accept({ writes: mergedWrites });
+		return accept({ mutation });
 	},
-});
+};

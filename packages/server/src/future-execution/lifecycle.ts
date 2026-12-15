@@ -33,10 +33,10 @@ import {
 import { evaluateFutureModelSelection } from "./model-projection.js";
 import { reconcileFutureExecutionModelBlocks } from "./reconciliation.js";
 import {
-	buildFutureExecutionUpdatedEffect,
+	futureUpdatedFrame,
+	publishFutureUpdates,
 	resolveStoredScheduleRequest,
 	runFutureExecutionExclusive,
-	runFutureExecutionPostCommitEffects,
 } from "./support.js";
 
 export type {
@@ -247,10 +247,10 @@ async function validateScheduledActionRequest(
 						},
 		};
 	}
-	if (typeof nextTurnModelProfileId === "string") {
+	if (typeof nextTurnModelProfileId === "string" && validation.candidateSelectedTurnId) {
 		const result = deps.processModelPolicy.evaluate({
 			kind: "runtime_selection",
-			target: { kind: "turn", turnId: validation.candidateSelectedTurnId! },
+			target: { kind: "turn", turnId: validation.candidateSelectedTurnId },
 			availability: deps.modelStatusCache.snapshot(),
 			processId: process.processId,
 			selection: {
@@ -400,8 +400,8 @@ export function createFutureExecutionLifecycle(
 			return { kind: "not_found", target: "action" };
 		}
 		const operation = input.existing ? "updated" : "created";
-		const reaction = await runFutureExecutionPostCommitEffects(deps, [
-			buildFutureExecutionUpdatedEffect(futureExecution, operation),
+		const reaction = await publishFutureUpdates(deps.broadcaster, [
+			futureUpdatedFrame(futureExecution, operation),
 		]);
 		return {
 			execution: futureExecution,
@@ -419,9 +419,7 @@ export function createFutureExecutionLifecycle(
 
 	async function removeExecution(execution: FutureExecution) {
 		if (!deps.futureExecutions.delete(execution.id)) return { ok: true } as const;
-		return runFutureExecutionPostCommitEffects(deps, [
-			buildFutureExecutionUpdatedEffect(execution, "deleted"),
-		]);
+		return publishFutureUpdates(deps.broadcaster, [futureUpdatedFrame(execution, "deleted")]);
 	}
 
 	async function executeDueRows(
@@ -658,7 +656,6 @@ export function createFutureExecutionLifecycle(
 				getModelAvailabilitySnapshot: () => deps.modelStatusCache.snapshot(),
 				...(input.profileIds ? { profileIds: input.profileIds } : {}),
 				broadcaster: deps.broadcaster,
-				processTitles: deps.processTitles,
 				asOf,
 			});
 			return result.reaction.ok

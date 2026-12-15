@@ -28,9 +28,9 @@ import { prepareSuccessfulLlmTurnStarts } from "./test-helpers/turn-start-prefli
 import { createTurnWaitService } from "./turn-wait-service.js";
 
 function setup(
-	predicate: TurnWaitPredicate<Record<string, never>, Record<string, never>>,
+	predicate: TurnWaitPredicate,
 	kind: "automatic" | "llm" = "automatic",
-	overrides: Partial<ExtensionProcessDefinition<Record<string, never>, Record<string, never>>> = {},
+	overrides: Partial<ExtensionProcessDefinition> = {},
 ) {
 	const deps = createOwnedTestDeps();
 	const definition = {
@@ -267,7 +267,7 @@ describe("server-owned turn readiness", () => {
 		};
 		const s = setup(predicate, "llm", {
 			turns: {
-				work: mappedLlmTurn<Record<string, never>, Record<string, never>, number, number>({
+				work: mappedLlmTurn<unknown, unknown, number, number>({
 					description: "Map",
 					waitFor: predicate,
 					prompt: "Review the item",

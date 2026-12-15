@@ -9,7 +9,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getDefaultConfig } from "../config/config-loader.js";
 import { closeDatabase } from "../db/database.js";
 import { buildProcessActionRegistry } from "../process-action-registry.js";
-import * as commitWrites from "../process-engine/commit.js";
 import { createProcessEngine } from "../process-engine/engine.js";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import {
@@ -145,18 +144,11 @@ describe("createWorkerSupervisor", () => {
 		});
 	});
 
-	it.each([
-		"hook",
-		"derivation",
-	] as const)("sends durable acceptance and replay over IPC despite %s failure", async (failure) => {
-		const t = storageFixture({
-			afterRecord:
-				failure === "hook"
-					? async () => {
-							throw new Error("Hook failed");
-						}
-					: undefined,
+	it("sends durable acceptance and replay over IPC despite a post-commit failure", async () => {
+		const afterRecord = vi.fn(async () => {
+			throw new Error("Hook failed");
 		});
+		const t = storageFixture({ afterRecord });
 		await t.supervisor.spawnWorker(t.process.id);
 		const input = t.launch.mock.calls[0]?.[0];
 		if (!input) throw new Error("Missing worker launch");
@@ -185,12 +177,6 @@ describe("createWorkerSupervisor", () => {
 			t.webSocketIpc.bindSocket({ instanceId: t.process.id, workerId: input.workerId, socket }).ok,
 		).toBe(true);
 		socket.emit("message", input.env[WORKER_IPC_CONNECT_TOKEN_ENV]);
-		const failDerivation =
-			failure === "derivation"
-				? vi.spyOn(commitWrites, "deriveReactions").mockImplementation(() => {
-						throw new Error("Reaction derivation failed");
-					})
-				: undefined;
 		try {
 			for (let replay = 0; replay < 2; replay++) {
 				socket.emit(
@@ -223,9 +209,8 @@ describe("createWorkerSupervisor", () => {
 			expect(t.deps.turnRecords.listByInstance(t.process.id)).toMatchObject([
 				{ status: "running", attemptNumber: 1 },
 			]);
-			if (failDerivation) expect(failDerivation).toHaveBeenCalledTimes(2);
+			expect(afterRecord).toHaveBeenCalledTimes(2);
 		} finally {
-			failDerivation?.mockRestore();
 			socket.close();
 		}
 	});
@@ -326,7 +311,7 @@ describe("runtime exit after graceful cleanup", () => {
 		if (otherLease)
 			t.deps.turnRecords.update("turn-storage", { acceptedWorkerLeaseId: otherLease.id });
 		t.deps.leases.update(lease.id, { state });
-		exit?.({ exitCode: 0 });
+		exit?.({ exitCode: 0, signal: null });
 		await vi.waitFor(() => expect(t.deps.leases.getById(lease.id)?.state).toBe("exited"));
 		await vi.waitFor(() =>
 			expect(t.deps.processes.getById(t.process.id)?.lifecycleStatus).toBe(

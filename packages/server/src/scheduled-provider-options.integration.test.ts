@@ -24,7 +24,7 @@ function setup(options: { defaultAccount?: () => string | undefined } = {}) {
 	const definition = defineModelProvider({
 		id: "scheduled-provider",
 		parseConfig: () => ({ config: {} }),
-		worker: { kind: "builtin_pi_provider", provider: "scheduled-provider" },
+		worker: { kind: "builtin_pi_provider", providerId: "scheduled-provider" },
 		models: async () => [{ modelId: "scheduled-model", availability: "available" }],
 		options: defineProviderOptions({
 			fields: {
@@ -66,7 +66,7 @@ function setup(options: { defaultAccount?: () => string | undefined } = {}) {
 		getProcessActionRegistry: () => processActionRegistry,
 		processModelPolicy,
 		getModelAvailabilitySnapshot: () => modelStatusCache.snapshot(),
-		prepareTurnStarts: (process, writes, providerOptions) =>
+		prepareTurnStarts: (...args) =>
 			prepareCreatedTurnStarts(
 				{
 					config,
@@ -77,11 +77,8 @@ function setup(options: { defaultAccount?: () => string | undefined } = {}) {
 					bundleCache: createPiResourceBundleCache(),
 					projects: deps.projects,
 					processSkills: deps.processSkills,
-					skills: deps.skills,
 				},
-				process,
-				writes,
-				providerOptions,
+				...args,
 			),
 	});
 	return { deps, commands, modelStatusCache, supervisor };

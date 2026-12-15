@@ -1,4 +1,4 @@
-import { isProcessTurnType, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
+import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import {
 	isLlmTurnDefinition,
 	type ProcessActionDefinition,
@@ -11,11 +11,9 @@ import { planConsumeFutureExecution } from "../../future-execution/transition-pl
 import { planProcessAction } from "../../process-action-planner.js";
 import { presentProcessModelPolicyFailure } from "../../process-model-policy/index.js";
 import { mergeProductRefPatchIntoStateJson } from "../../product-ref-state.js";
-import { accept, reject } from "../decision.js";
-import { defineOperation } from "../operation.js";
+import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
 import { transitionStartReferences } from "../transitions.js";
 import type { ProcessEngine } from "../types.js";
-import { appendProcessEvent, applyProcessPatchField, stampActorOnQueuedInputs } from "../writes.js";
 
 const DEFAULT_ACTION_ORIGIN_BY_SOURCE: Record<
 	ProcessActionExecutionSource,
@@ -129,13 +127,8 @@ function resolvePublishedFormField(
 	};
 }
 
-export const ExecuteAction = defineOperation<
-	"execute_action",
-	ExecuteActionInput,
-	Record<string, unknown>
->({
+export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unknown>> = {
 	kind: "execute_action",
-	label: "Execute process action",
 	admission: "new_turn",
 	reportBestEffortFailures: (input) => input.opts?.source === "scheduled",
 	async decide(ctx, input) {
@@ -167,24 +160,13 @@ export const ExecuteAction = defineOperation<
 			turnRecords: ctx.deps.turnRecords,
 			actionId: input.actionId,
 			actionInput: input.input,
+			actor,
 			actionSource,
 		});
 		if (!plannedAction.ok) {
 			return reject(plannedAction.code, plannedAction.error);
 		}
-		const { action, actionLabel, writes, resolvedTurnAction } = plannedAction;
-		const candidateSelectedTurnId = plannedAction.candidateSelectedTurnId;
-		const candidateTurnDef = candidateSelectedTurnId
-			? registry.getTurnDefinition(ctx.process.processId, candidateSelectedTurnId)
-			: undefined;
-		const causedSelectedTurnId =
-			candidateSelectedTurnId && candidateSelectedTurnId !== ctx.process.selectedTurnId
-				? candidateSelectedTurnId
-				: null;
-		const causedSelectedTurnType =
-			causedSelectedTurnId && isProcessTurnType(candidateTurnDef?.kind)
-				? candidateTurnDef.kind
-				: null;
+		const { action, actionLabel, mutation, resolvedTurnAction } = plannedAction;
 		let publishedFormField: { productName: string; markdown: string } | null = null;
 		try {
 			publishedFormField = resolvePublishedFormField(action, input.input);
@@ -193,13 +175,17 @@ export const ExecuteAction = defineOperation<
 		}
 
 		if (input.opts?.nextTurnModelProfileId !== undefined) {
+			const candidateSelectedTurnId = plannedAction.candidateSelectedTurnId;
+			const candidateTurnDef = candidateSelectedTurnId
+				? registry.getTurnDefinition(ctx.process.processId, candidateSelectedTurnId)
+				: undefined;
 			if (!action.plan) {
 				return reject(
 					"action_failed",
 					"Next-turn model override is only available for actions that declare plan(...)",
 				);
 			}
-			if (!candidateTurnDef || !isLlmTurnDefinition(candidateTurnDef)) {
+			if (!candidateSelectedTurnId || !candidateTurnDef || !isLlmTurnDefinition(candidateTurnDef)) {
 				return reject(
 					"action_failed",
 					"Next-turn model override is only available when the action selects an LLM turn",
@@ -208,7 +194,7 @@ export const ExecuteAction = defineOperation<
 			if (input.opts.nextTurnModelProfileId !== null) {
 				const evaluation = ctx.deps.processModelPolicy.evaluate({
 					kind: "runtime_selection",
-					target: { kind: "turn", turnId: candidateSelectedTurnId! },
+					target: { kind: "turn", turnId: candidateSelectedTurnId },
 					availability: ctx.deps.getModelAvailabilitySnapshot(),
 					processId: ctx.process.processId,
 					selection: {
@@ -235,9 +221,14 @@ export const ExecuteAction = defineOperation<
 				: null;
 			const annotationType =
 				resolvedTurnAction.kind === "ui_human_action" ? "acceptance_state" : "external_trigger";
-			writes.turnRecordWrites.push({
-				kind: "create",
-				input: {
+			mutation.write((tx) => {
+				const selected = mutation.process.selectedTurnId;
+				const causedSelectedTurnId = selected !== ctx.process.selectedTurnId ? selected : null;
+				const causedSelectedTurnType =
+					causedSelectedTurnId &&
+					ctx.deps.processGraphs.get(ctx.process.processId)?.turns.get(causedSelectedTurnId)
+						?.definition.kind;
+				tx.createTurn({
 					id: turnRecordId,
 					instanceId: input.instanceId,
 					turnId: resolvedTurnAction.turnId,
@@ -248,31 +239,8 @@ export const ExecuteAction = defineOperation<
 					...(publishedFormField ? { turnResultMarkdown: publishedFormField.markdown } : {}),
 					startedAt: recordedAt,
 					endedAt: recordedAt,
-				},
-			});
-			if (publishedFormField && publishedResultEntryId) {
-				const patchedStateJson = mergeProductRefPatchIntoStateJson(
-					writes.processPatch.stateJson ?? ctx.process.stateJson,
-					{
-						[publishedFormField.productName]: {
-							entryId: publishedResultEntryId,
-							turnRecordId,
-						},
-					},
-					{ fallbackStateJson: ctx.process.stateJson },
-				);
-				if (patchedStateJson !== null) {
-					applyProcessPatchField(
-						writes,
-						{ stateJson: writes.processPatch.stateJson ?? ctx.process.stateJson },
-						"stateJson",
-						patchedStateJson,
-					);
-				}
-			}
-			writes.turnAnnotationWrites.push({
-				kind: "create",
-				input: {
+				});
+				tx.createAnnotation({
 					instanceId: input.instanceId,
 					annotationType,
 					annotationKey: `${annotationType}:${turnRecordId}`,
@@ -318,17 +286,25 @@ export const ExecuteAction = defineOperation<
 										: {}),
 								}),
 						actionOrigin,
-						...transitionStartReferences(writes),
+						...transitionStartReferences(mutation),
 						actor,
 						...(submittedFields.length > 0 ? { submittedFields } : {}),
 					},
 					createdAt: recordedAt,
 					updatedAt: recordedAt,
-				},
+				});
 			});
+			if (publishedFormField && publishedResultEntryId) {
+				const patched = mergeProductRefPatchIntoStateJson(
+					mutation.patch.stateJson ?? ctx.process.stateJson,
+					{ [publishedFormField.productName]: { entryId: publishedResultEntryId, turnRecordId } },
+					{ fallbackStateJson: ctx.process.stateJson },
+				);
+				if (patched !== null) mutation.patch.stateJson = patched;
+			}
 		}
 
-		appendProcessEvent(writes, ctx.process, {
+		mutation.event({
 			eventType: "process_action_executed",
 			level: "info",
 			message: `Action ${actionLabel} executed`,
@@ -341,34 +317,20 @@ export const ExecuteAction = defineOperation<
 			},
 		});
 
-		// Action-originated follow-up prompts inherit the actor that triggered the action.
-		stampActorOnQueuedInputs(writes, actor);
-
-		const metadata =
-			input.opts?.nextTurnModelProfileId !== undefined
-				? { nextTurnModelProfileId: input.opts.nextTurnModelProfileId }
-				: undefined;
 		if (
 			input.opts?.consumeScheduledExecutionOnSuccess === true &&
 			typeof input.opts.scheduledExecutionId === "string" &&
 			scheduledAction?.id === input.opts.scheduledExecutionId
 		) {
-			writes.futureExecutionPlans.push(planConsumeFutureExecution(scheduledAction));
-			writes.broadcasts.push({
-				type: "future.updated",
-				payload: {
-					futureExecutionId: scheduledAction.id,
-					operation: "deleted",
-					kind: scheduledAction.kind,
-				},
-				...(scheduledAction.instanceId ? { instanceId: scheduledAction.instanceId } : {}),
+			const plan = planConsumeFutureExecution(scheduledAction);
+			mutation.write((tx) => {
+				tx.applyFuture(plan);
 			});
 		}
-
 		return accept<Record<string, unknown>>({
-			writes,
+			mutation,
 			data: {},
-			...(metadata ? { metadata } : {}),
+			metadata: modelOverrideMetadata(input.opts),
 		});
 	},
-});
+};

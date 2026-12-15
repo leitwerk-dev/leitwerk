@@ -1,8 +1,12 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { closeDatabase } from "./db/database.js";
-import { commitWrites } from "./process-engine/commit.js";
-import { createWrites } from "./process-engine/writes.js";
+import { buildProcessActionRegistry } from "./process-action-registry.js";
+import { createProcessEngine } from "./process-engine/engine.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
+import {
+	createFixtureProcess,
+	createProcessGraphRegistry,
+} from "./test-helpers/process-fixtures.js";
 import { createTestDeps } from "./test-helpers/unit-deps.js";
 import { createToolApprovalGate } from "./tool-approval-gate.js";
 
@@ -18,16 +22,13 @@ function createGateFixture() {
 		turnId: "run",
 		status: "running",
 	});
-	const gate = createToolApprovalGate({
-		repos,
-		processOperations: createProcessOperationCoordinator(),
-		broadcaster: repos.broadcaster,
-	});
+	const processOperations = createProcessOperationCoordinator();
+	const gate = createToolApprovalGate({ repos, processOperations, broadcaster: repos.broadcaster });
 	onTestFinished(() => {
 		gate.cancelTurn(process.id, turn.id);
 		closeDatabase(repos.db);
 	});
-	return { repos, process, turn, gate };
+	return { repos, process, turn, gate, processOperations };
 }
 
 describe("tool approval gate", () => {
@@ -141,7 +142,18 @@ describe("tool approval gate", () => {
 		"superseded",
 		"succeeded",
 	] as const)("cancels approvals and settles waiters when the turn becomes %s without worker cancellation", async (status) => {
-		const { repos, process, turn, gate } = createGateFixture();
+		const { repos, process, turn, gate, processOperations } = createGateFixture();
+		const processGraphs = createProcessGraphRegistry([
+			createFixtureProcess({ id: process.processId, entry: turn.turnId }),
+		]);
+		const engine = createProcessEngine({
+			...repos,
+			processOperations,
+			processGraphs,
+			getProcessActionRegistry: () => buildProcessActionRegistry({ processes: processGraphs }),
+			getSupervisor: () => undefined,
+			afterRecord: () => gate.reconcile(process.id),
+		});
 		const pending = gate.review({
 			instanceId: process.id,
 			turnRecordId: turn.id,
@@ -149,14 +161,25 @@ describe("tool approval gate", () => {
 			toolName: "dangerous_tool",
 			arguments: { value: 1 },
 		});
-		commitWrites(
-			repos,
-			process.id,
-			createWrites({
-				turnRecordWrites: [{ kind: "update", id: turn.id, input: { status } }],
-			}),
-		);
-		gate.reconcile(process.id);
+		const correlation = {
+			instanceId: process.id,
+			turnRecordId: turn.id,
+			turnId: turn.turnId,
+			turnType: turn.turnType,
+			pathType: turn.pathType,
+		};
+		const result =
+			status === "superseded"
+				? await engine.abortProcess(process.id)
+				: status === "failed"
+					? await engine.recordTurnFailed(process.id, { ...correlation, errorSummary: "Failed" })
+					: await engine.recordTurnOutcome(process.id, {
+							...correlation,
+							outcome: "done",
+							params: {},
+						});
+		expect(result).toMatchObject({ ok: true });
+		expect(repos.turnRecords.getById(turn.id)?.status).toBe(status);
 
 		await expect(pending).resolves.toEqual({ kind: "declined" });
 		expect(gate.listOpen(process.id)).toEqual([]);

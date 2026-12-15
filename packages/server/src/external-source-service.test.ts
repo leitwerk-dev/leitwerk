@@ -7,6 +7,7 @@ import {
 	emptyParamsCodec,
 	humanTurn,
 	llmTurn,
+	type ProcessEffectPlan,
 	requiredAssistantMarkdown,
 	requiredOutcomeMarkdown,
 } from "@leitwerk-dev/process-sdk";
@@ -14,11 +15,8 @@ import { describe, expect, it, vi } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
 import { createExternalSourceService } from "./external-source-service.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
-import { accept } from "./process-engine/decision.js";
 import { createProcessEngine } from "./process-engine/engine.js";
-import { defineOperation } from "./process-engine/operation.js";
-import { createEngineRunner } from "./process-engine/runner.js";
-import type { ProcessEngine } from "./process-engine/types.js";
+import { pendingTurnWait } from "./process-engine/turn-wait-state.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { createFakeWorkerSupervisor } from "./test-helpers/fake-worker-supervisor.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
@@ -60,9 +58,10 @@ function createHarness(
 	options: {
 		fileDoneSource?: ExternalActionSource;
 		fileDoneWhen?: (ctx: ExternalSourceResolveContext) => boolean;
+		instructionEffect?: () => ProcessEffectPlan<Record<string, unknown>>;
 	} = {},
 ) {
-	const processDef = defineProcess<Record<string, never>, Record<string, unknown>>({
+	const processDef = defineProcess<unknown, unknown>({
 		id: "external_source_process",
 		displayName: "External Source Process",
 		entry: "review",
@@ -88,13 +87,14 @@ function createHarness(
 						label: "File instruction",
 						description: "Revise from file",
 						publishInput: { productName: "message", inputField: "instruction" },
+						effect: options.instructionEffect,
 						to: "draft",
 					},
 				},
 			}),
 			draft: llmTurn({
 				description: "Draft",
-				waitFor: ({ state }) => !!state.productRefs,
+				waitFor: ({ state }) => !!stateCodec.parse(state).productRefs,
 				optionalConsumedProducts: ["message"],
 				prompt: ({ input }) => input.message ?? "draft",
 				turnResultMarkdown: requiredAssistantMarkdown,
@@ -111,19 +111,20 @@ function createHarness(
 	const engineDeps = {
 		...deps,
 		config: createLlmTestConfig(),
+		afterSuccessHooks: new Set<(instanceId: string) => Promise<void>>(),
 		processOperations: createProcessOperationCoordinator(),
 		getSupervisor: () => supervisor,
 		processGraphs,
 		getProcessActionRegistry: () => processActionRegistry,
 		prepareTurnStarts: prepareSuccessfulLlmTurnStarts,
 	};
-	const commands = { run: createEngineRunner(engineDeps) } as unknown as ProcessEngine;
+	const commands = createProcessEngine(engineDeps);
 	const service = createExternalSourceService({
 		...deps,
 		commands,
 		processActionRegistry,
 	});
-	return { deps, processActionRegistry, processGraphs, service };
+	return { deps, engineDeps, commands, service };
 }
 
 function createWaitingProcess(deps: ReturnType<typeof createTestDeps>) {
@@ -389,102 +390,81 @@ describe("ExternalSourceService", () => {
 	});
 
 	it("maps after-success arming reconciliation failures to post-commit failures", async () => {
-		const resolverError = new Error("resolver exploded with secret details");
-		const { deps, processActionRegistry, processGraphs } = createHarness({
+		const { deps, engineDeps, commands, service } = createHarness({
 			fileDoneSource: source({
 				resolve() {
-					throw resolverError;
+					throw new Error("resolver exploded with secret details");
 				},
 			}),
 		});
 		const process = createWaitingProcess(deps);
-		let run: ReturnType<typeof createEngineRunner>;
-		const service = createExternalSourceService({
-			...deps,
-			commands: {
-				run: ((operation: never, input: never) => run(operation, input)) as ProcessEngine["run"],
-			} as ProcessEngine,
-			processActionRegistry,
-		});
-		run = createEngineRunner(
-			{
-				...deps,
-				processOperations: createProcessOperationCoordinator(),
-				getSupervisor: () => undefined,
-				processGraphs,
-			},
-			{
-				afterSuccess: async (instanceId) => {
-					await service.reconcileArmings(instanceId);
-				},
-			},
-		);
-		const MarkCommitted = defineOperation<"mark_committed", { instanceId: string }, void>({
-			kind: "mark_committed",
-			decide(ctx) {
-				return accept({
-					writes: {
-						events: [
-							{
-								instanceId: ctx.instanceId,
-								eventType: "marker_committed",
-								data: { committed: true },
-							},
-						],
-					},
-				});
-			},
-		});
-
-		const result = await run(MarkCommitted, { instanceId: process.id });
-
-		expect(result).toMatchObject({
+		engineDeps.afterSuccessHooks.add(service.reconcileArmings);
+		const input = {
+			source: "system",
+			kind: "instruction",
+			bodyMarkdown: "A durable instruction",
+		} as const;
+		expect(await commands.queueInputs(process.id, [input])).toMatchObject({
 			ok: false,
 			code: "post_commit_failed",
 			stage: "post_commit",
+			message: "Process operation failed after commit",
 			process: { id: process.id },
 		});
-		if (result.ok) return;
-		expect(result.message).toBe("Process operation failed after commit");
-		expect(result.message).not.toContain("secret details");
-		expect(deps.events.listByInstance(process.id, 10)).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					eventType: "marker_committed",
-					data: { committed: true },
-				}),
-			]),
-		);
-		expect(
-			deps.events
-				.listByInstance(process.id, 10)
-				.filter((event) => event.eventType === "external_source_armed"),
-		).toEqual([]);
-	});
-
-	it("does not write armed events when the engine arming operation fails", async () => {
-		const { deps, processActionRegistry } = createHarness();
-		const process = createWaitingProcess(deps);
-		const service = createExternalSourceService({
-			...deps,
-			commands: {
-				async run() {
-					return {
-						ok: false,
-						code: "record_failed",
-						message: "record failed",
-						stage: "pre_commit",
-					} as const;
-				},
-			} as unknown as ProcessEngine,
-			processActionRegistry,
-		});
-
-		await expect(service.reconcileAllArmings()).rejects.toThrow("record failed");
+		expect(deps.inputs.listByInstance(process.id)).toMatchObject([input]);
 		expect(deps.events.listByInstance(process.id, 10)).toEqual([]);
 	});
 
-	it("does not implicitly queue instruction-mode process input", async () => {
+	it.each([
+		"before",
+		"after",
+	])("records each arming once when reconciliation fails %s commit and retries", async (stage) => {
+		const { deps, engineDeps, service } = createHarness();
+		const process = createWaitingProcess(deps);
+		if (stage === "before") {
+			vi.spyOn(engineDeps, "transaction").mockImplementationOnce((record) =>
+				deps.transaction((repos) => {
+					record(repos);
+					throw new Error("Roll back armed events");
+				}),
+			);
+		} else {
+			engineDeps.afterSuccessHooks.add(vi.fn().mockRejectedValueOnce(new Error("After commit")));
+		}
+		await expect(service.reconcileAllArmings()).rejects.toThrow("Process operation failed");
+		const armed = () => deps.events.listByInstanceEventTypes(process.id, ["external_source_armed"]);
+		expect(armed()).toHaveLength(stage === "before" ? 0 : 2);
+		await service.reconcileAllArmings();
+		expect(
+			armed()
+				.map((event) => event.data.armingId)
+				.sort(),
+		).toEqual(["review:file_done", "review:file_instruction"]);
+	});
+
+	it("records only the diagnostic when a planned change lacks its published input", async () => {
+		const { deps, service } = createHarness({
+			instructionEffect: () => ({
+				processPatch: { title: "Discard this change" },
+				queueInput: [{ source: "system", kind: "instruction", bodyMarkdown: "Discard this too" }],
+			}),
+		});
+		const process = createWaitingProcess(deps);
+		const result = await service.fire({
+			instanceId: process.id,
+			armingId: "review:file_instruction",
+			input: { instruction: "  " },
+		});
+		expect(result).toMatchObject({ ok: false, code: "external_source_input_missing" });
+		expect(deps.processes.getById(process.id)).toEqual(process);
+		expect(deps.inputs.listByInstance(process.id)).toEqual([]);
+		expect(deps.turnRecords.listByInstance(process.id)).toEqual([]);
+		expect(deps.events.listByInstance(process.id, 10)).toMatchObject([
+			{ eventType: "external_source_failed", data: { code: "external_source_input_missing" } },
+		]);
+	});
+
+	it("publishes instruction input and links the deferred turn without adding a queued input", async () => {
 		const { deps, service } = createHarness();
 		const process = createWaitingProcess(deps);
 
@@ -498,11 +478,24 @@ describe("ExternalSourceService", () => {
 		if (!result.ok) {
 			throw new Error(JSON.stringify(result));
 		}
-		expect(deps.processes.getById(process.id)).toMatchObject({
+		const waiting = deps.processes.getById(process.id);
+		expect(waiting).toMatchObject({
 			selectedTurnId: "draft",
 			lifecycleStatus: "waiting",
 			currentExecution: null,
 		});
+		const start = waiting && pendingTurnWait(waiting)?.start;
+		if (!start) throw new Error("Expected draft to be waiting for admission");
+		expect(deps.turnAnnotations.listByInstance(process.id)).toMatchObject([
+			{
+				annotationType: "external_trigger",
+				payload: {
+					selectedTurnIdAfter: "draft",
+					targetStartId: start.id,
+					targetTurnRecordId: start.proposedTurnRecordId,
+				},
+			},
+		]);
 		expect(deps.inputs.listByInstance(process.id)).toEqual([]);
 		const [externalTurnRecord] = deps.turnRecords.listByInstance(process.id);
 		expect(externalTurnRecord).toMatchObject({
@@ -515,6 +508,28 @@ describe("ExternalSourceService", () => {
 				message: { turnRecordId: externalTurnRecord?.id },
 			},
 		});
+	});
+
+	it("continues draining after a committed fire's hook fails", async () => {
+		const { deps, service, engineDeps } = createHarness();
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { lifecycleStatus: "active" });
+		for (const path of ["first", "second"])
+			await service.fire({
+				instanceId: id,
+				armingId: "review:file_done",
+				input: {},
+				event: { path },
+				mergeKey: path,
+			});
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toHaveLength(2);
+		deps.processes.update(id, { lifecycleStatus: "waiting" });
+		await service.reconcileArmings(id);
+		engineDeps.afterSuccessHooks.add(vi.fn().mockRejectedValueOnce(new Error("After commit")));
+		await service.drainQueued(id);
+		expect(deps.processes.getById(id)?.lifecycleStatus).toBe("completed");
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
+		expect(deps.events.listByInstanceEventTypes(id, ["external_source_consumed"])).toHaveLength(1);
 	});
 
 	it("coalesces queued fires by merge key before draining", async () => {
@@ -613,44 +628,56 @@ describe("ExternalSourceService", () => {
 		expect(deps.turnRecords.listByInstance(process.id)).toEqual([]);
 	});
 
-	it("queues a competing fire and drains it when the same action is exposed again", async () => {
-		const { deps, service } = createHarness();
-		const process = createWaitingProcess(deps);
-
-		const first = await service.fire({
-			instanceId: process.id,
-			armingId: "review:file_instruction",
-			input: { instruction: "First" },
-			event: { path: "/tmp/first" },
+	it.each([
+		["success", "Second", null],
+		["commit failure", "Second", "record_failed"],
+		["hook failure", "Second", null],
+		["hook failure", "", "external_source_input_missing"],
+	] as const)("consumes or drops a competing fire once on %s with input %j", async (scenario, instruction, code) => {
+		const { deps, engineDeps, service } = createHarness();
+		const { id } = createWaitingProcess(deps);
+		const fire = (path: string, instruction: string) =>
+			service.fire({
+				instanceId: id,
+				armingId: "review:file_instruction",
+				input: { instruction },
+				event: { path },
+			});
+		expect(await fire("/tmp/first", "First")).toMatchObject({ ok: true });
+		expect(await fire("/tmp/second", instruction)).toMatchObject({
+			ok: true,
+			data: { queued: true },
 		});
-		expect(first.ok).toBe(true);
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toHaveLength(1);
 
-		const second = await service.fire({
-			instanceId: process.id,
-			armingId: "review:file_instruction",
-			input: { instruction: "Second" },
-			event: { path: "/tmp/second" },
-		});
-		expect(second.ok).toBe(true);
-		expect(second.data).toMatchObject({ queued: true });
-		expect(deps.pendingExternalSourceFires.listByInstance(process.id)).toHaveLength(1);
-
-		deps.processes.update(process.id, {
+		deps.processes.update(id, {
 			selectedTurnId: "review",
 			lifecycleStatus: "waiting",
-			stateJson: JSON.stringify({
-				...createEmptyStructuralProcessState(),
-			}),
+			stateJson: JSON.stringify(createEmptyStructuralProcessState()),
 		});
-		await service.drainQueued(process.id);
+		await service.reconcileArmings(id);
+		if (scenario === "commit failure") {
+			vi.spyOn(engineDeps, "transaction").mockImplementationOnce(() => {
+				throw new Error("Cannot commit the fire");
+			});
+		} else if (scenario === "hook failure") {
+			engineDeps.afterSuccessHooks.add(vi.fn().mockRejectedValueOnce(new Error("After commit")));
+		}
+		await service.drainQueued(id);
 
-		expect(deps.pendingExternalSourceFires.listByInstance(process.id)).toHaveLength(0);
-		expect(deps.turnRecords.listByInstance(process.id)).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ turnResultMarkdown: "First" }),
-				expect.objectContaining({ turnResultMarkdown: "Second" }),
-			]),
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
+		const records = deps.turnRecords.listByInstance(id);
+		expect(records.map((record) => record.turnResultMarkdown).sort()).toEqual(
+			code ? ["First"] : ["First", "Second"],
 		);
+		const second = deps.events
+			.listByInstanceEventTypes(id, ["external_source_consumed", "external_source_dropped"])
+			.filter((event) => event.data.path === "/tmp/second");
+		expect(second).toMatchObject([
+			code
+				? { eventType: "external_source_dropped", data: { code } }
+				: { eventType: "external_source_consumed" },
+		]);
 	});
 });
 
@@ -711,6 +738,7 @@ it.each([
 		armingId: arming.id,
 		generation: arming.generation ?? "missing",
 	};
+	if (!service.observe) throw new Error("Observation service missing");
 	const observation = {
 		summary: "Pending",
 		observedAt: "2026-09-12T00:00:00Z",

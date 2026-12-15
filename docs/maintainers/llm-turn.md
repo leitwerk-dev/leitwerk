@@ -41,7 +41,7 @@ sequenceDiagram
     I->>W: worker.turn_terminal_recorded
 ```
 
-Before acceptance, LLM bootstrap may inspect the retained session tree to produce `preparedStart` without prompting Pi or mutating the tree. After acceptance, `worker.turn_start_accepted` is sent once the durable commit and lock release complete, and execution uses that recorded fork provenance. Tree snapshot upload must succeed before `worker.turn_outcome` / `worker.turn_failed`; upload failures become infrastructure failures. A server rejection or exception when recording a terminal fact becomes an infrastructure turn failure preserving any produced result entry and continuation metadata for Continue and Retry, and terminal recording retains the admitted lease ID so late failures cannot park a newer start. Session-global Pi events and unknown SDK events are stored as `worker.trace`, not turn-local `pi.*` activity.
+Before acceptance, LLM bootstrap may inspect the retained session tree to produce `preparedStart` without prompting Pi or mutating the tree. After acceptance, `worker.turn_start_accepted` is sent once the durable commit and lock release complete, and execution uses that recorded fork provenance. Tree snapshot upload must succeed before `worker.turn_outcome` / `worker.turn_failed`; upload failures become infrastructure failures. The server rejects [mismatched terminal reports](server-worker-lifecycle.md) without changing the current attempt. Recording errors for a matching report become infrastructure failures and preserve any produced result entry and continuation metadata for Continue and Retry. Session-global Pi events and unknown SDK events are stored as `worker.trace`, not turn-local `pi.*` activity.
 
 ## Preparation phase
 

@@ -27,6 +27,7 @@ function setupAcceptedTurn(input: {
 	workerId: string;
 	turnRecordId: string;
 	turnId: string;
+	pathType?: "primary" | "root_branch";
 }) {
 	const lease = t.leases.create({
 		instanceId: input.instanceId,
@@ -44,7 +45,7 @@ function setupAcceptedTurn(input: {
 		loadedResourceIds: [],
 		resolvedModel: { providerId: "fixture-provider", modelId: "fixture-model" },
 		preparedStart: {
-			pathType: "primary",
+			pathType: input.pathType ?? "primary",
 			contextMode: "full",
 			startTarget: { kind: "current_leaf" },
 			forkPiEntryId: null,
@@ -86,6 +87,7 @@ function setupAcceptedTurn(input: {
 		instanceId: input.instanceId,
 		turnId: input.turnId,
 		turnType: "llm",
+		pathType: input.pathType ?? "primary",
 		status: "running",
 		turnStartRecordId: start.id,
 		acceptedWorkerLeaseId: lease.id,
@@ -1444,7 +1446,7 @@ describe("createIpcHandler", () => {
 		expect(t.turnRecords.getById("trn_current")?.status).toBe("running");
 	});
 
-	it("normalizes stale turn outcomes from the active worker into worker failure", async () => {
+	it("rejects stale outcomes from the active worker without failing the accepted attempt", async () => {
 		const process = t.processes.create({
 			processId: "ticket_issue_process",
 			selectedTurnId: "generate_plan",
@@ -1481,13 +1483,13 @@ describe("createIpcHandler", () => {
 		await flushAsyncWork();
 
 		expect(t.processes.getById(process.id)?.selectedTurnId).toBe("generate_plan");
-		expect(t.processes.getById(process.id)?.lifecycleStatus).toBe("error");
+		expect(t.processes.getById(process.id)?.lifecycleStatus).toBe("active");
 		expect(t.processes.getById(process.id)?.currentExecution).toEqual({
 			kind: "worker_start",
 			id: "tsr_trn_current",
 		});
 		expect(t.processes.getById(process.id)?.planRevision).toBe(0);
-		expect(t.turnRecords.getById("trn_current")?.status).toBe("failed");
+		expect(t.turnRecords.getById("trn_current")?.status).toBe("running");
 		expect(onTurnTerminalRecordingFailed).toHaveBeenCalledWith(
 			expect.objectContaining({
 				instanceId: process.id,
@@ -1501,7 +1503,7 @@ describe("createIpcHandler", () => {
 			process.id,
 			workerId,
 			expect.objectContaining({
-				type: "worker.turn_terminal_recorded",
+				type: "worker.turn_terminal_rejected",
 				payload: { turnRecordId: "trn_stale" },
 			}),
 		);
@@ -1702,6 +1704,7 @@ describe("createIpcHandler", () => {
 			workerId,
 			turnRecordId: "trn_review_1",
 			turnId: "run_llm_review",
+			pathType: "root_branch",
 		});
 
 		const handler = createTestIpcHandler(t);
@@ -1716,7 +1719,8 @@ describe("createIpcHandler", () => {
 				turnRecordId: "trn_review_1",
 				turnId: "run_llm_review",
 				outcome: "issues_found",
-				pathType: "root_branch",
+				// The accepted record owns the branch even if the worker disagrees.
+				pathType: "primary",
 				resultPiEntryId: "turn-2",
 				rootEntryId: "user-1",
 				params: {

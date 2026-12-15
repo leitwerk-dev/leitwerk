@@ -1,139 +1,23 @@
-import type { ProcessInstance, ProcessProject } from "@leitwerk-dev/domain";
-import type {
-	ProcessActionDefinition,
-	ProcessActionExecutionSource,
-	ServerProcessContext,
-} from "@leitwerk-dev/process-sdk";
+import {
+	type Actor,
+	type ProcessInstance,
+	type ProcessProject,
+	toErrorMessage,
+} from "@leitwerk-dev/domain";
+import type { ProcessActionExecutionSource } from "@leitwerk-dev/process-sdk";
 import { validateProcessActionInput } from "./process-action-input-validation.js";
-import type {
-	ProcessActionRegistry,
-	ResolvedTurnScopedAction,
-	VisibleProcessActionSummary,
-} from "./process-action-registry.js";
-import {
-	buildServerTransitionWrites,
-	createProcessPlanCollector,
-} from "./process-engine/transitions.js";
-import {
-	appendProcessEffects,
-	createWrites,
-	isWriteBuildFailure,
-	mergeWrites,
-	type Writes,
-} from "./process-engine/writes.js";
+import type { ProcessActionRegistry, ResolvedTurnScopedAction } from "./process-action-registry.js";
+import { Mutation } from "./process-engine/mutation.js";
+import { createProcessPlan } from "./process-engine/transitions.js";
 import type { ProcessGraphRegistry } from "./process-graph.js";
-import { validateQueuedProcessInput } from "./process-input-dispatch.js";
 import type { TurnRecordMarkdownLookup } from "./turn-result-markdown.js";
 
-export interface ProcessActionPlanningFailure {
-	ok: false;
-	code: "action_not_visible" | "action_failed";
-	error: string;
-}
-
-export type ProcessActionPlanningResult = Writes | ProcessActionPlanningFailure;
-
-export interface ProcessActionPlanningInput<TParams = unknown, TState = unknown> {
-	process: ProcessInstance;
-	projects: ServerProcessContext<TParams, TState>["projects"];
-	params: TParams;
-	state: TState;
-	turnRecords: TurnRecordMarkdownLookup;
-	processGraphs: ProcessGraphRegistry;
-	action: ProcessActionDefinition<TParams, TState>;
-	input: Record<string, unknown>;
-	isVisible: boolean;
-}
-
-async function collectActionPlan<TParams, TState>(
-	input: ProcessActionPlanningInput<TParams, TState>,
-	requirePurePlan: boolean,
-): Promise<ProcessActionPlanningResult> {
-	const action = input.action;
-	const execute =
-		action.plan ??
-		(!requirePurePlan && action.executionMode === "side_effect" ? action.execute : undefined);
-	if (!execute) {
-		return {
-			ok: false,
-			code: "action_failed",
-			error: requirePurePlan
-				? `Action '${action.id}' does not declare a pure plan(...) hook`
-				: `Action '${action.id}' does not declare plan(...) or side-effect execute(...)`,
-		};
-	}
-	if (!input.isVisible) {
-		return {
-			ok: false,
-			code: "action_not_visible",
-			error: `Action '${input.action.id}' is not available in the current state`,
-		};
-	}
-
-	const plan = createProcessPlanCollector(input);
-	try {
-		await execute(input.input, plan.context);
-	} catch (error) {
-		return {
-			ok: false,
-			code: "action_failed",
-			error: error instanceof Error ? error.message : String(error),
-		};
-	}
-
-	for (const queuedInput of plan.queuedInputs) {
-		const validationError = validateQueuedProcessInput(queuedInput);
-		if (validationError) {
-			return {
-				ok: false,
-				code: "action_failed",
-				error: validationError,
-			};
-		}
-	}
-
-	const baseWrites = createWrites({
-		queuedInputs: plan.queuedInputs,
-		extensionEvents: plan.emittedEvents,
-	});
-	for (const effects of plan.lifecycleEffects) {
-		appendProcessEffects(baseWrites, { ...input.process, ...baseWrites.processPatch }, effects);
-	}
-
-	const transitionRequest = plan.transitionRequest;
-	const transitionWrites = transitionRequest
-		? buildServerTransitionWrites(input.processGraphs, input.process, transitionRequest)
-		: createWrites();
-	if (isWriteBuildFailure(transitionWrites)) {
-		return {
-			ok: false,
-			code: "action_failed",
-			error: transitionWrites.message,
-		};
-	}
-
-	return mergeWrites(baseWrites, transitionWrites);
-}
-
-export function collectProcessActionPlan<TParams = unknown, TState = unknown>(
-	input: ProcessActionPlanningInput<TParams, TState>,
-): Promise<ProcessActionPlanningResult> {
-	return collectActionPlan(input, false);
-}
-
-export function collectPureProcessActionPlan<TParams = unknown, TState = unknown>(
-	input: ProcessActionPlanningInput<TParams, TState>,
-): Promise<ProcessActionPlanningResult> {
-	return collectActionPlan(input, true);
-}
-
-export interface PlannedProcessActionSuccess {
+interface PlannedProcessActionSuccess {
 	ok: true;
 	action: NonNullable<ReturnType<ProcessActionRegistry["getAction"]>>;
 	actionLabel: string;
-	visibleAction: VisibleProcessActionSummary | null;
 	resolvedTurnAction: ResolvedTurnScopedAction | null;
-	writes: Writes;
+	mutation: Mutation;
 	candidateProcess: ProcessInstance;
 	candidateSelectedTurnId: string | null;
 }
@@ -162,6 +46,7 @@ export async function planProcessAction(input: {
 	actionId: string;
 	actionInput: Record<string, unknown>;
 	actionSource?: ProcessActionExecutionSource;
+	actor?: Actor;
 	allowHiddenTurnScopedAction?: boolean;
 	requirePurePlan?: boolean;
 }): Promise<PlannedProcessActionResult> {
@@ -211,49 +96,37 @@ export async function planProcessAction(input: {
 		};
 	}
 
-	const planned = input.requirePurePlan
-		? await collectPureProcessActionPlan({
-				process: input.process,
-				projects: input.projects,
-				params: contextData.params,
-				state: contextData.state,
-				turnRecords: input.turnRecords,
-				processGraphs: input.processGraphs,
-				action,
-				input: input.actionInput,
-				isVisible: true,
-			})
-		: await collectProcessActionPlan({
-				process: input.process,
-				projects: input.projects,
-				params: contextData.params,
-				state: contextData.state,
-				turnRecords: input.turnRecords,
-				processGraphs: input.processGraphs,
-				action,
-				input: input.actionInput,
-				isVisible: true,
-			});
-	if ("ok" in planned) {
-		return planned;
+	const failed = (error: string) => ({ ok: false, code: "action_failed", error }) as const;
+	const execute =
+		action.plan ??
+		(!input.requirePurePlan && action.executionMode === "side_effect" ? action.execute : undefined);
+	if (!execute)
+		return failed(
+			input.requirePurePlan
+				? `Action '${action.id}' does not declare a pure plan(...) hook`
+				: `Action '${action.id}' does not declare plan(...) or side-effect execute(...)`,
+		);
+	const mutation = new Mutation(input.process);
+	const plan = createProcessPlan(
+		mutation,
+		{ ...input, ...contextData },
+		{ kind: "action", actor: input.actor },
+	);
+	try {
+		await execute(input.actionInput, plan.context);
+	} catch (error) {
+		return failed(toErrorMessage(error));
 	}
-
-	const candidateProcess: ProcessInstance = {
-		...input.process,
-		...planned.processPatch,
-	};
-	const candidateSelectedTurnId =
-		planned.processPatch.selectedTurnId !== undefined
-			? planned.processPatch.selectedTurnId
-			: input.process.selectedTurnId;
+	const failure = plan.finish();
+	if (failure) return failed(failure.message);
+	const candidateProcess = mutation.process;
 	return {
 		ok: true,
 		action,
 		actionLabel: visibleAction?.label ?? action.label,
-		visibleAction: visibleAction ?? null,
 		resolvedTurnAction,
-		writes: planned,
+		mutation,
 		candidateProcess,
-		candidateSelectedTurnId,
+		candidateSelectedTurnId: candidateProcess.selectedTurnId,
 	};
 }
