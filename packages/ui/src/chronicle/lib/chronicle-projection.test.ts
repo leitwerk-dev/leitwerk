@@ -222,8 +222,6 @@ describe("buildChronicleProjection", () => {
 			"trn_live",
 		]);
 		expect(projection.turnRailItems.at(-1)?.anchorId).toBe(projection.liveTail?.anchorId);
-		expect(projection.initialFocusedTurnId).toBe("trn_live");
-		expect(projection.initialAnchorId).toBe(projection.liveTail?.anchorId);
 		expect(projection.timelineItems.map((item) => item.kind)).toEqual([
 			"turn_cluster",
 			"operator_input",
@@ -355,7 +353,6 @@ describe("buildChronicleProjection", () => {
 		const empty = buildProjection();
 		expect(empty.promptItem).toBeNull();
 		expect(empty.timelineItems).toEqual([]);
-		expect(empty.initialAnchorId).toBeNull();
 	});
 
 	it.each([
@@ -406,10 +403,9 @@ describe("buildChronicleProjection", () => {
 			status,
 			turnRecordId: "trn_1",
 		});
-		expect(projection.initialAnchorId).toBe("chronicle-leaf-outcome-los_1");
 	});
 
-	it("orders snapshots after matching turns and prefers the latest review snapshot", () => {
+	it("orders snapshots after matching turns", () => {
 		const projection = buildProjection({
 			turnRecords: [
 				makeTurnRecord(),
@@ -431,8 +427,10 @@ describe("buildChronicleProjection", () => {
 			"turn_cluster",
 			"leaf_outcome",
 		]);
-		expect(projection.initialFocusedTurnId).toBe("review");
-		expect(projection.initialAnchorId).toBe("chronicle-leaf-outcome-review_snapshot");
+		expect(projection.timelineItems.at(-1)).toMatchObject({
+			turnRecordId: "review",
+			anchorId: "chronicle-leaf-outcome-review_snapshot",
+		});
 	});
 
 	it.each([
@@ -497,7 +495,6 @@ describe("buildChronicleProjection", () => {
 		expect(projection.timelineItems.map((item) => item.kind)).toEqual(
 			definesLeafOutcome ? ["turn_cluster", "leaf_outcome_placeholder"] : ["turn_cluster"],
 		);
-		expect(projection.initialAnchorId).toBe(projection.turnRailItems[0].anchorId);
 	});
 
 	it.each([
@@ -510,6 +507,5 @@ describe("buildChronicleProjection", () => {
 			anchorId: `chronicle-terminal-${lifecycleStatus}`,
 			title: lifecycleStatus === "completed" ? "Completed" : "Aborted",
 		});
-		expect(projection.initialAnchorId).toBe(projection.terminalRailItem?.anchorId);
 	});
 });

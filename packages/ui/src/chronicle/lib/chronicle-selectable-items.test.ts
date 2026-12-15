@@ -28,7 +28,6 @@ function createProjection(): Pick<
 			anchorId: "chronicle-prompt",
 			createdAt: null,
 			text: "Prompt",
-			preview: "Prompt",
 		},
 		turnRailItems: [
 			{
@@ -68,7 +67,6 @@ function createProjection(): Pick<
 				anchorId: "chronicle-prompt",
 				createdAt: null,
 				text: "Prompt",
-				preview: "Prompt",
 			},
 			{
 				kind: "turn_cluster",

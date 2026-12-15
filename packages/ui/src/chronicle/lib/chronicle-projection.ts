@@ -117,7 +117,6 @@ export interface ChroniclePromptItem {
 	anchorId: string;
 	createdAt: string | null;
 	text: string;
-	preview: string;
 }
 
 export interface ChronicleOperatorInputItem {
@@ -196,8 +195,6 @@ export interface ChronicleProjection {
 	turnRailItems: ChronicleProjectedTurnRailItem[];
 	terminalRailItem: ChronicleTerminalRailItem | null;
 	timelineItems: ChronicleTimelineItem[];
-	initialAnchorId: string | null;
-	initialFocusedTurnId: string | null;
 	liveTail: ChronicleLiveTailItem | null;
 }
 
@@ -483,7 +480,6 @@ function buildPromptItem(prompt?: ProcessTimelineSnapshot["prompt"]): ChronicleP
 		anchorId: buildPromptAnchorId(),
 		createdAt: prompt.createdAt?.trim() ? prompt.createdAt : null,
 		text: prompt.text,
-		preview: truncateText(prompt.text, 120),
 	};
 }
 
@@ -756,26 +752,11 @@ export function buildChronicleProjection(
 		});
 	}
 
-	const latestAnchorableTimelineItem = timelineItems.findLast((item) => "anchorId" in item);
-	const latestFocusedTurnId = timelineItems.findLast((item) => {
-		return (
-			((item.kind === "turn_cluster" || item.kind === "live_tail") &&
-				typeof item.turnRecordId === "string") ||
-			item.kind === "leaf_outcome"
-		);
-	});
-
 	return {
 		promptItem,
 		turnRailItems: buildTurnRailItems(input.turnRecords, liveTail),
 		terminalRailItem,
 		timelineItems,
-		initialAnchorId: terminalRailItem?.anchorId ?? latestAnchorableTimelineItem?.anchorId ?? null,
-		initialFocusedTurnId:
-			activeTurnRecord?.id ??
-			(latestFocusedTurnId && "turnRecordId" in latestFocusedTurnId
-				? latestFocusedTurnId.turnRecordId
-				: (input.turnRecords.at(-1)?.id ?? null)),
 		liveTail,
 	};
 }

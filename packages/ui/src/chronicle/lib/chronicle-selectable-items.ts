@@ -68,7 +68,6 @@ export interface ChroniclePendingRailItem {
 	>;
 	markerText?: string;
 	relatedTurnRecordId?: string;
-	replaceTurnRecordId?: string;
 }
 
 interface BuildChronicleSelectableItemsInput {
@@ -149,15 +148,8 @@ export function buildChronicleSelectableItems(
 	);
 	let llmTurnCount = 0;
 
-	for (let index = 0; index < input.projection.timelineItems.length; index += 1) {
-		const timelineItem = input.projection.timelineItems[index];
+	for (const timelineItem of input.projection.timelineItems) {
 		if (timelineItem.kind === "turn_cluster" || timelineItem.kind === "live_tail") {
-			if (
-				input.pendingRailItem?.replaceTurnRecordId &&
-				timelineItem.turnRecordId === input.pendingRailItem.replaceTurnRecordId
-			) {
-				continue;
-			}
 			const railItem = turnRailItemsByTurnRecordId.get(timelineItem.turnRecordId);
 			if (!railItem) {
 				continue;
