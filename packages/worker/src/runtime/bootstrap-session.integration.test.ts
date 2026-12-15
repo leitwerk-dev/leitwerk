@@ -88,6 +88,8 @@ describe("mandatory snapshot transport diagnostics", () => {
 		expect(disposition.terminal).toMatchObject({
 			kind: "turn_failed",
 			payload: {
+				turnId: "generate_plan",
+				turnRecordId: "trn_1",
 				errorClass: "infrastructure",
 				failureDetails: {
 					reason: "before_turn_outcome",
@@ -96,7 +98,6 @@ describe("mandatory snapshot transport diagnostics", () => {
 					},
 				},
 			},
-			park: { selectedTurnId: "generate_plan" },
 		});
 		expect(
 			disposition.diagnostic?.message.match(/Mandatory session snapshot upload failed/g),
