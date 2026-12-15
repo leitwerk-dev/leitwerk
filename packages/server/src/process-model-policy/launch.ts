@@ -207,14 +207,7 @@ export function prepareLaunchPlan(
 	if (defaultResult.ok)
 		initialDefaultModelProfileId = defaultResult.selection?.modelProfileId ?? null;
 	if (selectedTurnId && !selectedModelProfileId && errors.length === 0 && warnings.length === 0) {
-		const turnResult = resolveTurn(
-			snapshot,
-			configuration,
-			selectedTurnId,
-			false,
-			{ kind: "none" },
-			{ kind: "inherit" },
-		);
+		const turnResult = resolveTurn(snapshot, configuration, selectedTurnId);
 		if (!turnResult.ok) {
 			report(
 				issueForPolicy(

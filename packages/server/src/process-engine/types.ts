@@ -39,7 +39,7 @@ import type {
 	PreparedDeferredProcessActivation,
 } from "./ops/deferred-process-activation.js";
 import type { createEngineRunner } from "./runner.js";
-import type { TurnStartPreflightResult } from "./turn-start-preflight.js";
+import type { TurnStartPreflightInput, TurnStartPreflightResult } from "./turn-start-preflight.js";
 
 /** @internal */
 export interface ParkProcessLifecyclePayload {
@@ -91,8 +91,7 @@ export interface ProcessEngineDeps
 	isNewTurnBlocked?: (instanceId: string) => boolean;
 	prepareTurnStarts?: (
 		mutation: Mutation,
-		providerOptions?: Readonly<Record<string, string>>,
-		availabilitySnapshot?: ModelStatusCacheSnapshot,
+		input: TurnStartPreflightInput,
 	) => Promise<TurnStartPreflightResult>;
 }
 

@@ -19,30 +19,28 @@ export async function prepareAcceptedFixtureStart(
 	/** @internal */
 	bundle: PiResourceBundle;
 }> {
-	const profileId =
-		process.selectedTurnModelProfileId ??
-		process.defaultModelProfileId ??
-		ctx.config.process_configs?.[process.processId]?.default_model_profile;
-
-	const mutation = new Mutation({
-		...process,
-		selectedTurnId: turnId,
-		selectedTurnModelProfileId: profileId ?? null,
-	});
+	const mutation = new Mutation({ ...process, selectedTurnId: turnId });
 	reserveSelectedTurnStart(mutation, turnId, "llm");
 	const bundleCache = createPiResourceBundleCache();
 	const result = await prepareCreatedTurnStarts(
 		{
 			config: ctx.config,
-			processModelPolicy: ctx.deps.processModelPolicy,
 			registry: ctx.modelProviderRegistry,
-			modelStatusCache: ctx.modelStatusCache,
 			piContributions: contributions,
 			bundleCache,
 			projects: ctx.deps.projects,
 			processSkills: ctx.deps.processSkills,
 		},
 		mutation,
+		{
+			model: ctx.deps.processModelPolicy.evaluate({
+				kind: "process_turn",
+				process: mutation.process,
+				turnId,
+				initialSelection: true,
+				availability: ctx.modelStatusCache.snapshot(),
+			}),
+		},
 	);
 	if (!result.ok) throw new Error(`Cannot prepare accepted fixture: ${result.message}`);
 	if (!mutation.start) throw new Error("Missing fixture start");

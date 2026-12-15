@@ -85,6 +85,14 @@ describe("worker start preparation", () => {
 		expect(deps.turnRecords.listByInstance(id)).toEqual([failed]);
 	});
 
+	it("rejects a reservation whose selected LLM turn has disappeared", async () => {
+		const { deps, mutation } = fixture();
+		deps.processGraphs = createProcessGraphRegistry([]);
+		expect(await prepareMutation(deps, mutation)).toMatchObject({
+			code: "invalid_outcome_contract",
+		});
+	});
+
 	it("parks an invalid model configuration before the worker can accept the start", async () => {
 		const { deps, mutation, process } = fixture();
 		mutation.patch.turnConfigsJson = "invalid";

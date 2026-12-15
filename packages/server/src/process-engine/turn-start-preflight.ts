@@ -8,16 +8,12 @@ import { resolveOutcomeContract } from "@leitwerk-dev/process-sdk";
 import { IPC_PROTOCOL_VERSION, WORKER_API_VERSION } from "@leitwerk-dev/worker-protocol";
 import type { LeitwerkConfig } from "../config/config-types.js";
 import type { RepositoryBundle } from "../db/repositories.js";
-import type {
-	ModelStatusCache,
-	ModelStatusCacheSnapshot,
-} from "../model-providers/model-status-cache.js";
 import { resolveRegisteredProviderOptions } from "../model-providers/provider-options.js";
 import type { ModelProviderRegistry } from "../model-providers/registry.js";
 import { assemblePiResourceSnapshot, type PiResourceBundleCache } from "../pi-resources/index.js";
 import {
+	type ProcessModelPolicyEvaluation,
 	presentProcessModelPolicyFailure,
-	type ServerProcessModelPolicy,
 } from "../process-model-policy/index.js";
 import type { ScopedSettingsService } from "../scoped-settings-service.js";
 import {
@@ -35,10 +31,8 @@ export interface TurnStartPreflightDeps {
 	>;
 	mappedRuns?: Pick<RepositoryBundle["mappedRuns"], "getById" | "getItem">;
 	scopedSettings?: Pick<ScopedSettingsService, "capture">;
-	processModelPolicy: ServerProcessModelPolicy;
 	config: LeitwerkConfig;
 	registry: ModelProviderRegistry;
-	modelStatusCache: ModelStatusCache;
 	piContributions: Parameters<typeof assemblePiResourceSnapshot>[0]["piContributions"];
 	bundleCache: PiResourceBundleCache;
 	projects: Pick<RepositoryBundle["projects"], "listByInstance">;
@@ -47,45 +41,14 @@ export interface TurnStartPreflightDeps {
 
 export type TurnStartPreflightResult = { ok: true } | { ok: false; code: string; message: string };
 
-function automaticRetrySelection(state: TurnStartRecordState) {
-	if (!state.automaticRetry) return;
-	if (
-		state.kind === "preparation_failed" &&
-		state.requestedModelProfileId &&
-		state.modelSelectionProvenance
-	)
-		return {
-			modelProfileId: state.requestedModelProfileId,
-			provenance: state.modelSelectionProvenance,
-		};
-	if (
-		state.kind === "starting" &&
-		state.start.kind === "llm" &&
-		state.start.modelSelectionProvenance
-	)
-		return {
-			modelProfileId: state.start.model.profileId,
-			provenance: state.start.modelSelectionProvenance,
-		};
+/** @internal */
+export interface TurnStartPreflightInput {
+	model: ProcessModelPolicyEvaluation;
+	retained?: boolean;
+	providerOptions?: Readonly<Record<string, string>>;
 }
 
-function previousProviderOptions(state: TurnStartRecordState): Record<string, string> {
-	if (state.kind === "preparation_failed") return { ...state.providerOptions };
-	return state.start?.kind === "llm" ? { ...state.start.providerOptions } : {};
-}
-
-function previousProviderId(
-	deps: TurnStartPreflightDeps,
-	state: TurnStartRecordState,
-): string | null {
-	if (state.kind !== "preparation_failed") {
-		return state.start?.kind === "llm" ? state.start.model.providerId : null;
-	}
-	const profileId = state.requestedModelProfileId;
-	return profileId
-		? (deps.config.pi.model_profiles.find((profile) => profile.id === profileId)?.provider ?? null)
-		: null;
-}
+type LlmStart = Extract<ResolvedTurnStart, { kind: "llm" }>;
 
 function resolveRuntimeProfile(
 	deps: TurnStartPreflightDeps,
@@ -111,7 +74,7 @@ function resolveRuntimeProfile(
 function resolveProviderWorkerConfig(
 	provider: ReturnType<ModelProviderRegistry["require"]>,
 	options: Readonly<Record<string, string>>,
-): Extract<ResolvedTurnStart, { kind: "llm" }>["providerWorkerConfig"] {
+): LlmStart["providerWorkerConfig"] {
 	if (provider.definition.worker.kind !== "extension_pi_worker") return null;
 	const definition = provider.definition.worker.config;
 	if (!definition) return null;
@@ -149,20 +112,66 @@ function buildPiSettings(config: LeitwerkConfig): Record<string, unknown> {
 	};
 }
 
-/**
- * Replaces placeholder LLM start states after the effective model has been
- * resolved but before the process/start transaction commits. Provider I/O is
- * deliberately absent: this consumes the bounded model-status cache only.
- */
+async function assembleBundle(
+	deps: TurnStartPreflightDeps,
+	instanceId: string,
+	provider: ReturnType<ModelProviderRegistry["require"]>,
+	{
+		model,
+		providerOptions,
+		providerWorkerConfig,
+		piSettings,
+	}: Pick<LlmStart, "model" | "providerOptions" | "providerWorkerConfig" | "piSettings">,
+) {
+	const resourceLayers = deps.processSkills.listResourceLayers(instanceId);
+	const { bundle } = await assemblePiResourceSnapshot({
+		resourceLayers,
+		piContributions: deps.piContributions,
+		model,
+		providerOptions,
+		providerWorkerConfig,
+		piSettings,
+		piModels: resolveProviderPiModels(provider),
+		declaredCredentialPaths: [
+			"auth.json",
+			...(provider.definition.worker.kind === "extension_pi_worker"
+				? (provider.definition.worker.credentialFiles ?? [])
+				: []),
+		],
+		compatibility: {
+			workerApiVersion: WORKER_API_VERSION,
+			piVersion: PI_RUNTIME_VERSION,
+			protocolVersion: IPC_PROTOCOL_VERSION,
+		},
+	});
+	return bundle;
+}
+
+/** Supply evicted bytes only if we can reproduce the exact prepared snapshot. */
+async function restorePreparedBundle(
+	deps: TurnStartPreflightDeps,
+	instanceId: string,
+	start: LlmStart,
+) {
+	const digest = start.piResourceSnapshotDigest;
+	if (deps.bundleCache.has(digest)) return;
+	try {
+		const provider = deps.registry.require(start.model.providerId);
+		const bundle = await assembleBundle(deps, instanceId, provider, start);
+		if (bundle.digest === digest) deps.bundleCache.put(bundle);
+	} catch {
+		// Workers can still verify and reuse a bundle on the process volume by digest.
+	}
+}
+
+/** Prepare provider resources from the same model decision recorded on the process. @internal */
 export async function prepareCreatedTurnStarts(
 	deps: TurnStartPreflightDeps,
 	mutation: Mutation,
-	explicitProviderOptions?: Readonly<Record<string, string>>,
-	availabilitySnapshot?: ModelStatusCacheSnapshot,
+	{ model: evaluated, retained, providerOptions: explicitProviderOptions }: TurnStartPreflightInput,
 ): Promise<TurnStartPreflightResult> {
 	const { process: nextProcess, start } = mutation;
 	if (start?.turnType !== "llm") return { ok: true };
-	const availability = availabilitySnapshot ?? deps.modelStatusCache.snapshot();
 
 	const parkFailure = (
 		failure: Omit<Extract<TurnStartRecordState, { kind: "preparation_failed" }>, "kind">,
@@ -174,11 +183,15 @@ export async function prepareCreatedTurnStarts(
 		return { ok: true } as const;
 	};
 
-	const priorState = start.state;
-	const captured = automaticRetrySelection(priorState);
-	const reuseStart = captured && priorState.kind === "starting";
+	const prior =
+		start.state.kind === "preparation_failed"
+			? start.state
+			: start.state.start?.kind === "llm"
+				? start.state.start
+				: undefined;
+	const prepared = retained && prior?.kind === "llm" ? prior : undefined;
 	let outcomeContract: Record<string, unknown> | undefined;
-	if (!reuseStart && deps.processActionRegistry) {
+	if (!prepared && deps.processActionRegistry) {
 		try {
 			const registry = deps.processActionRegistry;
 			const turn = registry.getTurnDefinition(nextProcess.processId, start.turnId);
@@ -215,24 +228,6 @@ export async function prepareCreatedTurnStarts(
 		}
 	}
 
-	// Resolve the model and required settings without yielding. An edit while the
-	// resource bundle is assembled belongs to the next start, not this snapshot.
-	const evaluated = captured
-		? deps.processModelPolicy.evaluate({
-				kind: "runtime_selection",
-				target: { kind: "turn", turnId: start.turnId },
-				processId: nextProcess.processId,
-				selection: captured,
-				availability,
-			})
-		: deps.processModelPolicy.evaluate({
-				kind: "process_turn",
-				process: nextProcess,
-				turnId: start.turnId,
-				initialSelection: true,
-				startKind: start.startKind,
-				availability,
-			});
 	if (!evaluated.ok) {
 		const code =
 			evaluated.code === "model_unavailable" ||
@@ -242,38 +237,31 @@ export async function prepareCreatedTurnStarts(
 				: "invalid_model_configuration";
 		return parkFailure({
 			requestedModelProfileId: evaluated.selection?.modelProfileId ?? null,
-			providerOptions: previousProviderOptions(start.state),
+			providerOptions: { ...prior?.providerOptions },
 			code,
 			safeSummary: presentProcessModelPolicyFailure(evaluated),
 			...(evaluated.selection ? { modelSelectionProvenance: evaluated.selection.provenance } : {}),
-			availabilityRevision: availability.revision,
+			availabilityRevision: evaluated.availabilityRevision,
 		});
 	}
-	if (evaluated.selection) {
-		const patch = {
-			selectedTurnModelProfileId: evaluated.selection.modelProfileId,
-			selectedTurnModelKind: evaluated.selection.provenance.kind,
-			selectedTurnModelSource: evaluated.selection.provenance.source,
+	if (!evaluated.selection)
+		return {
+			ok: false,
+			code: "invalid_outcome_contract",
+			message: "Selected LLM turn is unavailable",
 		};
-		Object.assign(nextProcess, patch);
-		Object.assign(mutation.patch, patch);
+	if (prepared) {
+		await restorePreparedBundle(deps, nextProcess.id, prepared);
+		return { ok: true };
 	}
-	// Automatic bootstrap recovery reuses the complete prepared execution, not current settings.
-	if (reuseStart) return { ok: true };
-	const provenance =
-		nextProcess.selectedTurnModelKind && nextProcess.selectedTurnModelSource
-			? {
-					kind: nextProcess.selectedTurnModelKind,
-					source: nextProcess.selectedTurnModelSource,
-				}
-			: undefined;
-	const requestedProfileId = nextProcess.selectedTurnModelProfileId?.trim() || null;
+	const { modelProfileId: requestedProfileId, provenance } = evaluated.selection;
+	// Capture settings synchronously before resource assembly can yield to an edit.
 	let scopedSettings: ReturnType<ScopedSettingsService["capture"]>;
 	try {
 		scopedSettings = deps.scopedSettings?.capture(
 			nextProcess,
 			start.turnId,
-			provenance?.source === "scoped_purpose_default",
+			!retained && provenance.source === "scoped_purpose_default",
 		);
 	} catch (error) {
 		return parkFailure({
@@ -284,23 +272,6 @@ export async function prepareCreatedTurnStarts(
 				error instanceof Error ? error.message : "Correct invalid scoped settings before retrying",
 		});
 	}
-	const retainedOptions = previousProviderOptions(priorState);
-	if (
-		priorState.kind === "preparation_failed" &&
-		priorState.code === "invalid_model_configuration"
-	) {
-		return parkFailure(priorState);
-	}
-	if (!requestedProfileId) {
-		return parkFailure({
-			requestedModelProfileId: null,
-			providerOptions: retainedOptions,
-			code: "model_required",
-			safeSummary: "Choose a model before retrying startup",
-			availabilityRevision: availability.revision,
-		});
-	}
-
 	const profile = deps.config.pi.model_profiles.find((item) => item.id === requestedProfileId);
 	if (!profile) {
 		return {
@@ -310,12 +281,16 @@ export async function prepareCreatedTurnStarts(
 		};
 	}
 	const provider = deps.registry.require(profile.provider);
-	const retainedProviderId = previousProviderId(deps, priorState);
+	const retainedProviderId =
+		prior?.kind === "llm"
+			? prior.model.providerId
+			: deps.config.pi.model_profiles.find((item) => item.id === prior?.requestedModelProfileId)
+					?.provider;
 	const recoveryOptions = explicitProviderOptions
 		? { ...explicitProviderOptions }
-		: retainedProviderId !== null && retainedProviderId !== provider.id
+		: retainedProviderId && retainedProviderId !== provider.id
 			? {}
-			: retainedOptions;
+			: { ...prior?.providerOptions };
 	const optionResult = resolveRegisteredProviderOptions({
 		provider,
 		explicit: recoveryOptions,
@@ -350,42 +325,25 @@ export async function prepareCreatedTurnStarts(
 			modelId: profile.model_id,
 			thinkingLevel: profile.thinking_level ?? "off",
 		};
-		const resourceLayers = deps.processSkills.listResourceLayers(nextProcess.id);
-		const assembled = await assemblePiResourceSnapshot({
-			resourceLayers,
-			piContributions: deps.piContributions,
+		const resources = {
 			model,
-			providerOptions: optionResult.value,
+			providerOptions: { ...optionResult.value },
 			providerWorkerConfig,
 			piSettings,
-			piModels: resolveProviderPiModels(provider),
-			declaredCredentialPaths: [
-				"auth.json",
-				...(provider.definition.worker.kind === "extension_pi_worker"
-					? (provider.definition.worker.credentialFiles ?? [])
-					: []),
-			],
-			compatibility: {
-				workerApiVersion: WORKER_API_VERSION,
-				piVersion: PI_RUNTIME_VERSION,
-				protocolVersion: IPC_PROTOCOL_VERSION,
-			},
-		});
-		deps.bundleCache.put(assembled.bundle);
+		};
+		const bundle = await assembleBundle(deps, nextProcess.id, provider, resources);
+		deps.bundleCache.put(bundle);
 		start.state = {
 			kind: "starting",
 			start: {
 				kind: "llm",
+				...resources,
 				...(outcomeContract ? { outcomeContract } : {}),
 				...(scopedSettings ? { scopedSettings } : {}),
-				model,
-				...(provenance ? { modelSelectionProvenance: provenance } : {}),
-				availabilityRevision: availability.revision,
-				providerOptions: { ...optionResult.value },
-				providerWorkerConfig,
-				piResourceSnapshotDigest: assembled.bundle.digest,
+				modelSelectionProvenance: provenance,
+				availabilityRevision: evaluated.availabilityRevision,
+				piResourceSnapshotDigest: bundle.digest,
 				workerRuntimeProfileId: runtimeProfile.id,
-				piSettings,
 			},
 		};
 		mutation.patch.lifecycleStatus = "active";

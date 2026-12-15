@@ -179,6 +179,8 @@ export const RetryTurnWait: OperationSpec<
 		const mutation = new Mutation(process);
 		writeTurnWait(mutation, {
 			...wait,
+			// An operator retry starts a new recovery episode with the operator's inputs.
+			start: { ...wait.start, state: { ...wait.start.state, automaticRetry: undefined } },
 			status: "waiting",
 			revision: wait.revision + 1,
 			nextCheckAt: 0,

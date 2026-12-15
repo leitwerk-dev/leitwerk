@@ -13,7 +13,7 @@ import {
 import {
 	existingTurnSelectionFromProcess,
 	modelConfigurationFromLaunchInput,
-	modelConfigurationFromProcess,
+	modelConfigurationFromPersistedInput,
 } from "./input.js";
 import type {
 	PolicyProfile,
@@ -150,7 +150,7 @@ export function projectPolicy(
 	const configuration =
 		request.kind === "launcher_preview"
 			? modelConfigurationFromLaunchInput(processId, request.modelConfig)
-			: modelConfigurationFromProcess(request.process);
+			: modelConfigurationFromPersistedInput(request.process);
 	if (configuration.kind === "invalid") {
 		return {
 			state: { kind: "blocked", issues: configuration.issues },
@@ -172,15 +172,7 @@ export function projectPolicy(
 	const turns = [...(policy?.llmTurnIds ?? [])].map((turnId) => {
 		const instanceModelProfileId = configuration.turnProfileIds.get(turnId) ?? null;
 		const processConfigModelProfileId = trimToNull(policy?.turnProfileIds[turnId]);
-		const resolved = resolveTurn(
-			snapshot,
-			configuration,
-			turnId,
-			false,
-			{ kind: "none" },
-			{ kind: "inherit" },
-			request.availability,
-		);
+		const resolved = resolveTurn(snapshot, configuration, turnId, request.availability);
 		return {
 			turnId,
 			explanation: resolved.skippedPreferences?.length
