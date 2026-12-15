@@ -246,6 +246,28 @@ it.each([
 	expect(fake).toHaveBeenCalledTimes(3);
 });
 
+it.each([
+	200, 400,
+])("prompts a new sign-in for an expired GitHub verification code (HTTP %i)", async (status) => {
+	const { callback, fake } = await setup();
+	fake.mockResolvedValueOnce(
+		json({ error: "bad_verification_code", error_description: "private error" }, status),
+	);
+	const response = await callback();
+	expect(response.statusCode).toBe(403);
+	expect(response.body).toContain("Start a new sign-in");
+	expect(response.body).not.toContain("private error");
+	expect(fake).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an OAuth App credential error distinct from an expired user code", async () => {
+	const { callback, fake } = await setup();
+	fake.mockResolvedValueOnce(json({ error: "incorrect_client_credentials" }));
+	const response = await callback();
+	expect(response.statusCode).toBe(503);
+	expect(response.body).toContain("Sign-in is unavailable");
+});
+
 it("fails closed for the wrong installation and treats a 200 collaborator response as inconclusive", async () => {
 	const { state, callback, fake } = await setup();
 	state.scopedRepository = { full_name: "other/leitwerk" };
@@ -304,6 +326,80 @@ it("requires a signed removal from the configured installation and rechecks both
 	});
 	expect(await auth.resolveSession(session)).toBeNull();
 	expect((await auth.apiTokens.resolve(secret)).actor).toBeNull();
+});
+
+it.each([
+	{ organizationMember: true, existing: false },
+	{ organizationMember: false, existing: false },
+	{ organizationMember: true, existing: true },
+	{ organizationMember: false, existing: true },
+])("never admits a login using evidence from before a signed removal %j", async ({
+	organizationMember,
+	existing,
+}) => {
+	const { auth, credentials, callback, fake, state, webhook } = await setup();
+	state.membership = organizationMember ? "active" : 404;
+	const prior = existing ? await credentials() : undefined;
+	const endpoint = organizationMember
+		? "/user/memberships/orgs/leitwerk-dev"
+		: "/repos/leitwerk-dev/leitwerk/collaborators/alice";
+	const original = fake.getMockImplementation();
+	assert(original);
+	const started = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	fake.mockImplementation(async (url, init) => {
+		const response = await original(url, init);
+		if (new URL(String(url)).pathname === endpoint) {
+			fake.mockImplementation(original);
+			started.resolve();
+			await resume.promise;
+		}
+		return response;
+	});
+	const pending = callback();
+	await started.promise;
+	state.membership = 404;
+	state.collaboration = 404;
+	const delivery = organizationMember
+		? await webhook("organization", {
+				action: "member_removed",
+				membership: { user: member },
+				organization: { login: organization },
+				installation,
+			})
+		: await webhook("member", { action: "removed", member, installation, repository });
+	expect(delivery.statusCode).toBe(204);
+	resume.resolve();
+	const denied = await pending;
+	expect(denied.statusCode).toBe(403);
+	expect(denied.cookies.some((c) => c.name === "orch_test_session")).toBe(false);
+	if (prior) {
+		expect(await auth.resolveSession(prior.session)).toBeNull();
+		expect((await auth.apiTokens.resolve(prior.secret)).actor).toBeNull();
+	}
+	state.membership = "active";
+	expect((await callback()).statusCode).toBe(302);
+});
+
+it("reports an unavailable verification service when a concurrent refresh fails during login", async () => {
+	const { auth, credentials, callback, fake, state } = await setup();
+	const { owner } = await credentials();
+	const pending = Promise.withResolvers<Response>();
+	fake.mockReturnValueOnce(pending.promise);
+	const sweep = auth.githubAccess?.sweep();
+	state.membership = "active";
+	const login = callback();
+	await vi.waitFor(() =>
+		expect(fake.mock.calls.at(-1)?.[0]).toBe(
+			"https://api.github.com/user/memberships/orgs/leitwerk-dev",
+		),
+	);
+	pending.resolve(json({}, 503));
+	await sweep;
+	const response = await login;
+	expect(response.statusCode).toBe(503);
+	expect(response.body).toContain("Sign-in is unavailable");
+	expect(auth.apiTokens.list(owner)[0].revokedAt).toBeNull();
 });
 
 it("discards a positive check that was already running when a signed removal arrived", async () => {

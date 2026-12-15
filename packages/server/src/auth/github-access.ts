@@ -2,9 +2,11 @@ import type { GithubAdmission } from "../db/github-admission-repo.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { ResolvedGithubProvider } from "./auth-config.js";
 import { createGithubApp } from "./github-app.js";
+import type { GithubOauthClient } from "./github-oauth-client.js";
 import { LoginError } from "./login-error.js";
 
 const RECHECK_MS = 5 * 60_000;
+type Decision = "allowed" | "denied" | "unavailable";
 
 /** @internal */
 export function createGithubAccess(
@@ -17,7 +19,8 @@ export function createGithubAccess(
 	const app = collaborators && createGithubApp(organization, collaborators, fetchImpl);
 	const repository = collaborators?.repository ?? null;
 	const validUntil = new Map<string, number>();
-	const pending = new Map<string, Promise<boolean>>();
+	const pending = new Map<string, Promise<Decision>>();
+	const loginRemovals = new Set<Set<number>>();
 	const recheckAfterRemoval = new Set<string>();
 	const disconnected = new Set<(actorId: string) => void>();
 	function invalidate(actorId: string) {
@@ -44,8 +47,8 @@ export function createGithubAccess(
 		if (app) validUntil.set(grant.actorId, Date.now() + RECHECK_MS);
 	}
 
-	async function check(grant: GithubAdmission) {
-		if (!app) return false;
+	async function check(grant: GithubAdmission): Promise<Decision> {
+		if (!app) return "denied";
 		const { actorId, userId } = grant;
 		let source: GithubAdmission["source"] | null;
 		try {
@@ -58,15 +61,15 @@ export function createGithubAccess(
 			// A temporary outage blocks new work without destroying credentials.
 			logger?.warn("GitHub admission check unavailable");
 			invalidate(actorId);
-			return false;
+			return "unavailable";
 		}
 		if (!source) {
 			logger?.warn("GitHub admission revoked");
 			revoke(actorId);
-			return false;
+			return "denied";
 		}
 		accept({ ...grant, repository, source });
-		return true;
+		return "allowed";
 	}
 
 	function refresh(grant: GithubAdmission) {
@@ -86,27 +89,42 @@ export function createGithubAccess(
 		organization,
 		collaborators,
 		validSignature: app?.validSignature,
-		async admit(login: string, userId: number, member: boolean) {
-			const actorId = `github:${login}`;
-			const source = member
-				? "organization"
-				: (await app?.collaborator(login))
-					? "collaborator"
-					: null;
-			const checking = pending.get(actorId);
-			if (checking && !(await checking)) throw new LoginError("denied");
-			const previous = repo.get(actorId);
-			if (!source || (previous && previous.userId !== userId)) {
-				if (previous) revoke(actorId);
-				throw new LoginError("denied");
+		async admit(exchange: () => ReturnType<GithubOauthClient["exchangeCallback"]>) {
+			// Start before OAuth observes membership. A first login has no saved
+			// grant yet, and a removal check can finish before the response arrives.
+			const removed = new Set<number>();
+			loginRemovals.add(removed);
+			try {
+				const { claims, organizationMember } = await exchange();
+				const { login, id: userId } = claims;
+				const actorId = `github:${login}`;
+				const source = organizationMember
+					? "organization"
+					: (await app?.collaborator(login))
+						? "collaborator"
+						: null;
+				const checking = pending.get(actorId);
+				if (checking) {
+					const decision = await checking;
+					if (decision !== "allowed") throw new LoginError(decision);
+				}
+				if (removed.has(userId)) throw new LoginError("denied");
+				const previous = repo.get(actorId);
+				if (!source || (previous && previous.userId !== userId)) {
+					if (previous) revoke(actorId);
+					throw new LoginError("denied");
+				}
+				accept({ actorId, userId, organization, repository, source });
+				return claims;
+			} finally {
+				loginRemovals.delete(removed);
 			}
-			accept({ actorId, userId, organization, repository, source });
 		},
 		async allows(actorId: string) {
 			if (!app) return true;
 			if ((validUntil.get(actorId) ?? 0) > Date.now()) return true;
 			const grant = repo.get(actorId);
-			return grant ? refresh(grant) : false;
+			return grant ? (await refresh(grant)) === "allowed" : false;
 		},
 		async sweep(signal?: AbortSignal) {
 			if (!app) return;
@@ -117,6 +135,7 @@ export function createGithubAccess(
 			}
 		},
 		async removed(userId: number) {
+			for (const removed of loginRemovals) removed.add(userId);
 			for (const grant of repo.active()) {
 				if (grant.userId !== userId) continue;
 				// A signed removal is a reason to check both relationships again.

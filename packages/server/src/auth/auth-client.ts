@@ -39,11 +39,10 @@ export function createAuthClient(input?: {
 					await oidc.exchangeCallback({ ...request, provider: request.provider }),
 				);
 			if (!input?.githubAccess) throw new Error("Missing GitHub access policy");
-			const { claims, organizationMember } = await github.exchangeCallback({
-				...request,
-				provider: request.provider,
-			});
-			await input.githubAccess.admit(claims.login, claims.id, organizationMember);
+			const provider = request.provider;
+			const claims = await input.githubAccess.admit(() =>
+				github.exchangeCallback({ ...request, provider }),
+			);
 			return { actor: actorFromClaims(request.provider, claims), oidcEvidence: null };
 		},
 	};

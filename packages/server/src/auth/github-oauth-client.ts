@@ -1,7 +1,12 @@
 import type { AuthAuthorizationRequest, AuthCallbackRequest } from "./auth-client.js";
 import type { ResolvedGithubProvider } from "./auth-config.js";
 import { generateOpaqueToken } from "./auth-tokens.js";
-import { githubJson, githubRequest, organizationMembership } from "./github-api.js";
+import {
+	githubJson,
+	githubRequest,
+	oauthAccessToken,
+	organizationMembership,
+} from "./github-api.js";
 import { LoginError } from "./login-error.js";
 
 const GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
@@ -48,10 +53,7 @@ export function createGithubOauthClient(fetchImpl: typeof fetch = fetch): Github
 					redirect_uri: provider.redirect_uri,
 				}).toString(),
 			});
-			const token = await githubJson(tokenResponse);
-			if (typeof token.access_token !== "string" || !token.access_token)
-				throw new LoginError("unavailable");
-			const accessToken = token.access_token;
+			const accessToken = await oauthAccessToken(tokenResponse);
 			const user = await githubJson(
 				await githubRequest(fetchImpl, `${GITHUB_API_URL}/user`, accessToken),
 			);

@@ -25,17 +25,31 @@ export async function githubRequest(
 	}
 }
 
+async function readObject(response: Response): Promise<Record<string, unknown>> {
+	const value: unknown = await response.json().catch(() => null);
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		throw new LoginError("unavailable");
+	return value as Record<string, unknown>;
+}
+
 /** @internal */
-export async function githubJson(
-	response: Response,
-	status = 200,
-): Promise<Record<string, unknown>> {
-	if (response.status === status) {
-		const value: unknown = await response.json().catch(() => null);
-		if (typeof value === "object" && value !== null && !Array.isArray(value))
-			return value as Record<string, unknown>;
-	}
-	throw new LoginError("unavailable");
+export async function oauthAccessToken(response: Response) {
+	const token = await readObject(response);
+	if (token.error === "bad_verification_code") throw new LoginError("expired");
+	if (
+		response.status !== 200 ||
+		token.error !== undefined ||
+		typeof token.access_token !== "string" ||
+		!token.access_token
+	)
+		throw new LoginError("unavailable");
+	return token.access_token;
+}
+
+/** @internal */
+export async function githubJson(response: Response, status = 200) {
+	if (response.status !== status) throw new LoginError("unavailable");
+	return readObject(response);
 }
 
 /** @internal */
