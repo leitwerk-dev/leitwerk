@@ -16,8 +16,7 @@ import { tryTransition } from "../domain-logic/process-state-machine.js";
 import { getProcessTurnGraph, type ProcessGraphRegistry } from "../process-graph.js";
 
 import {
-	resolveProductTurnResultMarkdown,
-	resolveSemanticTurnResultMarkdown,
+	createTurnMarkdownReader,
 	type TurnRecordMarkdownLookup,
 } from "../turn-result-markdown.js";
 import { type RejectedDecision, reject } from "./decision.js";
@@ -296,6 +295,7 @@ export function createProcessPlan<TParams, TState>(
 	let transition: ServerTransitionRequest<TState> | undefined;
 	let lifecycleStatus: ProcessLifecycleStatus | undefined;
 	let invalidInput: RejectedDecision | undefined;
+	const reader = createTurnMarkdownReader(process, input.turnRecords);
 	const context: ServerProcessContext<TParams, TState> = {
 		process,
 		projects: input.projects,
@@ -313,22 +313,8 @@ export function createProcessPlan<TParams, TState>(
 				});
 			}
 		},
-		readSemanticTurnResultMarkdown(ref) {
-			return resolveSemanticTurnResultMarkdown({
-				process,
-				semanticEntryRefKey: ref,
-				turnRecords: input.turnRecords,
-				required: false,
-			});
-		},
-		readProductTurnResultMarkdown(productName) {
-			return resolveProductTurnResultMarkdown({
-				process,
-				productName,
-				turnRecords: input.turnRecords,
-				required: false,
-			});
-		},
+		readSemanticTurnResultMarkdown: (ref) => reader.semantic(ref),
+		readProductTurnResultMarkdown: (name) => reader.product(name).markdown(),
 		queueInput({ source: origin, kind, target, bodyMarkdown }) {
 			invalidInput ??= mutation.queue(
 				[{ source: origin, kind, target: target ?? null, bodyMarkdown }],

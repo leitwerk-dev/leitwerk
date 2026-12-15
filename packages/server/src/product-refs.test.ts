@@ -29,7 +29,7 @@ import {
 	createFixtureProcess,
 	createProcessGraphRegistry,
 } from "./test-helpers/process-fixtures.js";
-import { resolveProductTurnResultMarkdown } from "./turn-result-markdown.js";
+import { createTurnMarkdownReader } from "./turn-result-markdown.js";
 
 const tempDirs: string[] = [];
 
@@ -251,25 +251,26 @@ describe("product refs", () => {
 		});
 
 		expect(
-			resolveProductTurnResultMarkdown({
-				process,
-				productName: "implementation-summary",
-				turnRecords: deps.turnRecords,
-				required: true,
-			}),
+			createTurnMarkdownReader(process, deps.turnRecords)
+				.product("implementation-summary")
+				.markdown(true),
 		).toBe("## Implementation");
 
+		expect(
+			createTurnMarkdownReader(process, deps.turnRecords).product("constructor").markdown(),
+		).toBeNull();
+
 		expect(() =>
-			resolveProductTurnResultMarkdown({
-				process: { ...process, stateJson: JSON.stringify(createEmptyStructuralProcessState()) },
-				productName: "implementation-summary",
-				turnRecords: deps.turnRecords,
-				required: true,
-			}),
+			createTurnMarkdownReader(
+				{ ...process, stateJson: JSON.stringify(createEmptyStructuralProcessState()) },
+				deps.turnRecords,
+			)
+				.product("implementation-summary")
+				.markdown(true),
 		).toThrow(/requires product 'implementation-summary'/);
 		expect(() =>
-			resolveProductTurnResultMarkdown({
-				process: {
+			createTurnMarkdownReader(
+				{
 					...process,
 					stateJson: JSON.stringify({
 						...createEmptyStructuralProcessState(),
@@ -281,10 +282,10 @@ describe("product refs", () => {
 						},
 					}),
 				},
-				productName: "implementation-summary",
-				turnRecords: deps.turnRecords,
-				required: true,
-			}),
+				deps.turnRecords,
+			)
+				.product("implementation-summary")
+				.markdown(true),
 		).toThrow(/references missing turn record 'trn_missing'/);
 
 		const otherProcess = deps.processes.create({
@@ -301,8 +302,8 @@ describe("product refs", () => {
 			turnResultMarkdown: "## Other",
 		});
 		expect(() =>
-			resolveProductTurnResultMarkdown({
-				process: {
+			createTurnMarkdownReader(
+				{
 					...process,
 					stateJson: JSON.stringify({
 						...createEmptyStructuralProcessState(),
@@ -314,10 +315,10 @@ describe("product refs", () => {
 						},
 					}),
 				},
-				productName: "implementation-summary",
-				turnRecords: deps.turnRecords,
-				required: true,
-			}),
+				deps.turnRecords,
+			)
+				.product("implementation-summary")
+				.markdown(true),
 		).toThrow(/from process/);
 	});
 
@@ -372,8 +373,10 @@ describe("product refs", () => {
 			params: {},
 		});
 
-		expect(missingEntry.ok).toBe(false);
-		expect(missingEntry.code).toBe("published_product_result_entry_missing");
+		expect(missingEntry).toMatchObject({
+			ok: false,
+			code: "published_product_result_entry_missing",
+		});
 		expect(deps.turnRecords.getById("trn_publish_1")?.status).toBe("running");
 
 		const blankMarkdown = await commands.recordTurnOutcome(process.id, {
@@ -388,8 +391,7 @@ describe("product refs", () => {
 			params: {},
 		});
 
-		expect(blankMarkdown.ok).toBe(false);
-		expect(blankMarkdown.code).toBe("published_product_markdown_missing");
+		expect(blankMarkdown).toMatchObject({ ok: false, code: "published_product_markdown_missing" });
 		expect(JSON.parse(deps.processes.getById(process.id)?.stateJson ?? "{}")).toMatchObject({
 			productRefs: {},
 		});
@@ -457,12 +459,9 @@ describe("product refs", () => {
 
 		expect(result.ok).toBe(true);
 		expect(
-			resolveProductTurnResultMarkdown({
-				process: deps.processes.getById(process.id) ?? process,
-				productName: "message",
-				turnRecords: deps.turnRecords,
-				required: true,
-			}),
+			createTurnMarkdownReader(deps.processes.getById(process.id) ?? process, deps.turnRecords)
+				.product("message")
+				.markdown(true),
 		).toBe("Please tighten the ending.");
 	});
 
@@ -529,12 +528,9 @@ describe("product refs", () => {
 			"automatic:trn_auto_1:message",
 		);
 		expect(
-			resolveProductTurnResultMarkdown({
-				process: deps.processes.getById(process.id) ?? process,
-				productName: "message",
-				turnRecords: deps.turnRecords,
-				required: true,
-			}),
+			createTurnMarkdownReader(deps.processes.getById(process.id) ?? process, deps.turnRecords)
+				.product("message")
+				.markdown(true),
 		).toBe("Published from params");
 	});
 
@@ -592,12 +588,9 @@ describe("product refs", () => {
 
 		expect(result.ok).toBe(true);
 		expect(
-			resolveProductTurnResultMarkdown({
-				process: deps.processes.getById(process.id) ?? process,
-				productName: "message",
-				turnRecords: deps.turnRecords,
-				required: true,
-			}),
+			createTurnMarkdownReader(deps.processes.getById(process.id) ?? process, deps.turnRecords)
+				.product("message")
+				.markdown(true),
 		).toBe("Revise the plan with more detail.");
 	});
 
@@ -613,9 +606,10 @@ describe("product refs", () => {
 			lifecycleStatus: "active",
 			stateJson: JSON.stringify({
 				...createEmptyStructuralProcessState(),
+				semanticEntryRefs: { plan: { entryId: "ent_plan", turnRecordId: "trn_plan" } },
 				productRefs: {
 					message: { entryId: "ent_message", turnRecordId: "trn_message" },
-					plan: { entryId: "ent_plan", turnRecordId: "trn_plan" },
+					proposal: { entryId: "ent_plan", turnRecordId: "trn_plan" },
 				},
 			}),
 		});
@@ -652,10 +646,11 @@ describe("product refs", () => {
 				entry: "consumer",
 				turns: {
 					consumer: createFixtureLlmTurn("consumer", {
-						consumedProducts: ["plan"],
+						requiredSemanticMarkdownRefs: ["plan"],
+						consumedProducts: ["proposal"],
 						optionalConsumedProducts: ["message"],
 					}),
-					generate_plan: createFixtureLlmTurn("Generate plan", { publishedProduct: "plan" }),
+					generate_plan: createFixtureLlmTurn("Generate plan", { publishedProduct: "proposal" }),
 					human_review: humanTurn({
 						description: "Publish message",
 						actions: {
@@ -695,9 +690,17 @@ describe("product refs", () => {
 			resolveResourceBundle: (digest) => (digest === bundle.digest ? bundle : null),
 		});
 
-		expect(
-			builder.buildStartMessage(process.id, "wkr_1")?.payload.turnResultMarkdownByProduct,
-		).toEqual({ plan: "## Plan" });
+		const message = builder.buildStartMessage(process.id, "wkr_1");
+		expect(message?.payload.turnResultMarkdownBySemanticRef).toEqual({ plan: "## Plan" });
+		expect(message?.payload.turnResultMarkdownByProduct).toEqual({ proposal: "## Plan" });
+		expect(message?.payload.inspectionProducts).toEqual([
+			{
+				name: "proposal",
+				producerTurnRecordId: "trn_plan",
+				entryId: "ent_plan",
+				content: { state: "recorded", value: "## Plan" },
+			},
+		]);
 	});
 
 	it("allows a reviewed message product to pass through an accepting human review action", () => {

@@ -1,12 +1,16 @@
 import {
 	assertValidProcessProductName,
 	type ProcessInstance,
+	type ProcessProductRefs,
 	type ProcessSemanticEntryRefKey,
+	type ProcessSemanticEntryRefs,
 	type ProcessTurnRecord,
-	parseProductRefsFromStateJsonStrict,
-	parseSemanticEntryRefsFromStateJsonStrict,
+	parseProcessStateJsonStrict,
+	parseProductRefsStrict,
+	parseSemanticEntryRefsStrict,
 	type SemanticEntryRef,
 	type TurnStartRecord,
+	trimToNull,
 } from "@leitwerk-dev/domain";
 
 /** @internal */
@@ -26,79 +30,62 @@ export interface TurnStartRecordLookup {
 	getById(id: string): TurnStartRecord | null;
 }
 
-interface TurnResultMarkdownInput {
-	process: Pick<ProcessInstance, "id" | "selectedTurnId" | "stateJson">;
-	turnRecords: TurnRecordMarkdownLookup;
-	required: boolean;
-}
+/** Parse only the reference sets requested for this process snapshot. @internal */
+export function createTurnMarkdownReader(
+	process: Pick<ProcessInstance, "id" | "selectedTurnId" | "stateJson">,
+	turnRecords: TurnRecordMarkdownLookup,
+) {
+	const context = { processId: process.id };
+	let state: Record<string, unknown> | undefined;
+	const readState = () => (state ??= parseProcessStateJsonStrict(process.stateJson, context));
+	let semanticRefs: ProcessSemanticEntryRefs | undefined;
+	let productRefs: ProcessProductRefs | undefined;
 
-export function resolveProductTurnResultMarkdown(
-	input: TurnResultMarkdownInput & { productName: string },
-): string | null {
-	const { process, productName } = input;
-	assertValidProcessProductName(productName);
-	const ref = parseProductRefsFromStateJsonStrict(process.stateJson, {
-		processId: process.id,
-	})[productName];
-	return resolveTurnResultMarkdown(input, ref, `product '${productName}'`);
-}
+	return {
+		product(name: string) {
+			assertValidProcessProductName(name);
+			productRefs ??= parseProductRefsStrict(readState().productRefs, context);
+			const ref = Object.hasOwn(productRefs, name) ? productRefs[name] : undefined;
+			return { ref, markdown: (required = false) => read(ref, `product '${name}'`, required) };
+		},
+		semantic(key: ProcessSemanticEntryRefKey, required = false) {
+			semanticRefs ??= parseSemanticEntryRefsStrict(readState().semanticEntryRefs, context);
+			return read(semanticRefs[key], `semantic ref '${key}'`, required);
+		},
+	};
 
-export function resolveSemanticTurnResultMarkdown(
-	input: TurnResultMarkdownInput & { semanticEntryRefKey: ProcessSemanticEntryRefKey },
-): string | null {
-	const { process, semanticEntryRefKey } = input;
-	const ref = parseSemanticEntryRefsFromStateJsonStrict(process.stateJson, {
-		processId: process.id,
-	})[semanticEntryRefKey];
-	return resolveTurnResultMarkdown(input, ref, `semantic ref '${semanticEntryRefKey}'`);
-}
-
-function resolveTurnResultMarkdown(
-	{ process, turnRecords, required }: TurnResultMarkdownInput,
-	ref: SemanticEntryRef | null | undefined,
-	referenceLabel: string,
-): string | null {
-	const selectedTurnId = process.selectedTurnId ?? "null";
-	if (!ref) {
-		if (!required) {
+	function read(
+		ref: SemanticEntryRef | null | undefined,
+		referenceLabel: string,
+		required: boolean,
+	) {
+		const problem = `Invalid process state for process '${process.id}':`;
+		const turn = `turn '${process.selectedTurnId ?? "null"}'`;
+		if (!ref) {
+			if (required) throw new Error(`${problem} ${turn} requires ${referenceLabel}`);
 			return null;
 		}
-		throw new Error(
-			`Invalid process state for process '${process.id}': turn '${selectedTurnId}' requires ${referenceLabel}`,
-		);
-	}
-	if (!ref.turnRecordId) {
-		throw new Error(
-			`Invalid process state for process '${process.id}': ${referenceLabel} for turn '${selectedTurnId}' does not reference a turn record`,
-		);
-	}
-	const turnRecord = turnRecords.getById(ref.turnRecordId);
-	if (!turnRecord) {
-		throw new Error(
-			`Invalid process state for process '${process.id}': ${referenceLabel} for turn '${selectedTurnId}' references missing turn record '${ref.turnRecordId}'`,
-		);
-	}
-	if (turnRecord.instanceId !== process.id) {
-		throw new Error(
-			`Invalid process state for process '${process.id}': ${referenceLabel} for turn '${selectedTurnId}' references turn record '${ref.turnRecordId}' from process '${turnRecord.instanceId}'`,
-		);
-	}
-	if (!turnRecord.resultPiEntryId || turnRecord.resultPiEntryId !== ref.entryId) {
-		throw new Error(
-			`Invalid process state for process '${process.id}': ${referenceLabel} for turn '${selectedTurnId}' points at entry '${ref.entryId}' but turn record '${ref.turnRecordId}' resolved '${turnRecord.resultPiEntryId ?? "null"}'`,
-		);
-	}
-	const markdown =
-		(typeof turnRecord.turnResultMarkdown === "string"
-			? turnRecord.turnResultMarkdown.trim()
-			: "") || null;
-	if (!markdown) {
-		if (!required) {
-			return null;
+		const source = `${problem} ${referenceLabel} for ${turn}`;
+		if (!ref.turnRecordId) throw new Error(`${source} does not reference a turn record`);
+		const turnRecord = turnRecords.getById(ref.turnRecordId);
+		if (!turnRecord)
+			throw new Error(`${source} references missing turn record '${ref.turnRecordId}'`);
+		if (turnRecord.instanceId !== process.id) {
+			throw new Error(
+				`${source} references turn record '${ref.turnRecordId}' from process '${turnRecord.instanceId}'`,
+			);
 		}
-		throw new Error(
-			`Invalid process state for process '${process.id}': ${referenceLabel} for turn '${selectedTurnId}' requires non-empty turn-result markdown on turn record '${ref.turnRecordId}'`,
-		);
+		if (!turnRecord.resultPiEntryId || turnRecord.resultPiEntryId !== ref.entryId) {
+			throw new Error(
+				`${source} points at entry '${ref.entryId}' but turn record '${ref.turnRecordId}' resolved '${turnRecord.resultPiEntryId ?? "null"}'`,
+			);
+		}
+		const markdown = trimToNull(turnRecord.turnResultMarkdown);
+		if (!markdown && required) {
+			throw new Error(
+				`${source} requires non-empty turn-result markdown on turn record '${ref.turnRecordId}'`,
+			);
+		}
+		return markdown;
 	}
-	return markdown;
 }

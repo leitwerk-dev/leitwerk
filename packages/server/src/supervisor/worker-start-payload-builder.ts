@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
+	InspectionProduct,
 	ProcessInstance,
-	ProcessSemanticEntryRefKey,
+	ProcessProject,
+	ProcessTurnRecord,
 	TurnStartRecord,
 } from "@leitwerk-dev/domain";
-import { parseProductRefsFromStateJsonLenient } from "@leitwerk-dev/domain";
 import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { ConfigSnapshot } from "@leitwerk-dev/protocol";
 import {
@@ -28,10 +29,7 @@ import {
 } from "../process-action-registry.js";
 import { getProcessTurnGraph, type ProcessGraphRegistry } from "../process-graph.js";
 import { toInputDelivery } from "../process-input-dispatch.js";
-import {
-	resolveProductTurnResultMarkdown,
-	resolveSemanticTurnResultMarkdown,
-} from "../turn-result-markdown.js";
+import { createTurnMarkdownReader } from "../turn-result-markdown.js";
 import { createWorkerStorageLayout, type WorkerStorageLayout } from "./worker-storage-layout.js";
 
 /** @internal */
@@ -114,117 +112,75 @@ export function buildWorkerConfigSnapshot(config: LeitwerkConfig): ConfigSnapsho
 	};
 }
 
-function buildTurnResultMarkdownBySemanticRef(
-	process: Pick<ProcessInstance, "id" | "processId" | "selectedTurnId" | "stateJson">,
-	deps: Pick<WorkerStartPayloadBuilderDeps, "processGraphs" | "turnRecords">,
-): Partial<Record<ProcessSemanticEntryRefKey, string>> | undefined {
-	const selectedTurnId = process.selectedTurnId;
-	if (!selectedTurnId) {
-		return undefined;
+function collectMarkdown<Key extends string>(
+	requiredKeys: readonly Key[] = [],
+	optionalKeys: readonly Key[] = [],
+	read: (key: Key, required: boolean) => string | null,
+) {
+	const entries: Record<string, string> = {};
+	const required = new Set(requiredKeys);
+	for (const key of new Set([...required, ...optionalKeys])) {
+		const markdown = read(key, required.has(key));
+		if (markdown) entries[key] = markdown;
 	}
-	const selectedTurn = getProcessTurnGraph(deps.processGraphs, process.processId, selectedTurnId);
-	const requiredRefs = selectedTurn?.requiredSemanticMarkdownRefs ?? [];
-	const optionalRefs = selectedTurn?.optionalSemanticMarkdownRefs ?? [];
-	if (requiredRefs.length === 0 && optionalRefs.length === 0) {
-		return undefined;
-	}
-	const bySemanticRef: Partial<Record<ProcessSemanticEntryRefKey, string>> = {};
-	for (const [refs, required] of [
-		[requiredRefs, true],
-		[optionalRefs, false],
-	] as const) {
-		for (const ref of refs) {
-			if (!required && bySemanticRef[ref]) continue;
-			const markdown = resolveSemanticTurnResultMarkdown({
-				process,
-				semanticEntryRefKey: ref,
-				turnRecords: deps.turnRecords,
-				required,
-			});
-			if (markdown) bySemanticRef[ref] = markdown;
-		}
-	}
-	return Object.keys(bySemanticRef).length > 0 ? bySemanticRef : undefined;
+	return Object.keys(entries).length ? entries : undefined;
 }
 
-function isTransitionScopedProductFresh(
-	process: Pick<ProcessInstance, "id" | "processId" | "stateJson">,
-	productName: string,
-	deps: Pick<WorkerStartPayloadBuilderDeps, "processGraphs" | "turnRecords">,
-): boolean {
-	if (!TRANSITION_SCOPED_PRODUCT_NAMES.has(productName)) {
-		return true;
-	}
-	const productRef = parseProductRefsFromStateJsonLenient(process.stateJson)[productName];
-	if (!productRef?.turnRecordId) {
-		return true;
-	}
-	const latestTurnRecord =
-		deps.turnRecords
-			.listByInstance(process.id)
-			.findLast((record) => record.status === "succeeded") ?? null;
-	if (!latestTurnRecord || productRef.turnRecordId === latestTurnRecord.id) {
-		return true;
-	}
-	const latestTurn = getProcessTurnGraph(
-		deps.processGraphs,
-		process.processId,
-		latestTurnRecord.turnId,
+function buildTurnInputs(process: ProcessInstance, deps: WorkerStartPayloadBuilderDeps) {
+	const inspectionProducts: InspectionProduct[] = [];
+	const turn =
+		process.selectedTurnId &&
+		getProcessTurnGraph(deps.processGraphs, process.processId, process.selectedTurnId);
+	if (!turn) return { inspectionProducts };
+
+	const { turnRecords } = deps;
+	const reader = createTurnMarkdownReader(process, turnRecords);
+	const turnResultMarkdownBySemanticRef = collectMarkdown(
+		turn.requiredSemanticMarkdownRefs,
+		turn.optionalSemanticMarkdownRefs,
+		reader.semantic,
 	);
-	return latestTurn?.turnType === "human" && latestTurn.reviewProduct === productName;
-}
 
-function assertFreshTransitionScopedProduct(
-	process: Pick<ProcessInstance, "id" | "processId" | "selectedTurnId" | "stateJson">,
-	productName: string,
-	deps: Pick<WorkerStartPayloadBuilderDeps, "processGraphs" | "turnRecords">,
-): void {
-	if (isTransitionScopedProductFresh(process, productName, deps)) {
-		return;
+	let latest: ProcessTurnRecord | null | undefined;
+	function isFresh(productName: string, turnRecordId: string) {
+		if (!TRANSITION_SCOPED_PRODUCT_NAMES.has(productName)) return true;
+		if (latest === undefined)
+			latest =
+				turnRecords
+					.listByInstance(process.id)
+					.findLast((record) => record.status === "succeeded") ?? null;
+		if (!latest || latest.id === turnRecordId) return true;
+		const review = getProcessTurnGraph(deps.processGraphs, process.processId, latest.turnId);
+		return review?.turnType === "human" && review.reviewProduct === productName;
 	}
-	throw new Error(
-		`Invalid process state for process '${process.id}': turn '${process.selectedTurnId ?? "null"}' requires transition-scoped product '${productName}', but the latest '${productName}' publication belongs to an earlier transition`,
-	);
-}
 
-function buildTurnResultMarkdownByProduct(
-	process: Pick<ProcessInstance, "id" | "processId" | "selectedTurnId" | "stateJson">,
-	deps: Pick<WorkerStartPayloadBuilderDeps, "processGraphs" | "turnRecords">,
-): Record<string, string> | undefined {
-	const selectedTurnId = process.selectedTurnId;
-	if (!selectedTurnId) {
-		return undefined;
-	}
-	const selectedTurn = getProcessTurnGraph(deps.processGraphs, process.processId, selectedTurnId);
-	const consumedProducts = selectedTurn?.consumedProducts ?? [];
-	const optionalConsumedProducts = selectedTurn?.optionalConsumedProducts ?? [];
-	if (consumedProducts.length === 0 && optionalConsumedProducts.length === 0) {
-		return undefined;
-	}
-	const byProduct: Record<string, string> = {};
-	for (const [products, required] of [
-		[consumedProducts, true],
-		[optionalConsumedProducts, false],
-	] as const) {
-		for (const productName of products) {
-			if (required) {
-				assertFreshTransitionScopedProduct(process, productName, deps);
-			} else if (
-				byProduct[productName] ||
-				!isTransitionScopedProductFresh(process, productName, deps)
-			) {
-				continue;
+	const turnResultMarkdownByProduct = collectMarkdown(
+		turn.consumedProducts,
+		turn.optionalConsumedProducts,
+		(productName, required) => {
+			const { ref, markdown: readMarkdown } = reader.product(productName);
+			if (ref?.turnRecordId && !isFresh(productName, ref.turnRecordId)) {
+				if (!required) return null;
+				throw new Error(
+					`Invalid process state for process '${process.id}': turn '${process.selectedTurnId}' requires transition-scoped product '${productName}', but the latest '${productName}' publication belongs to an earlier transition`,
+				);
 			}
-			const markdown = resolveProductTurnResultMarkdown({
-				process,
-				productName,
-				turnRecords: deps.turnRecords,
-				required,
-			});
-			if (required || markdown) byProduct[productName] = markdown ?? "";
-		}
-	}
-	return Object.keys(byProduct).length > 0 ? byProduct : undefined;
+			const markdown = readMarkdown(required);
+			if (markdown && ref?.turnRecordId)
+				inspectionProducts.push({
+					name: productName,
+					producerTurnRecordId: ref.turnRecordId,
+					entryId: ref.entryId,
+					content: { state: "recorded", value: markdown },
+				});
+			return markdown;
+		},
+	);
+	return {
+		...(turnResultMarkdownBySemanticRef ? { turnResultMarkdownBySemanticRef } : {}),
+		...(turnResultMarkdownByProduct ? { turnResultMarkdownByProduct } : {}),
+		inspectionProducts,
+	};
 }
 
 function resolveMappedItem(
@@ -268,11 +224,13 @@ function resolveLlmPreparation(
 	return { sourceTurnRecordId, data: event.data.data };
 }
 
+type WorkerStartMessage = Extract<ServerToWorkerMessage, { type: "worker.start" }>;
+
 export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderDeps) {
 	const storageLayout = deps.storageLayout ?? createWorkerStorageLayout(deps.config);
 
-	function buildProjectSnapshots(instanceId: string) {
-		return deps.projects.listByInstance(instanceId).map((project) => ({
+	function buildProjectSnapshots(projects: readonly ProcessProject[]) {
+		return projects.map((project) => ({
 			key: project.key,
 			repoLocator: project.repoLocator,
 			repoLocatorKind: project.repoLocatorKind,
@@ -287,25 +245,11 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 		}));
 	}
 
-	function buildWorkerRuntimeContextSnapshot(process: ProcessInstance, start: TurnStartRecord) {
-		const turnResultMarkdownBySemanticRef = buildTurnResultMarkdownBySemanticRef(process, deps);
-		const turnResultMarkdownByProduct = buildTurnResultMarkdownByProduct(process, deps);
-		const productRefs = parseProductRefsFromStateJsonLenient(process.stateJson);
-		const inspectionProducts = Object.entries(turnResultMarkdownByProduct ?? {}).flatMap(
-			([name, content]) => {
-				const ref = productRefs[name];
-				return ref?.turnRecordId
-					? [
-							{
-								name,
-								producerTurnRecordId: ref.turnRecordId,
-								entryId: ref.entryId,
-								content: { state: "recorded" as const, value: content },
-							},
-						]
-					: [];
-			},
-		);
+	function buildWorkerRuntimeContextSnapshot(
+		process: ProcessInstance,
+		start: TurnStartRecord,
+		projects: readonly ProcessProject[],
+	) {
 		const prepared =
 			start.state.kind === "starting" ||
 			start.state.kind === "accepted" ||
@@ -320,10 +264,8 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 				selectedTurnModelKind: preparedLlm?.modelSelectionProvenance?.kind ?? null,
 				selectedTurnModelSource: preparedLlm?.modelSelectionProvenance?.source ?? null,
 			},
-			projectSnapshots: buildProjectSnapshots(process.id),
-			...(turnResultMarkdownBySemanticRef ? { turnResultMarkdownBySemanticRef } : {}),
-			...(turnResultMarkdownByProduct ? { turnResultMarkdownByProduct } : {}),
-			inspectionProducts,
+			projectSnapshots: buildProjectSnapshots(projects),
+			...buildTurnInputs(process, deps),
 		};
 	}
 
@@ -332,7 +274,7 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 	}
 
 	return {
-		buildStartMessage(instanceId: string, workerId: string): ServerToWorkerMessage | null {
+		buildStartMessage(instanceId: string, workerId: string): WorkerStartMessage | null {
 			const process = deps.processes.getById(instanceId);
 			if (!process) {
 				return null;
@@ -364,12 +306,13 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 				? (deps.turnRecords.getLatestSucceededPrimaryByInstance(instanceId)?.resultPiEntryId ??
 					null)
 				: null;
-			const contextSnapshot = buildWorkerRuntimeContextSnapshot(process, start);
+			const projects = deps.projects.listByInstance(instanceId);
+			const contextSnapshot = buildWorkerRuntimeContextSnapshot(process, start, projects);
 			const iteration = resolveMappedItem(start, deps);
 			const repositoryCredentials =
 				deps.resolveRepositoryCredentials?.({
 					process,
-					projects: deps.projects.listByInstance(process.id),
+					projects,
 				}) ?? [];
 			const dockerRegistryCredentials = resolveDockerRegistryCredentials(
 				deps.config,
@@ -436,7 +379,7 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 						}
 					: { ...payloadBase, bootstrap };
 
-			return createIpcMessage<ServerToWorkerMessage>({
+			return createIpcMessage<WorkerStartMessage>({
 				type: "worker.start",
 				instanceId,
 				workerId,
