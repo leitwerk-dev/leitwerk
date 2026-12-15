@@ -34,6 +34,7 @@ async function setup(defaultModelProfileId?: string) {
 	let firstAvailability: "available" | "unavailable" = "available";
 	const provider = defineModelProvider({
 		id: "test",
+		options: { fields: { account: { label: "Account" } } },
 		parseConfig: () => ({ config: {} }),
 		worker: { kind: "builtin_pi_provider", providerId: "test" },
 		models: async () => [
@@ -320,11 +321,14 @@ describe("scoped settings at the turn preparation boundary", () => {
 	it("requires an operator retry if the prepared profile now points to another model", async () => {
 		const s = await setup();
 		const { id } = s.process;
+		const profile = s.config.pi.model_profiles[0];
+		profile.provider_options = { account: "review" };
 		const failed = await s.failBootstrap();
 		await s.setFirstAvailability("unavailable");
 		await s.commands.retryStartupAutomatically(id, failed.id);
 		const parked = s.currentStart();
-		s.config.pi.model_profiles[0].model_id = "two";
+		profile.model_id = "two";
+		delete profile.provider_options;
 		await s.setFirstAvailability("available");
 		await s.commands.retryStartupAutomatically(id, parked.id, {
 			availabilityCause: "startup_reconciliation",
@@ -336,9 +340,9 @@ describe("scoped settings at the turn preparation boundary", () => {
 		});
 		expect(s.supervisor.spawnCalls).toEqual([id]);
 		expect((await s.commands.retryStartup(id, blocked.id)).ok).toBe(true);
-		expect(preparedStart(s.currentStart()).model).toMatchObject({
-			profileId: "first",
-			modelId: "two",
+		expect(preparedStart(s.currentStart())).toMatchObject({
+			model: { profileId: "first", modelId: "two" },
+			providerOptions: { account: "review" },
 		});
 	});
 

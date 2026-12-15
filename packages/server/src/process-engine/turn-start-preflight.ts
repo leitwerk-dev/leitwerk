@@ -241,6 +241,16 @@ export async function prepareCreatedTurnStarts(
 		}
 	}
 
+	const requestedProfileId = evaluated.selection?.modelProfileId;
+	const profile = deps.config.pi.model_profiles.find((item) => item.id === requestedProfileId);
+	const retainedProviderId =
+		prior?.kind === "llm"
+			? prior.model.providerId
+			: deps.config.pi.model_profiles.find((item) => item.id === prior?.requestedModelProfileId)
+					?.provider;
+	const providerChanged =
+		profile && retainedProviderId !== undefined && retainedProviderId !== profile.provider;
+	const retainedOptions = providerChanged ? undefined : prior?.providerOptions;
 	if (!evaluated.ok) {
 		const code =
 			evaluated.code === "model_unavailable" ||
@@ -248,20 +258,19 @@ export async function prepareCreatedTurnStarts(
 			evaluated.code === "model_required"
 				? evaluated.code
 				: "invalid_model_configuration";
-		return parkFailure(code, presentProcessModelPolicyFailure(evaluated), prior?.providerOptions);
+		return parkFailure(code, presentProcessModelPolicyFailure(evaluated), retainedOptions);
 	}
 	if (!evaluated.selection)
 		return reject("invalid_outcome_contract", "Selected LLM turn is unavailable");
-	const { modelProfileId: requestedProfileId, provenance } = evaluated.selection;
-	const profile = deps.config.pi.model_profiles.find((item) => item.id === requestedProfileId);
+	const { provenance } = evaluated.selection;
 	if (!profile)
 		return reject("invalid_model_profile", `Unknown model profile '${requestedProfileId}'`);
 	if (prepared) {
-		const { providerId, modelId } = prepared.model;
-		if (profile.provider !== providerId || profile.model_id !== modelId)
+		if (providerChanged || profile.model_id !== prepared.model.modelId)
 			return parkFailure(
 				"invalid_model_configuration",
 				"The prepared profile now uses a different provider or model. Retry manually.",
+				retainedOptions,
 			);
 		await restorePreparedBundle(deps, nextProcess.id, prepared);
 		return { ok: true };
@@ -281,14 +290,7 @@ export async function prepareCreatedTurnStarts(
 		);
 	}
 	const provider = deps.registry.require(profile.provider);
-	const retainedProviderId =
-		prior?.kind === "llm"
-			? prior.model.providerId
-			: deps.config.pi.model_profiles.find((item) => item.id === prior?.requestedModelProfileId)
-					?.provider;
-	const providerChanged = retainedProviderId && retainedProviderId !== provider.id;
-	const recoveryOptions =
-		explicitProviderOptions ?? (providerChanged ? undefined : prior?.providerOptions);
+	const recoveryOptions = explicitProviderOptions ?? retainedOptions;
 	const optionResult = resolveRegisteredProviderOptions({
 		provider,
 		explicit: recoveryOptions,

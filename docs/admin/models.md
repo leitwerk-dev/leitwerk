@@ -85,7 +85,7 @@ If no inherited preference is eligible, prefer eligible profiles marked `default
 
 Immediate UI and programmatic launches and UI-created schedules require every declared LLM turn to resolve and be available, including optional branches and fixed-purpose turns. Watchers and due schedules defer policy blocks to the affected turn. Title generation uses its fixed `pi.process_title_generation.model_profile` with process requirements; a blocked title does not block the business process or select a substitute.
 
-Automatic startup recovery rechecks the captured profile against current requirements and availability. If that profile is unavailable, the process keeps it even if the scoped default changes. If a prepared profile now points to a different provider or model, recovery stops before starting a worker. Retry manually to use the updated profile or a new inherited default. Explicit launch and action choices stay pinned until you clear them.
+Automatic startup recovery rechecks the captured profile against current requirements and availability. If that profile is unavailable, the process keeps it even if the scoped default changes. If a prepared profile now points to a different provider or model, recovery stops before starting a worker and saves the prepared options only if the provider is unchanged. Retry manually to use the updated profile or a new inherited default. Explicit launch and action choices stay pinned until you clear them.
 
 ### Classification and requirements
 
