@@ -50,19 +50,14 @@ export type ExtensionUiBrowserModuleLookup = BrowserUiExtensionDescriptor;
 
 /** @internal */
 export interface ExtensionUiAssetRoot {
-	/** @internal */
 	extensionManifestId: string;
-	/** @internal */
 	assetRootDir: string;
 }
 
 /** @internal */
 export interface ExtensionUiCatalog {
-	/** @internal */
 	getRenderer(rendererId: string): ExtensionUiRendererLookup | null;
-	/** @internal */
 	listBrowserModules(): readonly ExtensionUiBrowserModuleLookup[];
-	/** @internal */
 	getAssetRoot(extensionManifestId: string): ExtensionUiAssetRoot | null;
 }
 
@@ -266,7 +261,6 @@ function parseManifestBrowserModuleEntries(
 
 /** @internal */
 export interface BuildExtensionUiCatalogOptions {
-	/** @internal */
 	runtimeLane?: LeitwerkRuntimeLane;
 }
 

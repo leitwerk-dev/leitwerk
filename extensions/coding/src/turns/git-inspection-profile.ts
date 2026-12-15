@@ -27,9 +27,7 @@ const REGIONS = new Set([
 
 /** @internal */
 export interface GitTrace2Summary {
-	/** @internal */
 	counters: Record<string, number>;
-	/** @internal */
 	regionsMs: Record<string, number>;
 	/** Trace was absent, malformed, or exceeded the parsing budget. @internal */
 	incomplete: boolean;
@@ -44,7 +42,6 @@ export class GitTrace2Collector {
 	private droppingLine = false;
 	private sawEvent = false;
 
-	/** @internal */
 	write(chunk: Buffer): void {
 		const remaining = MAX_TRACE_BYTES - this.bytes;
 		if (chunk.length > remaining) this.summary.incomplete = true;
@@ -54,7 +51,6 @@ export class GitTrace2Collector {
 		this.consume(this.decoder.write(retained));
 	}
 
-	/** @internal */
 	finish(): GitTrace2Summary {
 		this.consume(this.decoder.end());
 		if (this.pending || this.droppingLine || !this.sawEvent) this.summary.incomplete = true;

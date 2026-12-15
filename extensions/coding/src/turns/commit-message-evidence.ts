@@ -30,7 +30,6 @@ interface RepositoryChanges {
 
 /** @internal */
 export interface RepositoryCommitMessagePreparation {
-	/** @internal */
 	repositories: RepositoryChanges[];
 }
 

@@ -70,25 +70,21 @@ function boundedKubernetesStartDiagnostic(
 export interface KubernetesWorkerRunnerOptions {
 	/** Enable CSI backing reclamation for explicit process deletion. @internal */
 	reclaimOnClose?: boolean;
-	/** @internal */
 	imagePreload?: {
 		/** @internal */
 		images: string[];
 		/** @internal */
 		onEvent?: (event: ImagePreparationEvent) => void;
 	};
-	/** @internal */
 	preProvision?: {
 		/** @internal */
 		count: number;
 		/** @internal */
 		onError?: (error?: unknown) => void;
 	};
-	/** @internal */
 	client: KubernetesApiClient;
 	/** Prefix used to derive one Kubernetes namespace per process instance. @internal */
 	processNamespacePrefix: string;
-	/** @internal */
 	volume: KubernetesProcessVolumeSpec;
 	/** Storage and Pod wiring for process definitions that require private Docker. @internal */
 	docker?: KubernetesDockerPodSpecOptions & {
@@ -97,7 +93,6 @@ export interface KubernetesWorkerRunnerOptions {
 	};
 	/** Maximum wait after deletion before replacement is rejected. @internal */
 	podDisappearanceTimeoutMs?: number;
-	/** @internal */
 	podDisappearancePollIntervalMs?: number;
 	/** Test seam for bounded disappearance polling. @internal */
 	delay?: (ms: number) => Promise<void>;
@@ -112,7 +107,6 @@ export interface KubernetesWorkerRunnerOptions {
 		/** @internal */
 		targetName: string;
 	}>;
-	/** @internal */
 	pod?: Omit<KubernetesPodSpecOptions, "namespace">;
 	/** Stable internal URL used by PVC export helpers. @internal */
 	serverUrl?: string;

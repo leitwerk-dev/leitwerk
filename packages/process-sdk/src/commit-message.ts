@@ -7,10 +7,7 @@ export const BUILT_IN_COMMIT_MESSAGE_RULES =
 
 /** @internal */
 export interface CommitMessageProjectMetadata {
-	/** @internal */
 	templateId: string | null;
-	/** @internal */
 	rules: string;
-	/** @internal */
 	signoff?: boolean;
 }

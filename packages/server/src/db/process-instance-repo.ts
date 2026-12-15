@@ -19,19 +19,14 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface ProcessLaunchIntent {
-	/** @internal */
 	launcherId: string;
-	/** @internal */
 	launcherInput: Record<string, unknown>;
 }
 
 /** @public */
 export interface CreateProcessInstanceInput extends ProcessCustomizableFields {
-	/** @public */
 	processId: string;
-	/** @public */
 	selectedTurnId?: TurnId | null;
-	/** @public */
 	lifecycleStatus?: ProcessLifecycleStatus;
 	/** @internal */
 	currentExecution?: CurrentExecutionRef;
@@ -39,9 +34,7 @@ export interface CreateProcessInstanceInput extends ProcessCustomizableFields {
 	selectedTurnModelKind?: ModelSelectionKind | null;
 	/** @internal */
 	selectedTurnModelSource?: ProcessSelectedTurnModelSource | null;
-	/** @public */
 	paramsJson?: string | null;
-	/** @public */
 	stateJson?: string | null;
 	/** @internal */
 	launchIntent?: ProcessLaunchIntent;
@@ -58,21 +51,15 @@ export type ProcessOverviewStatusFilter =
 
 /** @internal */
 export interface ProcessOverviewQuery {
-	/** @internal */
 	query?: string;
-	/** @internal */
 	processType?: string;
-	/** @internal */
 	status?: ProcessOverviewStatusFilter;
 }
 
 /** @internal */
 export interface ProcessOverviewWindowQuery extends ProcessOverviewQuery {
-	/** @internal */
 	limit: number;
-	/** @internal */
 	sortKey: "status" | "title" | "timeline";
-	/** @internal */
 	sortDirection: "asc" | "desc";
 }
 
@@ -90,7 +77,6 @@ export interface UpdateProcessInstanceInput extends ProcessCustomizableFields {
 	selectedTurnModelKind?: ModelSelectionKind | null;
 	/** @internal */
 	selectedTurnModelSource?: ProcessSelectedTurnModelSource | null;
-	/** @public */
 	paramsJson?: string | null;
 	/** @internal */
 	stateJson?: string | null;
@@ -500,23 +486,16 @@ export function createProcessRelationRepo(db: LeitwerkDb) {
 
 /** @internal */
 export interface ProcessHandoffDedupKeyRecord {
-	/** @internal */
 	key: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	metadata: Record<string, unknown>;
 }
 
 /** @internal */
 export interface CreateProcessHandoffDedupKeyInput {
-	/** @internal */
 	key: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	metadata?: Record<string, unknown> | null;
 }
 

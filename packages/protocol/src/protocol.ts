@@ -419,23 +419,18 @@ export type ProcessAttentionTarget =
 
 /** @internal */
 export type WsPayloadByType = {
-	/** @internal */
 	"wiki.updated": {
 		/** @internal */ topicId: string;
 	};
-	/** @internal */
 	"settings.updated": {
 		/** @internal */
 		subjectId: string;
 	};
-	/** @internal */
 	hello: {
 		/** @internal */
 		serverVersion: string;
 	};
-	/** @internal */
 	pong: Record<string, never>;
-	/** @internal */
 	"process.created": {
 		/** @internal */
 		process: ProcessInstance;
@@ -444,31 +439,26 @@ export type WsPayloadByType = {
 		/** @internal */
 		launcherId?: string;
 	};
-	/** @internal */
 	"launch.updated": {
 		/** @internal */
 		launchRunId: string;
 		/** @internal */
 		instanceId: string | null;
 	};
-	/** @internal */
 	"process.updated": {
 		/** @internal */
 		process: Partial<ProcessInstance>;
 		/** @internal */
 		changedFields?: readonly string[];
 	};
-	/** @internal */
 	"process.deleted": {
 		/** @internal */
 		instanceId: string;
 	};
-	/** @internal */
 	"session_transfer.updated": {
 		/** @internal */
 		attemptId: string;
 	};
-	/** @internal */
 	"project.updated": {
 		/** @internal */
 		projectId: string;
@@ -494,7 +484,6 @@ export type WsPayloadByType = {
 			pipelineStatus: string | null;
 		};
 	};
-	/** @internal */
 	"worker.state": {
 		/** @internal */
 		worker: WorkerLease;
@@ -507,14 +496,12 @@ export type WsPayloadByType = {
 		/** @internal */
 		reason: string;
 	};
-	/** @internal */
 	"process.input.queued": {
 		/** @internal */
 		instanceId: string;
 		/** @internal */
 		input: ProcessInput;
 	};
-	/** @internal */
 	"process.input.acknowledged": {
 		/** @internal */
 		instanceId: string;
@@ -523,7 +510,6 @@ export type WsPayloadByType = {
 		/** @internal */
 		sequence: number;
 	};
-	/** @internal */
 	"process.event": {
 		/** @internal */
 		eventType: string;
@@ -558,7 +544,6 @@ export type WsPayloadByType = {
 		/** @internal */
 		kind: FutureExecutionKind;
 	};
-	/** @internal */
 	"plan.updated": {
 		/** @internal */
 		planRevision: number;
@@ -569,7 +554,6 @@ export type WsPayloadByType = {
 		/** @internal */
 		summary: string;
 	};
-	/** @internal */
 	"review.updated": {
 		/** @internal */
 		hasIssues: boolean;
@@ -795,19 +779,12 @@ export type KnownEphemeralWsFrameType = {
 }[KnownWsFrameType];
 /** @internal */
 export type WsFrameOfType<T extends KnownWsFrameType> = {
-	/** @internal */
 	protocol: typeof WS_PROTOCOL_VERSION;
-	/** @internal */
 	type: T;
-	/** @internal */
 	durability: WsDurabilityByType[T];
-	/** @internal */
 	sentAt: string;
-	/** @internal */
 	eventSequence?: number;
-	/** @internal */
 	instanceId?: string;
-	/** @internal */
 	payload: WsPayloadByType[T];
 };
 /** @internal */

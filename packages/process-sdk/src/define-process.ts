@@ -64,9 +64,7 @@ type ProcessEventName = keyof ServerExtensionEventMap & string;
 
 /** @internal */
 type ProcessEmittedEvent = {
-	/** @internal */
 	type: ProcessEventName;
-	/** @internal */
 	data: unknown;
 };
 
@@ -96,9 +94,7 @@ type NormalizedActionRoute = NormalizedRouteTarget & {
 
 /** An outcome-tool submission awaiting acceptance. @public */
 export interface LlmOutcomeSubmission {
-	/** @public */
 	outcome: string;
-	/** @public */
 	params: Record<string, unknown>;
 }
 
@@ -122,9 +118,7 @@ export interface ProcessServerRuntimeContext<TParams = unknown, TState = unknown
 
 /** @internal */
 export interface ProcessBroadcastEffect {
-	/** @internal */
 	type: string;
-	/** @internal */
 	payload: Record<string, unknown>;
 }
 
@@ -153,11 +147,9 @@ export interface ProcessLifecycleEffects {
 
 /** @public */
 export interface ProcessEffectPlan<TState = unknown> extends ProcessLifecycleEffects {
-	/** @public */
 	state?: TState;
 	/** @internal */
 	emit?: readonly ProcessEmittedEvent[];
-	/** @public */
 	queueInput?: readonly ProcessQueuedInput[];
 }
 
@@ -212,11 +204,8 @@ export interface ProcessOutcomeBranchSpec extends StaticRouteTarget {
 
 /** @internal */
 export interface ProcessActionExternalTrigger {
-	/** @internal */
 	id: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	description: string;
 }
 
@@ -416,7 +405,6 @@ export interface AutomaticTurnDefinition<
 	turnEnd?: ProcessTurnEndSpec<TParams, TState, TOutcome>;
 	/** @internal */
 	reviewSemanticRef?: ProcessSemanticEntryRefKey;
-	/** @public */
 	run(
 		ctx: WorkerProcessContext<TParams, TState>,
 	): Promise<WorkerCompleteInput<TOutcome>> | WorkerCompleteInput<TOutcome>;

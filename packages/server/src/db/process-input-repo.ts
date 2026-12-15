@@ -13,19 +13,12 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface CreateProcessInputInput {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	sequence: number;
-	/** @internal */
 	source: InputSource;
-	/** @internal */
 	kind: InputKind;
-	/** @internal */
 	target?: ProcessInputTarget | null;
-	/** @internal */
 	bodyMarkdown: string;
-	/** @internal */
 	actor?: Actor;
 }
 

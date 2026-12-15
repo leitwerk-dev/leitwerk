@@ -39,29 +39,19 @@ export type LaunchModelStep =
 
 /** @internal */
 export interface PendingLaunchModelEdit {
-	/** @internal */
 	stepIndex: number;
 }
 
 /** @internal */
 export interface PendingLaunchSession {
-	/** @internal */
 	kind: "launch";
-	/** @internal */
 	launcherId: string;
-	/** @internal */
 	fieldIndex: number;
-	/** @internal */
 	fieldOrder: readonly string[];
-	/** @internal */
 	values: Record<string, LaunchFieldValue>;
-	/** @internal */
 	modelConfig: LaunchModelConfigInput;
-	/** @internal */
 	modelConfigTouched: boolean;
-	/** @internal */
 	modelEdit: PendingLaunchModelEdit | null;
-	/** @internal */
 	expiresAt: number;
 }
 

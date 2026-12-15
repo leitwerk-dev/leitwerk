@@ -3,7 +3,6 @@ export type LeitwerkRuntimeLane = "source" | "dist";
 
 /** @internal */
 export interface RuntimeLaneEnv {
-	/** @internal */
 	LEITWERK_RUNTIME_LANE?: string;
 }
 

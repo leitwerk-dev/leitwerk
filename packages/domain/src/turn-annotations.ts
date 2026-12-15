@@ -18,31 +18,22 @@ export type TurnAnnotationReferenceRole = string;
 
 /** @internal */
 export interface TurnRecordAnnotationReference {
-	/** @internal */
 	kind: "turn_record";
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	role: TurnAnnotationReferenceRole | null;
 }
 
 /** @internal */
 export interface EntryTurnAnnotationReference {
-	/** @internal */
 	kind: "entry";
-	/** @internal */
 	entryId: string;
-	/** @internal */
 	role: TurnAnnotationReferenceRole | null;
 }
 
 /** @internal */
 export interface SemanticEntryRefTurnAnnotationReference {
-	/** @internal */
 	kind: "semantic_entry_ref";
-	/** @internal */
 	ref: ProcessSemanticEntryRefKey;
-	/** @internal */
 	role: TurnAnnotationReferenceRole | null;
 }
 
@@ -54,21 +45,13 @@ export type TurnAnnotationReference =
 
 /** @internal */
 export interface ProcessTurnAnnotation {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	annotationType: string;
-	/** @internal */
 	annotationKey: string | null;
-	/** @internal */
 	references: TurnAnnotationReference[];
-	/** @internal */
 	payload: Record<string, unknown>;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
 }
 

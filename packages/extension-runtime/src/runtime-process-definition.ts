@@ -17,14 +17,10 @@ export interface ResolvedWorkerProcess<TParams = unknown, TState = unknown>
 		| "pinnedRepositoryCheckout"
 		| "piConfig"
 	> {
-	/** @internal */
 	processId: string;
-	/** @internal */
 	runtime: ProcessRuntimeCapabilities &
 		Required<Pick<ProcessRuntimeCapabilities, "developmentTools" | "docker">>;
-	/** @internal */
 	params: TParams;
-	/** @internal */
 	state: TState;
 }
 

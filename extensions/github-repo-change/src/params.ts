@@ -8,13 +8,9 @@ import {
 
 /** @public */
 interface GitHubRepoChangeCommonParams {
-	/** @public */
 	githubProfile: string;
-	/** @public */
 	sshCredentialRef: string;
-	/** @public */
 	owner: string;
-	/** @public */
 	repo: string;
 }
 

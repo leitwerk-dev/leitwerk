@@ -15,7 +15,6 @@ export interface ComponentRuntimeProfileSelection {
 
 /** @internal */
 export interface RuntimeProfileSelectionInput {
-	/** @internal */
 	processId: string;
 	/** `process_configs.<processId>.worker_runtime_profile`, if set. @internal */
 	processOverride?: string;

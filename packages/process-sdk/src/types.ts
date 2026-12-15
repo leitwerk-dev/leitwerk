@@ -8,15 +8,12 @@ import type { UsageCostSnapshot, UsageTokenCounts } from "@leitwerk-dev/protocol
 
 /** @internal */
 export interface TurnOptions {
-	/** @internal */
 	reset?: boolean;
 }
 
 /** @internal */
 export interface TurnResult<T extends string = string> {
-	/** @internal */
 	outcome: T;
-	/** @internal */
 	params: Record<string, unknown>;
 }
 
@@ -72,13 +69,9 @@ export interface ProcessPiConfig {
 
 /** @internal */
 export interface ResolvedProcessPiConfig {
-	/** @internal */
 	systemPrompt?: string;
-	/** @internal */
 	appendSystemPrompt?: string;
-	/** @internal */
 	sessionCwd?: string;
-	/** @internal */
 	availableToolNames: string[];
 }
 
@@ -87,27 +80,17 @@ export type OutcomeToolParameterType = "string" | "number" | "array" | "boolean"
 
 /** JSON-schema-compatible value declaration nested below an outcome parameter. @public */
 export interface OutcomeToolArrayItemSpec {
-	/** @public */
 	type?: OutcomeToolParameterType;
 	/** Alternatives; declare either type or a nonempty anyOf. @public */
 	anyOf?: readonly OutcomeToolArrayItemSpec[];
-	/** @public */
 	description?: string;
-	/** @public */
 	minItems?: number;
-	/** @public */
 	items?: OutcomeToolArrayItemSpec;
-	/** @public */
 	properties?: Record<string, OutcomeToolArrayItemSpec>;
-	/** @public */
 	required?: readonly string[];
-	/** @public */
 	additionalProperties?: boolean;
-	/** @public */
 	enum?: readonly string[];
-	/** @public */
 	minLength?: number;
-	/** @public */
 	minimum?: number;
 }
 
@@ -155,11 +138,9 @@ export interface PiTreeEntry {
 	readonly id: string;
 	/** @internal */
 	readonly parentId: string | null;
-	/** @public */
 	readonly type: string;
 	/** @internal */
 	readonly timestamp: string;
-	/** @public */
 	readonly message?: {
 		/** @internal */
 		readonly role?: string;
@@ -168,7 +149,6 @@ export interface PiTreeEntry {
 	};
 	/** Pi custom-message fields. Details are intentionally excluded from model context. @internal */
 	readonly customType?: string;
-	/** @public */
 	readonly content?: unknown;
 	/** @internal */
 	readonly details?: unknown;
@@ -180,13 +160,9 @@ export interface PiTreeEntry {
 
 /** @internal */
 export interface PiTreeNode {
-	/** @internal */
 	readonly entry: PiTreeEntry;
-	/** @internal */
 	readonly children: readonly PiTreeNode[];
-	/** @internal */
 	readonly label?: string;
-	/** @internal */
 	readonly labelTimestamp?: string;
 }
 
@@ -226,13 +202,9 @@ export type PiEventType =
 
 /** @internal */
 export interface PiEvent {
-	/** @internal */
 	type: PiEventType;
-	/** @internal */
 	turnId: string;
-	/** @internal */
 	data: Record<string, unknown>;
-	/** @internal */
 	timestamp: string;
 }
 
@@ -244,17 +216,11 @@ export type PiSessionDiagnosticLevel = "debug" | "info" | "warn" | "error";
 
 /** @internal */
 export interface PiSessionDiagnostic {
-	/** @internal */
 	level: PiSessionDiagnosticLevel;
-	/** @internal */
 	code: string;
-	/** @internal */
 	message: string;
-	/** @internal */
 	timestamp: string;
-	/** @internal */
 	turnId?: string;
-	/** @internal */
 	details?: Record<string, unknown>;
 }
 
@@ -291,29 +257,24 @@ export interface PiCustomTool {
 
 /** @internal */
 export interface PiUsageData extends UsageTokenCounts {
-	/** @internal */
 	cost: UsageCostSnapshot;
-	/** @internal */
 	cacheHitRate: number;
 }
 
 /** @internal */
 export interface PiRunDetails {
-	/** @internal */
 	loadedAgentsFiles: Array<{
 		/** @internal */
 		path: string;
 		/** @internal */
 		sizeBytes: number;
 	}>;
-	/** @internal */
 	loadedSkills: Array<{
 		/** @internal */
 		name: string;
 		/** @internal */
 		path: string;
 	}>;
-	/** @internal */
 	availableToolNames: string[];
 }
 
@@ -339,21 +300,15 @@ export type PiTerminalAcknowledgementState =
 
 /** @internal */
 export interface PiTerminalAcknowledgementControl {
-	/** @internal */
 	readonly timeoutMs: number;
-	/** @internal */
 	state(): PiTerminalAcknowledgementState;
-	/** @internal */
 	isOperatorAbortRequested(): boolean;
-	/** @internal */
 	markSucceeded(): void;
-	/** @internal */
 	markFailed(reason: string): void;
 }
 
 /** @public */
 export interface PiPromptOptions {
-	/** @public */
 	tools?: readonly PiCustomTool[];
 	/** @internal */
 	activeTools?: readonly string[];
@@ -400,16 +355,12 @@ export interface PiTreeHandle {
 	 */
 	/** @internal */
 	compact?(customInstructions?: string, details?: unknown): Promise<unknown>;
-	/** @public */
 	prompt(text: string, options?: PiPromptOptions): Promise<PiTurnExecutionResult>;
-	/** @public */
 	promptLiteral(text: string, options?: PiPromptOptions): Promise<PiTurnExecutionResult>;
-	/** @public */
 	promptCustom(
 		input: PiCustomMessageInput,
 		options?: PiPromptOptions,
 	): Promise<PiTurnExecutionResult>;
-	/** @public */
 	continueTurn(options?: PiPromptOptions): Promise<PiTurnExecutionResult>;
 	/** @internal */
 	appendCustomMessage?(input: PiCustomMessageInput): Promise<string>;
@@ -477,15 +428,12 @@ export type TurnAcceptanceState = DomainTurnAcceptanceState;
 
 /** @public */
 export interface ProcessActionSchedulingFixedTurnPreview {
-	/** @public */
 	kind: "fixed_turn";
-	/** @public */
 	turnId: TurnId | null;
 }
 
 /** @public */
 export interface ProcessActionSchedulingTriggerPreview {
-	/** @public */
 	kind: "trigger";
 	/** @internal */
 	trigger: string;
@@ -493,7 +441,6 @@ export interface ProcessActionSchedulingTriggerPreview {
 
 /** @public */
 export interface ProcessActionSchedulingTerminalPreview {
-	/** @public */
 	kind: "terminal";
 	/** @internal */
 	lifecycleStatus: ProcessTurnTerminalLifecycleStatus;
@@ -510,64 +457,45 @@ export type ProcessActionPreviewDefinition = ProcessActionSchedulingPreview;
 
 /** @internal */
 export interface ProcessActionSchedulingDefinition {
-	/** @internal */
 	preview: ProcessActionSchedulingPreview;
 }
 
 /** @internal */
 export interface HumanTurnActionView {
-	/** @internal */
 	actionId: string;
-	/** @internal */
 	acceptanceState: TurnAcceptanceState;
-	/** @internal */
 	label?: string;
-	/** @internal */
 	description?: string;
 	/** @internal Action can abort the process. */
 	destructive?: boolean;
-	/** @internal */
 	preview?: ProcessActionPreviewDefinition;
-	/** @internal */
 	scheduling?: ProcessActionSchedulingDefinition;
 }
 
 /** @internal */
 export interface HumanTurnNotesField {
-	/** @internal */
 	id: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	description?: string;
-	/** @internal */
 	placeholder?: string;
-	/** @internal */
 	required?: boolean;
 }
 
 /** @internal */
 export interface HumanTurnExternalTrigger {
-	/** @internal */
 	id: string;
-	/** @internal */
 	actionId: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	description: string;
 }
 
 /** @internal */
 export interface EventBus<TEventMap extends object = Record<string, unknown>> {
-	/** @internal */
 	emit<K extends keyof TEventMap & string>(event: K, data: TEventMap[K]): void;
-	/** @internal */
 	on<K extends keyof TEventMap & string>(
 		event: K,
 		handler: (data: TEventMap[K]) => void | Promise<void>,
 	): void;
-	/** @internal */
 	off<K extends keyof TEventMap & string>(
 		event: K,
 		handler: (data: TEventMap[K]) => void | Promise<void>,

@@ -5,13 +5,9 @@ import type { LeitwerkConfig } from "../config/config-types.js";
 
 /** @internal */
 export interface WorkerTreePaths {
-	/** @internal */
 	primaryTreeFile: string;
-	/** @internal */
 	workspaceRoot: string;
-	/** @internal */
 	piResourceBundlesDir: string;
-	/** @internal */
 	resume: boolean;
 }
 

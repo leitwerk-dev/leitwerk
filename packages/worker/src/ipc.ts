@@ -48,17 +48,11 @@ export function resolveWorkerHttpUrl(serverUrl: string, pathname: string): strin
 
 /** @internal */
 export interface WorkerIpc {
-	/** @internal */
 	send(message: WorkerToServerMessage): void;
-	/** @internal */
 	onMessage(handler: (message: ServerToWorkerMessage) => void): void;
-	/** @internal */
 	onError(handler: (error: Error) => void): void;
-	/** @internal */
 	onConnect?(handler: () => void): void;
-	/** @internal */
 	start(): void;
-	/** @internal */
 	stop(): void;
 }
 

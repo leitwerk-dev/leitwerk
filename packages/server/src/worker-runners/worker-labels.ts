@@ -38,11 +38,8 @@ export const EXPORT_HELPER_LABEL_EXPORT_ID = "leitwerk.dev/export-id";
 
 /** @internal */
 export interface WorkerUnitIdentity {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	workerId: string;
-	/** @internal */
 	serverEpoch: string;
 }
 

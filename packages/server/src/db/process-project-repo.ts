@@ -12,9 +12,7 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface CreateProcessProjectInput extends UpdateProcessProjectInput {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	key: string;
 	/** @internal */
 	repoLocator: string;

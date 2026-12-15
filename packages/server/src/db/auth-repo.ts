@@ -7,31 +7,20 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface AuthSessionRecord {
-	/** @internal */
 	idHash: string;
-	/** @internal */
 	actor: Actor;
-	/** @internal */
 	oidcEvidence: OidcEvidence | null;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	expiresAt: string;
 }
 
 /** @internal */
 export interface AuthLoginFlowRecord {
-	/** @internal */
 	idHash: string;
-	/** @internal */
 	providerId: string;
-	/** @internal */
 	state: string;
-	/** @internal */
 	pkceVerifier: string;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	expiresAt: string;
 }
 

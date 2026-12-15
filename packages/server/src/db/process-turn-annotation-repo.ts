@@ -13,35 +13,24 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface CreateProcessTurnAnnotationInput {
-	/** @internal */
 	id?: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	annotationType: string;
 	/** Null means append-only and therefore not addressable via upsert key. @internal */
 	annotationKey?: string | null;
-	/** @internal */
 	references?: readonly TurnAnnotationReference[];
-	/** @internal */
 	payload?: Record<string, unknown>;
-	/** @internal */
 	createdAt?: string;
-	/** @internal */
 	updatedAt?: string;
 }
 
 /** @internal */
 export interface UpdateProcessTurnAnnotationInput {
-	/** @internal */
 	annotationType?: string;
 	/** Null means append-only and therefore not addressable via upsert key. @internal */
 	annotationKey?: string | null;
-	/** @internal */
 	references?: readonly TurnAnnotationReference[];
-	/** @internal */
 	payload?: Record<string, unknown>;
-	/** @internal */
 	updatedAt?: string;
 }
 

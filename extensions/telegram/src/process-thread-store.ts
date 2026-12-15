@@ -43,10 +43,8 @@ export class ProcessThreadStore {
 	private readonly byInstanceId = new Map<string, TelegramProcessThread>();
 	private readonly byThreadKey = new Map<string, string>();
 
-	/** @internal */
 	constructor(private readonly deps: Pick<CoreServerSetupDeps, "events" | "processes">) {}
 
-	/** @internal */
 	rebuildFromEvents(): readonly string[] {
 		this.byInstanceId.clear();
 		this.byThreadKey.clear();
@@ -63,17 +61,14 @@ export class ProcessThreadStore {
 		return mappedInstanceIds;
 	}
 
-	/** @internal */
 	getByInstanceId(instanceId: string): TelegramProcessThread | null {
 		return this.byInstanceId.get(instanceId) ?? null;
 	}
 
-	/** @internal */
 	getInstanceIdForThread(chatId: string, messageThreadId: number | undefined): string | null {
 		return this.byThreadKey.get(threadKey(chatId, messageThreadId)) ?? null;
 	}
 
-	/** @internal */
 	record(process: Pick<ProcessInstance, "id">, thread: TelegramProcessThread): void {
 		this.deps.events.create({
 			instanceId: process.id,

@@ -8,25 +8,17 @@ export type ProcessTurnTerminalLifecycleStatus = Extract<
 
 /** @internal */
 export interface ProcessTurnTransition {
-	/** @internal */
 	nextTurnId?: TurnId;
-	/** @internal */
 	lifecycleStatus?: ProcessTurnTerminalLifecycleStatus;
-	/** @internal */
 	outcome?: string;
-	/** @internal */
 	trigger?: string;
 }
 
 /** Wire DTO used by HTTP clients that need serialized process graph data. @internal */
 export interface SerializedProcessGraph {
-	/** @internal */
 	id: string;
-	/** @internal */
 	entryTurnIds: TurnId[];
-	/** @internal */
 	reachableTurnIds: TurnId[];
-	/** @internal */
 	turnTransitions: Record<TurnId, ProcessTurnTransition[]>;
 }
 
@@ -45,9 +37,7 @@ export type ProcessFlowEdgeKind = "forward" | "loopback" | "branch" | "terminal"
 
 /** A statically declared LLM tool, without executable code or runtime credentials. @internal */
 export interface ProcessFlowTool {
-	/** @internal */
 	name: string;
-	/** @internal */
 	category: "workspace" | "integration" | "question" | "outcome";
 	/** Declared description when available; integration registrations are resolved separately. @internal */
 	description: string | null;
@@ -55,13 +45,9 @@ export interface ProcessFlowTool {
 
 /** @internal */
 export interface ProcessFlowNode {
-	/** @internal */
 	turnId: TurnId;
-	/** @internal */
 	description: string;
-	/** @internal */
 	turnType: ProcessTurnType;
-	/** @internal */
 	role: ProcessFlowNodeRole;
 	/** Position on the spine when `role === "spine"`, otherwise `null`. @internal */
 	spineIndex: number | null;
@@ -83,13 +69,11 @@ export interface ProcessFlowNode {
 
 /** @internal */
 export interface ProcessFlowEdge {
-	/** @internal */
 	from: TurnId;
 	/** Target turn for non-terminal edges. @internal */
 	to: TurnId | null;
 	/** Lifecycle status for `terminal` edges. @internal */
 	lifecycleStatus: ProcessTurnTerminalLifecycleStatus | null;
-	/** @internal */
 	kind: ProcessFlowEdgeKind;
 	/** Optional human-facing edge label derived from outcome/trigger metadata. @internal */
 	label: string | null;
@@ -102,7 +86,6 @@ export interface ProcessFlowEdge {
 
 /** @internal */
 export interface ProcessFlowEndState {
-	/** @internal */
 	lifecycleStatus: ProcessTurnTerminalLifecycleStatus;
 	/**
 	 * True when the end state is not reached by an explicit graph transition.

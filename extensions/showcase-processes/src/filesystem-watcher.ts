@@ -12,17 +12,13 @@ import {
 
 /** @internal */
 export interface FilesystemWatcherEvent {
-	/** @internal */
 	filePath: string;
-	/** @internal */
 	content: string;
 }
 
 /** @internal */
 export interface FilesystemWatcherConfig {
-	/** @internal */
 	pollInterval: string;
-	/** @internal */
 	filePath: string;
 }
 

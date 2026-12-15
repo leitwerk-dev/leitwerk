@@ -72,39 +72,28 @@ function createPollLoop<T extends PollResultWithErrors>(opts: {
 
 /** @internal */
 export interface PollingLogger {
-	/** @internal */
 	warn(payload: Record<string, unknown>, message?: string): void;
-	/** @internal */
 	error(payload: Record<string, unknown>, message?: string): void;
 }
 
 /** @internal */
 export interface PollingRegistration<T extends PollResultWithErrors> {
-	/** @internal */
 	id: string;
-	/** @internal */
 	pollOnce(): Promise<T>;
-	/** @internal */
 	isEnabled(): boolean;
-	/** @internal */
 	pollInterval(): string;
-	/** @internal */
 	defaultIntervalMs?: number;
 }
 
 /** @internal */
 export interface RegisteredPoller<T extends PollResultWithErrors = PollResult> {
-	/** @internal */
 	poll(): Promise<T>;
 }
 
 /** @internal */
 export interface PollingCoordinator {
-	/** @internal */
 	create<T extends PollResultWithErrors>(registration: PollingRegistration<T>): RegisteredPoller<T>;
-	/** @internal */
 	start(): void;
-	/** @internal */
 	stop(): Promise<void>;
 }
 

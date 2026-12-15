@@ -2,43 +2,30 @@ import escapeHtml from "escape-html";
 
 /** @internal */
 export interface LeafOutcomeRendererMeta {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	snapshotId: string;
-	/** @internal */
 	leafEntryId: string;
-	/** @internal */
 	turnRecordId: string | null;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	schemaVersion: number | null;
-	/** @internal */
 	lifecycleStatus?: string | null;
-	/** @internal */
 	selectedTurnId?: string | null;
-	/** @internal */
 	processUpdatedAt?: string | null;
 }
 
 /** @internal */
 export interface LeafOutcomeRendererRuntime {
-	/** @internal */
 	apiVersion: 1;
-	/** @internal */
 	markdown: {
 		/** @internal */
 		render(markdown: string): string;
 	};
-	/** @internal */
 	server: {
 		/** @internal */
 		resolveUrl(path: string): string;
 		/** @internal */
 		fetch(path: string, init?: RequestInit): Promise<Response>;
 	};
-	/** @internal */
 	formatRelativeTime(iso: string): string;
 }
 
@@ -61,7 +48,6 @@ const LeafOutcomeElementBase = (globalThis.HTMLElement ?? class {}) as typeof HT
 
 /** @internal */
 export abstract class LeafOutcomeCustomElement<TPayload> extends LeafOutcomeElementBase {
-	/** @internal */
 	protected readonly shadowRootRef: ShadowRoot;
 	private payloadValue: TPayload | null = null;
 	private runtimeValue: LeafOutcomeRendererRuntime | null = null;
@@ -107,17 +93,14 @@ export abstract class LeafOutcomeCustomElement<TPayload> extends LeafOutcomeElem
 		return this.metaValue;
 	}
 
-	/** @internal */
 	connectedCallback(): void {
 		this.renderContent();
 	}
 
-	/** @internal */
 	protected canRender(): this is this & { runtime: LeafOutcomeRendererRuntime } {
 		return this.isConnected && this.runtimeValue !== null;
 	}
 
-	/** @internal */
 	protected emitReady(): void {
 		if (this.signaledReady) {
 			return;
@@ -131,7 +114,6 @@ export abstract class LeafOutcomeCustomElement<TPayload> extends LeafOutcomeElem
 		);
 	}
 
-	/** @internal */
 	protected emitError(code: string, message: string): void {
 		this.dispatchEvent(
 			new CustomEvent("o2-leaf-outcome-error", {
@@ -142,6 +124,5 @@ export abstract class LeafOutcomeCustomElement<TPayload> extends LeafOutcomeElem
 		);
 	}
 
-	/** @internal */
 	protected abstract renderContent(): void;
 }

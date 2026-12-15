@@ -22,39 +22,24 @@ import {
 
 /** @internal */
 export type ParsedLauncherRequestBody = {
-	/** @internal */
 	title: string | null;
-	/** @internal */
 	titleProvided: boolean;
-	/** @internal */
 	launcherInput: Record<string, unknown>;
-	/** @internal */
 	launcherInputProvided: boolean;
-	/** @internal */
 	skillIds?: string[];
-	/** @internal */
 	modelConfig: LauncherModelConfigDefaults;
-	/** @internal */
 	modelConfigProvided: boolean;
-	/** @internal */
 	schedule: ParsedScheduleRequest;
-	/** @internal */
 	scheduleProvided: boolean;
 };
 
 /** @internal */
 export type ParsedActionRequestBody = {
-	/** @internal */
 	input: Record<string, unknown>;
-	/** @internal */
 	inputProvided: boolean;
-	/** @internal */
 	nextTurnModelProfileId?: string | null;
-	/** @internal */
 	nextTurnModelProfileIdProvided: boolean;
-	/** @internal */
 	schedule: ParsedScheduleRequest;
-	/** @internal */
 	scheduleProvided: boolean;
 };
 

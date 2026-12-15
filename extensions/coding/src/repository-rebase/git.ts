@@ -25,13 +25,9 @@ import {
 
 /** @internal */
 export interface RebaseInput {
-	/** @internal */
 	projectKey: string;
-	/** @internal */
 	path: string;
-	/** @internal */
 	workBranch: string;
-	/** @internal */
 	conflict: ConflictEvidence;
 }
 function git(input: RebaseInput, ...args: string[]): string {

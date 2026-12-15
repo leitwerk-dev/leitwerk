@@ -40,9 +40,7 @@ export function buildPreparationPodSpec(
 
 /** @internal */
 export interface PreparationController {
-	/** @internal */
 	start(): void;
-	/** @internal */
 	stop(): Promise<void>;
 }
 

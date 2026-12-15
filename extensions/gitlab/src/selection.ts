@@ -1,14 +1,12 @@
 import type { GitLabClientLike, GitLabProject } from "./client.js";
 /** @public */
 export interface GitLabSelection {
-	/** @public */
 	projects: {
 		/** @public */
 		include: readonly string[];
 		/** @internal */
 		exclude: readonly string[];
 	};
-	/** @public */
 	groups: {
 		/** @public */
 		include: readonly string[];

@@ -2,15 +2,10 @@ import type { ProcessRelation } from "@leitwerk-dev/domain";
 
 /** @internal */
 export interface TicketCreationToolSummary {
-	/** @internal */
 	name: string;
-	/** @internal */
 	displayName: string;
-	/** @internal */
 	titlePath?: string;
-	/** @internal */
 	descriptionPath?: string;
-	/** @internal */
 	descriptionFormat?: "plain" | "markdown";
 }
 
@@ -31,7 +26,6 @@ export type TicketResultArtifactLocator =
 
 /** @internal */
 export interface TicketCreationFocus {
-	/** @internal */
 	kind: "whole_result" | "excerpt";
 	/** Browser-selected normalized text. The server still validates the artifact. @internal */
 	excerpt?: string;
@@ -39,30 +33,21 @@ export interface TicketCreationFocus {
 
 /** @internal */
 export interface LaunchTicketCreationRequestBody {
-	/** @internal */
 	artifact: TicketResultArtifactLocator;
-	/** @internal */
 	focus: TicketCreationFocus;
-	/** @internal */
 	additionalInstructions?: string;
-	/** @internal */
 	toolName: string;
-	/** @internal */
 	modelProfileId?: string;
 }
 
 /** @internal */
 export interface LaunchTicketCreationResponseBody {
-	/** @internal */
 	childInstanceId: string;
-	/** @internal */
 	relation: ProcessRelation;
 }
 
 /** @internal */
 export interface ResolveToolApprovalRequestBody {
-	/** @internal */
 	action: "accept" | "feedback" | "decline";
-	/** @internal */
 	feedback?: string;
 }

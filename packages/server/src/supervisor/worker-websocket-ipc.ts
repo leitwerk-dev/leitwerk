@@ -37,11 +37,8 @@ export function createWorkerMessage(
 
 /** @internal */
 export interface WorkerWebSocketLike {
-	/** @internal */
 	readyState: number;
-	/** @internal */
 	send(data: string): void;
-	/** @internal */
 	close(code?: number, reason?: string): void;
 	/** @internal */
 	on(event: "message", handler: (raw: Buffer | string | ArrayBuffer | Buffer[]) => void): void;
@@ -61,11 +58,8 @@ export interface WorkerWebSocketLike {
 
 /** @internal */
 export interface WorkerWebSocketCallbacks {
-	/** @internal */
 	onEnvelope(envelope: IpcEnvelope): void;
-	/** @internal */
 	onInvalidOutput(): void;
-	/** @internal */
 	onRuntimeError(error: unknown): void;
 }
 

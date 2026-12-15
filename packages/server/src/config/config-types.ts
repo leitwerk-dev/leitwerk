@@ -163,9 +163,7 @@ export type DevelopmentToolsConfig = v.InferOutput<typeof developmentToolsSchema
 
 /** Server-owned config. `auth` and runner wiring are intentionally server-only and are not part of the worker ConfigSnapshot. @public */
 export interface LeitwerkConfig extends ConfigSnapshot {
-	/** @public */
 	server: ServerConfigSnapshot;
-	/** @public */
 	storage: StorageConfigSnapshot;
 	/** @internal */
 	components: Record<string, ComponentConfigSnapshot>;
@@ -179,7 +177,6 @@ export interface LeitwerkConfig extends ConfigSnapshot {
 	notifications: NotificationsConfigSnapshot;
 	/** @internal */
 	sandbox: SandboxConfigSnapshot;
-	/** @public */
 	extension_loading: ExtensionLoadingConfigSnapshot;
 	/** Extension-owned config blocks, keyed by extension ID. @public */
 	extensions: Record<string, unknown>;

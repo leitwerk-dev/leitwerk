@@ -492,11 +492,8 @@ export function buildTurnTracePreviewFromCompactSummary(
 
 /** @internal */
 interface TurnTraceCollectionInput {
-	/** @internal */
 	tree: ReadonlyPiSessionTree;
-	/** @internal */
 	turnRecords: readonly TraceTurnRecord[];
-	/** @internal */
 	events?: readonly ProcessEvent[];
 }
 

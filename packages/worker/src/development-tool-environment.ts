@@ -12,33 +12,23 @@ const TRACE_CHUNK_LENGTH = 16 * 1024;
 
 /** @internal */
 export interface ToolPreparationRepository {
-	/** @internal */
 	repositoryKey: string;
-	/** @internal */
 	workingDirectory: string;
 }
 
 /** @internal */
 export interface ToolPreparationInput {
-	/** @internal */
 	config: DevelopmentToolsStartConfig;
-	/** @internal */
 	repositories: readonly ToolPreparationRepository[];
-	/** @internal */
 	signal?: AbortSignal;
-	/** @internal */
 	onProgress?(repositoryKey: string, phase: "installing" | "verifying"): void;
-	/** @internal */
 	onDiagnosticTrace?(text: string): void;
 }
 
 /** @internal */
 export interface PreparedToolEnvironment {
-	/** @internal */
 	miseVersion: string;
-	/** @internal */
 	commandEnvironment: NodeJS.ProcessEnv;
-	/** @internal */
 	repositories: Array<{
 		/** @internal */
 		repositoryKey: string;
@@ -52,13 +42,11 @@ export interface PreparedToolEnvironment {
 			version: string;
 		}>;
 	}>;
-	/** @internal */
 	warnings: string[];
 }
 
 /** @internal */
 export interface DevelopmentToolEnvironment {
-	/** @internal */
 	prepare(input: ToolPreparationInput): Promise<PreparedToolEnvironment>;
 }
 

@@ -34,43 +34,30 @@ type TarHeader = Partial<tar.Header> & Pick<tar.Header, "name">;
 
 /** @internal */
 export interface PortableEntry {
-	/** @internal */
 	relativePath: string;
-	/** @internal */
 	kind: "file" | "directory" | "symlink";
-	/** @internal */
 	mode: number;
-	/** @internal */
 	mtimeMs: number;
-	/** @internal */
 	size: number;
-	/** @internal */
 	linkTarget?: string;
 }
 
 /** @internal */
 export interface TransferPreflight extends SessionTransferPreflight {
-	/** @internal */
 	entries: PortableEntry[];
 }
 
 /** @internal */
 export interface ExtractTransferResult {
-	/** @internal */
 	manifest: LeitwerkTransferManifestV1;
-	/** @internal */
 	compressedBytes: number;
-	/** @internal */
 	streamSha256: string;
 }
 
 /** @internal */
 export interface PreparedTransferArchive {
-	/** @internal */
 	manifest: LeitwerkTransferManifestV1;
-	/** @internal */
 	preflight: TransferPreflight;
-	/** @internal */
 	stream(input: {
 		/** @internal */
 		signal?: AbortSignal;

@@ -1,10 +1,7 @@
 /** @internal */
 export interface ResolvedProcessRef {
-	/** @internal */
 	id: string;
-	/** @internal */
 	origin: string;
-	/** @internal */
 	apiUrl: string;
 }
 

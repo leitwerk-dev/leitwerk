@@ -10,30 +10,20 @@ import type { ProcessEngine } from "./types.js";
 
 /** @internal */
 interface LoggerLike {
-	/** @internal */
 	info?: (...args: unknown[]) => void;
-	/** @internal */
 	warn?: (...args: unknown[]) => void;
-	/** @internal */
 	error?: (...args: unknown[]) => void;
 }
 
 /** @internal */
 export interface StartupReconciliationDeps
 	extends Pick<RepositoryBundle, "processes" | "leases" | "turnStarts" | "turnRecords"> {
-	/** @internal */
 	config: LeitwerkConfig;
-	/** @internal */
 	broadcaster: Broadcaster;
-	/** @internal */
 	supervisor: WorkerSupervisor;
-	/** @internal */
 	commands: Partial<Pick<ProcessEngine, "recordWorkerFailure">>;
-	/** @internal */
 	bundlePins?: PiResourceBundlePinReconciler;
-	/** @internal */
 	processActionRegistry: ProcessActionRegistry;
-	/** @internal */
 	logger?: LoggerLike;
 }
 

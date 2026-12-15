@@ -24,7 +24,6 @@ import { fileExternal } from "./file-external.js";
 
 /** @internal */
 interface PromptProcessParams {
-	/** @internal */
 	prompt: string;
 }
 

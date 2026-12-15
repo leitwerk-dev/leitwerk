@@ -15,11 +15,8 @@ export interface WorkerTurnIpcRecorderDeps
 
 /** @internal */
 export interface WorkerTurnIpcRecorderCallbacks {
-	/** @internal */
 	onTurnTerminalRejected?: (instanceId: string, workerId: string, turnRecordId: string) => void;
-	/** @internal */
 	onTurnTerminalRecorded?: (instanceId: string, workerId: string, turnRecordId: string) => void;
-	/** @internal */
 	onTurnFailedRecorded?: (input: {
 		/** @internal */
 		instanceId: string;
@@ -38,7 +35,6 @@ export interface WorkerTurnIpcRecorderCallbacks {
 		/** @internal */
 		failureCode?: WorkerTurnFailedPayload["failureCode"];
 	}) => void;
-	/** @internal */
 	onTurnTerminalRecordingFailed?: (input: {
 		/** @internal */
 		instanceId: string;

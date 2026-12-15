@@ -13,11 +13,8 @@ export type BuiltinPiServerAdapterFactory = (
 
 /** @internal */
 export interface ModelProviderServerAdapterRegistry {
-	/** @internal */
 	get(providerId: string): PiServerAdapter | null;
-	/** @internal */
 	require(providerId: string): PiServerAdapter;
-	/** @internal */
 	generateText(input: {
 		/** @internal */
 		profileId: string;

@@ -20,7 +20,6 @@ export const REASONING_PREVIEW_MAX_CHARS = 1_024;
 
 /** @internal */
 export interface CompactTurnSummary {
-	/** @internal */
 	assistant: {
 		/** @internal */
 		text: string;
@@ -29,20 +28,15 @@ export interface CompactTurnSummary {
 		/** @internal */
 		lastUpdatedAt: string | null;
 	};
-	/** @internal */
 	currentTool: Pick<
 		PrimaryPathToolCallSnapshot,
 		"toolCallId" | "toolName" | "status" | "isError"
 	> | null;
-	/** @internal */
 	usage: UsageSnapshot | null;
-	/** @internal */
 	toolCallCount: number;
-	/** @internal */
 	traceItemCount: number;
 	/** The last persisted event incorporated into this projection. @internal */
 	throughEventSequence: number;
-	/** @internal */
 	lastTraceKind: "thinking" | "tool_call" | "operational_event" | null;
 }
 
@@ -53,7 +47,6 @@ export interface CompactActiveTurnSnapshot
 			PrimaryPathActiveTurnSnapshot,
 			"turnRecordId" | "turnId" | "turnType" | "pathType" | "startedAt"
 		> {
-	/** @internal */
 	summaryPending: boolean;
 }
 

@@ -73,9 +73,7 @@ export interface PiTreeHandleOptions {
 	instanceId: string;
 	/** @internal */
 	treeFile: string;
-	/** @public */
 	workspaceRoot: string;
-	/** @public */
 	sessionCwd?: string;
 	/** @internal */
 	resume: boolean;
@@ -100,19 +98,12 @@ export interface PiTreeHandleOptions {
 
 /** @internal */
 export interface PiManagedBootstrapOptions {
-	/** @internal */
 	agentDir: string;
-	/** @internal */
 	workspaceRoot: string;
-	/** @internal */
 	sessionCwd: string;
-	/** @internal */
 	configSnapshot: ConfigSnapshot;
-	/** @internal */
 	piConfig: PiTreeHandleOptions["piConfig"];
-	/** @internal */
 	manifest: ManagedPiResourceManifest;
-	/** @internal */
 	expectedModel: {
 		/** @internal */
 		providerId: string;
@@ -123,30 +114,25 @@ export interface PiManagedBootstrapOptions {
 
 /** @internal */
 export interface PiManagedBootstrapResult {
-	/** @internal */
 	loadedResourceIds: string[];
-	/** @internal */
 	loadedAgentsFiles: Array<{
 		/** @internal */
 		path: string;
 		/** @internal */
 		sizeBytes: number;
 	}>;
-	/** @internal */
 	loadedSkillFiles: Array<{
 		/** @internal */
 		name: string;
 		/** @internal */
 		path: string;
 	}>;
-	/** @internal */
 	resolvedModel: {
 		/** @internal */
 		providerId: string;
 		/** @internal */
 		modelId: string;
 	};
-	/** @internal */
 	diagnostics: string[];
 }
 
@@ -162,17 +148,13 @@ export interface PiTreeHandleFactory {
 
 /** @internal */
 export interface PiTreePlanningOptions {
-	/** @internal */
 	treeFile: string;
-	/** @internal */
 	sessionCwd: string;
 }
 
 /** @internal */
 export interface PiTreePlanningSnapshot {
-	/** @internal */
 	currentLeafId: string | null;
-	/** @internal */
 	entries: readonly Pick<PiTreeEntry, "id" | "parentId">[];
 }
 
@@ -726,9 +708,7 @@ function describeRetryEnd(input: {
 
 /** @internal */
 export interface AgentSessionEventTranslation {
-	/** @internal */
 	piEvents: PiEvent[];
-	/** @internal */
 	diagnostics: PiSessionDiagnostic[];
 }
 

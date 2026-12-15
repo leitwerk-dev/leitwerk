@@ -10,11 +10,8 @@ import {
 
 /** @internal */
 export interface ResultImageMetadata {
-	/** @internal */
 	imageId: string;
-	/** @internal */
 	mimeType: ResultImageMimeType;
-	/** @internal */
 	byteSize: number;
 }
 
@@ -30,9 +27,7 @@ const MIME_BY_EXTENSION: Record<string, ResultImageMimeType> = {
 };
 /** @internal */
 export class ResultImageStore {
-	/** @internal */
 	readonly rootDir: string;
-	/** @internal */
 	constructor(input: {
 		/** @internal */
 		rootDir: string;
@@ -44,7 +39,6 @@ export class ResultImageStore {
 			throw new Error("Invalid result image storage id");
 		return path.join(this.rootDir, instanceId, turnRecordId);
 	}
-	/** @internal */
 	async put(input: {
 		/** @internal */
 		instanceId: string;
@@ -69,13 +63,11 @@ export class ResultImageStore {
 		}
 		return { imageId, mimeType: input.mimeType, byteSize: input.bytes.length };
 	}
-	/** @internal */
 	async deleteProcess(instanceId: string): Promise<void> {
 		if (!isResultImageStorageSegment(instanceId))
 			throw new Error("Invalid result image storage id");
 		await rm(path.join(this.rootDir, instanceId), { recursive: true, force: true });
 	}
-	/** @internal */
 	async cleanupProcesses(input: {
 		/** @internal */
 		retainedInstanceIds: ReadonlySet<string>;
@@ -102,7 +94,6 @@ export class ResultImageStore {
 		}
 		return removed;
 	}
-	/** @internal */
 	async get(
 		instanceId: string,
 		turnRecordId: string,

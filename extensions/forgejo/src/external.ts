@@ -11,9 +11,7 @@ export const FORGEJO_PR_CONFLICT_KIND = "@leitwerk-private/forgejo.pr_conflict";
 
 /** @internal */
 export interface ForgejoConflictSourceConfig extends ForgejoPullRequestSourceConfig {
-	/** @internal */
 	headSha: string;
-	/** @internal */
 	lastConflictKey?: string | null;
 }
 

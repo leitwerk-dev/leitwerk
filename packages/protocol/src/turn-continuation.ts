@@ -9,15 +9,10 @@ import { compareTimestampStrings, happenedOnOrAfterStart } from "./timestamp-ord
 
 /** @internal */
 export interface ContinuationTreeEntry {
-	/** @internal */
 	id: string;
-	/** @internal */
 	parentId: string | null;
-	/** @internal */
 	timestamp: string;
-	/** @internal */
 	type: string;
-	/** @internal */
 	message?: {
 		/** @internal */
 		role?: string;
@@ -28,30 +23,23 @@ export interface ContinuationTreeEntry {
 
 /** @internal */
 export interface ContinuationTurnRecordLike {
-	/** @internal */
 	forkPiEntryId?: string | null;
-	/** @internal */
 	resultPiEntryId?: string | null;
-	/** @internal */
 	startedAt?: string | null;
-	/** @internal */
 	status?: string | null;
 }
 
 /** @internal */
 export interface ContinuationSliceBounds {
-	/** @internal */
 	endedAt?: string | null;
 }
 
 /** @internal */
 export interface TurnContinuationIndex<TEntry extends ContinuationTreeEntry> {
-	/** @internal */
 	resolveLeafEntryId(
 		turnRecord: ContinuationTurnRecordLike,
 		bounds?: ContinuationSliceBounds,
 	): string | null;
-	/** @internal */
 	buildSlice(turnRecord: ContinuationTurnRecordLike, bounds?: ContinuationSliceBounds): TEntry[];
 }
 
@@ -237,9 +225,7 @@ export function buildTurnContinuationSlice<TEntry extends ContinuationTreeEntry>
 
 /** @internal */
 export interface BranchUserPromptSnapshot {
-	/** @internal */
 	text: string | null;
-	/** @internal */
 	createdAt: string | null;
 }
 

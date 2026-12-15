@@ -48,7 +48,6 @@ export interface SplitDraft {
 	/** @internal */ mappingRevision: string;
 	/** @internal */ blocked: string | null;
 	/** @internal */ excluded: boolean;
-	/** @internal */
 	receipt?: {
 		/** @internal */
 		id: string;

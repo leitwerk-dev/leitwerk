@@ -28,13 +28,10 @@ export function mappedCollectTrigger(branchId?: string): string {
 
 /** Durable snapshot of process data available to mapped-turn server callbacks. @public */
 export interface MappedTurnServerContext<TParams = unknown, TState = unknown> {
-	/** @public */
 	readonly process: ProcessInstance;
 	/** @internal */
 	readonly projects: readonly ProcessProject[];
-	/** @public */
 	readonly params: TParams;
-	/** @public */
 	readonly state: TState;
 }
 
@@ -54,25 +51,19 @@ export interface MappedTurnItemContext<TItem = unknown> {
 
 /** Serialized active item carried by worker payloads and turn records. @internal */
 export interface MappedTurnIteration extends MappedTurnItemContext<unknown> {
-	/** @internal */
 	readonly runId: string;
 }
 
 /** @public */
 export interface MappedItemInput<TItem = unknown> {
-	/** @public */
 	readonly item: TItem;
-	/** @public */
 	readonly index: number;
 }
 
 /** @public */
 export interface MappedSnapshotInput<TParams = unknown, TState = unknown, TItem = unknown> {
-	/** @public */
 	readonly params: TParams;
-	/** @public */
 	readonly state: TState;
-	/** @public */
 	readonly items: readonly TItem[];
 }
 
@@ -83,9 +74,7 @@ export interface MappedOutcomeContext<TParams = unknown, TState = unknown, TItem
 
 /** @public */
 export interface MappedYieldInput<TParams = unknown, TState = unknown, TItem = unknown> {
-	/** @public */
 	readonly ctx: MappedOutcomeContext<TParams, TState, TItem>;
-	/** @public */
 	readonly event: ProcessTurnOutcomeEvent;
 }
 
@@ -147,7 +136,6 @@ export type FrozenMappedItem = Pick<MappedItem, "itemIndex" | "itemKey" | "label
 
 /** @internal */
 export interface MappedFreezeResult<TState = unknown> {
-	/** @internal */
 	items: FrozenMappedItem[];
 	/** State to persist in the freezing transaction, when `stateAfterSnapshot` is declared. @internal */
 	state?: TState;
@@ -155,9 +143,7 @@ export interface MappedFreezeResult<TState = unknown> {
 
 /** @internal */
 export interface MappedCollectResult<TState = unknown> {
-	/** @internal */
 	state: TState;
-	/** @internal */
 	route: {
 		/** @internal */
 		trigger: string;

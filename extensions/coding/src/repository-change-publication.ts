@@ -76,25 +76,19 @@ export function publicationRequestCopy(
 
 /** @public */
 export interface PublicationRequest {
-	/** @public */
 	number: number;
 
-	/** @public */
 	html_url: string;
 
-	/** @public */
 	merged: boolean;
 
-	/** @public */
 	merge_commit_sha?: string | null;
 }
 
 /** @public */
 export interface PublicationPipeline {
-	/** @public */
 	number: number;
 
-	/** @public */
 	status: string;
 
 	/** @public */
@@ -103,16 +97,12 @@ export interface PublicationPipeline {
 
 /** @public */
 export interface PublicationParams {
-	/** @public */
 	owner: string;
 
-	/** @public */
 	repo: string;
 
-	/** @public */
 	workBranch: string;
 
-	/** @public */
 	baseBranch: string;
 }
 
@@ -190,25 +180,18 @@ export type PublicationEvidence = (
 
 /** @public */
 export interface PublicationSource<P> {
-	/** @public */
 	id: string;
 
-	/** @public */
 	kind: "feedback" | "failure" | "conflict" | "terminal" | "cancelled" | "observation";
 
-	/** @public */
 	operatorId?: string;
 
-	/** @public */
 	label: string;
 
-	/** @public */
 	source: ExternalActionSource<P, RepositoryChangeState, unknown>;
 
-	/** @public */
 	enabled?(params: P, state: RepositoryChangeState): boolean;
 
-	/** @public */
 	read(input: {
 		/** @public */
 		params: P;
@@ -236,7 +219,6 @@ export interface RepositoryChangePublicationAdapter<P> {
 			process: ExtensionProcessDefinition<P, RepositoryChangeState>,
 		): void;
 	};
-	/** @public */
 	namespace: string;
 	/** Prepare pinned submodules after revision reconciliation. @public */
 	prepareSubmodules?: boolean;
@@ -264,10 +246,8 @@ export interface RepositoryChangePublicationAdapter<P> {
 		current: PublicationState,
 	): Promise<PublicationRequest | null>;
 
-	/** @public */
 	sourceCancelled?(ctx: PublicationReconciliationContext<P>): Promise<boolean>;
 
-	/** @public */
 	reconcileAll?(
 		ctx: PublicationReconciliationContext<P>,
 		results: readonly {
@@ -279,10 +259,8 @@ export interface RepositoryChangePublicationAdapter<P> {
 		cancelled: boolean,
 	): Promise<void>;
 
-	/** @public */
 	label: string;
 
-	/** @public */
 	ids: {
 		/** @public */
 		deliver: string;
@@ -297,7 +275,6 @@ export interface RepositoryChangePublicationAdapter<P> {
 		operator: string;
 	};
 
-	/** @public */
 	tools: {
 		/** @public */
 		delivery: readonly string[];
@@ -309,13 +286,10 @@ export interface RepositoryChangePublicationAdapter<P> {
 		ci: readonly string[];
 	};
 
-	/** @public */
 	sources: readonly PublicationSource<P>[];
 
-	/** @public */
 	identity(ctx: PublicationContext<P>): Promise<GitIdentity>;
 
-	/** @public */
 	ensureRequest(ctx: PublicationContext<P>, initialSubject?: string): Promise<PublicationRequest>;
 	/** Read the initial subject from the published branch for request creation. @internal */
 	useInitialCommitSubject?: boolean;
@@ -329,14 +303,12 @@ export interface RepositoryChangePublicationAdapter<P> {
 		input: BoundMergeRequestTitleChange,
 	): Promise<MergeRequestTitleUpdate>;
 
-	/** @public */
 	reconcileTerminal(
 		ctx: PublicationReconciliationContext<P>,
 		current: PublicationState,
 		request: PublicationRequest,
 	): Promise<void>;
 
-	/** @public */
 	linkIssue(ctx: PublicationContext<P>, current: PublicationState): Promise<void>;
 
 	/** Acknowledge feedback when server maintenance is not configured. @public */
@@ -345,30 +317,23 @@ export interface RepositoryChangePublicationAdapter<P> {
 	/** Reply to feedback when server maintenance is not configured. @public */
 	reply(ctx: PublicationContext<P>, current: PublicationState): Promise<void>;
 
-	/** @public */
 	afterRebase(ctx: PublicationContext<P>, current: PublicationState): Promise<void>;
 
-	/** @public */
 	head(ctx: PublicationContext<P>, current: PublicationState): Promise<string>;
 
-	/** @public */
 	prompt(kind: "feedback" | "ci", current: PublicationState): string;
 
-	/** @public */
 	commitMessage(kind: "feedback" | "ci"): string;
 }
 
 /** @public */
 export interface PublicationMaintenanceEvent {
-	/** @public */
 	state: RepositoryChangeState;
 }
 
 /** @public */
 export interface FeedbackDeliveryResult {
-	/** @public */
 	published: boolean;
-	/** @public */
 	summary: string;
 	/** Reviewer-facing replies keyed by provider discussion ID. @public */
 	discussionReplies?: Record<string, string>;
@@ -387,13 +352,10 @@ export interface FeedbackDeliveryResult {
 
 /** @public */
 export type PublicationFeedbackId = {
-	/** @public */
 	kind: "conversation" | "review" | "inline";
 
-	/** @public */
 	id: number;
 
-	/** @public */
 	discussionId?: string;
 	/** Provider verified the note explicitly authorizes a history rewrite. @internal */
 	requestsHistoryRewrite?: boolean;
@@ -401,10 +363,8 @@ export type PublicationFeedbackId = {
 
 /** @public */
 type AdjustmentInvocation = {
-	/** @public */
 	origin: "feedback" | "ci" | "rebase";
 
-	/** @public */
 	publishRequired: boolean;
 	/** Operator-facing no-change diagnosis retained until delivery. @internal */
 	summary?: string;
@@ -439,7 +399,6 @@ function titleChangeMatches(current: PublicationState, origin: string, noteId: u
 
 /** @internal */
 interface BoundMergeRequestTitleChange extends MergeRequestTitleChange {
-	/** @internal */
 	headSha: string;
 }
 
@@ -453,16 +412,12 @@ export interface MergeRequestTitleUpdate {
 export interface DeliveryState {
 	/** Feedback delivery retained until the server acknowledges the batch. @public */
 	feedbackResult?: FeedbackDeliveryResult | null;
-	/** @public */
 	stage: "not_started" | "branch_published" | "pull_request_ready" | "awaiting";
 
-	/** @public */
 	issueLinked: boolean;
 
-	/** @public */
 	adjustment: AdjustmentInvocation | null;
 
-	/** @public */
 	terminalPullRequest: PublicationRequest | null;
 }
 
@@ -471,18 +426,14 @@ export interface PublicationState {
 	/** Maintenance was stopped for this MR; it remains open and contributes a partial result. @public */ stopped?: boolean;
 	/** Repository had no change at first publication. @public */ noChanges?: boolean;
 
-	/** @public */
 	lastConflictKey?: string | null;
 
-	/** @public */
 	conflict?: ConflictEvidence | null;
 
-	/** @public */
 	repairReason?: "feedback" | "ci" | "rebase";
 	/** Staged repair retained when another maintained MR interrupts the worker. @public */
 	repairPending?: boolean;
 
-	/** @public */
 	headSha: string | null;
 
 	/** Baseline retained until the worker reconciles its unpublished delta. @internal */
@@ -494,37 +445,26 @@ export interface PublicationState {
 	/** Bound automatic reconciliation loops under continuously moving branches. @internal */
 	reconciliationCycles?: number;
 
-	/** @public */
 	prNumber: number | null;
 
-	/** @public */
 	prUrl: string | null;
 
-	/** @public */
 	conversationCursor: number;
 
-	/** @public */
 	reviewCursor: number;
 
-	/** @public */
 	inlineCursor: number;
 
-	/** @public */
 	feedbackIds: PublicationFeedbackId[];
 
-	/** @public */
 	pipeline: PublicationPipeline | null;
 
-	/** @public */
 	ciRecoveryCycles: number;
 
-	/** @public */
 	delivery: DeliveryState;
 
-	/** @public */
 	observationKey?: string;
 
-	/** @public */
 	pendingEvidence?: PublicationEvidence | null;
 }
 

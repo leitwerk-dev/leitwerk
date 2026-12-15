@@ -41,9 +41,7 @@ const transportNames = new Set([
 
 /** @internal */
 export interface TransportErrorDetails {
-	/** @internal */
 	causes: Array<{ name?: string; code?: string; parent?: number }>;
-	/** @internal */
 	truncated?: true;
 }
 

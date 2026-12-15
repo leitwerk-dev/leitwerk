@@ -18,13 +18,9 @@ export type FailedTurnRecoveryCode = (typeof FAILED_TURN_RECOVERY_CODES)[number]
 
 /** @internal */
 export interface FailedTurnRecoveryContext {
-	/** @internal */
 	strategy: "continue";
-	/** @internal */
 	suggestedContinuePrompt: string;
-	/** @internal */
 	failureCode: FailedTurnRecoveryCode;
-	/** @internal */
 	missingToolNames?: string[];
 }
 
@@ -52,13 +48,9 @@ export const TURN_CONTINUATION_METADATA_KEYS = [
 
 /** @internal */
 export interface TurnContinuationMetadata {
-	/** @internal */
 	continueFromPiEntryId: string;
-	/** @internal */
 	continueFromTurnRecordId: string;
-	/** @internal */
 	continuePrompt: string;
-	/** @internal */
 	savedPrimaryLeafEntryId: string | null;
 }
 

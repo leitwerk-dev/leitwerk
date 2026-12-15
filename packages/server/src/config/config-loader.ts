@@ -544,9 +544,7 @@ const skillRepositoriesSchema = v.pipe(
 
 /** @public */
 export interface ConfigLoadResult {
-	/** @public */
 	ok: true;
-	/** @public */
 	config: LeitwerkConfig;
 	/** @internal */
 	filePath: string;
@@ -554,9 +552,7 @@ export interface ConfigLoadResult {
 
 /** @public */
 export interface ConfigLoadError {
-	/** @public */
 	ok: false;
-	/** @public */
 	error: string;
 }
 

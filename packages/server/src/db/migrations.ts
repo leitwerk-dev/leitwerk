@@ -5,15 +5,12 @@ import { generateCreateIndexDDL, generateCreateTableDDL, getTableName } from "./
 
 /** @internal */
 export interface InitializeSchemaOptions {
-	/** @internal */
 	sqlitePath?: string;
 }
 
 /** @internal */
 export interface AppliedMigrationSummary {
-	/** @internal */
 	backupPath: string;
-	/** @internal */
 	migrationIds: string[];
 }
 

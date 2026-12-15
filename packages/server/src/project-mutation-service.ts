@@ -10,24 +10,17 @@ import type { Broadcaster } from "./ws/broadcast.js";
 
 /** @internal */
 export interface ProjectMutationService {
-	/** @internal */
 	create(input: CreateProcessProjectInput): ProcessProject;
-	/** @internal */
 	update(id: string, input: UpdateProcessProjectInput): ProcessProject | null;
-	/** @internal */
 	getById(id: string): ProcessProject | null;
-	/** @internal */
 	getByInstanceAndKey(instanceId: string, key: string): ProcessProject | null;
-	/** @internal */
 	listByInstance(instanceId: string): ProcessProject[];
 }
 
 /** @internal */
 export interface ProjectMutationServiceDeps
 	extends Pick<RepositoryBundle, "projects" | "transaction"> {
-	/** @internal */
 	broadcaster: Broadcaster;
-	/** @internal */
 	onProjectMutated?: (project: ProcessProject) => void;
 }
 

@@ -16,15 +16,12 @@ import { assertSafeSubmoduleStaging } from "./submodule-staging.js";
 
 /** @public */
 export interface GitIdentity {
-	/** @public */
 	name: string;
-	/** @public */
 	email: string;
 }
 
 /** @internal */
 export class DeterministicGitError extends Error {
-	/** @internal */
 	readonly errorClass: WorkerErrorClass = "git_error";
 
 	/** @internal */

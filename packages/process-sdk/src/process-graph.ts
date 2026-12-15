@@ -19,51 +19,32 @@ export type ProcessGraphRegistry = ReadonlyMap<string, ProcessGraphSource>;
 
 /** @internal */
 export interface ProcessGraphTurnView {
-	/** @internal */
 	turnType: ProcessTurnType;
-	/** @internal */
 	description: string;
 	/** Definition-only display metadata; never evaluates turn callbacks. @internal */
 	repetition?: ProcessFlowNode["repetition"];
-	/** @internal */
 	tools?: ProcessFlowTool[];
-	/** @internal */
 	hasDynamicTools?: boolean;
-	/** @internal */
 	transitions: readonly (ProcessTurnTransition & Pick<ProcessFlowEdge, "condition">)[];
 	/** Display labels for external triggers; durable route identities remain unchanged. @internal */
 	transitionLabels?: Readonly<Record<string, string>>;
-	/** @internal */
 	reviewProduct?: string;
-	/** @internal */
 	resultSemanticRef?: ProcessSemanticEntryRefKey;
-	/** @internal */
 	publishedProduct?: string;
-	/** @internal */
 	publishedProducts?: readonly string[];
-	/** @internal */
 	consumedProducts?: readonly string[];
-	/** @internal */
 	optionalConsumedProducts?: readonly string[];
-	/** @internal */
 	requiredSemanticMarkdownRefs?: readonly ProcessSemanticEntryRefKey[];
-	/** @internal */
 	optionalSemanticMarkdownRefs?: readonly ProcessSemanticEntryRefKey[];
-	/** @internal */
 	turnResultMarkdownRequired?: boolean;
 }
 
 /** @internal */
 export interface ProcessGraphView {
-	/** @internal */
 	id: string;
-	/** @internal */
 	primaryEntryTurnId: TurnId;
-	/** @internal */
 	entryTurnIds: ReadonlySet<TurnId>;
-	/** @internal */
 	happyPath: readonly TurnId[] | null;
-	/** @internal */
 	turns: ReadonlyMap<TurnId, ProcessGraphTurnView>;
 }
 

@@ -13,9 +13,7 @@ import type { createWatcherCheckService } from "../watcher-check-service.js";
 
 /** @internal */
 export interface WatcherRouteDeps {
-	/** @internal */
 	processWatchers?: ProcessWatcherServiceLike;
-	/** @internal */
 	watcherChecks: Pick<ReturnType<typeof createWatcherCheckService>, "view">;
 }
 

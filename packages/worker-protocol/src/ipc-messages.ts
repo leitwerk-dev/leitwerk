@@ -36,7 +36,6 @@ export interface InputDelivery {
 	kind: string;
 	/** @internal */
 	target: ProcessInputTarget | null;
-	/** @internal */
 	receivedAt: string;
 	/** @internal */
 	bodyMarkdown: string;
@@ -58,7 +57,6 @@ export interface WorkerRuntimeContextSnapshot {
 
 /** @internal */
 export interface WorkerCredentialMaterial {
-	/** @internal */
 	providerId: string;
 	/** Null for generated credentials that are materialized but never synchronized. @internal */
 	revision: number | null;
@@ -68,29 +66,21 @@ export interface WorkerCredentialMaterial {
 
 /** @internal */
 export interface WorkerGitSshCredential {
-	/** @internal */
 	projectKey: string;
-	/** @internal */
 	kind: "git_ssh";
-	/** @internal */
 	credentialRef: string;
 	/** Secret values; valid only while preparing worker.start. @internal */
 	privateKey: string;
-	/** @internal */
 	knownHosts: string;
 }
 
 /** @internal */
 export interface WorkerGitHttpsCredential {
-	/** @internal */
 	projectKey: string;
-	/** @internal */
 	kind: "git_https";
-	/** @internal */
 	credentialRef: string;
 	/** Exact non-secret HTTPS clone URL authorized by the server. @internal */
 	repositoryUrl: string;
-	/** @internal */
 	username: string;
 	/** Secret; only delivered through authenticated worker.start. @internal */
 	password: string;
@@ -105,22 +95,18 @@ export interface WorkerDockerRegistryCredential
 
 /** @internal */
 export interface LlmWorkerStartBootstrap {
-	/** @internal */
 	kind: "llm";
-	/** @internal */
 	resourceBundle: {
 		/** @internal */
 		digest: string;
 		/** Present for a newly assembled bundle; omitted when the worker can reuse its process volume. @internal */
 		archiveBase64?: string;
 	};
-	/** @internal */
 	credential: WorkerCredentialMaterial | null;
 }
 
 /** @internal */
 export interface AutomaticWorkerStartBootstrap {
-	/** @internal */
 	kind: "automatic";
 }
 
@@ -129,13 +115,9 @@ export type WorkerRuntimeSettingsSnapshot = ConfigSnapshot["workers"];
 
 /** @internal */
 export interface DevelopmentToolsStartConfig {
-	/** @internal */
 	runner: "local" | "isolated";
-	/** @internal */
 	miseCommand: string;
-	/** @internal */
 	installTimeoutMs: number;
-	/** @internal */
 	processStorageRoot: string;
 }
 
@@ -143,19 +125,14 @@ export interface DevelopmentToolsStartConfig {
 export interface IntegrationToolDeclaration {
 	/** Omit from model tools while retaining runtime authorization; defaults to true. @internal */
 	modelVisible?: boolean;
-	/** @internal */
 	name: string;
-	/** @internal */
 	description: string;
-	/** @internal */
 	parameters: Record<string, unknown>;
 }
 
 /** Active frozen item of a mapped LLM turn; the run manifest is never sent. @internal */
 export interface WorkerMappedItem extends MappedTurnItemRef {
-	/** @internal */
 	itemLabel: string;
-	/** @internal */
 	itemCount: number;
 	/** Codec-serialized item value. @internal */
 	item: unknown;
@@ -224,101 +201,73 @@ export type WorkerStartPayload =
 
 /** @internal */
 export interface InputBatchPayload {
-	/** @internal */
 	inputs: InputDelivery[];
 }
 
 /** @internal */
 export interface WorkerStopPayload {
-	/** @internal */
 	reason: string;
 }
 
 /** @internal */
 export interface WorkerAbortTurnPayload {
-	/** @internal */
 	reason: string;
 }
 
 /** @internal */
 export interface WorkerTurnStartAcceptedPayload {
-	/** @internal */
 	startRecordId: string;
-	/** @internal */
 	turnRecordId: string;
 }
 
 /** @internal */
 export interface WorkerTurnTerminalRecordedPayload {
-	/** @internal */
 	turnRecordId: string;
 }
 
 /** @internal */
 export interface WorkerQuestionResponsePayload {
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	toolCallId: string;
-	/** @internal */
 	answers: string[];
 }
 
 /** @internal */
 export interface WorkerQuestionRequestedPayload {
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	toolCallId: string;
-	/** @internal */
 	questions: NormalizedQuestion[];
 }
 
 /** @internal */
 export interface WorkerIntegrationToolRequestPayload {
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	toolCallId: string;
-	/** @internal */
 	toolName: string;
-	/** @internal */
 	args: Record<string, unknown>;
 }
 
 /** @internal */
 export interface WorkerIntegrationToolCancelPayload {
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	toolCallId: string;
-	/** @internal */
 	toolName: string;
 }
 
 /** @internal */
 export interface WorkerIntegrationToolResultPayload {
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	toolCallId: string;
-	/** @internal */
 	ok: boolean;
-	/** @internal */
 	result?: unknown;
-	/** @internal */
 	error?: string;
 }
 
 /** @internal */
 export interface WorkerCredentialUpdateResultPayload {
-	/** @internal */
 	providerId: string;
-	/** @internal */
 	accepted: boolean;
-	/** @internal */
 	currentRevision: number | null;
-	/** @internal */
 	safeReason?: string;
 }
 
@@ -391,27 +340,22 @@ export interface WorkerHelloPayload {
 	version: string;
 	/** Server-worker API compatibility version. Missing only on legacy/test workers. @internal */
 	apiVersion?: string;
-	/** @internal */
 	capabilities: string[];
 }
 
 /** @internal */
 export interface WorkerBootstrapProgressPayload {
-	/** @internal */
 	phase: "worker_connected" | "preparing_workspace" | "loading_resources" | "preparing_turn";
 }
 
 /** @internal */
 export interface WorkerDiagnosticTracePayload {
-	/** @internal */
 	text: string;
 }
 
 /** @internal */
 export interface WorkerReadyPayload {
-	/** @internal */
 	receipt: WorkerBootstrapReceipt;
-	/** @internal */
 	developmentTools?: {
 		/** @internal */
 		miseVersion: string;
@@ -430,31 +374,23 @@ export interface WorkerReadyPayload {
 		/** @internal */
 		warnings: string[];
 	};
-	/** @internal */
 	resumed: boolean;
-	/** @internal */
 	primaryTreeFile: string;
-	/** @internal */
 	workspaceRoot: string;
-	/** @internal */
 	aggregatedAgentsSources: string[];
-	/** @internal */
 	loadedSkills: string[];
-	/** @internal */
 	loadedAgentsFiles: Array<{
 		/** @internal */
 		path: string;
 		/** @internal */
 		sizeBytes: number;
 	}>;
-	/** @internal */
 	loadedSkillFiles: Array<{
 		/** @internal */
 		name: string;
 		/** @internal */
 		path: string;
 	}>;
-	/** @internal */
 	rootEntryId?: string | null;
 }
 
@@ -462,11 +398,8 @@ export interface WorkerReadyPayload {
 export interface WorkerHeartbeatPayload {
 	/** Diagnostic worker-local runtime state; not the authoritative lease transition channel. @internal */
 	state: string;
-	/** @internal */
 	lastSequenceConsumed: number;
-	/** @internal */
 	currentTurnId?: string;
-	/** @internal */
 	currentSelectedTurnId?: string | null;
 }
 
@@ -474,37 +407,25 @@ export interface WorkerHeartbeatPayload {
 export interface WorkerStatePayload {
 	/** Explicit server-visible runtime transition, e.g. idle -> busy or busy -> idle. @internal */
 	from: string;
-	/** @internal */
 	to: string;
-	/** @internal */
 	reason: string;
 }
 
 /** @internal */
 export interface WorkerInputConsumedPayload {
-	/** @internal */
 	inputId: string;
-	/** @internal */
 	sequence: number;
-	/** @internal */
 	deliveryMode: string;
-	/** @internal */
 	currentPrimaryPathLeafId?: string | null;
-	/** @internal */
 	rootEntryId?: string | null;
-	/** @internal */
 	targetSemanticRef?: ProcessSemanticEntryRefKey | null;
-	/** @internal */
 	targetProductName?: string | null;
-	/** @internal */
 	targetEntryId?: string | null;
 }
 
 /** @internal */
 export interface WorkerEventPayload {
-	/** @internal */
 	eventType: string;
-	/** @internal */
 	selectedTurnId?: string | null;
 	/**
 	 * Object-shaped event data emitted by trusted worker senders. Decode helpers
@@ -517,17 +438,13 @@ export interface WorkerEventPayload {
 
 /** @internal */
 export interface WorkerTurnStartedPayload {
-	/** @internal */
 	startRecordId: string;
-	/** @internal */
 	proposedTurnRecordId: string;
 }
 
 /** @internal */
 export interface WorkerCredentialUpdatePayload {
-	/** @internal */
 	providerId: string;
-	/** @internal */
 	expectedRevision: number;
 	/** Secret payload. It must not be copied into receipts, events, or turn state. @internal */
 	values: Record<string, string>;
@@ -542,41 +459,29 @@ export interface WorkerTurnFailedPayload extends Omit<TurnFailedPayload, "instan
 
 /** @internal */
 export interface WorkerLifecycleParkedPayload {
-	/** @internal */
 	selectedTurnId: string | null;
-	/** @internal */
 	reason?: string;
-	/** @internal */
 	errorClass?: string;
 }
 
 /** @internal */
 export interface WorkerCleanupStartedPayload {
-	/** @internal */
 	reason: string;
 }
 
 /** @internal */
 export interface WorkerCleanupCompletedPayload {
-	/** @internal */
 	releasedLocks: string[];
-	/** @internal */
 	removedTransientPaths: string[];
 }
 
 /** @internal */
 export interface WorkerFailedPayload {
-	/** @internal */
 	state: string;
-	/** @internal */
 	errorCode: string;
-	/** @internal */
 	message: string;
-	/** @internal */
 	errorClass: string;
-	/** @internal */
 	selectedTurnId?: string | null;
-	/** @internal */
 	retryAttempt?: number;
 }
 

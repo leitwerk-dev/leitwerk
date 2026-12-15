@@ -47,7 +47,6 @@ export function gitlabMaintenanceSource<P, S>(): ExternalActionSource<
 }
 /** @public */
 export interface GitLabMaintenanceEvent<S> {
-	/** @public */
 	state: S;
 }
 /** @public */

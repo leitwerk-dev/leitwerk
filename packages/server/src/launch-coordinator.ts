@@ -86,40 +86,28 @@ function mergeProcessMetadata(
 
 /** @internal */
 export interface StartLaunchRequest {
-	/** @internal */
 	launcherId: string;
-	/** @internal */
 	idempotencyKey?: string | null;
-	/** @internal */
 	request: ParsedLauncherRequestBody;
-	/** @internal */
 	actor: Actor;
-	/** @internal */
 	processMetadata?: Record<string, unknown>;
 }
 
 /** @internal */
 export interface PreparedPlanLaunchRequest {
-	/** @internal */
 	launchPlan: ProcessLaunchPlan;
-	/** @internal */
 	idempotencyKey: string;
-	/** @internal */
 	actor: Actor;
-	/** @internal */
 	origin: LaunchRun["origin"];
-	/** @internal */
 	relation?: ProcessLaunchRelationInput;
 }
 
 /** @internal */
 export interface LaunchCoordinator {
-	/** @internal */
 	start(request: StartLaunchRequest): Promise<{
 		/** @internal */
 		launchRunId: string;
 	}>;
-	/** @internal */
 	startPreparedPlan(request: PreparedPlanLaunchRequest): Promise<{
 		/** @internal */
 		launchRunId: string;
@@ -128,7 +116,6 @@ export interface LaunchCoordinator {
 		/** @internal */
 		error: string | null;
 	}>;
-	/** @internal */
 	startProgrammatic(
 		request: ProgrammaticLaunchRequestLike,
 		opts: {
@@ -138,7 +125,6 @@ export interface LaunchCoordinator {
 			actor: Actor;
 		},
 	): Promise<ProgrammaticLaunchResultLike>;
-	/** @internal */
 	startWatcher<TConfig, TEvent>(
 		watcher: RegisteredProcessWatcherLike<TConfig, TEvent>,
 		event: TEvent,
@@ -158,7 +144,6 @@ export interface LaunchCoordinator {
 		/** @internal */
 		committedNewProcess: boolean;
 	}>;
-	/** @internal */
 	retryStartup(
 		instanceId: string,
 		actor: Actor,
@@ -166,11 +151,8 @@ export interface LaunchCoordinator {
 		/** @internal */
 		launchRunId: string;
 	}>;
-	/** @internal */
 	get(launchRunId: string): LaunchRun | null;
-	/** @internal */
 	refresh(instanceId: string): LaunchRun | null;
-	/** @internal */
 	reconcileIncomplete(): Promise<void>;
 }
 

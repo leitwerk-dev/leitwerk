@@ -40,7 +40,6 @@ export type ProcessDeletionResult =
 
 /** @internal */
 export interface ProcessDeletionService {
-	/** @internal */
 	deleteProcess(instanceId: string, actor: Actor): Promise<ProcessDeletionResult>;
 }
 

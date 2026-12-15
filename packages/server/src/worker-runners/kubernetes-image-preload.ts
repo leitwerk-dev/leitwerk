@@ -16,19 +16,12 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 
 /** @internal */
 export interface ImagePreparationEvent {
-	/** @internal */
 	component: "image-preparation";
-	/** @internal */
 	outcome: "succeeded" | "failed";
-	/** @internal */
 	node?: string;
-	/** @internal */
 	nodeUid?: string;
-	/** @internal */
 	image?: string;
-	/** @internal */
 	pod?: string;
-	/** @internal */
 	reason?: string;
 }
 

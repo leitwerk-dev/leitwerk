@@ -27,22 +27,15 @@ export type TokenProviderBinding =
 	  };
 /** @internal */
 export interface ApiTokenOwner {
-	/** @internal */
 	kind: "user" | "anonymous";
-	/** @internal */
 	id: string;
-	/** @internal */
 	actor: Actor;
-	/** @internal */
 	providerBinding: TokenProviderBinding | null;
-	/** @internal */
 	oidcEvidence?: OidcEvidence | null;
 }
 /** @internal */
 export interface ApiTokenRecord extends ApiTokenMetadata {
-	/** @internal */
 	secretHash: string;
-	/** @internal */
 	owner: ApiTokenOwner;
 }
 function record(row: typeof apiTokens.$inferSelect): ApiTokenRecord {

@@ -14,39 +14,26 @@ const MAX_SAFE_REASON_LENGTH = 500;
 
 /** @internal */
 export interface CachedModelProfileStatus {
-	/** @internal */
 	readonly profileId: string;
-	/** @internal */
 	readonly providerId: string;
-	/** @internal */
 	readonly modelId: string;
-	/** @internal */
 	readonly availability: ProviderAvailability;
-	/** @internal */
 	readonly safeReason?: string;
-	/** @internal */
 	readonly checkedAt: string | null;
-	/** @internal */
 	readonly expiresAt: string | null;
 }
 
 /** @internal */
 export interface ModelAvailabilityTransition {
-	/** @internal */
 	readonly profileId: string;
-	/** @internal */
 	readonly from: ProviderAvailability;
-	/** @internal */
 	readonly to: ProviderAvailability;
 }
 
 /** @internal */
 export interface ModelStatusCacheSnapshot {
-	/** @internal */
 	readonly revision: number;
-	/** @internal */
 	readonly capturedAt: string;
-	/** @internal */
 	readonly profiles: readonly CachedModelProfileStatus[];
 	/** Present only on the refresh result that observed the transition. @internal */
 	readonly availabilityTransitions: readonly ModelAvailabilityTransition[];
@@ -54,29 +41,19 @@ export interface ModelStatusCacheSnapshot {
 
 /** @internal */
 export interface ModelStatusCache {
-	/** @internal */
 	refresh(): Promise<ModelStatusCacheSnapshot>;
-	/** @internal */
 	snapshot(): ModelStatusCacheSnapshot;
-	/** @internal */
 	get(profileId: string): CachedModelProfileStatus | null;
 }
 
 /** @internal */
 export interface CreateModelStatusCacheInput {
-	/** @internal */
 	readonly registry: ModelProviderRegistry;
-	/** @internal */
 	readonly modelProfiles: readonly ModelProfileSnapshot[];
-	/** @internal */
 	readonly credentialStatus: ModelProviderCredentialStatusResolver;
-	/** @internal */
 	readonly ttlMs?: number;
-	/** @internal */
 	readonly timeoutMs?: number;
-	/** @internal */
 	readonly maxProfiles?: number;
-	/** @internal */
 	readonly now?: () => Date;
 }
 

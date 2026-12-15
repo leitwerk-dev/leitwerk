@@ -55,16 +55,12 @@ function eligibleSource(issue: JiraIssue, event: JiraWatcherEvent): boolean {
 
 /** @public */
 export interface RepositoryMapping {
-	/** @public */
 	origin: string;
 
-	/** @public */
 	projectId: number;
 
-	/** @public */
 	gitlabProfile: string;
 
-	/** @public */
 	sshProfile?: string;
 }
 

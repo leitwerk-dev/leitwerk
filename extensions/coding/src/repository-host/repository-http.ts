@@ -55,7 +55,6 @@ export class RepositoryHttpClient<Comment = Record<string, unknown>> extends Int
 		);
 	}
 
-	/** @public */
 	getPullRequest(owner: string, repo: string, number: number, signal?: AbortSignal) {
 		return this.request<RepositoryPullRequest>(
 			`${this.repositoryPath(owner, repo)}/pulls/${number}`,

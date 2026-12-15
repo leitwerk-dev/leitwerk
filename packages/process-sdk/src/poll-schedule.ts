@@ -12,15 +12,12 @@ export function createPollSchedule(now: () => number = () => Date.now()) {
 
 /** @public */
 export interface PollResult {
-	/** @public */
 	created: string[];
 	/** @internal */
 	aborted: string[];
 	/** @internal */
 	labelExchanged: string[];
-	/** @public */
 	skipped: string[];
-	/** @public */
 	errors: string[];
 }
 
@@ -37,6 +34,5 @@ export function emptyPollResult(): PollResult {
 
 /** @internal */
 export interface PollResultWithErrors {
-	/** @internal */
 	readonly errors: readonly string[];
 }

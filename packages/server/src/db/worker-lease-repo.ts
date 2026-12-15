@@ -13,47 +13,28 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface CreateWorkerLeaseInput {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	workerId: string;
-	/** @internal */
 	state: WorkerState;
-	/** @internal */
 	serverEpoch?: string | null;
-	/** @internal */
 	connectTokenHash?: string | null;
-	/** @internal */
 	snapshotTokenHash?: string | null;
-	/** @internal */
 	modelPolicyFingerprint?: string | null;
-	/** @internal */
 	bootstrapReceipt?: WorkerBootstrapReceipt | null;
-	/** @internal */
 	turnStartRecordId?: string | null;
 }
 
 /** @internal */
 export interface UpdateWorkerLeaseInput {
-	/** @internal */
 	state?: WorkerState;
-	/** @internal */
 	serverEpoch?: string | null;
-	/** @internal */
 	connectTokenHash?: string | null;
-	/** @internal */
 	snapshotTokenHash?: string | null;
-	/** @internal */
 	modelPolicyFingerprint?: string | null;
-	/** @internal */
 	lastHeartbeatAt?: string | null;
-	/** @internal */
 	connectedAt?: string | null;
-	/** @internal */
 	workspacePreparationStartedAt?: string | null;
-	/** @internal */
 	readyAt?: string | null;
-	/** @internal */
 	exitedAt?: string | null;
 }
 

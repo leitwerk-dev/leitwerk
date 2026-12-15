@@ -4,9 +4,7 @@ import type { RepositoryChangeWorkflow } from "./repository-change-process.js";
 
 /** @public */
 export interface RepositoryChangeOptions {
-	/** @public */
 	skipPlanDecision?: boolean;
-	/** @public */
 	skipSimplification?: boolean;
 }
 
@@ -61,13 +59,9 @@ export function repositoryChangeWorkflow<
 
 /** @public */
 export interface RepositoryChangeParamsBase extends RepositoryChangeOptions {
-	/** @public */
 	repoLocator: string;
-	/** @public */
 	baseBranch: string;
-	/** @public */
 	workBranch: string;
-	/** @public */
 	prompt: string;
 }
 
@@ -77,29 +71,19 @@ export type RepositoryChangeLaunchParams<TExtra extends object = Record<never, n
 
 /** Shared source metadata; provider-specific interfaces retain their exported names. @public */
 export interface RepositoryIssueOriginParams {
-	/** @public */
 	origin: "issue";
-	/** @public */
 	issueNumber: number;
-	/** @public */
 	issueUrl: string;
-	/** @public */
 	triggerLabel: string;
-	/** @public */
 	doneLabel: string;
 }
 
 /** @public */
 export interface RepositoryUiOriginParams {
-	/** @public */
 	origin: "ui";
-	/** @public */
 	issueNumber: null;
-	/** @public */
 	issueUrl: null;
-	/** @public */
 	triggerLabel: null;
-	/** @public */
 	doneLabel: null;
 }
 

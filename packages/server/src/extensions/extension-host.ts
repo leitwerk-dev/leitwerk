@@ -11,17 +11,14 @@ export type ExtensionEventHandler<T = unknown> = (payload: T) => void | Promise<
 
 /** @internal */
 export interface ExtensionHost<TEventMap extends object = ServerExtensionEventMap> {
-	/** @internal */
 	on<K extends keyof TEventMap & string>(
 		event: K,
 		handler: ExtensionEventHandler<TEventMap[K]>,
 	): void;
-	/** @internal */
 	off<K extends keyof TEventMap & string>(
 		event: K,
 		handler: ExtensionEventHandler<TEventMap[K]>,
 	): void;
-	/** @internal */
 	emit<K extends keyof TEventMap & string>(event: K, payload: TEventMap[K]): Promise<void>;
 }
 

@@ -9,25 +9,19 @@ import { sessionSummaries, turnRecords, turnStartRecords, turnSummaries } from "
 
 /** @internal */
 export interface SessionSummary {
-	/** @internal */
 	signature: string | null;
-	/** @internal */
 	leafId: string | null;
-	/** @internal */
 	primaryPath: Pick<
 		PrimaryPathUiSnapshot,
 		"currentLeaf" | "semanticEntryRefs" | "entryCount" | "turnAnnotations"
 	>;
-	/** @internal */
 	prompt: {
 		/** @internal */
 		text: string | null;
 		/** @internal */
 		createdAt: string | null;
 	};
-	/** @internal */
 	tracePreviewsByTurnRecordId: Record<string, TurnTracePreview>;
-	/** @internal */
 	continuationByTurnRecordId: Record<
 		string,
 		{

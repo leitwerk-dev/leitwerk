@@ -140,7 +140,6 @@ export type ValidatedLaunchSchedule = Extract<
 
 /** @internal */
 export interface PreparedLaunch extends PreparedResolvedLaunch {
-	/** @internal */
 	schedule: ValidatedLaunchSchedule;
 }
 

@@ -25,31 +25,18 @@ export {
 
 /** @internal */
 export interface WorkerStartupBenchmarkOptions {
-	/** @internal */
 	apiConfig: string;
-	/** @internal */
 	launcherId: string;
-	/** @internal */
 	modelProfileId: string;
-	/** @internal */
 	launcherInput: Record<string, unknown>;
-	/** @internal */
 	title: string;
-	/** @internal */
 	candidate: string;
-	/** @internal */
 	output: string;
-	/** @internal */
 	samples?: number;
-	/** @internal */
 	warmups?: number;
-	/** @internal */
 	timeoutMs?: number;
-	/** @internal */
 	pollIntervalMs?: number;
-	/** @internal */
 	kubernetes?: KubernetesEvidenceOptions;
-	/** @internal */
 	signal?: AbortSignal;
 }
 

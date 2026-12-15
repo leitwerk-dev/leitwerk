@@ -1,26 +1,19 @@
 /** @public */
 export interface ExtensionLoadingConfigSnapshot {
-	/** @public */
 	sources: string[];
 }
 
 /** @internal */
 export interface ServerWebsocketConfigSnapshot {
-	/** @internal */
 	heartbeat_interval: string;
-	/** @internal */
 	client_timeout: string;
-	/** @internal */
 	toast_ttl: string;
 }
 
 /** @public */
 export interface ServerConfigSnapshot {
-	/** @public */
 	host: string;
-	/** @public */
 	port: number;
-	/** @public */
 	base_url: string;
 	/** @internal */
 	websocket: ServerWebsocketConfigSnapshot;
@@ -28,19 +21,14 @@ export interface ServerConfigSnapshot {
 
 /** @public */
 export interface StorageConfigSnapshot {
-	/** @public */
 	sqlite_path: string;
-	/** @public */
 	process_workspaces_dir: string;
-	/** @public */
 	tree_files_dir: string;
 }
 
 /** @internal */
 export interface ComponentConfigSnapshot {
-	/** @internal */
 	repo: string;
-	/** @internal */
 	default_branch: string;
 	/**
 	 * Worker runtime profile this component requires. Selection precedence is
@@ -53,11 +41,8 @@ export interface ComponentConfigSnapshot {
 
 /** @internal */
 export interface WorkersCleanupConfigSnapshot {
-	/** @internal */
 	transient_ttl: string;
-	/** @internal */
 	completed_process_retention: string;
-	/** @internal */
 	error_process_retention: string;
 }
 
@@ -76,7 +61,6 @@ export interface WorkersConfigSnapshot {
 	max_parallel_processes: number;
 	/** @internal */
 	startup_timeout: string;
-	/** @public */
 	shutdown_grace_period: string;
 	/** @internal */
 	heartbeat_interval: string;
@@ -102,13 +86,9 @@ export interface WorkersConfigSnapshot {
 
 /** @internal */
 export interface WorkerRuntimeConfigSnapshot {
-	/** @internal */
 	heartbeat_interval: string;
-	/** @internal */
 	turn_max_duration: string;
-	/** @internal */
 	turn_inactivity_timeout: string;
-	/** @internal */
 	turn_abort_grace_period: string;
 }
 
@@ -118,13 +98,9 @@ export interface ModelProfileSnapshot {
 	labels?: string[];
 	/** Candidate for automatic selection after inherited preferences. @public */
 	default?: boolean;
-	/** @public */
 	id: string;
-	/** @public */
 	provider: string;
-	/** @public */
 	model_id: string;
-	/** @public */
 	thinking_level?: string;
 	/** Non-secret provider-owned defaults applied to each new LLM start. @internal */
 	provider_options?: Record<string, string>;
@@ -142,13 +118,9 @@ export interface PiProviderRetryConfigSnapshot {
 
 /** @internal */
 export interface PiRetryConfigSnapshot {
-	/** @internal */
 	enabled: boolean;
-	/** @internal */
 	max_retries: number;
-	/** @internal */
 	base_delay: string;
-	/** @internal */
 	provider: PiProviderRetryConfigSnapshot;
 }
 
@@ -164,7 +136,6 @@ export interface PiProcessTitleGenerationRetryConfigSnapshot {
 
 /** @public */
 interface PiProcessTitleGenerationConfigSnapshot {
-	/** @public */
 	model_profile: string | null;
 	/** @internal */
 	retry: PiProcessTitleGenerationRetryConfigSnapshot;
@@ -174,7 +145,6 @@ interface PiProcessTitleGenerationConfigSnapshot {
 interface PiConfigSnapshot {
 	/** Leitwerk-managed Pi agent directory. Local workers use it as PI_CODING_AGENT_DIR. @public */
 	agent_dir: string;
-	/** @public */
 	model_profiles: ModelProfileSnapshot[];
 	/** Required global default; references an entry in model_profiles. @public */
 	default_model_profile: string;
@@ -188,9 +158,7 @@ interface PiConfigSnapshot {
 
 /** @internal */
 export interface ProcessPiConfigSnapshot {
-	/** @internal */
 	system_prompt_template?: string;
-	/** @internal */
 	append_system_prompt_template?: string;
 }
 
@@ -208,7 +176,6 @@ export interface ProcessConfigSnapshot {
 	model_requirements?: import("./model-requirements.js").ModelRequirements;
 	/** Server-only installed skill IDs for new launches. Replaces global defaults; [] opts out. @public */
 	default_skills?: string[];
-	/** @public */
 	default_model_profile?: string;
 	/**
 	 * Restricts which model profiles this process may use.
@@ -227,7 +194,6 @@ export interface ProcessConfigSnapshot {
 	storage_size?: string;
 	/** @internal */
 	pi?: ProcessPiConfigSnapshot;
-	/** @public */
 	turn_configs: Record<string, ProcessTurnConfigSnapshot>;
 	/** Extension-owned watcher configuration, keyed by code-defined watcher id. @public */
 	watchers?: Record<string, unknown>;
@@ -235,53 +201,39 @@ export interface ProcessConfigSnapshot {
 
 /** @internal */
 export interface WorkerProcessConfigSnapshot {
-	/** @internal */
 	pi?: ProcessPiConfigSnapshot;
 }
 
 /** @internal */
 export interface NotificationChannelConfigSnapshot {
-	/** @internal */
 	enabled: boolean;
-	/** @internal */
 	type: string;
-	/** @internal */
 	url: string;
 }
 
 /** @internal */
 export interface SquadNotificationRouteSnapshot {
-	/** @internal */
 	url: string;
 }
 
 /** @internal */
 export interface SquadNotificationConfigSnapshot {
-	/** @internal */
 	enabled: boolean;
-	/** @internal */
 	type: string;
-	/** @internal */
 	routing_field: string;
-	/** @internal */
 	routes: Record<string, SquadNotificationRouteSnapshot>;
 }
 
 /** @internal */
 export interface NotificationsConfigSnapshot {
-	/** @internal */
 	all: NotificationChannelConfigSnapshot;
-	/** @internal */
 	debug: NotificationChannelConfigSnapshot;
-	/** @internal */
 	squad: SquadNotificationConfigSnapshot;
 }
 
 /** @internal */
 export interface SandboxConfigSnapshot {
-	/** @internal */
 	enabled: boolean;
-	/** @internal */
 	profile: string;
 }
 

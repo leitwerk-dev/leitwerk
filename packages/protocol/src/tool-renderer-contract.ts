@@ -10,25 +10,17 @@ export type ToolCallRendererValueSource = (typeof TOOL_CALL_RENDERER_VALUE_SOURC
 
 /** @internal */
 export interface ToolCallRendererFieldDefinition {
-	/** @internal */
 	id: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	kind: ToolCallRendererValueKind;
-	/** @internal */
 	source: ToolCallRendererValueSource;
-	/** @internal */
 	path?: string;
 }
 
 /** @internal */
 export interface ToolCallRendererDefinition {
-	/** @internal */
 	toolName: string;
-	/** @internal */
 	title?: string;
-	/** @internal */
 	fields: readonly ToolCallRendererFieldDefinition[];
 }
 

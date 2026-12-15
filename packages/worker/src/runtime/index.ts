@@ -38,9 +38,7 @@ export {
 
 /** @internal */
 export interface WorkerRuntime {
-	/** @internal */
 	start(): Promise<void>;
-	/** @internal */
 	stop(reason: string): Promise<void>;
 }
 

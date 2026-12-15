@@ -15,23 +15,15 @@ export type StartupMilestone =
 	| "first_text";
 /** @internal */
 export interface StartupObservation {
-	/** @internal */
 	workerLeaseId: string;
-	/** @internal */
 	milestone: StartupMilestone;
-	/** @internal */
 	observedAt: string;
-	/** @internal */
 	sourceAt: string | null;
-	/** @internal */
 	sourceKind: "server" | "kubernetes_status" | "kubernetes_event";
-	/** @internal */
 	objectUid: string | null;
-	/** @internal */
 	turnRecordId: string | null;
 	/** Sampling lower bound, never an exact binding timestamp. @internal */
 	notBefore: string | null;
-	/** @internal */
 	metadata: {
 		/** @internal */
 		node?: string;
@@ -55,15 +47,10 @@ export interface StartupObservation {
 }
 /** @internal */
 export interface StartupInterval {
-	/** @internal */
 	start: string | null;
-	/** @internal */
 	end: string | null;
-	/** @internal */
 	durationMs: number | null;
-	/** @internal */
 	status: "available" | "missing" | "invalid_order";
-	/** @internal */
 	clock: "server" | "kubernetes";
 }
 /** @internal */
@@ -89,18 +76,11 @@ export function startupInterval(
 }
 /** @internal */
 export interface PhysicalWorkerStart {
-	/** @internal */
 	workerLeaseId: string;
-	/** @internal */
 	workerId: string;
-	/** @internal */
 	turnStartRecordId: string | null;
-	/** @internal */
 	turnRecordId: string | null;
-	/** @internal */
 	state: string;
-	/** @internal */
 	observations: StartupObservation[];
-	/** @internal */
 	intervals: Record<string, StartupInterval>;
 }

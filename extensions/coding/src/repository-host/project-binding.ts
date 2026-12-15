@@ -2,11 +2,8 @@ import { type IntegrationToolExecutionContext, objectArg } from "@leitwerk-dev/p
 
 /** @public */
 export interface RepositoryProjectBinding {
-	/** @public */
 	owner: string;
-	/** @public */
 	repo: string;
-	/** @public */
 	profile: string;
 }
 

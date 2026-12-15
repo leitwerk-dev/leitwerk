@@ -74,9 +74,7 @@ interface CachedSessionTree {
 
 /** @internal */
 export interface ProcessSessionTreeReadResult {
-	/** @internal */
 	signature: string | null;
-	/** @internal */
 	piTree: ReadonlyPiSessionTree;
 }
 

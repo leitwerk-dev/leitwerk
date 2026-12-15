@@ -116,7 +116,6 @@ export interface RepositoryBundle {
 	leases: ReturnType<typeof createWorkerLeaseRepo>;
 	/** @internal */
 	providerCredentials: ReturnType<typeof createProviderCredentialRepo>;
-	/** @public */
 	externalWrites: ReturnType<typeof createExternalWriteLogRepo>;
 	/** @internal */
 	sessionTransfers: ReturnType<typeof createSessionTransferRepo>;

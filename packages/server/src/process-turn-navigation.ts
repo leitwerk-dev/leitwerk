@@ -9,9 +9,7 @@ import type { ProcessTimelineIteration, ProcessTimelineTurnSummary } from "@leit
 
 /** Mapped runs and items of one process, joined for presentation. @internal */
 export interface MappedRunPresentation {
-	/** @internal */
 	runs: readonly MappedRun[];
-	/** @internal */
 	items: readonly MappedItem[];
 }
 

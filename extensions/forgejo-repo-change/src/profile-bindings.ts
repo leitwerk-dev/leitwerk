@@ -2,9 +2,7 @@ import { parseRepositoryProfileBindings } from "@leitwerk-dev/coding/repository-
 
 /** Server-owned, non-secret wiring for future launches. @internal */
 export interface ProfileBinding {
-	/** @internal */
 	woodpeckerProfile: string;
-	/** @internal */
 	sshCredentialRef: string;
 }
 /** @internal */

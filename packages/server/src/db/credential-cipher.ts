@@ -2,9 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 /** Application boundary for encrypted credential payloads. Callers supply deployment key material. @internal */
 export interface CredentialCipher {
-	/** @internal */
 	encrypt(plaintext: string): string;
-	/** @internal */
 	decrypt(ciphertext: string): string;
 }
 

@@ -41,18 +41,15 @@ export type RepositoryChangeParams = object;
 export interface RepositoryChangeWorkflow<TParams> {
 	/** @deprecated All repository changes use the streamlined graph. @public */
 	variant?: "streamlined";
-	/** @public */
 	multiRepository?: boolean;
 	/** Refresh a clean, unpublished checkout against its target before implementation. @public */
 	refreshTargetBeforeImplementation?: boolean;
-	/** @public */
 	planDecision?(params: TParams): Promise<{
 		/** @internal */
 		skip: boolean;
 		/** @internal */
 		reason: string;
 	}>;
-	/** @public */
 	simplification?(params: TParams): Promise<{
 		/** @internal */
 		skip: boolean;
@@ -69,17 +66,13 @@ export interface RepositoryChangeProcessConfig<TParams extends RepositoryChangeP
 		ExtensionProcessDefinition<TParams, RepositoryChangeState>,
 		"displayName" | "paramsCodec" | "repositoryCredentials" | "runtime" | "watchers"
 	> {
-	/** @public */
 	processId: string;
-	/** @public */
 	workflow?: RepositoryChangeWorkflow<TParams>;
-	/** @public */
 	launcher?: ProcessLauncherDefinition<TParams>;
 	/** @deprecated Publication follows implementation automatically. @public */
 	finalizeLabel?: string;
 	/** @deprecated Publication follows implementation automatically. @public */
 	finalizeForm?: FormDefinition;
-	/** @public */
 	publication: {
 		/** @public */
 		entryTurnId: string;

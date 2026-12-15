@@ -6,7 +6,6 @@ import type { OidcTokensAndClaims } from "./oidc-client.js";
 
 /** Session/token evidence, never attached to an Actor. @internal */
 export interface OidcEvidence extends UserInformationResponseBody {
-	/** @internal */
 	identityClaim: string;
 }
 

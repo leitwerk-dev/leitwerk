@@ -2,9 +2,7 @@ import type { ProcessActionWarmPromptCacheContext } from "./http-contracts.js";
 
 /** @internal */
 export interface PromptCacheSwitchResolution {
-	/** @internal */
 	switchingModelMayBypassPromptCache: boolean;
-	/** @internal */
 	recommendedModelProfileId: string | null;
 }
 

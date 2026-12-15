@@ -55,19 +55,12 @@ export type SkillPackManifest = v.InferOutput<typeof manifestSchema>;
 
 /** Provenance retained with an immutable installed skill revision. @internal */
 export interface SkillRevisionProvenance {
-	/** @internal */
 	extensionId: string;
-	/** @internal */
 	packageName: string;
-	/** @internal */
 	packageVersion: string;
-	/** @internal */
 	upstream: SkillPackManifest["upstream"];
-	/** @internal */
 	sourcePath: string;
-	/** @internal */
 	patchDigest: string;
-	/** @internal */
 	dependencies: string[];
 }
 

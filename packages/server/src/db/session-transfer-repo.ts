@@ -13,27 +13,18 @@ export type { SessionTransferPhase } from "@leitwerk-dev/session-transfer";
 
 /** @internal */
 export interface SessionTransferGrant {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	tokenHash: string;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	expiresAt: string;
-	/** @internal */
 	consumedAt: string | null;
-	/** @internal */
 	tombstoneUntil: string | null;
 }
 
 /** @internal */
 export interface SessionTransferAttempt extends SessionTransferAttemptWire {
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	completedAt: string | null;
 }
 

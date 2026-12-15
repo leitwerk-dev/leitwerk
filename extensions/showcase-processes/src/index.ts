@@ -10,7 +10,6 @@ import { leaveFeedbackToolRenderer } from "./turns/poem-creator.js";
 
 /** @internal */
 interface ShowcaseProcessesConfig {
-	/** @internal */
 	file_triggers?: {
 		/** @internal */
 		poll_interval?: string;

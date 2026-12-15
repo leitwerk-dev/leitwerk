@@ -26,7 +26,6 @@ export const scriptedSandboxModel: LeitwerkExtensionModule = {
 
 /** Rejects a control request with an HTTP status instead of a server error. @public */
 export class SandboxControlError extends Error {
-	/** @public */
 	readonly statusCode: number;
 	/** @public */
 	constructor(statusCode: number, message: string) {
@@ -40,34 +39,24 @@ export class SandboxControlError extends Error {
 type SandboxMode = "scripted" | "real";
 /** @public */
 interface SandboxPaths {
-	/** @public */
 	workspaceRoot: string;
-	/** @public */
 	root: string;
-	/** @public */
 	directory: string;
 }
 /** @public */
 interface SandboxUrls {
-	/** @public */
 	ui: string;
-	/** @public */
 	backend: string;
 }
 /** @public */
 export interface SandboxInput {
-	/** @public */
 	paths: SandboxPaths;
-	/** @public */
 	mode: SandboxMode;
-	/** @public */
 	urls: SandboxUrls;
-	/** @public */
 	modelProfileId: string;
 }
 /** @public */
 export interface SandboxScenario<T = unknown> {
-	/** @public */
 	name: string;
 	/** @internal */
 	description: string;
@@ -94,28 +83,19 @@ export interface SandboxScenario<T = unknown> {
 
 /** The composition owns adapters and persisted scenario progress. @public */
 export interface SandboxComposition {
-	/** @public */
 	processConfigs: LeitwerkConfig["process_configs"];
-	/** @public */
 	development: {
 		/** @public */
 		extensions: string[];
 		/** @public */
 		watchPaths: string[];
 	};
-	/** @public */
 	scenarios: readonly SandboxScenario[];
-	/** @public */
 	initialize?(): void | Promise<void>;
-	/** @public */
 	createCatalog(): Promise<ExtensionCatalog>;
-	/** @public */
 	scriptedPi(context: () => AppContext): PiTreeHandleFactory;
-	/** @public */
 	registerControls?(context: AppContext): void | Promise<void>;
-	/** @public */
 	controlState?(): Record<string, unknown>;
-	/** @public */
 	poll?(): Promise<unknown>;
 	/** @internal */
 	cleanup?(): void | Promise<void>;

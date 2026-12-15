@@ -2,30 +2,22 @@ import { isUnknownRecord as isRecord } from "@leitwerk-dev/domain";
 
 /** @internal */
 export interface TelegramExtensionConfig {
-	/** @internal */
 	enabled: boolean;
-	/** @internal */
 	botToken: string;
-	/** @internal */
 	allowUserIds: readonly number[];
-	/** @internal */
 	delivery: {
 		/** @internal */
 		forumChatId: string;
 	};
-	/** @internal */
 	markdown: {
 		/** @internal */
 		maxChars: number;
 	};
-	/** @internal */
 	topicTitleTemplate: string;
-	/** @internal */
 	actionModelSelection: {
 		/** @internal */
 		enabled: boolean;
 	};
-	/** @internal */
 	allowedModelProfileIds: readonly string[];
 }
 

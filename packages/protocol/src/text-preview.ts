@@ -1,8 +1,6 @@
 /** @internal */
 export interface TextPreview {
-	/** @internal */
 	text: string;
-	/** @internal */
 	truncated: boolean;
 }
 

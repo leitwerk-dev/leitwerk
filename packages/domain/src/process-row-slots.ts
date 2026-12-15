@@ -2,25 +2,15 @@ import type { ProcessInstance, ProcessLifecycleStatus, ProcessProject } from "./
 
 /** @internal */
 export interface ProcessRowSlot {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	processId: string;
-	/** @internal */
 	title: string;
-	/** @internal */
 	subtitle: string;
-	/** @internal */
 	selectedTurnId: string | null;
-	/** @internal */
 	lifecycleStatus: ProcessLifecycleStatus;
-	/** @internal */
 	statusCategory: "error" | "active" | "waiting" | "terminal" | "discovered";
-	/** @internal */
 	projectCount: number;
-	/** @internal */
 	externalId: string | null;
-	/** @internal */
 	externalLinkCount: number;
 }
 

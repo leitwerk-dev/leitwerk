@@ -11,9 +11,7 @@ import { createReadonlyEntryTree, type ReadonlyEntryTree } from "@leitwerk-dev/p
 export interface ReadonlyPiSessionTree extends ReadonlyEntryTree<SessionEntry> {
 	/** Identifier of the parsed source (instance id or file path). @internal */
 	treeFile: string;
-	/** @internal */
 	header: SessionHeader | null;
-	/** @internal */
 	readonly labelsByEntryId: ReadonlyMap<string, string>;
 }
 

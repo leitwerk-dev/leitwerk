@@ -111,7 +111,6 @@ export interface RouteDeps
 	mappedRuns?: RepositoryBundle["mappedRuns"];
 	/** @internal */
 	startupObservations?: RepositoryBundle["startupObservations"];
-	/** @public */
 	externalSourceService?: Pick<
 		import("../external-source-service.js").ExternalSourceService,
 		"currentGenerations"

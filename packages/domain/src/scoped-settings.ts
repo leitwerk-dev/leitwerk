@@ -5,7 +5,6 @@ export type SettingsContext = Readonly<Record<string, string>>;
 
 /** @public */
 export interface SettingsSubject {
-	/** @public */
 	id: string;
 	/** @public */
 	scopeType: string;
@@ -15,13 +14,9 @@ export interface SettingsSubject {
 	label: string;
 	/** Lower scopes supplied by the owning integration, never matched by expression. @public */
 	context: SettingsContext;
-	/** @public */
 	schemaVersion: number;
-	/** @public */
 	revision: number;
-	/** @public */
 	createdAt: string;
-	/** @public */
 	updatedAt: string;
 	/** Discovery is attributed to the server system actor. @public */
 	actor: Actor;
@@ -29,65 +24,41 @@ export interface SettingsSubject {
 
 /** A reset retains its revision to prevent delete/recreate races. @internal */
 export interface SettingsOverride {
-	/** @internal */
 	subjectId: string;
-	/** @internal */
 	key: string;
-	/** @internal */
 	value: unknown;
-	/** @internal */
 	mode: "replace";
-	/** @internal */
 	reset: boolean;
-	/** @internal */
 	schemaVersion: number;
-	/** @internal */
 	revision: number;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
-	/** @internal */
 	actor: Actor;
 }
 
 /** @public */
 export interface SettingsSource {
-	/** @public */
 	subjectId: string | null;
-	/** @public */
 	scopeType: string;
-	/** @public */
 	label: string;
-	/** @public */
 	revision: number;
-	/** @public */
 	schemaVersion: number;
-	/** @public */
 	mode: "replace";
 }
 
 /** @public */
 export interface ResolvedSetting<T = unknown> {
-	/** @public */
 	key: string;
-	/** @public */
 	value: T;
-	/** @public */
 	sources: SettingsSource[];
 }
 
 /** Immutable, non-secret settings consumed by a prepared turn. @public */
 export interface ScopedSettingsSnapshot {
-	/** @public */
 	version: 1;
-	/** @public */
 	purpose: string;
-	/** @public */
 	context: SettingsContext;
-	/** @public */
 	values: ResolvedSetting[];
-	/** @public */
 	explanations: string[];
 }
 
@@ -135,11 +106,8 @@ export interface SettingMetadata {
 export interface SettingChoice {
 	/** Server-supplied profile labels for model controls only. @internal */
 	labels?: readonly string[];
-	/** @public */
 	value: string;
-	/** @public */
 	label: string;
-	/** @public */
 	disabledReason?: string;
 }
 

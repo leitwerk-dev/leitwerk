@@ -67,9 +67,7 @@ export type ProcessTurnStartTarget =
 
 /** @internal */
 export interface ProcessTurnStartResolution {
-	/** @internal */
 	forkPiEntryId: string | null;
-	/** @internal */
 	startTarget: ProcessTurnStartTarget;
 }
 

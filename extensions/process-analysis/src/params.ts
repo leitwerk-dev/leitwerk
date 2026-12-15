@@ -3,9 +3,7 @@ import type { Codec, LauncherValidationError } from "@leitwerk-dev/process-sdk";
 
 /** @internal */
 export interface ProcessAnalysisParams {
-	/** @internal */
 	processRef: string;
-	/** @internal */
 	instruction: string;
 	/** Hidden launch param: absolute directory where the server was started. @internal */
 	analysisCwd: string;
