@@ -8,7 +8,6 @@ import type {
 import type {
 	LaunchTicketCreationRequestBody,
 	LaunchTicketCreationResponseBody,
-	PrimaryPathSnapshot,
 	ResolveToolApprovalRequestBody,
 	TicketCreationToolSummary,
 } from "@leitwerk-dev/protocol";
@@ -32,14 +31,10 @@ import type {
 	LauncherValidationResponseBody,
 	LaunchRunResponseBody,
 	ModelProviderOptionsResponseBody,
-	PrimaryPathSnapshotResponseBody,
 	ProcessActionModelPreview,
 	ProcessActionModelPreviewResponseBody,
 	ProcessBrowseResponseBody,
 	ProcessDetailUiSnapshotResponseBody,
-	ProcessDiagnosticsData,
-	ProcessDiagnosticsResponseBody,
-	ProcessLaunchRunsResponseBody,
 	ProcessModelConfigPatch,
 	ProcessModelConfigResponseBody,
 	ProcessRetryConfig,
@@ -579,19 +574,6 @@ export async function fetchLaunchRun(
 	).launchRun;
 }
 
-export async function fetchProcessLaunchRuns(
-	instanceId: string,
-): Promise<ProcessLaunchRunsResponseBody["launchRuns"]> {
-	return (
-		await requestJson<ProcessLaunchRunsResponseBody>({
-			path: `/api/processes/${encodeURIComponent(instanceId)}/launch-runs`,
-			malformed: "Malformed process launch runs response",
-			error: (response) =>
-				new ApiResponseError(`Couldn't load launch progress: ${response.status}`, response.status),
-		})
-	).launchRuns;
-}
-
 export async function startLaunchRun(
 	launcherId: string,
 	title: string | null,
@@ -634,22 +616,6 @@ export async function launchLauncher(
 		`/api/launchers/${encodeURIComponent(launcherId)}/future-launches`,
 		"POST",
 		{ title, launcherInput, modelConfig, schedule, skillIds },
-	);
-}
-
-export async function fetchProcessDiagnostics(instanceId: string): Promise<ProcessDiagnosticsData> {
-	return requestStatusJson<ProcessDiagnosticsResponseBody>(
-		`/api/processes/${encodeURIComponent(instanceId)}/diagnostics`,
-		"Couldn't load this process",
-		"Malformed process diagnostics response",
-	);
-}
-
-export async function fetchPrimaryPathSnapshot(instanceId: string): Promise<PrimaryPathSnapshot> {
-	return requestStatusJson<PrimaryPathSnapshotResponseBody>(
-		`/api/processes/${encodeURIComponent(instanceId)}/primary-path`,
-		"Couldn't load this process",
-		"Malformed primary path snapshot response",
 	);
 }
 
