@@ -3961,7 +3961,7 @@ describe("ProcessDetailPage", () => {
 		expect(target.querySelector('[data-section="action-confirmation"]')).toBeNull();
 	});
 
-	it("prefills and submits the shared 24-hour picker when editing a scheduled action", async () => {
+	it("reschedules with the saved model while the action preview is pending", async () => {
 		const existingRunDate = new Date("2026-01-01T01:00:00Z");
 		const detail = createScheduledActionRailDetail();
 		if (!detail.scheduledAction) throw new Error("Expected a schedule");
@@ -3969,6 +3969,7 @@ describe("ProcessDetailPage", () => {
 		const input = { message: "Saved instructions" };
 		detail.scheduledAction.input = input;
 		const { target } = await mountSubject(detail);
+		mockFetchProcessActionModelPreview.mockReturnValueOnce(new Promise(() => {}));
 		await flushUi();
 
 		const editButton = Array.from(target.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -4034,6 +4035,26 @@ describe("ProcessDetailPage", () => {
 				},
 			}),
 		);
+	});
+
+	it("discards a local Run now choice when another operator schedules the action", async () => {
+		const { target } = await mountSubject(createActionRequiredDetail());
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[aria-label="Options for Approve patch"]')?.click();
+		await flushUi();
+		const modes = target.querySelectorAll<HTMLInputElement>('input[name="schedule-approve_patch"]');
+		expect(modes).toHaveLength(2);
+		modes[1]?.click();
+		await flushUi();
+		modes[0]?.click();
+		await flushUi();
+
+		mockFetchProcessDetail.mockResolvedValue(createScheduledActionRailDetail());
+		mockWs.set({ status: "connected", serverVersion: null, reconnectCount: 1 });
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[data-section="scheduled-action"] button')?.click();
+		await flushUi();
+		expect(target.querySelector('[data-section="action-schedule-once-picker"]')).toBeTruthy();
 	});
 
 	it("runs now when a schedule edited locally is canceled elsewhere", async () => {

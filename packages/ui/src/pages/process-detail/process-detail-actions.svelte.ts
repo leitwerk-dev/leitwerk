@@ -197,7 +197,7 @@ export function createProcessDetailActions(args: {
 				(scheduledActionDetail?.id === editingId &&
 					scheduledActionDetail.action.id === actionFormState.actionId);
 			if (editIsValid && actions.some((action) => action.id === actionFormState.actionId)) return;
-			if (editingId) {
+			if (editingId || scheduledActionDetail) {
 				drafts.reset();
 				mutations.clearErrors(["cancel-scheduled-action"]);
 			}
@@ -356,7 +356,8 @@ export function createProcessDetailActions(args: {
 	function buildActionRunOptions(action: ProcessActionSummary): ActionRunOptions {
 		const preview = previewForCurrentActionInput(action);
 		const nextTurnModelProfileId =
-			preview?.kind === "llm_turn"
+			preview?.kind === "llm_turn" ||
+			(editingScheduledActionId && preview?.kind !== "not_applicable")
 				? drafts.getActionModelOverrideValue(action.id).trim() || undefined
 				: undefined;
 		const modelOptions = nextTurnModelProfileId ? { nextTurnModelProfileId } : {};
