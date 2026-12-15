@@ -163,7 +163,9 @@ Validation uses optional `resolvePreviewConfig` (falling back to `resolveLaunchC
 
 The scheduler identifies each occurrence by execution ID, kind, and next run time.
 The database checks all three when consuming, advancing, retrying, or blocking it.
-A stale sweep leaves the row alone. A stale occurrence during a launch or action
+A stale sweep leaves the row alone, even if the new time is also due. A blocked
+cron occurrence that becomes runnable before the sweep takes its lock stays
+eligible to run. A stale occurrence during a launch or action
 rolls back the transaction. Aborting a process or interrupting it for maintenance
 cancels the process's current scheduled action, even if it was rescheduled or
 replaced. The notification identifies the action the transaction deleted.

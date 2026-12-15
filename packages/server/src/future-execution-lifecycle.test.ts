@@ -1066,25 +1066,42 @@ describe("FutureExecutionLifecycle", () => {
 		expect(deps.futureExecutions.getById(exact.id)?.nextRunAt).toBe("2027-04-26T09:00:00.000Z");
 	});
 
-	it("re-reads a stale due row before attempting durable work", async () => {
+	it("leaves a rescheduled occurrence for the next sweep even when already due", async () => {
 		const { deps, service } = createServiceHarness();
 		const execution = createDueLaunch(deps);
+		const nextRunAt = "2027-04-25T09:01:00.000Z";
 		const listRunnableDue = deps.futureExecutions.listRunnableDue.bind(deps.futureExecutions);
-		vi.spyOn(deps.futureExecutions, "listRunnableDue").mockImplementation((asOf) => {
+		vi.spyOn(deps.futureExecutions, "listRunnableDue").mockImplementationOnce((asOf) => {
 			const rows = listRunnableDue(asOf);
-			deps.futureExecutions.update(execution.id, {
-				nextRunAt: "2027-04-26T09:00:00.000Z",
-			});
+			deps.futureExecutions.update(execution.id, { nextRunAt });
 			return rows;
 		});
 
-		const result = await service.runDueWork(execution.nextRunAt);
+		const result = await service.runDueWork(nextRunAt);
 
-		expect(result.items).toContainEqual({
-			futureExecutionId: execution.id,
-			kind: "no_work",
-		});
+		expect(result.items).toEqual([{ futureExecutionId: execution.id, kind: "no_work" }]);
 		expect(deps.processes.listAll()).toHaveLength(0);
+		expect(deps.futureExecutions.getById(execution.id)?.nextRunAt).toBe(nextRunAt);
+	});
+
+	it("runs a cron launch unblocked while the sweep waits for the lock", async () => {
+		const { deps, service } = createServiceHarness();
+		const execution = createDueLaunch(deps, {
+			scheduleKind: "cron",
+			cronExpression: "0 9 * * *",
+			blockedReason: {
+				code: "model_unavailable",
+				selection: null,
+				summary: "Model unavailable",
+				detectedAt: "2027-04-25T08:00:00.000Z",
+			},
+		});
+
+		const sweep = service.runDueWork(execution.nextRunAt);
+		deps.futureExecutions.update(execution.id, { blockedReason: null });
+		await sweep;
+
+		expect(deps.processes.listAll()).toHaveLength(1);
 		expect(deps.futureExecutions.getById(execution.id)?.nextRunAt).toBe("2027-04-26T09:00:00.000Z");
 	});
 

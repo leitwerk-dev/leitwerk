@@ -237,14 +237,7 @@ const sidebarRows = sql`with sidebar_rows as (
 /** A null patch consumes the occurrence. @internal */
 export interface OccurrenceChange {
 	expected: Pick<FutureExecution, "id" | "kind" | "nextRunAt">;
-	patch:
-		| { nextRunAt: string; blockedReason?: never; modelSelection?: never }
-		| {
-				nextRunAt?: string;
-				blockedReason: FutureExecutionBlockReason;
-				modelSelection: DurableModelSelection | null;
-		  }
-		| null;
+	patch: Pick<UpdateFutureExecutionInput, "nextRunAt" | "blockedReason" | "modelSelection"> | null;
 }
 
 /** @internal */
@@ -256,23 +249,31 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 		);
 	}
 
-	function applyOccurrence({ expected, patch }: OccurrenceChange): FutureExecution | null {
-		const where = and(
+	function occurrenceWhere(expected: OccurrenceChange["expected"]) {
+		return and(
 			eq(s.futureExecutions.id, expected.id),
 			eq(s.futureExecutions.kind, expected.kind),
 			eq(s.futureExecutions.nextRunAt, expected.nextRunAt),
 		);
+	}
+
+	function updateValues({
+		modelSelection,
+		blockedReason,
+		...fields
+	}: UpdateFutureExecutionInput): SQLiteUpdateSetSource<typeof s.futureExecutions> {
+		return {
+			...fields,
+			updatedAt: now(),
+			blockedReasonJson: blockedReason,
+			...(modelSelection !== undefined ? modelSelectionColumns(modelSelection) : {}),
+		};
+	}
+
+	function applyOccurrence({ expected, patch }: OccurrenceChange): FutureExecution | null {
+		const where = occurrenceWhere(expected);
 		const change = patch
-			? db.update(s.futureExecutions).set({
-					updatedAt: now(),
-					nextRunAt: patch.nextRunAt,
-					...(patch.blockedReason
-						? {
-								blockedReasonJson: patch.blockedReason,
-								...modelSelectionColumns(patch.modelSelection),
-							}
-						: {}),
-				})
+			? db.update(s.futureExecutions).set(updateValues(patch))
 			: db.delete(s.futureExecutions);
 		const row = change.where(where).returning().get();
 		return row ? rowToFutureExecution(row) : null;
@@ -523,29 +524,19 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 
 		/** @internal */
 		update(id: string, input: UpdateFutureExecutionInput): FutureExecution | null {
-			const setValues: SQLiteUpdateSetSource<typeof s.futureExecutions> = {
-				updatedAt: now(),
-				scheduleKind: input.scheduleKind,
-				processId: input.processId,
-				instanceId: input.instanceId,
-				launcherId: input.launcherId,
-				actionId: input.actionId,
-				payloadJson: input.payloadJson,
-				cronExpression: input.cronExpression,
-				nextRunAt: input.nextRunAt,
-			};
-			if (input.modelSelection !== undefined)
-				Object.assign(setValues, modelSelectionColumns(input.modelSelection));
-			if (input.blockedReason !== undefined)
-				setValues.blockedReasonJson = input.blockedReason ?? null;
-
 			const updated = db
 				.update(s.futureExecutions)
-				.set(setValues)
+				.set(updateValues(input))
 				.where(eq(s.futureExecutions.id, id))
 				.returning()
 				.get();
 			return updated ? rowToFutureExecution(updated) : null;
+		},
+
+		/** @internal */
+		getOccurrence(expected: OccurrenceChange["expected"]) {
+			const row = db.select().from(s.futureExecutions).where(occurrenceWhere(expected)).get();
+			return row ? rowToFutureExecution(row) : null;
 		},
 
 		/** @internal */

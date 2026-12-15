@@ -425,13 +425,13 @@ export function createFutureExecutionLifecycle(
 	async function executeDueRows(
 		rows: readonly FutureExecution[],
 		asOf: string,
-		execute: (futureExecutionId: string, asOf: string) => Promise<FutureExecutionItemOutcome>,
+		execute: (execution: FutureExecution, asOf: string) => Promise<FutureExecutionItemOutcome>,
 		logMessage: string,
 	): Promise<FutureExecutionDueItemOutcome[]> {
 		const items: FutureExecutionDueItemOutcome[] = [];
 		for (const execution of rows) {
 			try {
-				const outcome = await execute(execution.id, asOf);
+				const outcome = await execute(execution, asOf);
 				items.push({ futureExecutionId: execution.id, ...outcome });
 			} catch (error) {
 				deps.logger?.error?.({ err: error, futureExecutionId: execution.id, asOf }, logMessage);
