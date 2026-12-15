@@ -18,7 +18,7 @@ export function isValidStorageSize(value: unknown): value is string {
 export function resolveProcessStorageSize(input: {
 	config: LeitwerkConfig;
 	process: Pick<ProcessInstance, "processId" | "paramsJson">;
-	definition: ExtensionProcessDefinition | undefined;
+	definition: Pick<ExtensionProcessDefinition, "paramsCodec" | "resolveStorageSize"> | undefined;
 	projects: readonly ProcessProject[];
 }): string | undefined {
 	const { config, process, definition, projects } = input;

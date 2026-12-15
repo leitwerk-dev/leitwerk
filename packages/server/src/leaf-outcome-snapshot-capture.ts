@@ -3,12 +3,12 @@ import { toErrorMessage as toWarningMessage } from "@leitwerk-dev/domain";
 import {
 	normalizeLeafOutcomeCaptureResult,
 	type PiTreeEntry,
+	type ProcessLeafOutcomeDefinition,
 	validateLeafOutcomeCaptureResult,
 } from "@leitwerk-dev/process-sdk";
 import type { CreateProcessLeafOutcomeSnapshotInput } from "./db/process-leaf-outcome-snapshot-repo.js";
 import type { ProcessActionRegistry } from "./process-action-registry.js";
 import type { ProcessSessionReader } from "./process-session-store.js";
-import type { ProcessUiRegistry } from "./process-ui-registry.js";
 
 interface TurnRecordAccess {
 	getById(id: string): ProcessTurnRecord | null;
@@ -47,7 +47,7 @@ export interface CaptureLeafOutcomeSnapshotOptions {
 	process: ProcessInstance;
 	projects: readonly ProcessProject[];
 	processActionRegistry: ProcessActionRegistry;
-	processUiRegistry: ProcessUiRegistry;
+	leafOutcomeDefinition: ProcessLeafOutcomeDefinition;
 	turnRecords: TurnRecordAccess;
 	sessionReader: ProcessSessionReader;
 	leaf: {
@@ -62,12 +62,7 @@ export interface CaptureLeafOutcomeSnapshotOptions {
 export async function captureLeafOutcomeSnapshot(
 	options: CaptureLeafOutcomeSnapshotOptions,
 ): Promise<CreateProcessLeafOutcomeSnapshotInput | null> {
-	const leafOutcomeDefinition = options.processUiRegistry.getLeafOutcomeDefinition(
-		options.process.processId,
-	);
-	if (!leafOutcomeDefinition) {
-		return null;
-	}
+	const { leafOutcomeDefinition } = options;
 
 	const { params, state } = options.processActionRegistry.resolveContextData(
 		options.process.processId,

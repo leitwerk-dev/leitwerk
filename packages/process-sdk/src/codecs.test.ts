@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyParamsCodec } from "./codecs.js";
+import { emptyParamsCodec } from "./extension-api.js";
 
 describe("codecs", () => {
 	it("parses empty params as an empty object", () => {

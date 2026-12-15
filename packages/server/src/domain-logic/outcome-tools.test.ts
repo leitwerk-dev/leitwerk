@@ -1,11 +1,6 @@
-import type { TurnDefinition } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { createDefaultTestProcessGraphRegistry } from "../test-helpers/process-fixtures.js";
-import {
-	createDoneOutcomeTools,
-	createPlanSavedOutcomeTools,
-	createTestLlmTurn,
-} from "../test-helpers/turn-fixtures.js";
+import { createTestLlmTurn } from "../test-helpers/turn-fixtures.js";
 import {
 	checkTurnOutcomeAvailability,
 	isTurnAvailableForSelectedTurn,
@@ -15,13 +10,8 @@ import {
 
 const registry = createDefaultTestProcessGraphRegistry();
 
-const turnDefinitions = new Map<string, TurnDefinition>([
-	["generate_plan", createTestLlmTurn("generate_plan", createPlanSavedOutcomeTools())],
-	["implement", createTestLlmTurn("implement", createDoneOutcomeTools())],
-]);
-
-function getTurnDefinition(turnId: string): TurnDefinition | undefined {
-	return turnDefinitions.get(turnId);
+function getTurnDefinition(turnId: string) {
+	return registry.get("ticket_issue_process")?.turns.get(turnId)?.definition;
 }
 
 describe("turn-outcomes", () => {
@@ -247,7 +237,7 @@ describe("turn-outcomes", () => {
 						outcome: "done",
 						params,
 					},
-					createTestLlmTurn("implement", createDoneOutcomeTools({ includeChangedProjects: true })),
+					getTurnDefinition("implement"),
 				)?.code,
 			).toBe(code);
 		});

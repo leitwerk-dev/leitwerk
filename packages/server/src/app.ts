@@ -97,7 +97,6 @@ import {
 	type ProcessTitleGenerator,
 	TITLE_SYSTEM_PROMPT,
 } from "./process-title-generator.js";
-import { buildProcessUiRegistry } from "./process-ui-registry.js";
 import { buildProcessWatcherRegistry } from "./process-watcher-registry.js";
 import {
 	createProjectMutationService,
@@ -521,7 +520,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		const processGraphs = extensionCatalog.processes;
 		const processActionRegistry = buildProcessActionRegistry(extensionCatalog);
 		const integrationTools = new IntegrationToolRegistry(repos.externalWrites);
-		const processUiRegistry = buildProcessUiRegistry(extensionCatalog);
 		const scopedSettings = createScopedSettingsService({
 			repos,
 			catalog: extensionCatalog,
@@ -817,7 +815,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			processGraphs,
 			sessionReader,
 			getProcessActionRegistry: () => processActionRegistry,
-			getProcessUiRegistry: () => processUiRegistry,
 			logger: app.log,
 			processModelPolicy,
 			getModelAvailabilitySnapshot: () => modelStatusCache.snapshot(),
@@ -1443,7 +1440,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			toolApprovalGate,
 			processDeletion,
 			processActionRegistry,
-			processUiRegistry,
 			extensionHost,
 			launcherService,
 			launcherRecentValues,

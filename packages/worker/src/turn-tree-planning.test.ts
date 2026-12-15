@@ -1,9 +1,4 @@
-import {
-	createRootBranchReviewTurn,
-	type LlmTurnDefinition,
-	type PiTreeEntry,
-	type PiTreeNode,
-} from "@leitwerk-dev/process-sdk";
+import type { LlmTurnDefinition, PiTreeEntry, PiTreeNode } from "@leitwerk-dev/process-sdk";
 import { StubPiTreeHandle } from "@leitwerk-dev/test-support/worker-testing";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -50,17 +45,10 @@ function llmTurn(
 	};
 }
 
-const rootBranchReviewTurn = createRootBranchReviewTurn({
-	description: "Review implementation on a root branch",
-	availableTools: [],
+const rootBranchReviewTurn = llmTurn({
+	branchType: "root_branch",
+	restorePrimaryLeafAfterTurn: true,
 	context: "fresh",
-	prompt: async () => "review",
-	outcomes: {
-		reviewed: {
-			description: "Reviewed",
-			parameters: {},
-		},
-	},
 });
 
 const basePlan = {

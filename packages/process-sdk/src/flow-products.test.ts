@@ -4,7 +4,8 @@ import {
 	createTestWorkerProcessContext,
 } from "@leitwerk-dev/extension-runtime/testing";
 import { describe, expect, it } from "vitest";
-import { emptyParamsCodec } from "./codecs.js";
+import { compileProcess } from "./define-process.js";
+import { emptyParamsCodec } from "./extension-api.js";
 import { flow } from "./flow.js";
 
 const stateCodec = { parse: () => ({}), serialize: (value: Record<string, never>) => value };
@@ -45,7 +46,7 @@ describe("flow product publication and consumption", () => {
 			.tools("read")
 			.fullPrimary()
 			.consume("plan")
-			.buildPrompt((ctx) => ctx.input.plan)
+			.buildPrompt((ctx) => ctx.input.plan ?? "")
 			.publish("implementation-summary")
 			.to("decision");
 
@@ -74,7 +75,7 @@ describe("flow product publication and consumption", () => {
 		const turn = llmTurn<{ prompt: string }, Record<string, never>>("review")
 			.consume("implementation-summary")
 			.outcomeTool("done", (tool) => tool.description("Done").complete())
-			.buildPrompt((ctx) => ctx.input["implementation-summary"]);
+			.buildPrompt((ctx) => ctx.input["implementation-summary"] ?? "");
 
 		expect(
 			await turn.definition.prompt(workerCtx({ "implementation-summary": "## Implementation" })),
@@ -86,7 +87,7 @@ describe("flow product publication and consumption", () => {
 			.consume("plan")
 			.optionalConsume("plan")
 			.outcomeTool("done", (tool) => tool.description("Done").complete())
-			.buildPrompt((ctx) => ctx.input.plan);
+			.buildPrompt((ctx) => ctx.input.plan ?? "");
 
 		expect(() => turn.definition.prompt(workerCtx())).toThrow(/requires product 'plan'/);
 		expect(() => turn.definition.prompt(workerCtx({ plan: " " }))).toThrow(
@@ -190,7 +191,7 @@ describe("flow product publication and consumption", () => {
 					.complete(),
 			);
 
-		expect(turn.definition.outcomes?.classified.parameters).toMatchObject({
+		expect(turn.definition.outcomes?.classified?.parameters).toMatchObject({
 			summary: { type: "string", required: true, requiredErrorCode: "summary_required" },
 			score: { type: "number", required: true, requiredErrorCode: "score_required" },
 			safe: { type: "boolean", required: true, requiredErrorCode: "safe_required" },
@@ -262,7 +263,7 @@ describe("flow product publication and consumption", () => {
 			.turn(draft)
 			.define();
 
-		const reviewTurn = process.turns.get("review")?.definition;
+		const reviewTurn = compileProcess(process).turns.get("review")?.definition;
 		expect(reviewTurn?.kind).toBe("human");
 		if (reviewTurn?.kind !== "human") {
 			throw new Error("expected human turn");
@@ -283,22 +284,24 @@ describe("flow product publication and consumption", () => {
 				.codecs({ params: emptyParamsCodec, state: stateCodec })
 				.initialState(() => ({}));
 
-		expect(() => base().turn(inputPublishingReview()).define()).toThrow(
+		expect(() => compileProcess(base().turn(inputPublishingReview()).define())).toThrow(
 			/external action 'review_file' cannot publish input on a terminal route/,
 		);
 
 		expect(() =>
-			base()
-				.turn(inputPublishingReview("next_human"))
-				.turn(
-					flow
-						.human("next_human")
-						.description("Next")
-						.action("complete", (action) =>
-							action.label("Complete").acceptanceState("accepted").complete(),
-						),
-				)
-				.define(),
+			compileProcess(
+				base()
+					.turn(inputPublishingReview("next_human"))
+					.turn(
+						flow
+							.human("next_human")
+							.description("Next")
+							.action("complete", (action) =>
+								action.label("Complete").acceptanceState("accepted").complete(),
+							),
+					)
+					.define(),
+			),
 		).toThrow(/target turn 'next_human' is not an LLM turn/);
 	});
 
@@ -306,7 +309,7 @@ describe("flow product publication and consumption", () => {
 		const consumer = llmTurn("consumer")
 			.consume("plan")
 			.outcomeTool("done", (tool) => tool.description("Done").complete())
-			.buildPrompt((ctx) => ctx.input.plan);
+			.buildPrompt((ctx) => ctx.input.plan ?? "");
 
 		const process = flow
 			.process("test_process")
@@ -315,7 +318,9 @@ describe("flow product publication and consumption", () => {
 			.codecs({ params: emptyParamsCodec, state: stateCodec })
 			.initialState(() => ({}))
 			.turn(consumer);
-		expect(() => process.define()).toThrow(/consumes product 'plan' that is never published/);
+		expect(() => compileProcess(process.define())).toThrow(
+			/consumes product 'plan' that is never published/,
+		);
 		process.turn(
 			flow
 				.automatic("publisher")
@@ -325,7 +330,7 @@ describe("flow product publication and consumption", () => {
 					outcome.description("Done").markdown("plan", { publish: true }).to("consumer"),
 				),
 		);
-		expect(() => process.define()).not.toThrow();
+		expect(() => compileProcess(process.define())).not.toThrow();
 	});
 
 	it("rejects invalid product names early", () => {

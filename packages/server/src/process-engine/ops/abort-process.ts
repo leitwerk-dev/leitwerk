@@ -99,7 +99,7 @@ async function collectAbortCleanupWrites(
 	input: AbortProcessInput,
 ): Promise<Writes> {
 	const registry = ctx.deps.getProcessActionRegistry?.();
-	const serverDef = registry?.getServerDefinition(ctx.process.processId);
+	const serverDef = registry?.getProcessGraph(ctx.process.processId)?.server;
 	const cleanupHandlers = serverDef?.cleanupHandlers ?? [];
 	if (!registry || cleanupHandlers.length === 0) {
 		return createWrites();

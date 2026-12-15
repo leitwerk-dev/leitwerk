@@ -177,7 +177,7 @@ async function fixture(
 		}),
 		reportProgress() {},
 		async callIntegrationTool(name: string, args: Record<string, unknown>) {
-			const turn = required(process.turns.get(turnId)).definition;
+			const turn = required(process.turns[turnId]);
 			const allowed =
 				turn.kind === "llm"
 					? (turn.resolveIntegrationTools?.(params, state) ?? turn.integrationTools)
@@ -244,7 +244,7 @@ async function fixture(
 		});
 	}
 	function llmTurn(turnId: string) {
-		const turn = required(process.turns.get(turnId)).definition;
+		const turn = required(process.turns[turnId]);
 		if (turn.kind !== "llm") throw new Error(`Expected LLM turn: ${turnId}`);
 		return turn;
 	}
@@ -346,7 +346,7 @@ async function fixture(
 		},
 		plan: () => prepare("generate_plan"),
 		async deliver() {
-			const turn = required(process.turns.get("deliver_change")).definition;
+			const turn = required(process.turns.deliver_change);
 			if (turn.kind !== "automatic") throw new Error("Expected delivery");
 			const result = await turn.run(context("deliver_change"));
 			state = process.stateCodec.parse(result.params?.nextState);
@@ -530,7 +530,7 @@ describe("Jira-backed change workflow", { timeout: 60_000 }, () => {
 
 	it("keeps the ten-turn graph and links planning before work starts", async () => {
 		const f = await fixture([false, false], { checkout: false });
-		expect([...f.process.turns.keys()]).toEqual([
+		expect(Object.keys(f.process.turns)).toEqual([
 			"generate_plan",
 			"plan_decision",
 			"implement",

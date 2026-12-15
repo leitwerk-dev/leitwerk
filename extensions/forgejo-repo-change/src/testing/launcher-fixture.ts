@@ -1,7 +1,5 @@
-import { buildProcessLaunchersForTest } from "@leitwerk-dev/extension-runtime/testing";
 import { forgejoIntegration } from "@leitwerk-dev/forgejo";
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
-import type { ProcessWatcherDefinition } from "@leitwerk-dev/process-sdk";
 import { woodpeckerIntegration } from "@leitwerk-dev/woodpecker";
 import { vi } from "vitest";
 import { createForgejoRepoChange } from "../index.js";
@@ -60,15 +58,8 @@ export function launcherFixture(profile = "team", config: unknown = {}, docker =
 	};
 	const configure = (config: unknown) => value.extension.setupServer?.(api as never, config);
 	configure(config);
-	const ui = buildProcessLaunchersForTest(value.process)?.launchers.get(
-		forgejoRepoChangeUiLauncherId,
-	)?.ui;
-	let watcher: ProcessWatcherDefinition | undefined;
-	value.process.watchers?.({
-		watcher: (value) => {
-			watcher = value as ProcessWatcherDefinition;
-		},
-	});
+	const ui = value.process.launchers?.find(({ id }) => id === forgejoRepoChangeUiLauncherId)?.ui;
+	const watcher = value.process.watchers?.[0];
 	if (!ui || !watcher) throw new Error("Missing launcher or watcher");
 	return {
 		...value,

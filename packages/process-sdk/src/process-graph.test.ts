@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { emptyParamsCodec } from "./codecs.js";
-import { automaticTurn, defineProcess, llmTurn } from "./define-process.js";
-import { toProcessGraphView, validateProcessGraphProducts } from "./process-graph.js";
+import { automaticTurn, compileProcess, llmTurn } from "./define-process.js";
+import { emptyParamsCodec } from "./extension-api.js";
+import { validateProcessGraphProducts } from "./process-graph.js";
 
 const stateCodec = {
 	parse(value: unknown): Record<string, unknown> {
@@ -15,7 +15,7 @@ const stateCodec = {
 describe("process graph product validation", () => {
 	it("validates optional consumed products against declared publishers", () => {
 		expect(() =>
-			defineProcess({
+			compileProcess({
 				id: "optional_product_process",
 				displayName: "Optional Product Process",
 				entry: "consumer",
@@ -38,7 +38,7 @@ describe("process graph product validation", () => {
 	});
 
 	it("treats automatic outcome-level product publication as a graph publisher", () => {
-		const process = defineProcess({
+		const process = compileProcess({
 			id: "automatic_product_process",
 			displayName: "Automatic Product Process",
 			entry: "producer",
@@ -73,6 +73,6 @@ describe("process graph product validation", () => {
 			},
 		});
 
-		expect(validateProcessGraphProducts(toProcessGraphView(process))).toEqual([]);
+		expect(validateProcessGraphProducts(process.graph)).toEqual([]);
 	});
 });

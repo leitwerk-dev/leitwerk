@@ -11,14 +11,11 @@ import type {
 import { setupServerExtensions } from "@leitwerk-dev/extension-runtime";
 import {
 	buildExtensionCatalogFromModules,
-	buildServerProcessForTest,
-	buildWorkerProcessForTest,
 	createTestServerProcessContext,
 } from "@leitwerk-dev/extension-runtime/testing";
 import {
 	bindExternalWrites,
-	buildProcessLaunchers,
-	buildProcessWatchers,
+	compileProcess,
 	coreHostCapabilities,
 	createCapabilityAccessor,
 	type ExtensionProcessDefinition,
@@ -26,10 +23,8 @@ import {
 	type IntegrationToolDefinition,
 	type LeitwerkExtensionModule,
 	type ProcessLifecycleEffects,
-	resolveHumanTurnView,
 	type ServerProcessContext,
 	type TicketCreationDestinationSnapshot,
-	toProcessGraphView,
 } from "@leitwerk-dev/process-sdk";
 import { observe, type TestObservation } from "./observations.js";
 import { createProcessFixture, type ProcessFixtureOptions } from "./process-fixtures.js";
@@ -483,15 +478,13 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 		close,
 		/** Bind a definition and independent default fixtures. @public */
 		process<TParams, TState>(
-			definition: ExtensionProcessDefinition<TParams, TState>,
+			declaration: ExtensionProcessDefinition<TParams, TState>,
 			initial: ExtensionProcessFixture<TParams, TState> = {},
 		) {
 			assertOpen();
 			const defaults = structuredClone(initial);
-			const worker = buildWorkerProcessForTest(definition);
-			const server = buildServerProcessForTest(definition);
-			const launchers = buildProcessLaunchers(definition)?.launchers;
-			const watchers = buildProcessWatchers(definition)?.watchers;
+			const definition = compileProcess(declaration);
+			const { workerTurns, server, launchers, watchers } = definition;
 			function context(fixture: ExtensionProcessFixture<TParams, TState> = {}) {
 				assertOpen();
 				const input = structuredClone({ ...defaults, ...fixture });
@@ -542,46 +535,45 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 				/** Return data descriptions without exposing registered handlers. @public */
 				describe(): TestObservation<ExtensionProcessDescription> {
 					assertOpen();
+					const turns = [...definition.turns];
 					return observe({
 						/** @public */
 						id: definition.id,
 						/** @public */
 						entryTurnId: definition.entryTurnId,
-						entryTurnIds: [definition.entryTurnId, ...(definition.alternateEntryTurnIds ?? [])],
+						entryTurnIds: [definition.entryTurnId, ...definition.alternateEntryTurnIds],
 						/** @public */
-						turns: [...definition.turns].map(([id, binding]) => ({
+						turns: turns.map(([id, { definition: turn, humanView }]) => ({
 							id,
-							kind: binding.definition.kind,
-							description: binding.definition.description,
-							...(binding.definition.kind === "llm"
+							kind: turn.kind,
+							description: turn.description,
+							...(turn.kind === "llm"
 								? {
-										availableTools: binding.definition.availableTools,
-										branchType: binding.definition.branchType,
-										context: binding.definition.context,
-										restorePrimaryLeafAfterTurn: binding.definition.restorePrimaryLeafAfterTurn,
-										startFrom: binding.definition.startFrom,
-										publishedProduct: binding.definition.publishedProduct,
-										consumedProducts: binding.definition.consumedProducts,
+										availableTools: turn.availableTools,
+										branchType: turn.branchType,
+										context: turn.context,
+										restorePrimaryLeafAfterTurn: turn.restorePrimaryLeafAfterTurn,
+										startFrom: turn.startFrom,
+										publishedProduct: turn.publishedProduct,
+										consumedProducts: turn.consumedProducts,
 									}
-								: binding.definition.kind === "human"
-									? { humanView: resolveHumanTurnView({ turnId: id, turn: binding.definition }) }
+								: humanView
+									? { humanView }
 									: {}),
 						})),
 						/** @public */
-						transitions: [
-							...toProcessGraphView(definition as ExtensionProcessDefinition).turns,
-						].flatMap(([from, turn]) =>
-							turn.transitions.map((transition) => ({ from, ...transition })),
+						transitions: turns.flatMap(([from, { transitions }]) =>
+							transitions.map((transition) => ({ from, ...transition })),
 						),
 						/** @public */
-						actions: [...(server?.actions.values() ?? [])].map((a) => ({
+						actions: [...server.actions.values()].map((a) => ({
 							/** @public */
 							id: a.id,
 							label: a.label,
 							form: a.form,
 						})),
 						/** @public */
-						launchers: [...(launchers?.values() ?? [])].map((a) => ({
+						launchers: [...launchers.values()].map((a) => ({
 							/** @public */
 							id: a.id,
 							label: a.label,
@@ -589,7 +581,7 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 							launchConfigSchema: a.ui.launchConfigSchema as FormDefinition,
 						})),
 						/** @public */
-						watchers: [...(watchers?.values() ?? [])].map((a) => ({
+						watchers: [...watchers.values()].map((a) => ({
 							/** @public */
 							id: a.id,
 							label: a.label,
@@ -601,14 +593,14 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 				/** Resolve a UI launcher using its own validation. @public */
 				async resolveLaunch(id: string, input: Record<string, unknown>) {
 					const ctx = context();
-					const launcher = launchers?.get(id);
+					const launcher = launchers.get(id);
 					if (!launcher) throw new Error(`Unknown launcher '${id}'`);
 					return observe(await launcher.ui.resolveLaunchConfig(structuredClone(input), ctx));
 				},
 				/** Prepare persisted launcher input for a new launch. @public */
 				async prepareRelaunch(id: string, previousInput: Record<string, unknown>) {
 					const ctx = context();
-					const launcher = launchers?.get(id);
+					const launcher = launchers.get(id);
 					if (!launcher) throw new Error(`Unknown launcher '${id}'`);
 					return observe(
 						(await launcher.ui.resolveRelaunchInput?.(structuredClone(previousInput), ctx)) ??
@@ -618,7 +610,7 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 				/** Parse source configuration and resolve a matching watcher event. @public */
 				async resolveWatcherLaunch(id: string, event: unknown, config: unknown) {
 					const ctx = context();
-					const watcher = watchers?.get(id);
+					const watcher = watchers.get(id);
 					if (!watcher) throw new Error(`Unknown watcher '${id}'`);
 					const parsed = watcher.source.parseConfig(structuredClone(config));
 					if (
@@ -641,7 +633,7 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 					} = {},
 				) {
 					const binding = definition.turns.get(id);
-					const handler = worker?.turns.get(id);
+					const handler = workerTurns.get(id);
 					if (!binding || !handler) throw new Error(`Unknown worker turn '${id}'`);
 					const base = context({
 						...options.fixture,
@@ -740,7 +732,7 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 					input: Record<string, unknown> = {},
 					fixture?: ExtensionProcessFixture<TParams, TState>,
 				): Promise<TestObservation<ExtensionProcessEffects<TState>>> {
-					const action = server?.actions.get(id);
+					const action = server.actions.get(id);
 					if (!action) throw new Error(`Unknown action '${id}'`);
 					const { ctx, result } = effects(fixture);
 					await action.plan?.(structuredClone(input), ctx);
@@ -759,7 +751,7 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 						position: fixture?.position ??
 							defaults.position ?? { selectedTurnId: id, lifecycleStatus: "active" },
 					});
-					for (const handler of server?.turnOutcomeHandlers.get(id) ?? [])
+					for (const handler of server.turnOutcomeHandlers.get(id) ?? [])
 						await handler(
 							{
 								turnId: id,

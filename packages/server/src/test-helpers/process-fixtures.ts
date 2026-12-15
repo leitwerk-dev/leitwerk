@@ -2,6 +2,8 @@ import type { TurnId } from "@leitwerk-dev/domain";
 import {
 	type AutomaticTurnDefinition,
 	automaticTurn,
+	type CompiledProcess,
+	compileProcess,
 	defineProcess,
 	type ExtensionProcessDefinition,
 	emptyParamsCodec,
@@ -9,8 +11,10 @@ import {
 	humanTurn,
 	type LlmTurnDefinition,
 	llmTurn,
+	type ProcessActionDefinition,
 	type TurnDefinition,
 } from "@leitwerk-dev/process-sdk";
+import { createTestLlmTurn } from "./turn-fixtures.js";
 
 export function createFixtureLlmTurn(
 	description: string,
@@ -107,13 +111,19 @@ export function createFixtureProcess(input: {
 }
 
 export function createProcessGraphRegistry(
-	processes: readonly ExtensionProcessDefinition<unknown, unknown>[],
-): ReadonlyMap<string, ExtensionProcessDefinition<unknown, unknown>> {
-	return new Map(
-		processes.map(
-			(process) => [process.id, process as ExtensionProcessDefinition<unknown, unknown>] as const,
-		),
-	);
+	processes: readonly ExtensionProcessDefinition[],
+): ReadonlyMap<string, CompiledProcess> {
+	return new Map(processes.map((process) => [process.id, compileProcess(process)]));
+}
+
+// Exercise the server's handling of legacy action implementations independently
+// of the planner generated for the corresponding human turn.
+export function withActionOverrides<P, S>(
+	process: CompiledProcess<P, S>,
+	overrides: readonly ProcessActionDefinition<P, S>[],
+): CompiledProcess<P, S> {
+	const actions = new Map(overrides.map((action) => [action.id, action]));
+	return { ...process, server: { ...process.server, actions } };
 }
 
 export function createTurnOwnershipFixtureProcess(
@@ -130,20 +140,73 @@ export function createTurnOwnershipFixtureProcess(
 	});
 }
 
-export function createDefaultTestProcessGraphRegistry(): ReadonlyMap<
-	string,
-	ExtensionProcessDefinition<unknown, unknown>
-> {
-	const ticket = createFixtureProcess({
+function requiredString(description: string, requiredErrorCode: string) {
+	return { type: "string" as const, description, required: true, requiredErrorCode };
+}
+
+const summary = requiredString("summary", "summary_required");
+
+function reviewTurns(reviewTurnId: string) {
+	return {
+		address_review: createTestLlmTurn("address_review", {
+			comments_addressed: {
+				description: "comments addressed",
+				parameters: { summary },
+				to: "verify_build",
+			},
+		}),
+		verify_build: createTestLlmTurn("verify_build", {
+			build_failing: { description: "build failing", parameters: { summary }, to: "fix_build" },
+			build_passing: { description: "build passing", parameters: {}, to: "commit_and_complete" },
+		}),
+		fix_build: createTestLlmTurn("fix_build", {
+			build_fixed: { description: "build fixed", parameters: { summary }, to: "verify_build" },
+		}),
+		commit_and_complete: createTestLlmTurn("commit_and_complete", {
+			committed: { description: "committed", parameters: { summary }, to: reviewTurnId },
+		}),
+		[reviewTurnId]: humanTurn({
+			description: "Review",
+			reviewSemanticRef: "review",
+			actions: { mark_done: { label: "Mark done", acceptanceState: "accepted", complete: true } },
+		}),
+	};
+}
+
+export function createTicketFixture(): ExtensionProcessDefinition {
+	return {
 		id: "ticket_issue_process",
+		displayName: "ticket_issue_process",
 		entry: "generate_plan",
+		paramsCodec: emptyParamsCodec,
+		stateCodec: emptyParamsCodec,
+		initialState: () => ({}),
 		turns: {
-			generate_plan: createFixtureLlmTurn("generate_plan", {
-				resultSemanticRef: "plan",
-				turnEnd: undefined,
-				outcomes: { plan_saved: { description: "plan_saved", parameters: {}, to: "plan_review" } },
-			}),
-			plan_review: createFixtureHumanTurn({
+			generate_plan: createTestLlmTurn(
+				"generate_plan",
+				{
+					plan_saved: {
+						description: "plan saved",
+						parameters: {
+							summary,
+							acceptanceCriteria: {
+								type: "array",
+								description: "criteria",
+								items: { type: "string" },
+								required: true,
+								requiredErrorCode: "acceptance_criteria_required",
+								minItems: 1,
+								minItemsErrorCode: "acceptance_criteria_required",
+							},
+							planMarkdown: requiredString("plan markdown", "plan_markdown_required"),
+						},
+						to: "plan_review",
+					},
+				},
+				{ resultSemanticRef: "plan", context: "fresh" },
+			),
+			plan_review: humanTurn({
+				description: "Review",
 				reviewSemanticRef: "plan",
 				actions: {
 					revision_requested: {
@@ -151,83 +214,63 @@ export function createDefaultTestProcessGraphRegistry(): ReadonlyMap<
 						acceptanceState: "requires_changes",
 						to: "generate_plan",
 					},
-					plan_approved: {
-						label: "Approve plan",
-						acceptanceState: "accepted",
-						to: "implement",
+					plan_approved: { label: "Approve plan", acceptanceState: "accepted", to: "implement" },
+				},
+			}),
+			implement: createTestLlmTurn("implement", {
+				done: {
+					description: "done",
+					parameters: {
+						summary,
+						changedProjects: {
+							type: "array",
+							description: "changed projects",
+							items: { type: "string" },
+						},
 					},
+					to: "handoff_review",
 				},
 			}),
-			implement: createFixtureLlmTurn("implement", {
-				turnEnd: { outcome: "done", params: {}, to: "handoff_review" },
+			handoff_review: createTestLlmTurn("handoff_review", {
+				created: { description: "created", parameters: {}, to: "run_llm_review" },
 			}),
-			handoff_review: createFixtureLlmTurn("handoff_review", {
-				turnEnd: { outcome: "created", params: {}, to: "run_llm_review" },
-			}),
-			run_llm_review: createFixtureLlmTurn("run_llm_review", {
-				resultSemanticRef: "review",
-				turnEnd: undefined,
-				outcomes: {
-					issues_found: { description: "issues_found", parameters: {}, to: "address_review" },
-					no_issues: { description: "no_issues", parameters: {}, to: "implementation_review" },
-				},
-			}),
-			address_review: createFixtureLlmTurn("address_review", {
-				turnEnd: { outcome: "comments_addressed", params: {}, to: "verify_build" },
-			}),
-			verify_build: createFixtureLlmTurn("verify_build", {
-				turnEnd: undefined,
-				outcomes: {
-					build_failing: { description: "build_failing", parameters: {}, to: "fix_build" },
-					build_passing: {
-						description: "build_passing",
-						parameters: {},
-						to: "commit_and_complete",
+			run_llm_review: createTestLlmTurn(
+				"run_llm_review",
+				{
+					issues_found: {
+						description: "issues found",
+						parameters: {
+							reviewMarkdown: requiredString("review", "review_markdown_required"),
+							issueCount: {
+								type: "number",
+								description: "count",
+								minimum: 0,
+								minimumErrorCode: "invalid_issue_count",
+								invalidErrorCode: "invalid_issue_count",
+							},
+						},
+						to: "address_review",
 					},
+					no_issues: { description: "no issues", parameters: {}, to: "implementation_review" },
 				},
-			}),
-			fix_build: createFixtureLlmTurn("fix_build", {
-				turnEnd: { outcome: "build_fixed", params: {}, to: "verify_build" },
-			}),
-			commit_and_complete: createFixtureLlmTurn("commit_and_complete", {
-				turnEnd: { outcome: "committed", params: {}, to: "implementation_review" },
-			}),
-			implementation_review: createFixtureHumanTurn({
-				reviewSemanticRef: "review",
-			}),
+				{ resultSemanticRef: "review" },
+			),
+			...reviewTurns("implementation_review"),
 		},
-	});
-	const mrPolish = createFixtureProcess({
-		id: "mr_polish_process",
-		entry: "address_review",
-		turns: {
-			address_review: createFixtureLlmTurn("address_review", {
-				turnEnd: { outcome: "comments_addressed", params: {}, to: "verify_build" },
-			}),
-			verify_build: createFixtureLlmTurn("verify_build", {
-				turnEnd: undefined,
-				outcomes: {
-					build_failing: { description: "build_failing", parameters: {}, to: "fix_build" },
-					build_passing: {
-						description: "build_passing",
-						parameters: {},
-						to: "commit_and_complete",
-					},
-				},
-			}),
-			fix_build: createFixtureLlmTurn("fix_build", {
-				turnEnd: { outcome: "build_fixed", params: {}, to: "verify_build" },
-			}),
-			commit_and_complete: createFixtureLlmTurn("commit_and_complete", {
-				turnEnd: { outcome: "committed", params: {}, to: "mr_polish_review" },
-			}),
-			mr_polish_review: createFixtureHumanTurn({
-				reviewSemanticRef: "review",
-			}),
-		},
-	});
+	};
+}
+
+export function createDefaultTestProcessGraphRegistry() {
 	return createProcessGraphRegistry([
-		ticket as ExtensionProcessDefinition<unknown, unknown>,
-		mrPolish as ExtensionProcessDefinition<unknown, unknown>,
+		createTicketFixture(),
+		{
+			id: "mr_polish_process",
+			displayName: "mr_polish_process",
+			entry: "address_review",
+			paramsCodec: emptyParamsCodec,
+			stateCodec: emptyParamsCodec,
+			initialState: () => ({}),
+			turns: reviewTurns("mr_polish_review"),
+		},
 	]);
 }

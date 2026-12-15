@@ -54,8 +54,8 @@ const detailProcess = defineProcess<Record<string, never>, StructuralProcessStat
 	initialState() {
 		return createStructuralProcessState();
 	},
-	launchers(api) {
-		api.launcher({
+	launchers: [
+		{
 			id: "process_detail_session_tree_test.ui",
 			label: "Session Tree Launcher",
 			description: "Launch the process detail session tree test",
@@ -68,8 +68,8 @@ const detailProcess = defineProcess<Record<string, never>, StructuralProcessStat
 					launchConfig: { processId: "process_detail_session_tree_test", params: {} },
 				}),
 			},
-		});
-	},
+		},
+	],
 });
 
 const detailExtension: LeitwerkExtensionModule = {

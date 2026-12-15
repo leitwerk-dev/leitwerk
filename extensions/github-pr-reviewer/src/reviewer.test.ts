@@ -34,7 +34,7 @@ const emptyReport = () => ({
 });
 
 it("registers a read-only model review and requires explicit opt-in", () => {
-	const review = process.turns.get("review")?.definition;
+	const review = process.turns.review;
 	expect(review).toMatchObject({ kind: "llm", availableTools: ["read", "grep", "find", "ls"] });
 	expect(source.parseConfig({ enabled: false }).enabled).toBe(false);
 	expect(() =>

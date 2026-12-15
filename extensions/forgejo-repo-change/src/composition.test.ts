@@ -55,7 +55,7 @@ describe("server-owned delivery composition", () => {
 				f.process.repositoryCredentials?.({ params: result.launchConfig.params, projects: [] }),
 			).toEqual([{ projectKey: "repo", kind: "git_ssh", credentialRef: "writer" }]);
 		}
-		const launch = await f.watcher.resolveLaunchConfig({
+		const event = {
 			profile: "team",
 			repository: f.repository,
 			issue: {
@@ -65,7 +65,8 @@ describe("server-owned delivery composition", () => {
 				html_url: "https://forgejo.example/issues/42",
 			},
 			labels: { trigger: "use-leitwerk", done: "leitwerk-done" },
-		});
+		};
+		const launch = await f.watcher.resolveLaunchConfig(event, {});
 		expect(launch?.params).toMatchObject({
 			woodpeckerProfile: "ci",
 			sshCredentialRef: "writer",
@@ -114,7 +115,7 @@ describe("server-owned delivery composition", () => {
 			two = setup("two", {}, false);
 		expect(one.process.runtime).toEqual({ docker: true });
 		expect(two.process.runtime).toEqual({ docker: false });
-		expect([...one.process.turns.keys()]).toEqual([...two.process.turns.keys()]);
+		expect(Object.keys(one.process.turns)).toEqual(Object.keys(two.process.turns));
 		expect(one.process.turns).not.toBe(two.process.turns);
 		expect(await one.launch()).toMatchObject({
 			ok: true,

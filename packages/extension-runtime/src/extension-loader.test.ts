@@ -8,22 +8,23 @@ import {
 	defineModelProvider,
 	defineModelProviders,
 	defineProcess,
-	type ExtensionProcessDefinition,
 	emptyParamsCodec,
 	humanTurn,
 	type LlmTurnDefinition,
 	llmTurn,
-	toProcessGraphView,
 } from "@leitwerk-dev/process-sdk";
-import { setProcessTurnTransitions } from "@leitwerk-dev/process-sdk/runtime-internals";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	buildExtensionCatalog,
 	importExtensionModules,
 	resolveExtensionEntries,
 } from "./extension-loader.js";
 import { LEITWERK_RUNTIME_LANE_ENV } from "./runtime-lane.js";
-import { createLoadedExtensionModuleForTest } from "./testing.js";
+import {
+	createLoadedExtensionModuleForTest,
+	createTestProcessInstance,
+	createTestServerProcessContext,
+} from "./testing.js";
 
 const tempDirs: string[] = [];
 const originalRuntimeLane = process.env[LEITWERK_RUNTIME_LANE_ENV];
@@ -294,9 +295,7 @@ describe("buildExtensionCatalog", () => {
 		});
 	}
 
-	function catalogWithProcesses(
-		...processes: ExtensionProcessDefinition<Record<string, never>, Record<string, never>>[]
-	) {
+	function catalogWithProcesses(...processes: TestProcessInput[]) {
 		return buildExtensionCatalog([
 			createLoadedExtensionModuleForTest({
 				manifest: { id: "process-extension", version: "0.1.0" },
@@ -412,49 +411,148 @@ describe("buildExtensionCatalog", () => {
 		]);
 	});
 
-	it("rejects processes that were not created with defineProcess", async () => {
-		await expect(
-			buildExtensionCatalog([
-				createLoadedExtensionModuleForTest({
-					manifest: { id: "manual-process-extension", version: "0.1.0" },
-					setupCatalog(api) {
-						api.registerProcess({
-							id: "manual_process",
-							displayName: "Manual",
-							entryTurnId: "start",
-							turns: new Map(),
-							paramsCodec: { parse: () => ({}), serialize: (value) => value },
-							stateCodec: { parse: () => ({}), serialize: (value) => value },
-							initialState: () => ({}),
-						});
-					},
-				}),
-			]),
-		).rejects.toThrow("Processes must be created with defineProcess(...)");
-	});
-
-	it("rejects registered processes with graph transition targets outside the process", async () => {
-		const process = defineTestProcess({
-			id: "invalid_graph_process",
+	it("uses the final declaration for the graph, operator view and action plan", async () => {
+		const base = defineTestProcess({
+			id: "base",
 			turns: {
-				start: testLlmTurn("Start"),
+				decide: humanTurn({
+					description: "Decide",
+					actions: { go: { label: "Finish", acceptanceState: "accepted", complete: true } },
+				}),
+				work: testLlmTurn("Work"),
 			},
 		});
-		const start = process.turns.get("start");
-		if (!start) {
-			throw new Error("test process did not compile start turn");
-		}
-		setProcessTurnTransitions(start, [{ nextTurnId: "missing", outcome: "done" }]);
+		const catalog = await buildExtensionCatalog([
+			createLoadedExtensionModuleForTest({
+				manifest: { id: "composed", version: "1" },
+				setupCatalog(api) {
+					const composed = { ...base, id: "composed", turns: { ...base.turns } };
+					api.registerProcess(composed);
+					composed.turns.decide = humanTurn({
+						description: "Decide",
+						actions: { go: { label: "Continue", acceptanceState: "accepted", to: "work" } },
+					});
+				},
+			}),
+		]);
+		const compiled = catalog.processes.get("composed");
+		if (!compiled) throw new Error("Missing composed process");
+		expect(compiled.graph.turns.get("decide")?.transitions).toEqual([
+			{ trigger: "go", nextTurnId: "work" },
+		]);
+		expect(compiled.turns.get("decide")?.humanView?.actions).toMatchObject([
+			{ actionId: "go", label: "Continue" },
+		]);
+		const transition = vi.fn(async () => {});
+		await compiled.server.actions.get("go")?.plan?.(
+			{},
+			createTestServerProcessContext({
+				process: createTestProcessInstance({ processId: "composed", selectedTurnId: "decide" }),
+				transition,
+			}),
+		);
+		expect(transition).toHaveBeenCalledWith({ turnId: "work", trigger: "go" });
+	});
 
-		await expect(catalogWithProcesses(process)).rejects.toThrow(
-			/invalid_graph_process.*undeclared nextTurnId 'missing'/,
+	it("keeps declaration methods and their receiver when compiling a process", async () => {
+		class Process {
+			#projectKey = "library";
+			id = "library_process";
+			displayName = "Library";
+			entry = "start";
+			turns = { start: testLlmTurn("Start") };
+			paramsCodec = emptyParamsCodec;
+			stateCodec = emptyParamsCodec;
+			initialState() {
+				return {};
+			}
+			repositoryCredentials() {
+				return [
+					{ projectKey: this.#projectKey, kind: "git_ssh", credentialRef: "default" },
+				] as const;
+			}
+		}
+		const catalog = await catalogWithProcesses(new Process());
+		const process = catalog.processes.get("library_process");
+		expect(process?.initialState({})).toEqual({});
+		expect(process?.repositoryCredentials?.({ params: {}, projects: [] })).toMatchObject([
+			{ projectKey: "library" },
+		]);
+	});
+
+	it("rejects duplicate process ids", async () => {
+		const first = defineTestProcess({ id: "same", turns: { start: testLlmTurn("Start") } });
+		await expect(catalogWithProcesses(first, { ...first })).rejects.toThrow(
+			"Process 'same' is already registered",
 		);
 	});
 
+	it("rejects unknown turn kinds even with valid external transitions", async () => {
+		const process = defineTestProcess({
+			id: "invalid_kind",
+			turns: {
+				start: {
+					kind: "custom",
+					description: "Unknown",
+					transitions: [{ source: { kind: "example.event", config: {} }, complete: true }],
+				} as never,
+			},
+		});
+		await expect(catalogWithProcesses(process)).rejects.toThrow(/unknown turn kind/i);
+	});
+
 	it.each([
-		"declaration",
-		"retained",
-	] as const)("rechecks %s routing changes against the happy path", async (source) => {
+		"server",
+		"worker",
+		"ui",
+		"launchers",
+		"watchers",
+	])("rejects a legacy %s callback without invoking it", async (field) => {
+		const callback = vi.fn();
+		const process = defineTestProcess({ id: "legacy", turns: { start: testLlmTurn("Start") } });
+		await expect(catalogWithProcesses({ ...process, [field]: callback })).rejects.toThrow(
+			/must be declarative data/,
+		);
+		expect(callback).not.toHaveBeenCalled();
+	});
+
+	it("rejects a process renamed after registration", async () => {
+		const declaration = defineTestProcess({
+			id: "original",
+			turns: { start: testLlmTurn("Start") },
+		});
+		await expect(
+			buildExtensionCatalog([
+				createLoadedExtensionModuleForTest({
+					manifest: { id: "renamed", version: "1" },
+					setupCatalog(api) {
+						api.registerProcess(declaration);
+						declaration.id = "changed";
+					},
+				}),
+			]),
+		).rejects.toThrow("Process 'original' changed id after registration");
+	});
+
+	it("reports independent invalid declarations across the catalog", async () => {
+		const missingTarget = defineTestProcess({
+			id: "invalid_route",
+			turns: {
+				start: testLlmTurn("Start", { turnEnd: { outcome: "done", to: "missing" } }),
+			},
+		});
+		const ambiguousTarget = defineTestProcess({
+			id: "ambiguous_route",
+			turns: {
+				start: testLlmTurn("Start", { turnEnd: { outcome: "done", to: "start", complete: true } }),
+			},
+		});
+		await expect(catalogWithProcesses(missingTarget, ambiguousTarget)).rejects.toThrow(
+			/invalid_route.*unknown turn 'missing'.*ambiguous_route.*exactly one target/s,
+		);
+	});
+
+	it("rejects a declaration changed to disconnect the happy path", async () => {
 		const process = defineTestProcess({
 			id: "disconnected_process",
 			happyPath: ["start", "done"],
@@ -470,50 +568,26 @@ describe("buildExtensionCatalog", () => {
 				}),
 			},
 		});
-		const start = process.turns.get("start");
-		if (start?.definition.kind !== "llm") throw new Error("test start turn is missing");
-		if (source === "declaration") {
-			start.definition.turnEnd = { outcome: "ready", params: {}, complete: true };
-		} else {
-			setProcessTurnTransitions(start, [{ outcome: "ready", lifecycleStatus: "completed" }]);
-		}
+		process.turns.start = testLlmTurn("Finish");
 
 		await expect(catalogWithProcesses(process)).rejects.toThrow(
 			/disconnected_process.*happy path segment 'start' -> 'done' is not connected/,
 		);
 	});
 
-	it("rechecks product declarations changed after definition", async () => {
+	it("validates product declarations changed after definition", async () => {
 		const process = defineTestProcess({
 			id: "invalid_product_process",
 			turns: {
 				consume_plan: testLlmTurn("Consume plan"),
 			},
 		});
-		const consumer = process.turns.get("consume_plan")?.definition;
+		const consumer = process.turns.consume_plan;
 		if (consumer?.kind !== "llm") throw new Error("test consumer is missing");
 		consumer.consumedProducts = ["plan"];
 
 		await expect(catalogWithProcesses(process)).rejects.toThrow(
 			/invalid_product_process.*consumes product 'plan' that is never published/,
-		);
-	});
-
-	it("rejects registered processes with graph transitions that do not declare exactly one target", async () => {
-		const process = defineTestProcess({
-			id: "ambiguous_graph_process",
-			turns: {
-				start: testLlmTurn("Start"),
-			},
-		});
-		const start = process.turns.get("start");
-		if (!start) {
-			throw new Error("test process did not compile start turn");
-		}
-		setProcessTurnTransitions(start, [{ outcome: "done" }]);
-
-		await expect(catalogWithProcesses(process)).rejects.toThrow(
-			/ambiguous_graph_process.*exactly one target/,
 		);
 	});
 
@@ -555,12 +629,12 @@ describe("buildExtensionCatalog", () => {
 		] as const) {
 			const registered = catalog.processes.get(process.id);
 			if (!registered) throw new Error(`Missing process '${process.id}'`);
-			expect([...registered.turns.keys()]).toEqual([...process.turns.keys()]);
+			expect([...registered.turns.keys()]).toEqual(Object.keys(process.turns));
 			const turn = registered.turns.get("shared_turn")?.definition;
 			if (turn?.kind !== "llm") throw new Error("Missing shared turn");
 			expect(turn.description).toBe(description);
 			expect(await turn.prompt({} as never)).toBe(prompt);
-			const graph = toProcessGraphView(registered);
+			const graph = registered.graph;
 			expect([...graph.entryTurnIds]).toEqual(["shared_turn"]);
 			expect(graph.turns.get("shared_turn")?.turnType).toBe("llm");
 		}

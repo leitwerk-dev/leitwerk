@@ -85,6 +85,8 @@ Provider and process behavior belongs to extensions under `extensions/`, not pri
 
 ## 6. Runtime view
 
+Each server and worker builds its own extension catalog. After `setupCatalog` finishes for all extensions, the loader compiles each process declaration once. Graph queries, action previews, and execution share that catalog entry. Compilation reads declarations without invoking turn handlers or codecs.
+
 [Launch admission](../extensions/launchers-and-readiness.md) commits process creation before asynchronous worker startup. [Worker acceptance](server-worker-lifecycle.md#when-a-start-becomes-an-attempt) distinguishes work that actually started from work merely reserved for a worker. Errors park the process without moving it to a different business step, so retry remains a runtime operation rather than a graph branch.
 
 See [LLM turn flow](llm-turn.md) for execution and [Local Pi session transfer](process-workspace.md#local-pi-session-transfer) for handing a quiescent process back to a developer.

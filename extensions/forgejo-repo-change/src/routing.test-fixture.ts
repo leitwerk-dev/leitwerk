@@ -1,7 +1,7 @@
 import { forgejoRepoChangeProcess as process } from "./testing/default-process.js";
 
 export function deliveryTurn() {
-	const turn = process.turns.get("deliver_change")?.definition;
+	const turn = process.turns.deliver_change;
 	if (turn?.kind !== "automatic") throw new Error("Missing delivery turn");
 	return turn;
 }

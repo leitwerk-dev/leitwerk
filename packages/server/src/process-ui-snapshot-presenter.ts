@@ -1005,7 +1005,6 @@ export type ProcessDetailMetadataDeps = Pick<
 	| "futureExecutions"
 	| "processGraphs"
 	| "processActionRegistry"
-	| "processUiRegistry"
 	| "processModelPolicy"
 	| "modelStatusCache"
 	| "launcherService"

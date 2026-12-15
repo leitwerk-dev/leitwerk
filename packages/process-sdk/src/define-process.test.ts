@@ -1,21 +1,16 @@
 import {
-	buildExtensionCatalogFromModules,
-	buildServerProcessForTest,
-	buildWorkerProcessForTest,
 	createTestProcessInstance,
 	createTestServerProcessContext,
 } from "@leitwerk-dev/extension-runtime/testing";
 import { describe, expect, it } from "vitest";
 import { externalTurn } from "./define-process.js";
 import {
-	acceptedReviewHandoffAction,
 	automaticTurn,
+	type CompiledProcess,
+	compileProcess,
 	type DefinedProcessInput,
-	defineProcess,
-	type ExtensionProcessDefinition,
 	emptyParamsCodec,
 	type FormDefinition,
-	getProcessGraph,
 	humanTurn,
 	type LlmTurnDefinition,
 	llmTurn,
@@ -35,9 +30,11 @@ function draftTurn(
 	});
 }
 
-function transitionsFor(process: ExtensionProcessDefinition, turnId: string) {
-	return getProcessGraph(new Map([[process.id, process]]), process.id).turns.get(turnId)
-		?.transitions;
+function transitionsFor<TParams, TState>(
+	process: CompiledProcess<TParams, TState>,
+	turnId: string,
+) {
+	return process.graph.turns.get(turnId)?.transitions;
 }
 
 const stateCodec = {
@@ -51,7 +48,7 @@ const stateCodec = {
 	serialize: (value: { branch: string }) => value,
 };
 
-function basicTurns() {
+function basicTurns(): TestProcessInput["turns"] {
 	return {
 		draft: draftTurn({
 			outcomes: {
@@ -67,7 +64,7 @@ function basicTurns() {
 			actions: {
 				approve: {
 					label: "Approve",
-					acceptanceState: "accepted" as const,
+					acceptanceState: "accepted",
 					to: "finalize",
 				},
 			},
@@ -88,8 +85,8 @@ function basicTurns() {
 
 type TestProcessInput = DefinedProcessInput<Record<string, never>, { branch: string }>;
 
-function defineTestProcess(input: Pick<TestProcessInput, "turns"> & Partial<TestProcessInput>) {
-	return defineProcess({
+function compileTestProcess(input: Pick<TestProcessInput, "turns"> & Partial<TestProcessInput>) {
+	return compileProcess({
 		id: "defined_process",
 		displayName: "Defined Process",
 		entry: "draft",
@@ -101,17 +98,17 @@ function defineTestProcess(input: Pick<TestProcessInput, "turns"> & Partial<Test
 }
 
 function createBasicProcess(alternateEntries?: readonly string[], happyPath?: readonly string[]) {
-	return defineTestProcess({ turns: basicTurns(), alternateEntries, happyPath });
+	return compileTestProcess({ turns: basicTurns(), alternateEntries, happyPath });
 }
 
 async function executeAction<TState>(
-	process: ExtensionProcessDefinition<Record<string, never>, TState>,
+	process: CompiledProcess<Record<string, never>, TState>,
 	actionId: string,
 	selectedTurnId: string,
 	state: TState,
 	input: Record<string, unknown> = {},
 ) {
-	const plan = buildServerProcessForTest(process)?.actions.get(actionId)?.plan;
+	const plan = process.server.actions.get(actionId)?.plan;
 	if (!plan) throw new Error(`Missing action plan '${actionId}'`);
 	const transitions: unknown[] = [];
 	const queuedInputs: unknown[] = [];
@@ -136,9 +133,9 @@ async function executeAction<TState>(
 	return { transitions, queuedInputs };
 }
 
-describe("defineProcess", () => {
-	function defineWithActionForm(form: FormDefinition) {
-		return defineTestProcess({
+describe("compileProcess", () => {
+	function compileWithActionForm(form: FormDefinition) {
+		return compileTestProcess({
 			id: "primary_prompt_validation",
 			entry: "review",
 			turns: {
@@ -160,7 +157,7 @@ describe("defineProcess", () => {
 
 	it("requires one textual primary prompt on action forms with textual fields", () => {
 		expect(() =>
-			defineWithActionForm({
+			compileWithActionForm({
 				id: "missing_primary_prompt",
 				title: "Missing primary prompt",
 				fields: [{ id: "message", label: "Message", kind: "textarea" }],
@@ -168,7 +165,7 @@ describe("defineProcess", () => {
 		).toThrow("with textual fields must declare a primary prompt");
 
 		expect(() =>
-			defineWithActionForm({
+			compileWithActionForm({
 				id: "multiple_primary_prompts",
 				title: "Multiple primary prompts",
 				fields: [
@@ -179,7 +176,7 @@ describe("defineProcess", () => {
 		).toThrow("must declare at most one primary prompt");
 
 		expect(() =>
-			defineWithActionForm({
+			compileWithActionForm({
 				id: "non_textual_primary_prompt",
 				title: "Non-textual primary prompt",
 				fields: [{ id: "count", label: "Count", kind: "number", primaryPrompt: true }],
@@ -203,13 +200,7 @@ describe("defineProcess", () => {
 		]);
 		expect([...process.turns.keys()]).toEqual(["draft", "review", "finalize"]);
 
-		const worker = buildWorkerProcessForTest(process);
-		expect(worker?.startTurnId).toBe("draft");
-		expect(worker?.turns.has("draft")).toBe(true);
-		expect(worker?.turns.has("finalize")).toBe(true);
-		expect(worker?.turns.has("review")).toBe(false);
-		expect(Object.hasOwn(process, "contract")).toBe(false);
-		expect(Object.hasOwn(process, "ownedTurns")).toBe(false);
+		expect([...process.workerTurns.keys()]).toEqual(["draft", "finalize"]);
 	});
 
 	it("compiles and validates alternate entry turns", () => {
@@ -229,7 +220,7 @@ describe("defineProcess", () => {
 
 	it("rejects a happy path segment that is not connected by declared transitions", () => {
 		expect(() =>
-			defineTestProcess({
+			compileTestProcess({
 				id: "disconnected_happy_path",
 				happyPath: ["draft", "finalize"],
 				turns: {
@@ -239,7 +230,7 @@ describe("defineProcess", () => {
 						actions: {
 							revise: {
 								label: "Revise",
-								acceptanceState: "rejected" as const,
+								acceptanceState: "requires_changes",
 								to: "draft",
 							},
 						},
@@ -258,7 +249,7 @@ describe("defineProcess", () => {
 	});
 
 	it("allows generic operator-waiting human turns without review metadata", () => {
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "generic_waiting_process",
 			entry: "console",
 			initialState: () => ({ branch: "idle" }),
@@ -278,19 +269,17 @@ describe("defineProcess", () => {
 
 		expect(process.entryTurnId).toBe("console");
 		expect(process.turns.get("console")?.definition).toMatchObject({ kind: "human" });
-		expect(
-			getProcessGraph(new Map([[process.id, process]]), process.id).turns.get("console"),
-		).toEqual(
+		expect(process.graph.turns.get("console")).toEqual(
 			expect.objectContaining({
 				turnType: "human",
 				transitions: [{ lifecycleStatus: "completed", trigger: "close" }],
 			}),
 		);
-		expect(buildServerProcessForTest(process)?.actions.has("close")).toBe(true);
+		expect(process.server.actions.has("close")).toBe(true);
 	});
 
 	it("keeps the selected turn when an outcome omits a graph target", () => {
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "missing_outcome_route_process",
 			turns: {
 				draft: draftTurn({
@@ -305,7 +294,7 @@ describe("defineProcess", () => {
 	});
 
 	it("keeps the selected turn when turnEnd omits a graph target", () => {
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "missing_turn_end_route_process",
 			turns: {
 				draft: draftTurn({
@@ -318,11 +307,65 @@ describe("defineProcess", () => {
 		expect(transitionsFor(process, "draft")).toEqual([{ nextTurnId: "draft", outcome: "ready" }]);
 	});
 
+	it("delivers turn-end effects before the declared outcome handlers in order", async () => {
+		const observed: unknown[] = [];
+		const process = compileTestProcess({
+			turns: {
+				draft: draftTurn({
+					turnEnd: {
+						outcome: "ready",
+						complete: true,
+						effect: ({ event }) => ({
+							processPatch: { title: event.turnResultMarkdown },
+							broadcasts: [{ type: "draft.ready", payload: {} }],
+						}),
+					},
+				}),
+			},
+			server: {
+				turnOutcomeHandlers: {
+					draft: [
+						() => {
+							observed.push("first");
+						},
+						() => {
+							observed.push("second");
+						},
+					],
+				},
+			},
+		});
+		const ctx = createTestServerProcessContext({
+			params: {},
+			state: { branch: "draft" },
+			applyLifecycleEffects(effects) {
+				observed.push(effects);
+			},
+		});
+		for (const handle of process.server.turnOutcomeHandlers.get("draft") ?? []) {
+			await handle(
+				{
+					turnRecordId: "trn_1",
+					turnId: "draft",
+					outcome: "ready",
+					params: {},
+					turnResultMarkdown: "Saved",
+				},
+				ctx,
+			);
+		}
+		expect(observed).toEqual([
+			{ processPatch: { title: "Saved" }, broadcasts: [{ type: "draft.ready", payload: {} }] },
+			"first",
+			"second",
+		]);
+	});
+
 	it.each([
 		false,
 		true,
 	])("routes an LLM outcome from persisted state (effect: %s)", async (withEffect) => {
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "state_routed_outcome_process",
 			initialState: () => ({ branch: "manual" }),
 			turns: {
@@ -369,7 +412,7 @@ describe("defineProcess", () => {
 			},
 		]);
 
-		const handler = buildServerProcessForTest(process)?.turnOutcomeHandlers.get("draft")?.[0];
+		const handler = process.server.turnOutcomeHandlers.get("draft")?.[0];
 		expect(handler).toBeDefined();
 		const transitions: Array<Record<string, unknown>> = [];
 		await handler?.(
@@ -377,7 +420,9 @@ describe("defineProcess", () => {
 			createTestServerProcessContext({
 				process: createTestProcessInstance({ processId: process.id, selectedTurnId: "draft" }),
 				state: { branch: withEffect ? "manual" : "automatic" },
-				transition: async (next) => transitions.push(next as Record<string, unknown>),
+				transition: async (next) => {
+					transitions.push(next as Record<string, unknown>);
+				},
 			}),
 		);
 		expect(transitions).toEqual([
@@ -391,7 +436,7 @@ describe("defineProcess", () => {
 
 	it("allows custom worker overrides for compiled turns", async () => {
 		let overrideCalled = false;
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "worker_override_process",
 			turns: {
 				draft: draftTurn({
@@ -405,40 +450,22 @@ describe("defineProcess", () => {
 					},
 				}),
 			},
-			worker(api) {
-				api.turn("draft", async () => {
-					overrideCalled = true;
-				});
+			worker: {
+				turns: {
+					draft: async () => {
+						overrideCalled = true;
+					},
+				},
 			},
 		});
 
-		const worker = buildWorkerProcessForTest(process);
-		expect(worker?.turns.has("draft")).toBe(true);
-		expect(worker?.turns.has("finalize")).toBe(true);
-		expect(worker?.turns.size).toBe(2);
-		await worker?.turns.get("draft")?.({} as never);
+		expect([...process.workerTurns.keys()]).toEqual(["draft", "finalize"]);
+		await process.workerTurns.get("draft")?.({} as never);
 		expect(overrideCalled).toBe(true);
 	});
 
-	it("auto-registers owned turns when the process is registered", async () => {
-		const process = createBasicProcess();
-		const catalog = await buildExtensionCatalogFromModules([
-			{
-				manifest: { id: "defined-process-extension", version: "0.1.0" },
-				setupCatalog(api) {
-					api.registerProcess(process);
-				},
-			},
-		]);
-
-		const registered = catalog.processes.get(process.id);
-		expect(registered?.turns.has("draft")).toBe(true);
-		expect(registered?.turns.has("review")).toBe(true);
-		expect(registered?.turns.has("finalize")).toBe(true);
-	});
-
 	it("dispatches a shared action id according to the selected human turn", async () => {
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "shared_action_process",
 			initialState: () => ({ branch: "one" }),
 			turns: {
@@ -491,7 +518,7 @@ describe("defineProcess", () => {
 	});
 
 	it("queues trimmed revision input through revisionAction", async () => {
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "revision_action_process",
 			turns: {
 				draft: draftTurn({
@@ -535,7 +562,7 @@ describe("defineProcess", () => {
 
 	it("validates queued revision input before running the action effect", async () => {
 		let effectCalls = 0;
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "revision_action_validation_process",
 			entry: "review",
 			turns: {
@@ -577,7 +604,7 @@ describe("defineProcess", () => {
 				},
 			],
 		};
-		const process = defineProcess({
+		const process = compileProcess({
 			id: "form_state_process",
 			displayName: "Form State Process",
 			entry: "decision",
@@ -622,73 +649,8 @@ describe("defineProcess", () => {
 		]);
 	});
 
-	it.each([
-		{
-			branch: "skip",
-			transition: {
-				turnId: "decision",
-				trigger: "return_without_handoff",
-				state: { branch: "skip" },
-			},
-			queuedInputs: [],
-		},
-		{
-			branch: "apply",
-			transition: { turnId: "draft", trigger: "handoff_review", state: { branch: "applied" } },
-			queuedInputs: [
-				{
-					source: "action_prompt",
-					kind: "instruction",
-					target: { semanticRef: "currentPrimaryPathLeaf" },
-					bodyMarkdown: "Apply the accepted review.",
-				},
-			],
-		},
-	])("uses the chosen branch trigger for accepted-review handoff: $branch", async ({
-		branch,
-		transition,
-		queuedInputs,
-	}) => {
-		const process = defineTestProcess({
-			id: "accepted_review_handoff_process",
-			initialState: () => ({ branch: "review" }),
-			turns: {
-				draft: draftTurn({
-					turnEnd: { outcome: "ready", params: {}, to: "decision" },
-				}),
-				decision: humanTurn({
-					description: "Decision",
-					actions: {
-						accept_review: acceptedReviewHandoffAction({
-							label: "Accept review",
-							acceptanceState: "accepted",
-							branches: {
-								return_without_handoff: { to: "decision" },
-								handoff_review: { to: "draft" },
-							},
-							choose: ({ ctx }) =>
-								ctx.state.branch === "skip" ? "return_without_handoff" : "handoff_review",
-							resolveBodyMarkdown: ({ ctx }) =>
-								ctx.state.branch === "skip" ? null : "Apply the accepted review.",
-							effect: ({ ctx }) => ({
-								state: {
-									...ctx.state,
-									branch: ctx.state.branch === "skip" ? "skip" : "applied",
-								},
-							}),
-						}),
-					},
-				}),
-			},
-		});
-
-		const result = await executeAction(process, "accept_review", "decision", { branch });
-		expect(result.transitions).toEqual([transition]);
-		expect(result.queuedInputs).toEqual(queuedInputs);
-	});
-
 	it("compiles external source transitions without registering visible actions", async () => {
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "external_turn_process",
 			turns: {
 				draft: draftTurn({
@@ -716,11 +678,9 @@ describe("defineProcess", () => {
 		]);
 		expect(process.turns.get("await_completion")?.definition.kind).toBe("external");
 
-		const worker = buildWorkerProcessForTest(process);
-		expect(worker?.turns.has("draft")).toBe(true);
-		expect(worker?.turns.has("await_completion")).toBe(false);
+		expect([...process.workerTurns.keys()]).toEqual(["draft"]);
 
-		expect(buildServerProcessForTest(process)?.actions.size).toBe(0);
+		expect(process.server.actions.size).toBe(0);
 		expect(transitionsFor(process, "await_completion")).toEqual([
 			{
 				lifecycleStatus: "completed",
@@ -755,7 +715,7 @@ describe("defineProcess", () => {
 		},
 	] as const)("rejects $name", ({ routing, error }) => {
 		expect(() =>
-			defineTestProcess({
+			compileTestProcess({
 				turns: {
 					...basicTurns(),
 					review: humanTurn({
@@ -768,7 +728,7 @@ describe("defineProcess", () => {
 	});
 
 	it("supports lifecycle-status-only action routes", async () => {
-		const process = defineTestProcess({
+		const process = compileTestProcess({
 			id: "abort_action_process",
 			turns: {
 				draft: draftTurn({
@@ -811,7 +771,7 @@ describe("defineProcess", () => {
 			fields: [{ id: "count", label: "Count", kind: "number" }],
 		};
 		expect(() =>
-			defineTestProcess({
+			compileTestProcess({
 				id: "inconsistent_form_process",
 				entry: "start",
 				turns: {

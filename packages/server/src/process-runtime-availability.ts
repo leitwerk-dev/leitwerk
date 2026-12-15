@@ -5,7 +5,7 @@ import { preflightHostDocker } from "./worker-runners/local-worker-runner.js";
 
 export interface ProcessRuntimeAvailabilityDeps {
 	config: LeitwerkConfig;
-	processes: ReadonlyMap<string, ExtensionProcessDefinition>;
+	processes: ReadonlyMap<string, Pick<ExtensionProcessDefinition, "runtime">>;
 	dockerInfo?: (timeoutMs: number) => Promise<void>;
 }
 

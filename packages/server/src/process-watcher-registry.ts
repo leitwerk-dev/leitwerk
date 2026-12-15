@@ -1,7 +1,7 @@
 import type { LaunchModelConfigInput } from "@leitwerk-dev/domain";
 import type { ExtensionCatalog } from "@leitwerk-dev/extension-runtime";
 import type {
-	ExtensionProcessDefinition,
+	CompiledProcess,
 	LauncherContext,
 	LauncherModelProfileSummary,
 	ProcessLaunchConfig,
@@ -12,7 +12,6 @@ import type {
 	ProcessWatcherSource,
 	RegisteredProcessWatcherLike,
 } from "@leitwerk-dev/process-sdk";
-import { buildProcessWatchers } from "@leitwerk-dev/process-sdk";
 import type { LeitwerkConfig } from "./config/config-types.js";
 import { buildProcessLaunchPlan, validateLaunchPreparationChecks } from "./process-launch-plan.js";
 import type { ServerProcessModelPolicy } from "./process-model-policy/index.js";
@@ -20,9 +19,7 @@ import type { ServerProcessModelPolicy } from "./process-model-policy/index.js";
 export type { ProcessWatcherServiceLike, RegisteredProcessWatcherLike };
 
 interface RegisteredProcessWatcher {
-	processId: string;
-	processDisplayName: string;
-	processDef: ExtensionProcessDefinition;
+	processDef: CompiledProcess;
 	definition: ProcessWatcherDefinition;
 	config: unknown;
 	enabled: boolean;
@@ -50,7 +47,7 @@ function buildLaunchPlan(
 	return buildProcessLaunchPlan({
 		processDef: watcher.processDef,
 		launchConfig: { ...launchConfig, skillIds: watcher.launchSkillIds },
-		launcherId: `${watcher.processId}.${watcher.definition.id}`,
+		launcherId: `${watcher.processDef.id}.${watcher.definition.id}`,
 		metadataAdditions: {
 			processWatcherId: watcher.definition.id,
 			processWatcherSourceId: watcher.definition.source.id,
@@ -62,9 +59,7 @@ function buildLaunchPlan(
 }
 
 function parseConfiguredWatcher(input: {
-	processId: string;
-	processDisplayName: string;
-	processDef: ExtensionProcessDefinition;
+	processDef: CompiledProcess;
 	definition: ProcessWatcherDefinition;
 	rawConfig: unknown;
 	configPath: string;
@@ -84,8 +79,6 @@ function parseConfiguredWatcher(input: {
 			turnConfigs: parsedLaunch.turnConfigs ?? {},
 		};
 		return {
-			processId: input.processId,
-			processDisplayName: input.processDisplayName,
 			processDef: input.processDef,
 			definition: input.definition,
 			config: parsed.config,
@@ -130,18 +123,15 @@ function collectConfiguredProcessWatchers(input: {
 	for (const [processId, processConfig] of Object.entries(input.config.process_configs ?? {})) {
 		const processDef = input.catalog.processes.get(processId);
 		if (!processDef) continue;
-		const definitions = buildProcessWatchers(processDef)?.watchers;
 		for (const [watcherId, rawConfig] of Object.entries(processConfig.watchers ?? {})) {
 			const configPath = `process_configs.${processId}.watchers.${watcherId}`;
-			const definition = definitions?.get(watcherId);
+			const definition = processDef.watchers.get(watcherId);
 			if (!definition) {
 				errors.push(`Unknown watcher '${watcherId}' at ${configPath}`);
 				continue;
 			}
 			try {
 				const watcher = parseConfiguredWatcher({
-					processId,
-					processDisplayName: processDef.displayName,
 					processDef,
 					definition,
 					rawConfig,
@@ -183,8 +173,8 @@ export function buildProcessWatcherRegistry(
 	const registrations = watchers
 		.sort(
 			(a, b) =>
-				a.processDisplayName.localeCompare(b.processDisplayName) ||
-				a.processId.localeCompare(b.processId) ||
+				a.processDef.displayName.localeCompare(b.processDef.displayName) ||
+				a.processDef.id.localeCompare(b.processDef.id) ||
 				a.definition.label.localeCompare(b.definition.label) ||
 				a.definition.id.localeCompare(b.definition.id),
 		)
@@ -194,7 +184,7 @@ export function buildProcessWatcherRegistry(
 					...ctx,
 					modelProfiles:
 						ctx.modelProfiles ??
-						options.getModelProfilesForProcess?.(watcher.processId) ??
+						options.getModelProfilesForProcess?.(watcher.processDef.id) ??
 						options.modelProfiles ??
 						[],
 				};
@@ -218,8 +208,8 @@ export function buildProcessWatcherRegistry(
 			return {
 				source: watcher.definition.source,
 				view: {
-					processId: watcher.processId,
-					processDisplayName: watcher.processDisplayName,
+					processId: watcher.processDef.id,
+					processDisplayName: watcher.processDef.displayName,
 					watcherId: watcher.definition.id,
 					watcherLabel: watcher.definition.label,
 					watcherDescription: watcher.definition.description,

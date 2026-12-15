@@ -101,7 +101,7 @@ it.each([
 	"repair_woodpecker_pipeline",
 	"ci_operator_action",
 ])("does not arm delivery sources while parked at %s", (id) => {
-	const turn = process.turns.get(id)?.definition;
+	const turn = process.turns[id];
 	expect(turn).toBeDefined();
 	expect(Object.keys((turn as { externalActions?: object }).externalActions ?? {})).toEqual([]);
 });

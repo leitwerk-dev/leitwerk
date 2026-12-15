@@ -7,11 +7,7 @@ import { onTestFinished, test } from "vitest";
 import { readSandboxSettings, type SandboxInput, withSandboxLaunchers } from "./index.js";
 
 function launcherIds(definition: ExtensionProcessDefinition<unknown, unknown>): string[] {
-	const ids: string[] = [];
-	definition.launchers?.({
-		launcher: (launcher: { id: string }) => ids.push(launcher.id),
-	} as never);
-	return ids;
+	return definition.launchers?.map(({ id }) => id) ?? [];
 }
 
 const scenario = (name: string) => ({
@@ -22,10 +18,8 @@ const scenario = (name: string) => ({
 
 test("sandbox launchers keep, replace and do not stack on the process's own launchers", () => {
 	const definition = {
-		entryTurnId: "start",
-		launchers(api: { launcher(input: { id: string }): void }) {
-			api.launcher({ id: "example.ui" });
-		},
+		entry: "start",
+		launchers: [{ id: "example.ui" }],
 	} as unknown as ExtensionProcessDefinition<unknown, unknown>;
 	withSandboxLaunchers(definition, [scenario("first")]);
 	assert.deepEqual(launcherIds(definition), ["example.ui", "sandbox.first"]);
@@ -36,6 +30,8 @@ test("sandbox launchers keep, replace and do not stack on the process's own laun
 	assert.deepEqual(launcherIds(definition), ["example.ui", "sandbox.second"]);
 	withSandboxLaunchers(definition, [scenario("third")], { ownLaunchers: "replace" });
 	assert.deepEqual(launcherIds(definition), ["sandbox.third"]);
+	assert.equal(withSandboxLaunchers(definition, []), definition);
+	assert.deepEqual(launcherIds(definition), ["example.ui"]);
 });
 
 test("sandbox settings are optional, private and parsed as YAML", async () => {

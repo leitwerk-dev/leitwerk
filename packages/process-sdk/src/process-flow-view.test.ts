@@ -1,14 +1,10 @@
 import type { ProcessTurnTransition, ProcessTurnType } from "@leitwerk-dev/domain";
 import { describe, expect, it } from "vitest";
-import { emptyParamsCodec } from "./codecs.js";
 import type { TurnDefinition } from "./define-process.js";
-import { automaticTurn, defineProcess, humanTurn, llmTurn } from "./define-process.js";
+import { automaticTurn, compileProcess, humanTurn, llmTurn } from "./define-process.js";
+import { emptyParamsCodec } from "./extension-api.js";
 import { buildProcessFlowView } from "./process-flow-view.js";
-import {
-	type ProcessGraphTurnView,
-	serializeProcessGraph,
-	toProcessGraphView,
-} from "./process-graph.js";
+import { type ProcessGraphTurnView, serializeProcessGraph } from "./process-graph.js";
 
 function turn(
 	description: string,
@@ -33,11 +29,8 @@ function project(input: {
 	});
 }
 
-function defineFlow(input: {
-	entry: string;
-	turns: Record<string, TurnDefinition<Record<string, never>, Record<string, never>>>;
-}) {
-	return defineProcess({
+function defineFlow(input: { entry: string; turns: Record<string, TurnDefinition> }) {
+	return compileProcess({
 		id: "test_process",
 		displayName: "Test Process",
 		paramsCodec: emptyParamsCodec,
@@ -154,7 +147,7 @@ describe("buildProcessFlowView", () => {
 				}),
 			},
 		});
-		const view = buildProcessFlowView(toProcessGraphView(process));
+		const view = buildProcessFlowView(process.graph);
 		const merge = view.nodes.find((node) => node.turnId === "merge");
 		expect(merge?.turnType).toBe("automatic");
 		expect(merge?.description).toBe("Merge");
@@ -338,7 +331,7 @@ describe("buildProcessFlowView", () => {
 				}),
 			},
 		});
-		const view = buildProcessFlowView(toProcessGraphView(process));
+		const view = buildProcessFlowView(process.graph);
 		expect(view.nodes).toHaveLength(1);
 		expect(view.nodes[0]).toMatchObject({
 			repetition: "sequential",

@@ -6,6 +6,8 @@ import {
 	type CapabilityToken,
 	type CatalogExtensionAPI,
 	CORE_TOOL_CALL_RENDERERS,
+	type CompiledProcess,
+	compileProcess,
 	createCapabilityAccessor,
 	createEventBus,
 	type EventBus,
@@ -13,10 +15,8 @@ import {
 	type LeitwerkExtensionModule,
 	type PiServerAdapter,
 	type ToolCallRendererDefinition,
-	validateProcessDefinition,
 	validateToolCallRendererDefinition,
 } from "@leitwerk-dev/process-sdk";
-import { isDefinedProcess, registerUnique } from "@leitwerk-dev/process-sdk/runtime-internals";
 import { createJiti } from "jiti";
 import { packageDirectorySync } from "pkg-dir";
 import { readPackageUpSync } from "read-package-up";
@@ -101,7 +101,7 @@ export interface ExtensionCatalog {
 	/** @public */
 	readonly modules: readonly LoadedExtensionModule[];
 	/** @public */
-	readonly processes: ReadonlyMap<string, ExtensionProcessDefinition>;
+	readonly processes: ReadonlyMap<string, CompiledProcess>;
 	/** @internal */
 	readonly toolRenderers: ReadonlyMap<string, ToolCallRendererDefinition>;
 	/** @internal */
@@ -579,7 +579,7 @@ export async function buildExtensionCatalog(
 ): Promise<ExtensionCatalog> {
 	const orderedModules = sortByDependencies(modules);
 	const events = createEventBus();
-	const processes = new Map<string, ExtensionProcessDefinition>();
+	const declarations = new Map<string, ExtensionProcessDefinition>();
 	const toolRenderers = new Map<string, ToolCallRendererDefinition>(
 		CORE_TOOL_CALL_RENDERERS.map((def) => [def.toolName, def]),
 	);
@@ -592,23 +592,15 @@ export async function buildExtensionCatalog(
 		registerProcess<TParams = unknown, TState = unknown>(
 			def: ExtensionProcessDefinition<TParams, TState>,
 		) {
-			if (!isDefinedProcess(def)) {
-				throw new Error("Processes must be created with defineProcess(...)");
-			}
-			registerUnique(processes, def.id, def as ExtensionProcessDefinition, {
-				duplicateMessage: `Process '${def.id}' is already registered`,
-			});
+			if (declarations.has(def.id)) throw new Error(`Process '${def.id}' is already registered`);
+			declarations.set(def.id, def as ExtensionProcessDefinition);
 		},
 		registerToolRenderer(def: ToolCallRendererDefinition) {
-			registerUnique(toolRenderers, def.toolName, def, {
-				duplicateMessage: `Tool renderer '${def.toolName}' is already registered`,
-				validate: (value: ToolCallRendererDefinition) => {
-					const validationErrors = validateToolCallRendererDefinition(value);
-					if (validationErrors.length > 0) {
-						throw new Error(validationErrors.join("; "));
-					}
-				},
-			});
+			if (toolRenderers.has(def.toolName))
+				throw new Error(`Tool renderer '${def.toolName}' is already registered`);
+			const errors = validateToolCallRendererDefinition(def);
+			if (errors.length) throw new Error(errors.join("; "));
+			toolRenderers.set(def.toolName, def);
 		},
 		provide: capabilities.provide,
 		get: capabilities.get,
@@ -633,25 +625,28 @@ export async function buildExtensionCatalog(
 		await loaded.module.setupCatalog?.(api);
 	}
 
+	const processes = new Map<string, CompiledProcess>();
 	const validationErrors: string[] = [];
-	for (const processDef of processes.values()) {
-		validationErrors.push(...validateProcessDefinition(processDef));
+	for (const [id, declaration] of declarations) {
+		try {
+			if (id !== declaration.id) throw new Error(`Process '${id}' changed id after registration`);
+			processes.set(id, compileProcess(declaration));
+		} catch (error) {
+			validationErrors.push(error instanceof Error ? error.message : String(error));
+		}
 	}
-	if (validationErrors.length > 0) {
-		throw new Error(validationErrors.join("; "));
-	}
+	if (validationErrors.length) throw new Error(validationErrors.join("; "));
 
-	const catalog = {
+	return {
 		events,
 		modules: orderedModules,
-		processes: new Map(processes),
+		processes,
 		toolRenderers: new Map(toolRenderers),
-		piContributions: piContributions,
-		modelProviders: modelProviders,
+		piContributions,
+		modelProviders,
 		get: capabilities.get,
 		require: capabilities.require.bind(capabilities),
-	} satisfies ExtensionCatalog;
-	return catalog;
+	};
 }
 
 /** @internal */

@@ -67,7 +67,6 @@ import { getSelectedTurnSummaryForProcess } from "../process-operator-attention.
 import type { ProcessQuestionService } from "../process-question-service.js";
 import type { ProcessSessionReader } from "../process-session-store.js";
 import type { ProcessTitleGenerator } from "../process-title-generator.js";
-import type { ProcessUiRegistry } from "../process-ui-registry.js";
 import type { SessionTransferService } from "../session-transfer-service.js";
 import type { SkillCatalogService } from "../skills/catalog-service.js";
 import type { WorkerSupervisor } from "../supervisor/worker-supervisor.js";
@@ -135,8 +134,6 @@ export interface RouteDeps
 	processDeletion: ProcessDeletionService;
 	/** @internal */
 	processActionRegistry?: ProcessActionRegistry;
-	/** @internal */
-	processUiRegistry?: ProcessUiRegistry;
 	/** @internal */
 	extensionHost?: ExtensionHost;
 	/** @internal */
@@ -376,10 +373,10 @@ export function buildProcessRunDetailsView(
 }
 
 export function processDefinesLeafOutcome(
-	deps: Pick<RouteDeps, "processUiRegistry">,
+	deps: Pick<RouteDeps, "processGraphs">,
 	process: ProcessInstance,
 ): boolean {
-	return deps.processUiRegistry?.getLeafOutcomeDefinition(process.processId) != null;
+	return deps.processGraphs.get(process.processId)?.ui?.leafOutcome != null;
 }
 
 export function getProcessOrReply(

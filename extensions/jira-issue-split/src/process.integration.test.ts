@@ -6,7 +6,6 @@ import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
 import { setupGitLabIntegration } from "@leitwerk-dev/gitlab/testing";
 import jiraExtension, { setupJiraIntegration } from "@leitwerk-dev/jira";
 import { createJiraGitLabLauncher } from "@leitwerk-dev/jira-gitlab-change";
-import { buildProcessWatchers } from "@leitwerk-dev/process-sdk";
 import { fixtureModelProviders } from "@leitwerk-dev/test-support";
 import { createExtensionIntegrationHarness } from "@leitwerk-dev/test-support/integration";
 import { expect, it, onTestFinished } from "vitest";
@@ -20,11 +19,6 @@ it.each([
 	const root = mkdtempSync(join(tmpdir(), "issue-flow-"));
 	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 	const { gitlab, jira } = createSplitSources(root, sourceType);
-	const originalCredentials = jiraIssueSplitProcess.repositoryCredentials;
-	jiraIssueSplitProcess.repositoryCredentials = () => [];
-	onTestFinished(() => {
-		jiraIssueSplitProcess.repositoryCredentials = originalCredentials;
-	});
 	const mapping = { ...createJiraGitLabLauncher().mapping, choices: undefined };
 	const test = await createExtensionIntegrationHarness({
 		execution: "manual",
@@ -60,7 +54,12 @@ it.each([
 				manifest: { id: "jira-gitlab-change", version: "1" },
 				scopedSettings: { settings: [mapping] },
 			},
-			splitter,
+			{
+				...splitter,
+				setupCatalog(api) {
+					api.registerProcess({ ...jiraIssueSplitProcess, repositoryCredentials: () => [] });
+				},
+			},
 			{
 				manifest: { id: "split-model", version: "1" },
 				modelProviders: fixtureModelProviders({
@@ -102,7 +101,8 @@ it.each([
 		expect(response.statusCode, response.body).toBe(200);
 	}
 	await mapRepositories([1], 0);
-	const watcher = buildProcessWatchers(jiraIssueSplitProcess)!.watchers.get("epic_split")!;
+	const watcher = jiraIssueSplitProcess.watchers?.find(({ id }) => id === "epic_split");
+	if (!watcher) throw new Error("Missing epic split watcher");
 	const event = {
 		jiraProfile: "team",
 		gitlabProfile: "team",

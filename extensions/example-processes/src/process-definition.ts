@@ -88,10 +88,8 @@ function promptProcess(processId: string, displayName: string, entry: string) {
 		.entry(entry)
 		.codecs({ params: promptProcessParamsCodec, state: structuralStateCodec })
 		.initialState(createEmptyStructuralProcessState)
-		.ui((api) =>
-			api.leafOutcome(
-				createMarkdownLeafOutcome(`@leitwerk-dev/showcase-processes:${processId}.leaf_outcome`),
-			),
+		.leafOutcome(
+			createMarkdownLeafOutcome(`@leitwerk-dev/showcase-processes:${processId}.leaf_outcome`),
 		);
 }
 

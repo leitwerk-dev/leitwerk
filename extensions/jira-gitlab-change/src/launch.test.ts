@@ -567,7 +567,7 @@ it.each([
 it("authorizes authenticated Jira reads for every LLM workflow turn", () => {
 	const { process } = createJiraGitLabChange({ docker: false });
 	const params = { wikiTopicId: null } as unknown as JiraGitLabParams;
-	for (const { definition: turn } of process.turns.values()) {
+	for (const turn of Object.values(process.turns)) {
 		if (turn.kind !== "llm") continue;
 		const tools = turn.resolveIntegrationTools?.(params, {} as never) ?? turn.integrationTools;
 		expect(tools).toEqual(expect.arrayContaining(["jira_get_source_issue", "jira_get_issue"]));

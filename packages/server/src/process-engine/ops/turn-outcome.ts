@@ -88,7 +88,7 @@ async function buildProcessTurnOutcomeEffectWrites(
 	turnRecords: TurnRecordMarkdownLookup,
 	events?: Pick<RepositoryBundle, "events">["events"],
 ): Promise<WriteBuildResult> {
-	const serverDef = processActionRegistry.getServerDefinition(process.processId);
+	const serverDef = processActionRegistry.getProcessGraph(process.processId)?.server;
 	const handlers = serverDef?.turnOutcomeHandlers.get(payload.turnId) ?? [];
 
 	const { params, state } = processActionRegistry.resolveContextData(process.processId, process);
@@ -528,7 +528,6 @@ export const TurnOutcome = defineOperation<"turn_outcome", TurnOutcomeInput, voi
 				`Turn outcome handlers are not available for process '${ctx.process.processId}'`,
 			);
 		}
-		const processUiRegistry = ctx.deps.getProcessUiRegistry?.();
 		const projects = ctx.deps.projects.listByInstance(input.instanceId);
 		const recordedAt = new Date().toISOString();
 		const baseWrites = createWrites();
@@ -709,8 +708,10 @@ export const TurnOutcome = defineOperation<"turn_outcome", TurnOutcomeInput, voi
 						turnRecordId: payload.turnRecordId,
 					}
 				: null;
+		const leafOutcomeDefinition = ctx.deps.processGraphs.get(ctx.process.processId)?.ui
+			?.leafOutcome;
 		const leafOutcomeCaptureTarget =
-			processUiRegistry && ctx.deps.sessionReader
+			leafOutcomeDefinition && ctx.deps.sessionReader
 				? (payload.pathType ?? "primary") === "primary" &&
 					nextPrimaryLeaf &&
 					!sameEntryRef(previousPrimaryLeaf, nextPrimaryLeaf) &&
@@ -735,7 +736,7 @@ export const TurnOutcome = defineOperation<"turn_outcome", TurnOutcomeInput, voi
 							? automaticLeafOutcomeCaptureTarget
 							: null
 				: null;
-		if (leafOutcomeCaptureTarget && processUiRegistry && ctx.deps.sessionReader) {
+		if (leafOutcomeCaptureTarget && leafOutcomeDefinition && ctx.deps.sessionReader) {
 			const capturedProcess = {
 				...ctx.process,
 				...mergedWrites.processPatch,
@@ -752,7 +753,7 @@ export const TurnOutcome = defineOperation<"turn_outcome", TurnOutcomeInput, voi
 				process: capturedProcess,
 				projects,
 				processActionRegistry,
-				processUiRegistry,
+				leafOutcomeDefinition,
 				turnRecords: ctx.deps.turnRecords,
 				sessionReader: ctx.deps.sessionReader,
 				leaf: leafOutcomeCaptureTarget,

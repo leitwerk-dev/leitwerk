@@ -11,23 +11,12 @@ import type {
 	ProcessProject,
 	ProcessSemanticEntryRefKey,
 	ProcessTurnRecord,
+	ProcessTurnTransition,
 	TurnId,
 	TurnProgressReport,
 } from "@leitwerk-dev/domain";
 import type { WatcherPresentationField } from "@leitwerk-dev/protocol";
-import type { CapabilityToken } from "./capabilities.js";
-import type { ExternalWrites } from "./external-writes.js";
-import type { FormDefinition } from "./form-contract.js";
-import type { ScopedSettingsDeclaration } from "./scoped-settings.js";
-
-export type { FormDefinition, FormFieldDefinition } from "./form-contract.js";
-
-import type {
-	LlmTurnDefinition,
-	ProcessEffectPlan,
-	ProcessLifecycleEffects,
-	TurnDefinition,
-} from "./define-process.js";
+import type { ActionFormDefinition as FormDefinition } from "@leitwerk-dev/protocol/form-contract";
 import type {
 	LauncherCardMetadata,
 	LauncherFieldOptionDefinition,
@@ -35,9 +24,19 @@ import type {
 	LauncherSchemaDefinition,
 	LauncherValidationError,
 	UiLauncherSummaryBase,
-} from "./launcher-contract.js";
+} from "@leitwerk-dev/protocol/launcher-contract";
+import type { CapabilityToken } from "./capabilities.js";
+import type {
+	LlmTurnDefinition,
+	ProcessEffectPlan,
+	ProcessLifecycleEffects,
+	TurnDefinition,
+} from "./define-process.js";
+import type { ExternalWrites } from "./external-writes.js";
 import type { MappedTurnIteration } from "./mapped-turn.js";
 import type { ModelProviderSet } from "./model-provider.js";
+import type { ProcessGraphView } from "./process-graph.js";
+import type { ScopedSettingsDeclaration } from "./scoped-settings.js";
 import type {
 	ServerExtensionEventMap,
 	ServerExtensionEventPayloadInputMap,
@@ -45,12 +44,19 @@ import type {
 import type { ToolCallRendererDefinition } from "./tool-renderers.js";
 import type {
 	EventBus,
+	HumanTurnActionView,
+	HumanTurnExternalTrigger,
 	PiTreeEntry,
 	ProcessActionPreviewDefinition,
 	ProcessActionSchedulingDefinition,
 	ProcessPiConfig,
 	TurnOptions,
 } from "./types.js";
+
+export type {
+	ActionFormDefinition as FormDefinition,
+	ActionFormFieldDefinition as FormFieldDefinition,
+} from "@leitwerk-dev/protocol/form-contract";
 
 /** @public */
 export interface Codec<T> {
@@ -59,6 +65,16 @@ export interface Codec<T> {
 	/** @public */
 	serialize(value: T): unknown;
 }
+
+/** @internal */
+export const emptyParamsCodec: Codec<Record<string, never>> = {
+	parse() {
+		return {};
+	},
+	serialize(value) {
+		return value;
+	},
+};
 
 /** @internal */
 export interface LauncherModelProfileSummary {
@@ -857,53 +873,32 @@ export type WorkerTurnHandler<TParams = unknown, TState = unknown> = (
 ) => Promise<void>;
 
 /** @internal */
-export interface ServerProcessAPI<TParams = unknown, TState = unknown> {
-	/** @internal */
-	action(def: ProcessActionDefinition<TParams, TState>): void;
-	/** @internal */
-	onTurnOutcome(
-		turnId: string,
-		handler: (
-			event: ProcessTurnOutcomeEvent,
-			ctx: ServerProcessContext<TParams, TState>,
-		) => void | Promise<void>,
-	): void;
-	/** @internal */
-	onCleanup(handler: ProcessCleanupHandler<TParams, TState>): void;
-}
+export type ServerTurnOutcomeHandler<TParams = unknown, TState = unknown> = (
+	event: ProcessTurnOutcomeEvent,
+	ctx: ServerProcessContext<TParams, TState>,
+) => void | Promise<void>;
 
 /** @internal */
-export interface WorkerProcessAPI<TParams = unknown, TState = unknown> {
+export interface BuiltServerProcessDefinition<TParams = unknown, TState = unknown> {
 	/** @internal */
-	start(turnId: TurnId): void;
+	actions: ReadonlyMap<string, ProcessActionDefinition<TParams, TState>>;
 	/** @internal */
-	turn(turnId: TurnId, handler: WorkerTurnHandler<TParams, TState>): void;
-}
-
-/** @public */
-export interface UiProcessAPI<TParams = unknown, TState = unknown> {
+	turnOutcomeHandlers: ReadonlyMap<string, readonly ServerTurnOutcomeHandler<TParams, TState>[]>;
 	/** @internal */
-	leafOutcome(def: ProcessLeafOutcomeDefinition<TParams, TState>): void;
-}
-
-/** @public */
-export interface ProcessLauncherAPI<TParams = unknown> {
-	/** @public */
-	launcher(def: ProcessLauncherDefinition<TParams>): void;
-}
-
-/** @public */
-export interface ProcessWatcherAPI<TParams = unknown> {
-	/** @public */
-	watcher<TEvent = unknown, TConfig = unknown>(
-		def: ProcessWatcherDefinition<TParams, TEvent, TConfig>,
-	): void;
+	cleanupHandlers: readonly ProcessCleanupHandler<TParams, TState>[];
 }
 
 /** @public */
 export interface ProcessTurnBinding<TTurn = TurnDefinition> {
 	/** @public */
 	definition: TTurn;
+	/** @internal */
+	readonly transitions: readonly ProcessTurnTransition[];
+	/** @internal */
+	readonly humanView?: {
+		actions: readonly HumanTurnActionView[];
+		externalTriggers: readonly HumanTurnExternalTrigger[];
+	};
 }
 
 /** @public */
@@ -999,9 +994,9 @@ export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown>
 	/** @public */
 	displayName: string;
 	/** Primary entry used when a launch does not select a start turn explicitly. @public */
-	entryTurnId: TurnId;
+	entry: TurnId;
 	/** Additional entry turns that launchers may select explicitly. @public */
-	alternateEntryTurnIds?: readonly TurnId[];
+	alternateEntries?: readonly TurnId[];
 	/**
 	 * Optional author-declared happy path: the ordered spine of turns a successful
 	 * run walks through. Flow diagrams render this as the main line and hang every
@@ -1011,7 +1006,7 @@ export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown>
 	/** @public */
 	happyPath?: readonly TurnId[];
 	/** @public */
-	turns: ReadonlyMap<TurnId, ProcessTurnBinding<TurnDefinition<TParams, TState>>>;
+	turns: Record<TurnId, TurnDefinition<TParams, TState>>;
 	/** @public */
 	paramsCodec: Codec<TParams>;
 	/** @public */
@@ -1048,15 +1043,53 @@ export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown>
 	/** @public */
 	piConfig?: ProcessPiConfig;
 	/** @internal */
-	server?: (api: ServerProcessAPI<TParams, TState>) => void;
+	server?: {
+		/** @internal */
+		actions?: readonly ProcessActionDefinition<TParams, TState>[];
+		/** @internal */
+		turnOutcomeHandlers?: Readonly<
+			Record<
+				string,
+				| ServerTurnOutcomeHandler<TParams, TState>
+				| readonly ServerTurnOutcomeHandler<TParams, TState>[]
+			>
+		>;
+		/** @internal */
+		cleanupHandlers?: readonly ProcessCleanupHandler<TParams, TState>[];
+	};
 	/** @internal */
-	worker?: (api: WorkerProcessAPI<TParams, TState>) => void;
+	worker?: {
+		/** @internal */
+		turns?: Readonly<Record<TurnId, WorkerTurnHandler<TParams, TState>>>;
+	};
 	/** @public */
-	ui?: (api: UiProcessAPI<TParams, TState>) => void;
+	ui?: {
+		/** @internal */
+		leafOutcome?: ProcessLeafOutcomeDefinition<TParams, TState> | null;
+	};
 	/** @public */
-	launchers?: (api: ProcessLauncherAPI<TParams>) => void;
+	launchers?: readonly ProcessLauncherDefinition<TParams>[];
 	/** @public */
-	watchers?: (api: ProcessWatcherAPI<TParams>) => void;
+	watchers?: readonly ProcessWatcherDefinition<TParams, unknown, unknown>[];
+}
+
+/** Catalog entry compiled from the final process declaration. @public */
+export interface CompiledProcess<TParams = unknown, TState = unknown>
+	extends Omit<
+		ExtensionProcessDefinition<TParams, TState>,
+		"entry" | "alternateEntries" | "turns" | "server" | "worker" | "launchers" | "watchers"
+	> {
+	/** @internal */
+	readonly graph: ProcessGraphView;
+	readonly entryTurnId: TurnId;
+	readonly alternateEntryTurnIds: readonly TurnId[];
+	readonly turns: ReadonlyMap<TurnId, ProcessTurnBinding<TurnDefinition<TParams, TState>>>;
+	/** @internal */
+	readonly server: BuiltServerProcessDefinition<TParams, TState>;
+	/** @internal */
+	readonly workerTurns: ReadonlyMap<TurnId, WorkerTurnHandler<TParams, TState>>;
+	readonly launchers: ReadonlyMap<string, ProcessLauncherDefinition<TParams>>;
+	readonly watchers: ReadonlyMap<string, ProcessWatcherDefinition<TParams, unknown, unknown>>;
 }
 
 /** @public */

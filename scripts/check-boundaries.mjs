@@ -21,11 +21,6 @@ const SOURCE_FILE_EXTENSIONS = new Set([
 	".cjs",
 	".svelte",
 ]);
-const FORBIDDEN_PROCESS_SDK_INTERNAL_PATTERNS = [
-	"@leitwerk-dev/process-sdk/internal",
-	"markDefinedProcess",
-	"setProcessTurnTransitions",
-];
 const EXTENSION_UI_ALLOWED_RUNTIME_BARE_SPECIFIERS = new Set([
 	"@leitwerk-dev/process-sdk/leaf-outcome-renderer",
 ]);
@@ -56,7 +51,6 @@ function main() {
 		...checkServerProcessModelPolicyBoundary(rootDir),
 		...checkWorkerProductionSurfaceForTestHelpers(rootDir),
 		...checkWorkerRuntimeInternalBoundaries(rootDir),
-		...checkProcessSdkInternalEscapeHatches(rootDir),
 		...checkServerTestGraphShapedFixtures(rootDir),
 	];
 
@@ -395,25 +389,6 @@ function checkWorkerRuntimeInternalBoundaries(rootDir) {
 					violations.push(
 						`${relativeToRoot(filePath)} must not import internal module '${specifier}'`,
 					);
-				}
-			}
-		}
-	}
-	return violations;
-}
-
-function checkProcessSdkInternalEscapeHatches(rootDir) {
-	const violations = [];
-	for (const relativeDir of ["packages/server", "extensions", "tests"]) {
-		const absoluteDir = path.join(rootDir, relativeDir);
-		if (!existsSync(absoluteDir)) {
-			continue;
-		}
-		for (const filePath of walkSourceFiles(absoluteDir)) {
-			const sourceText = readFileSync(filePath, "utf8");
-			for (const forbidden of FORBIDDEN_PROCESS_SDK_INTERNAL_PATTERNS) {
-				if (sourceText.includes(forbidden)) {
-					violations.push(`${relativeToRoot(filePath)} must not reference '${forbidden}'`);
 				}
 			}
 		}

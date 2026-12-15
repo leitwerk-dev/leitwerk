@@ -10,7 +10,6 @@ import {
 } from "./define-process.js";
 import {
 	assertValidLlmTurnDefinition,
-	createRootBranchReviewTurn,
 	isAutomaticTurnDefinition,
 	isExternalTurnDefinition,
 	isHumanTurnDefinition,
@@ -64,8 +63,8 @@ function makeHumanTurn(overrides: Partial<HumanTurnDefinition> = {}): HumanTurnD
 	return humanTurn({
 		description: "Review the plan",
 		actions: {
-			approve_plan: { acceptanceState: "accepted" },
-			request_revision: { acceptanceState: "requires_changes" },
+			approve_plan: { label: "Approve", acceptanceState: "accepted" },
+			request_revision: { label: "Revise", acceptanceState: "requires_changes" },
 		},
 		notesFields: [{ id: "message", label: "Review notes" }],
 		...overrides,
@@ -196,27 +195,10 @@ describe("turn semantics", () => {
 		expect(automaticErrors).toEqual([expect.stringContaining("summary")]);
 	});
 
-	it("creates root-branch review turns as a reusable pattern", () => {
-		const reviewTurn = createRootBranchReviewTurn({
-			description: "Review the implementation",
-			availableTools: [],
-			context: "fresh",
-			prompt: async () => "review",
-			outcomes: {
-				reviewed: {
-					description: "Reviewed",
-					parameters: {},
-				},
-			},
-		});
-
-		expect(reviewTurn).toMatchObject({
-			kind: "llm",
-			completionMode: "turn_end",
-			branchType: "root_branch",
-			restorePrimaryLeafAfterTurn: true,
-		});
+	it("starts root-branch turns at the session root and restores the primary leaf", () => {
+		const reviewTurn = makeLlmTurn({ branchType: "root_branch", context: "fresh" });
 		expect(resolveLlmTurnStartSelection(reviewTurn)).toEqual({ kind: "session_root" });
+		expect(resolveLlmTurnRestorePrimaryLeafAfterTurn(reviewTurn)).toBe(true);
 		expect(validateLlmTurnDefinition("run_llm_review", reviewTurn)).toEqual([]);
 	});
 
@@ -332,6 +314,7 @@ describe("turn semantics", () => {
 				makeHumanTurn({
 					actions: {
 						approve_plan: {
+							label: "Approve",
 							acceptanceState: "accepted",
 							preview: { kind: "trigger", trigger: "   " },
 						},
@@ -346,6 +329,7 @@ describe("turn semantics", () => {
 				makeHumanTurn({
 					actions: {
 						approve_plan: {
+							label: "Approve",
 							acceptanceState: "accepted",
 							externalTriggers: [
 								{
@@ -356,6 +340,7 @@ describe("turn semantics", () => {
 							],
 						},
 						request_revision: {
+							label: "Revise",
 							acceptanceState: "requires_changes",
 							externalTriggers: [
 								{

@@ -1,4 +1,4 @@
-import { defineProcess, type ProcessActionDefinition } from "@leitwerk-dev/process-sdk";
+import { compileProcess, type ProcessActionDefinition } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { planProcessAction } from "./process-action-planner.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
@@ -11,7 +11,7 @@ function buildRegistry(action: ProcessActionDefinition) {
 		processes: new Map([
 			[
 				"ticket_issue_process",
-				defineProcess({
+				compileProcess({
 					id: "ticket_issue_process",
 					displayName: "Implement Ticket Issue",
 					entry: "plan_review",
@@ -47,9 +47,7 @@ function buildRegistry(action: ProcessActionDefinition) {
 						serialize: (value: unknown) => value,
 					},
 					initialState: () => ({}),
-					server(api) {
-						api.action(action);
-					},
+					server: { actions: [action] },
 				}),
 			],
 		]),

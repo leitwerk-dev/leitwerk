@@ -23,7 +23,15 @@ import { createIpcHandler } from "./ipc-handler.js";
 import { createWorkerSupervisor } from "./worker-supervisor.js";
 import { createWorkerWebSocketIpcManager } from "./worker-websocket-ipc.js";
 
-function storageFixture(extensionSize = "50Gi", afterRecord?: () => Promise<void>) {
+function storageFixture({
+	extensionSize = "50Gi",
+	afterRecord,
+	docker = false,
+}: {
+	extensionSize?: string;
+	afterRecord?: () => Promise<void>;
+	docker?: boolean;
+} = {}) {
 	const deps = createTestDeps();
 	const config = getDefaultConfig();
 	config.workers.runner = "kubernetes";
@@ -32,6 +40,7 @@ function storageFixture(extensionSize = "50Gi", afterRecord?: () => Promise<void
 		entry: "start",
 		turns: { start: createFixtureAutomaticTurn() },
 	});
+	definition.runtime = { docker };
 	definition.resolveStorageSize = ({ params, projects }) => {
 		expect(params).toEqual({});
 		expect(projects.map((project) => project.key)).toEqual(["repo"]);
@@ -105,7 +114,7 @@ function storageFixture(extensionSize = "50Gi", afterRecord?: () => Promise<void
 		await supervisor.detachAll("test complete");
 		closeDatabase(deps.db);
 	});
-	return { deps, config, definition, process, supervisor, ensure, launch, webSocketIpc };
+	return { deps, config, process, supervisor, ensure, launch, webSocketIpc };
 }
 
 describe("createWorkerSupervisor", () => {
@@ -113,8 +122,7 @@ describe("createWorkerSupervisor", () => {
 		false,
 		true,
 	])("resolves current profile budgets when a retained Docker=%s process starts", async (docker) => {
-		const t = storageFixture();
-		t.definition.runtime = { docker };
+		const t = storageFixture({ docker });
 		if (!t.config.kubernetes) throw new Error("Expected Kubernetes config");
 		t.config.kubernetes.docker = { worker_runtime_profile: "docker_vm" };
 		t.config.worker_runtime_profiles = {
@@ -141,14 +149,14 @@ describe("createWorkerSupervisor", () => {
 		"hook",
 		"derivation",
 	] as const)("sends durable acceptance and replay over IPC despite %s failure", async (failure) => {
-		const t = storageFixture(
-			"50Gi",
-			failure === "hook"
-				? async () => {
-						throw new Error("Hook failed");
-					}
-				: undefined,
-		);
+		const t = storageFixture({
+			afterRecord:
+				failure === "hook"
+					? async () => {
+							throw new Error("Hook failed");
+						}
+					: undefined,
+		});
 		await t.supervisor.spawnWorker(t.process.id);
 		const input = t.launch.mock.calls[0]?.[0];
 		if (!input) throw new Error("Missing worker launch");
@@ -234,7 +242,7 @@ describe("createWorkerSupervisor", () => {
 	});
 
 	it("fails startup before provisioning or launching for an invalid extension size", async () => {
-		const t = storageFixture("invalid");
+		const t = storageFixture({ extensionSize: "invalid" });
 		await expect(t.supervisor.spawnWorker(t.process.id)).rejects.toThrow(
 			"Worker runtime start failed",
 		);

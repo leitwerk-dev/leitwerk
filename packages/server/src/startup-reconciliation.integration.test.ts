@@ -44,12 +44,6 @@ const startupTestProcess = defineProcess<Record<string, never>, Record<string, n
 	initialState() {
 		return {};
 	},
-	worker(proc) {
-		proc.start("startup_plan_turn");
-		proc.turn("startup_plan_turn", async (run) => {
-			await run.turn(startupPlanTurn);
-		});
-	},
 });
 
 const startupTestExtension: LeitwerkExtensionModule = {

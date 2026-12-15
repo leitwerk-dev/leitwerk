@@ -1,92 +1,38 @@
-import type { TurnId } from "@leitwerk-dev/domain";
-import {
-	type BuiltWorkerProcessDefinition,
-	createWorkerProcessBuilder,
-	type ExtensionProcessDefinition,
-	type ProcessPiConfig,
-	type ProcessTurnBinding,
-	type TurnDefinition,
-} from "@leitwerk-dev/process-sdk";
+import type { CompiledProcess, ProcessRuntimeCapabilities } from "@leitwerk-dev/process-sdk";
 import type { ExtensionCatalog } from "./extension-loader.js";
 
-/** @internal */
-export interface RuntimeProcessDefinitionBuildOptions<TParams = unknown, TState = unknown> {
-	/** @internal */
-	params?: TParams;
-	/** @internal */
-	state?: TState;
+interface StoredProcessData {
+	paramsJson?: string | null;
+	stateJson?: string | null;
 }
 
-/**
- * Resolved worker process definition with params and state ready for runtime.
- */
-/** @internal */
-export interface ResolvedWorkerProcess<TParams = unknown, TState = unknown> {
+/** Worker process with decoded params and state. @internal */
+export interface ResolvedWorkerProcess<TParams = unknown, TState = unknown>
+	extends Pick<
+		CompiledProcess<TParams, TState>,
+		| "entryTurnId"
+		| "turns"
+		| "workerTurns"
+		| "repositoryCredentials"
+		| "pinnedRepositoryCheckout"
+		| "piConfig"
+	> {
 	/** @internal */
 	processId: string;
 	/** @internal */
-	startTurnId: TurnId;
-	/** @internal */
-	turns: ReadonlyMap<TurnId, ProcessTurnBinding<TurnDefinition<TParams, TState>>>;
-	/** @internal */
-	definition: BuiltWorkerProcessDefinition;
-	/** @internal */
-	repositoryCredentials?: ExtensionProcessDefinition<TParams, TState>["repositoryCredentials"];
-	/** @internal */
-	pinnedRepositoryCheckout?: ExtensionProcessDefinition<
-		TParams,
-		TState
-	>["pinnedRepositoryCheckout"];
-	/** @internal */
-	runtime: {
-		/** @internal */
-		readonly developmentTools: boolean;
-		/** @internal */
-		readonly repositoryCheckout?: "eager" | "on_demand" | "none";
-		/** @internal */
-		readonly repositorySubmodules?: "best_effort";
-		/** @internal */
-		readonly docker: boolean;
-	};
+	runtime: ProcessRuntimeCapabilities &
+		Required<Pick<ProcessRuntimeCapabilities, "developmentTools" | "docker">>;
 	/** @internal */
 	params: TParams;
 	/** @internal */
 	state: TState;
-	/** @internal */
-	piConfig?: ProcessPiConfig;
 }
 
-/**
- * Build a ResolvedWorkerProcess directly from an extension process definition.
- * Resolves params/state from options or codec defaults. Parses paramsJson/stateJson
- * when provided.
- */
-/** @internal */
+/** Stored JSON takes precedence over explicit test values and codec defaults. @internal */
 export function buildWorkerRuntimeDefinition<TParams = unknown, TState = unknown>(
-	extensionProcess: ExtensionProcessDefinition<TParams, TState>,
-	options?: RuntimeProcessDefinitionBuildOptions<TParams, TState> & {
-		/** @internal */
-		paramsJson?: string | null;
-		/** @internal */
-		stateJson?: string | null;
-	},
-): ResolvedWorkerProcess<TParams, TState> | undefined {
-	if (!extensionProcess.worker) {
-		return undefined;
-	}
-
-	const proc = createWorkerProcessBuilder<TParams, TState>();
-	extensionProcess.worker(proc);
-	const built = proc.getDefinition();
-	if (built.startTurnId === null) {
-		return undefined;
-	}
-	if (built.startTurnId !== extensionProcess.entryTurnId) {
-		throw new Error(
-			`Worker process '${extensionProcess.id}' declares start turn '${built.startTurnId}' but the process entry turn is '${extensionProcess.entryTurnId}'`,
-		);
-	}
-
+	extensionProcess: CompiledProcess<TParams, TState>,
+	options?: StoredProcessData & { params?: TParams; state?: TState },
+): ResolvedWorkerProcess<TParams, TState> {
 	let params: TParams;
 	if (options?.paramsJson) {
 		params = extensionProcess.paramsCodec.parse(JSON.parse(options.paramsJson));
@@ -107,9 +53,9 @@ export function buildWorkerRuntimeDefinition<TParams = unknown, TState = unknown
 
 	return {
 		processId: extensionProcess.id,
-		startTurnId: extensionProcess.entryTurnId,
+		entryTurnId: extensionProcess.entryTurnId,
 		turns: extensionProcess.turns,
-		definition: built as BuiltWorkerProcessDefinition,
+		workerTurns: extensionProcess.workerTurns,
 		repositoryCredentials: extensionProcess.repositoryCredentials,
 		pinnedRepositoryCheckout: extensionProcess.pinnedRepositoryCheckout,
 		runtime: {
@@ -128,26 +74,12 @@ export function buildWorkerRuntimeDefinition<TParams = unknown, TState = unknown
 	};
 }
 
-/**
- * Create a resolver that returns a ResolvedWorkerProcess from the catalog.
- */
 /** @internal */
 export function createCatalogWorkerDefinitionResolver(
 	catalog: Pick<ExtensionCatalog, "processes">,
-): (
-	processId: string,
-	opts?: {
-		/** @internal */
-		paramsJson?: string | null;
-		/** @internal */
-		stateJson?: string | null;
-	},
-) => ResolvedWorkerProcess | undefined {
+): (processId: string, opts?: StoredProcessData) => ResolvedWorkerProcess | undefined {
 	return (processId, opts) => {
 		const extensionProcess = catalog.processes.get(processId);
-		if (!extensionProcess) {
-			return undefined;
-		}
-		return buildWorkerRuntimeDefinition(extensionProcess, opts);
+		return extensionProcess && buildWorkerRuntimeDefinition(extensionProcess, opts);
 	};
 }

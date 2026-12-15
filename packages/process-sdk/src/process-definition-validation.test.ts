@@ -1,14 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
 	automaticTurn,
+	compileProcess,
 	type DefinedProcessInput,
-	defineProcess,
 	humanTurn,
 	type LlmTurnDefinition,
 	llmTurn,
-	validateProcessDefinition,
 } from "./define-process.js";
-import { flow } from "./flow.js";
 
 type Data = Record<string, never>;
 const codec = { parse: (): Data => ({}), serialize: (value: Data) => value };
@@ -41,33 +39,17 @@ function llmDeclaration(
 	});
 }
 
-function rejection(define: () => unknown): string {
+function rejection(compile: () => unknown): string {
 	try {
-		define();
+		compile();
 	} catch (error) {
 		if (!(error instanceof Error)) throw error;
 		return error.message;
 	}
-	throw new Error("Expected definition to reject invalid declarations");
+	throw new Error("Expected invalid process declarations to fail compilation");
 }
 
-describe.each([
-	{ name: "record", define: (input: DefinedProcessInput<Data, Data>) => defineProcess(input) },
-	{
-		name: "fluent",
-		define(input: DefinedProcessInput<Data, Data>) {
-			const builder = flow
-				.process<Data, Data>(input.id)
-				.displayName(input.displayName)
-				.entry(input.entry)
-				.codecs({ params: input.paramsCodec, state: input.stateCodec })
-				.initialState(input.initialState);
-			for (const [id, definition] of Object.entries(input.turns)) builder.turn({ id, definition });
-			if (input.happyPath) builder.happyPath(...input.happyPath);
-			return builder.define();
-		},
-	},
-])("$name process definitions", ({ define }) => {
+describe("process definition validation", () => {
 	it("collects independent declaration, routing, readiness, and product errors with context", () => {
 		const input = declaration({
 			invalid_parameter: llmDeclaration("Invalid parameter", {
@@ -96,9 +78,17 @@ describe.each([
 				description: "External routes",
 				actions: { finish: { label: "Finish", acceptanceState: "accepted", complete: true } },
 				externalActions: {
-					first: { id: "first", source: { kind: "first" }, to: "missing_external_first" },
-					second: { id: "second", source: { kind: "second" }, to: "missing_external_second" },
-					ungated: { id: "ungated", source: { kind: "ungated" }, to: "consumer" },
+					first: {
+						id: "first",
+						source: { kind: "first", config: {} },
+						to: "missing_external_first",
+					},
+					second: {
+						id: "second",
+						source: { kind: "second", config: {} },
+						to: "missing_external_second",
+					},
+					ungated: { id: "ungated", source: { kind: "ungated", config: {} }, to: "consumer" },
 				},
 			}),
 			consumer: llmDeclaration("Consumer", {
@@ -106,7 +96,7 @@ describe.each([
 				turnEnd: { outcome: "done", params: {}, complete: true },
 			}),
 		});
-		const message = rejection(() => define(input));
+		const message = rejection(() => compileProcess(input));
 		for (const reason of [
 			/Process 'validated_process'.*turn 'invalid_parameter'.*invalid minimum.*string/,
 			/Process 'validated_process'.*turn 'invalid_route'.*unknown turn 'missing_first'/,
@@ -129,34 +119,12 @@ describe.each([
 			}),
 		});
 		input.happyPath = ["start", "done"];
-		const message = rejection(() => define(input));
+		const message = rejection(() => compileProcess(input));
 		expect(message).toMatch(/start.*must declare at least one outcome tool or a turnEnd result/);
 		expect(message).not.toContain("not connected");
 	});
 
-	it("rejects routing mutations that disconnect the declared happy path", () => {
-		const start = llmDeclaration("Start", {
-			turnEnd: { outcome: "ready", params: {}, to: "done" },
-		});
-		const input = declaration({
-			start,
-			done: humanTurn({
-				description: "Done",
-				actions: { finish: { label: "Finish", acceptanceState: "accepted", complete: true } },
-			}),
-		});
-		input.happyPath = ["start", "done"];
-		const process = define(input);
-		expect(validateProcessDefinition(process)).toEqual([]);
-
-		start.turnEnd = { outcome: "ready", params: {}, complete: true };
-
-		const disconnected = /happy path segment 'start' -> 'done' is not connected/;
-		expect(validateProcessDefinition(process)).toEqual([expect.stringMatching(disconnected)]);
-		expect(() => define(input)).toThrow(disconnected);
-	});
-
-	it("validates and revalidates mapped declarations without executing author callbacks", () => {
+	it("compiles mapped declarations without executing author callbacks", () => {
 		const unexpected = (): never => {
 			throw new Error("Author callback executed during validation");
 		};
@@ -182,8 +150,8 @@ describe.each([
 		});
 		input.paramsCodec = input.stateCodec = { parse: unexpected, serialize: unexpected };
 		input.initialState = unexpected;
-		input.server = input.worker = unexpected;
-		const process = define(input);
-		expect(validateProcessDefinition(process)).toEqual([]);
+		input.server = { turnOutcomeHandlers: { mapped: unexpected }, cleanupHandlers: [unexpected] };
+		input.worker = { turns: { mapped: unexpected } };
+		expect(() => compileProcess(input)).not.toThrow();
 	});
 });

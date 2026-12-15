@@ -11,11 +11,9 @@ import type {
 	ProcessToolOutcomeSpec,
 	TurnDefinition,
 } from "./define-process.js";
-import { llmTurn } from "./define-process.js";
 import { validateMappedTurn } from "./mapped-turn.js";
 import { compileOutcomeParameters } from "./outcome-schema.js";
 import { validatePiBuiltInToolArray } from "./pi-config.js";
-import { REQUIRED_MARKDOWN_RESULT_TURN_RESULT } from "./tool-renderers.js";
 import {
 	type ProcessActionPreviewDefinition,
 	type ProcessActionSchedulingDefinition,
@@ -464,13 +462,19 @@ export function validateTurnDefinition<TParams = unknown, TState = unknown>(
 	turnId: string,
 	turnDef: TurnDefinition<TParams, TState>,
 ): string[] {
-	return isLlmTurnDefinition(turnDef)
-		? validateLlmTurnDefinition(turnId, turnDef)
-		: isAutomaticTurnDefinition(turnDef)
-			? validateAutomaticTurnDefinition(turnId, turnDef)
-			: isHumanTurnDefinition(turnDef)
-				? validateHumanTurnDefinition(turnId, turnDef)
-				: validateExternalTurnDefinition(turnId, turnDef);
+	const kind = turnDef.kind;
+	switch (kind) {
+		case "llm":
+			return validateLlmTurnDefinition(turnId, turnDef);
+		case "automatic":
+			return validateAutomaticTurnDefinition(turnId, turnDef);
+		case "human":
+			return validateHumanTurnDefinition(turnId, turnDef);
+		case "external":
+			return validateExternalTurnDefinition(turnId, turnDef);
+		default:
+			return [`Unknown turn kind '${kind}'`];
+	}
 }
 
 /** @internal */
@@ -480,39 +484,4 @@ export function assertValidLlmTurnDefinition<
 	TState = unknown,
 >(turnId: string, turnDef: LlmTurnDefinition<TOutcome, TParams, TState>): void {
 	assertNoValidationErrors(validateLlmTurnDefinition(turnId, turnDef));
-}
-
-/** @internal */
-export function createRootBranchReviewTurn<
-	TOutcome extends string,
-	TParams = unknown,
-	TState = unknown,
->(
-	def: Omit<
-		LlmTurnDefinition<TOutcome, TParams, TState>,
-		"kind" | "branchType" | "completionMode" | "startFrom" | "restorePrimaryLeafAfterTurn"
-	> &
-		Partial<
-			Pick<
-				LlmTurnDefinition<TOutcome, TParams, TState>,
-				"completionMode" | "startFrom" | "restorePrimaryLeafAfterTurn"
-			>
-		>,
-): LlmTurnDefinition<TOutcome, TParams, TState> {
-	const {
-		completionMode = "turn_end",
-		startFrom = { kind: "session_root" },
-		restorePrimaryLeafAfterTurn = true,
-		turnResultMarkdown = REQUIRED_MARKDOWN_RESULT_TURN_RESULT,
-		...rest
-	} = def;
-
-	return llmTurn({
-		completionMode,
-		branchType: "root_branch",
-		startFrom,
-		restorePrimaryLeafAfterTurn,
-		turnResultMarkdown,
-		...rest,
-	});
 }

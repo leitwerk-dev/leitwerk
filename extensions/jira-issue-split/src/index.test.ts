@@ -16,8 +16,8 @@ const config = {
 it("uses the renamed extension while preserving durable process and watcher identities", () => {
 	expect(splitter.manifest.id).toBe("jira-issue-split");
 	expect(jiraIssueSplitProcess.id).toBe("jira_epic_split_process");
-	expect(jiraIssueSplitProcess.entryTurnId).toBe("read_epic");
-	expect([...jiraIssueSplitProcess.turns.keys()]).toEqual([
+	expect(jiraIssueSplitProcess.entry).toBe("read_epic");
+	expect(Object.keys(jiraIssueSplitProcess.turns)).toEqual([
 		"read_epic",
 		"discover_candidates",
 		"assess_repository",
@@ -45,7 +45,7 @@ it("requires revision before approving a saved draft containing internal referen
 			issueType: "Story",
 		}),
 	];
-	const review = jiraIssueSplitProcess.turns.get("batch_review")?.definition;
+	const review = jiraIssueSplitProcess.turns.batch_review;
 	if (review?.kind !== "human") throw new Error("Expected human review");
 	const approve = review.actions.approve_batch.effect;
 	if (!approve) throw new Error("Expected approval validation");

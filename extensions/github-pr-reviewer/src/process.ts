@@ -1,4 +1,4 @@
-import { flow } from "@leitwerk-dev/process-sdk";
+import { type ExtensionProcessDefinition, flow } from "@leitwerk-dev/process-sdk";
 import { prepareReviewDiff, verifyCheckout } from "./diff.js";
 import { anchorKey, findingProperties, type OpenFinding, parseReport } from "./report.js";
 import { AWAIT, PROCESS_ID, source } from "./scope.js";
@@ -212,11 +212,12 @@ const definition = flow
 	.define();
 
 /** @internal */
-export const process = Object.assign(definition, {
+export const process: ExtensionProcessDefinition<Params, State> = {
+	...definition,
 	pinnedRepositoryCheckout: ({ params, state }) => ({
 		projectKey: "repo",
 		ref: `refs/pull/${params.prNumber}/head`,
 		headSha: state.revision.headSha,
 		mergeBaseSha: state.revision.mergeBaseSha,
 	}),
-} satisfies Pick<typeof definition, "pinnedRepositoryCheckout">);
+};

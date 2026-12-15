@@ -82,7 +82,24 @@ Server-owned integrations, credentials, and polling belong in `setupServer`, nev
 
 ## Process definitions and turns
 
-Author processes with the fluent `flow` builders (`flow.process<Params, State>(id)`), or with lower-level declarative primitives (`defineProcess`, `llmTurn`, `humanTurn`, `automaticTurn`, `routeTurnOutcomes`). Both validate turn metadata, route targets, product publishers, entry turns, happy paths, and action forms immediately and report independent errors together without executing codecs, prompts, or callbacks. Catalog admission repeats validation and enforces unique process IDs.
+`defineProcess<Params, State>(...)` and `flow.process(...).define()` return a plain `ExtensionProcessDefinition`. Compose it with normal TypeScript objects, then call `api.registerProcess(definition)` in `setupCatalog`. Each process ID must be unique.
+
+After all catalog hooks return, Leitwerk validates each declaration and compiles its routes, action previews, and handlers together. It reports independent entry, turn, routing, product, happy path, and form errors without running codecs, prompts, or handlers. Treat the declaration as read-only after setup.
+
+### Migrating process declarations
+
+| Before | Declaration |
+| --- | --- |
+| `process.entryTurnId` and `process.alternateEntryTurnIds` | `process.entry` and `process.alternateEntries` |
+| `process.turns.get(id)?.definition` | `process.turns[id]` |
+| Launcher and watcher registration callbacks | `launchers: [launcher]` and `watchers: [watcher]` |
+| UI registration callback | `ui: { leafOutcome }` |
+| `routeTurnOutcomes(base, routes)` | Put the route on each outcome, for example `outcomes: { done: { ...done, to: "review" } }`. |
+| Expecting `defineProcess` to reject a bad route | Build the catalog or bind the declaration with the [test harness](testing.md). |
+
+Use the declaration arrays directly when composing processes. The catalog exposes `CompiledProcess` entries with turn, launcher, and watcher maps keyed by ID.
+
+### Turn kinds
 
 Configuration supplies runtime defaults; it never defines turns, transitions, actions, or completion policy. Multi-repository processes still have one durable instance and one execution tree.
 

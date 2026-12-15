@@ -26,7 +26,6 @@ import type { QueuedProcessInput } from "../process-input-dispatch.js";
 import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import type { ProcessSessionReader } from "../process-session-store.js";
-import type { ProcessUiRegistry } from "../process-ui-registry.js";
 import type { ProcessProductRefPatch } from "../product-ref-state.js";
 import type { ProcessSemanticEntryRefPatch } from "../semantic-entry-ref-state.js";
 import type { WorkerSupervisor } from "../supervisor/worker-supervisor.js";
@@ -101,8 +100,6 @@ export interface ProcessEngineDeps
 	sessionReader?: ProcessSessionReader;
 	/** @internal */
 	getProcessActionRegistry?: () => ProcessActionRegistry | undefined;
-	/** @internal */
-	getProcessUiRegistry?: () => ProcessUiRegistry | undefined;
 	/** @internal */
 	logger?: ProcessEngineLogger;
 	/** Required by the server-owned engine; embedded callers adapt at construction. @internal */

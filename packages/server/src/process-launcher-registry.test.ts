@@ -1,5 +1,6 @@
 import {
-	defineProcess,
+	type CompiledProcess,
+	compileProcess,
 	type ExtensionProcessDefinition,
 	llmTurn,
 	type UiLauncherDefinition,
@@ -18,8 +19,8 @@ interface TestState {
 
 function makeProcess(
 	overrides: Partial<ExtensionProcessDefinition<TestParams, TestState>> = {},
-): ExtensionProcessDefinition<TestParams, TestState> {
-	return defineProcess<TestParams, TestState>({
+): CompiledProcess<TestParams, TestState> {
+	return compileProcess<TestParams, TestState>({
 		id: overrides.id ?? "test_process",
 		displayName: overrides.displayName ?? "Test Process",
 		entry: "test_turn",
@@ -67,7 +68,7 @@ function makeProcess(
 }
 
 function buildRegistry(
-	processes: Array<ExtensionProcessDefinition<TestParams, TestState>>,
+	processes: Array<CompiledProcess<TestParams, TestState>>,
 	options?: Parameters<typeof buildProcessLauncherRegistry>[1],
 ) {
 	return buildProcessLauncherRegistry(
@@ -85,8 +86,8 @@ function makeUiProcess(
 ) {
 	return makeProcess({
 		id: processId,
-		launchers(api) {
-			api.launcher({
+		launchers: [
+			{
 				id,
 				label: `Launcher ${id}`,
 				description: "Test",
@@ -100,8 +101,8 @@ function makeUiProcess(
 					}),
 					...ui,
 				},
-			});
-		},
+			},
+		],
 	});
 }
 

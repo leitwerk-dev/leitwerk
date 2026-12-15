@@ -119,67 +119,63 @@ export function createProcessAnalysisProcess(): ExtensionProcessDefinition<
 		}))
 		.turn(analyzeTurn)
 		.turn({ id: turnIds.analysisDecision, definition: decisionTurn })
-		.server((api) => {
-			api.onCleanup(async (ctx) => {
-				let snapshotDir = ctx.state.snapshot?.snapshotDir ?? null;
-				if (!snapshotDir) {
-					try {
-						snapshotDir = resolveProcessSnapshotDirectory({
-							analysisProcessId: ctx.process.id,
-							processRef: ctx.params.processRef,
-						}).baseDir;
-					} catch {
-						return { state: { ...ctx.state, snapshot: null } };
-					}
+		.onCleanup(async (ctx) => {
+			let snapshotDir = ctx.state.snapshot?.snapshotDir ?? null;
+			if (!snapshotDir) {
+				try {
+					snapshotDir = resolveProcessSnapshotDirectory({
+						analysisProcessId: ctx.process.id,
+						processRef: ctx.params.processRef,
+					}).baseDir;
+				} catch {
+					return { state: { ...ctx.state, snapshot: null } };
 				}
-				await rm(snapshotDir, { recursive: true, force: true });
-				return { state: { ...ctx.state, snapshot: null } };
-			});
+			}
+			await rm(snapshotDir, { recursive: true, force: true });
+			return { state: { ...ctx.state, snapshot: null } };
 		})
-		.launcher((api) => {
-			api.launcher({
-				id: "process_analysis_process.ui_launcher",
-				label: "Process Analysis",
-				description: "Download an leitwerk process snapshot and analyze it read-only.",
-				visibility: "ui",
-				ui: {
-					card: { title: "Process Analysis", description: "Analyze another process by id or URL." },
-					launchConfigSchema: {
-						id: "process_analysis_form",
-						title: "Process Analysis",
-						fields: [
-							{
-								id: "processRef",
-								label: "Process id or URL",
-								kind: "text",
-								required: true,
-								rememberRecentValues: true,
-							},
-							{ id: "instruction", label: "What to analyze", kind: "textarea", required: true },
-						],
-						submitLabel: "Start analysis",
-					},
-					resolveDefaults() {
-						return { processRef: "", instruction: "" };
-					},
-					resolveLaunchConfig(input) {
-						const validated = validateProcessAnalysisLaunchInput(input);
-						if (!validated.ok) return { ok: false, errors: validated.errors };
-						const runtime = getProcessAnalysisRuntime();
-						return {
-							ok: true,
-							launchConfig: {
-								processId: "process_analysis_process",
-								params: { ...validated.value, analysisCwd: runtime.analysisCwd },
-								startTurnId: turnIds.analyzeProcess,
-								titleSourceFields: [
-									{ label: "Analysis instruction", value: validated.value.instruction },
-								],
-							},
-						};
-					},
+		.launcher({
+			id: "process_analysis_process.ui_launcher",
+			label: "Process Analysis",
+			description: "Download an leitwerk process snapshot and analyze it read-only.",
+			visibility: "ui",
+			ui: {
+				card: { title: "Process Analysis", description: "Analyze another process by id or URL." },
+				launchConfigSchema: {
+					id: "process_analysis_form",
+					title: "Process Analysis",
+					fields: [
+						{
+							id: "processRef",
+							label: "Process id or URL",
+							kind: "text",
+							required: true,
+							rememberRecentValues: true,
+						},
+						{ id: "instruction", label: "What to analyze", kind: "textarea", required: true },
+					],
+					submitLabel: "Start analysis",
 				},
-			});
+				resolveDefaults() {
+					return { processRef: "", instruction: "" };
+				},
+				resolveLaunchConfig(input) {
+					const validated = validateProcessAnalysisLaunchInput(input);
+					if (!validated.ok) return { ok: false, errors: validated.errors };
+					const runtime = getProcessAnalysisRuntime();
+					return {
+						ok: true,
+						launchConfig: {
+							processId: "process_analysis_process",
+							params: { ...validated.value, analysisCwd: runtime.analysisCwd },
+							startTurnId: turnIds.analyzeProcess,
+							titleSourceFields: [
+								{ label: "Analysis instruction", value: validated.value.instruction },
+							],
+						},
+					};
+				},
+			},
 		})
 		.define();
 }

@@ -18,6 +18,7 @@ import {
 } from "@leitwerk-dev/test-support/integration";
 import { createIpcMessage } from "@leitwerk-dev/worker-protocol";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { withActionOverrides } from "./test-helpers/process-fixtures.js";
 
 function createLlmTurn<TOutcome extends string>(
 	id: string,
@@ -166,7 +167,7 @@ const implementTurn = createLlmTurn("implement", {
 });
 
 const sideEffectPlanReviewTurn = humanTurn({
-	description: "Review the generated plan with a side-effect side-effect execute-only action",
+	description: "Review the generated plan with a side-effect execute-only action",
 	actions: {
 		approve_legacy: {
 			label: "Approve plan",
@@ -223,21 +224,6 @@ const sideEffectExecuteReviewProcess = defineProcess<
 		return createEmptyStructuralProcessState();
 	},
 });
-
-sideEffectExecuteReviewProcess.server = (api) => {
-	api.action({
-		id: "approve_legacy",
-		label: "Approve plan",
-		executionMode: "side_effect",
-		async execute(_input, ctx) {
-			await ctx.transition({
-				turnId: "legacy_implement",
-				trigger: "legacy_approved",
-				state: { ...ctx.state },
-			});
-		},
-	});
-};
 
 const genericPlanReviewExtension: LeitwerkExtensionModule = {
 	manifest: { id: "generic-plan-review-test", version: "0.1.0" },
@@ -331,9 +317,29 @@ function attachWorkerReceipt(input: {
 }
 
 beforeAll(async () => {
-	const extensionCatalog = await buildExtensionCatalogFromModules([genericPlanReviewExtension]);
+	const catalog = await buildExtensionCatalogFromModules([genericPlanReviewExtension]);
+	const processes = new Map(catalog.processes);
+	const legacy = processes.get(sideEffectExecuteReviewProcess.id);
+	if (!legacy) throw new Error("Missing legacy test process");
+	processes.set(
+		legacy.id,
+		withActionOverrides(legacy, [
+			{
+				id: "approve_legacy",
+				label: "Approve plan",
+				executionMode: "side_effect",
+				async execute(_input, ctx) {
+					await ctx.transition({
+						turnId: "legacy_implement",
+						trigger: "legacy_approved",
+						state: ctx.state,
+					});
+				},
+			},
+		]),
+	);
 	app = await createIntegrationHarness({
-		extensionCatalog,
+		extensionCatalog: { ...catalog, processes },
 		configOverride(config) {
 			config.workers.shutdown_grace_period = "100ms";
 			config.pi.default_model_profile = "claude_fast";
@@ -742,7 +748,7 @@ describe("generic review integration", () => {
 		).not.toHaveProperty("destructive");
 	});
 
-	it("hides scheduling and model-override capabilities for side-effect side-effect execute-only actions", async () => {
+	it("hides scheduling and model-override capabilities for side-effect execute-only actions", async () => {
 		const process = app.ctx.deps.processes.create({
 			processId: "side_effect_execute_review_process",
 			lifecycleStatus: "waiting",
@@ -772,7 +778,7 @@ describe("generic review integration", () => {
 		);
 	});
 
-	it("rejects scheduling for side-effect side-effect execute-only actions even when declarative scheduling metadata exists", async () => {
+	it("rejects scheduling for side-effect execute-only actions even when declarative scheduling metadata exists", async () => {
 		const process = app.ctx.deps.processes.create({
 			processId: "side_effect_execute_review_process",
 			lifecycleStatus: "waiting",
@@ -802,7 +808,7 @@ describe("generic review integration", () => {
 		expect(app.ctx.deps.futureExecutions.getScheduledActionByInstance(process.id)).toBeNull();
 	});
 
-	it("returns an unavailable live model preview for side-effect side-effect execute-only actions", async () => {
+	it("returns an unavailable live model preview for side-effect execute-only actions", async () => {
 		const process = app.ctx.deps.processes.create({
 			processId: "side_effect_execute_review_process",
 			lifecycleStatus: "waiting",
@@ -829,7 +835,7 @@ describe("generic review integration", () => {
 		});
 	});
 
-	it("rejects next-turn model overrides for side-effect side-effect execute-only actions", async () => {
+	it("rejects next-turn model overrides for side-effect execute-only actions", async () => {
 		const process = app.ctx.deps.processes.create({
 			processId: "side_effect_execute_review_process",
 			lifecycleStatus: "waiting",

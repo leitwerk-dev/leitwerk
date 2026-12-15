@@ -103,7 +103,7 @@ function createHarness(
 	const deps = createTestDeps();
 	const processGraphs = createProcessGraphRegistry([processDef]);
 	const processActionRegistry = buildProcessActionRegistry({
-		processes: new Map([[processDef.id, processDef]]),
+		processes: processGraphs,
 	});
 	const supervisor = createFakeWorkerSupervisor();
 	const engineDeps = {

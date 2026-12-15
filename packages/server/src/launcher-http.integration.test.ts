@@ -110,14 +110,8 @@ const launcherTestProcess = defineProcess<LauncherTestParams, LauncherTestState>
 	initialState(params) {
 		return { launchedFrom: params.repoPath };
 	},
-	worker(api) {
-		api.start("launcher_plan_turn");
-		api.turn("launcher_plan_turn", async (run) => {
-			await run.turn(launcherPlanTurn);
-		});
-	},
-	launchers(api) {
-		api.launcher({
+	launchers: [
+		{
 			id: "launcher_test_process.readiness_ui",
 			label: "Readiness",
 			description: "Local readiness test",
@@ -147,8 +141,8 @@ const launcherTestProcess = defineProcess<LauncherTestParams, LauncherTestState>
 					},
 				}),
 			},
-		});
-		api.launcher({
+		},
+		{
 			id: "launcher_test_process.local_repo_ui",
 			label: "Local Repo Flow",
 			description: "Launch from a local repository",
@@ -222,8 +216,8 @@ const launcherTestProcess = defineProcess<LauncherTestParams, LauncherTestState>
 					};
 				},
 			},
-		});
-		api.launcher({
+		},
+		{
 			id: "launcher_test_process.partial_defaults_ui",
 			label: "Partial Defaults Flow",
 			description: "Launch from a form that starts with intentionally blank required fields",
@@ -256,8 +250,8 @@ const launcherTestProcess = defineProcess<LauncherTestParams, LauncherTestState>
 					};
 				},
 			},
-		});
-		api.launcher({
+		},
+		{
 			id: "launcher_test_process.prefilled_model_ui",
 			label: "Prefilled Model Flow",
 			description: "Launch with a prefilled instance model config",
@@ -299,8 +293,8 @@ const launcherTestProcess = defineProcess<LauncherTestParams, LauncherTestState>
 					};
 				},
 			},
-		});
-	},
+		},
+	],
 });
 
 const launcherTestExtension: LeitwerkExtensionModule = {
@@ -355,12 +349,8 @@ const fixedModelLauncherProcess = defineProcess<LauncherTestParams, LauncherTest
 	initialState(params) {
 		return { launchedFrom: params.repoPath };
 	},
-	worker(api) {
-		api.start("fixed_model_turn");
-		api.turn("fixed_model_turn", async () => {});
-	},
-	launchers(api) {
-		api.launcher({
+	launchers: [
+		{
 			id: "fixed_model_launcher_process.local_repo_ui",
 			label: "Fixed Model Flow",
 			description: "Launch into a process with a fixed turn model",
@@ -391,8 +381,8 @@ const fixedModelLauncherProcess = defineProcess<LauncherTestParams, LauncherTest
 					};
 				},
 			},
-		});
-	},
+		},
+	],
 });
 
 const fixedModelLauncherExtension: LeitwerkExtensionModule = {

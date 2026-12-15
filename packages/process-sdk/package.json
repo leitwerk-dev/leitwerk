@@ -27,16 +27,6 @@
 			"source": "./src/pi-config.ts",
 			"import": "./dist/pi-config.js",
 			"types": "./dist/pi-config.d.ts"
-		},
-		"./review-flow": {
-			"source": "./src/review-flow.ts",
-			"import": "./dist/review-flow.js",
-			"types": "./dist/review-flow.d.ts"
-		},
-		"./runtime-internals": {
-			"source": "./src/runtime-internals.ts",
-			"import": "./dist/runtime-internals.js",
-			"types": "./dist/runtime-internals.d.ts"
 		}
 	},
 	"scripts": {

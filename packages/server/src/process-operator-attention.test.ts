@@ -1,17 +1,11 @@
-import {
-	type createServerProcessBuilder,
-	defineProcess,
-	flow,
-	humanTurn,
-	llmTurn,
-} from "@leitwerk-dev/process-sdk";
+import { compileProcess, flow, humanTurn, llmTurn } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { buildProcessAttentionToast } from "./process-operator-attention.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
 
-function createProcess(server: (api: ReturnType<typeof createServerProcessBuilder>) => void) {
-	return defineProcess({
+function createProcess() {
+	return compileProcess({
 		id: "test_process",
 		displayName: "Test Process",
 		entry: "generate_plan",
@@ -62,16 +56,15 @@ function createProcess(server: (api: ReturnType<typeof createServerProcessBuilde
 				},
 			}),
 		},
-		server,
 	});
 }
 
-const testProcess = createProcess(() => {});
+const testProcess = createProcess();
 
 const processGraphs = new Map([[testProcess.id, testProcess]]);
 
 const processActionRegistry = buildProcessActionRegistry({
-	processes: new Map([["test_process", testProcess]]),
+	processes: processGraphs,
 });
 
 describe("buildProcessAttentionToast", () => {
