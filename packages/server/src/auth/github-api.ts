@@ -1,4 +1,13 @@
+import { asUnknownRecord } from "@leitwerk-dev/domain";
 import { LoginError } from "./login-error.js";
+
+/** @internal */
+export function githubUserId(user: unknown) {
+	const id = asUnknownRecord(user)?.id;
+	if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
+		throw new LoginError("unavailable");
+	return id;
+}
 
 /** @internal */
 export async function githubRequest(

@@ -1,7 +1,7 @@
 import { createHmac, createPrivateKey, sign, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ResolvedGithubProvider } from "./auth-config.js";
-import { githubJson, githubRequest, organizationMembership } from "./github-api.js";
+import { githubJson, githubRequest, githubUserId, organizationMembership } from "./github-api.js";
 import { LoginError } from "./login-error.js";
 
 const api = "https://api.github.com";
@@ -84,18 +84,20 @@ export function createGithubApp(
 		return response;
 	}
 
-	async function collaborator(login: string) {
+	async function collaborator(login: string, userId: number) {
 		const token = await installationToken();
-		const response = await get(
-			`/repos/${repository}/collaborators/${encodeURIComponent(login)}`,
-			token,
-		);
-		if (response.status === 204) return true;
+		const name = encodeURIComponent(login);
+		const response = await get(`/repos/${repository}/collaborators/${name}`, token);
+		if (response.status === 204) {
+			// A 204 identifies only the handle. Confirm its owner on login and renewal.
+			const user = await githubJson(await get(`/users/${name}`, token));
+			return githubUserId(user) === userId ? ("collaborator" as const) : null;
+		}
 		if (response.status !== 404) throw new LoginError("unavailable");
 		// GitHub also returns 404 when the installation loses repository access.
 		// Check the same credential before treating this as a definitive removal.
 		requireRepository(await githubJson(await get("/installation/repositories", token)));
-		return false;
+		return null;
 	}
 
 	return {
@@ -115,18 +117,9 @@ export function createGithubApp(
 			const membership = await organizationMembership(
 				await get(`/orgs/${organization}/memberships/${name}`),
 			);
-			if (membership) {
-				const user = membership.user;
-				if (!user || typeof user !== "object" || !("id" in user) || !Number.isSafeInteger(user.id))
-					throw new LoginError("unavailable");
-				return user.id === userId ? ("organization" as const) : null;
-			}
-			if (!(await collaborator(login))) return null;
-			// The collaborator response has no identity. A recycled handle must
-			// never renew a previous account's credentials.
-			const user = await githubJson(await get(`/users/${name}`));
-			if (!Number.isSafeInteger(user.id)) throw new LoginError("unavailable");
-			return user.id === userId ? ("collaborator" as const) : null;
+			if (membership)
+				return githubUserId(membership.user) === userId ? ("organization" as const) : null;
+			return collaborator(login, userId);
 		},
 	};
 }

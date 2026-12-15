@@ -70,6 +70,7 @@ async function setup(withSockets = false) {
 		membership: 404 as number | "active" | "pending",
 		collaboration: 204,
 		userId: 42,
+		login: member.login,
 		scopedRepository: repository,
 	};
 	const fake = vi.fn<typeof fetch>(async (url, init) => {
@@ -86,10 +87,12 @@ async function setup(withSockets = false) {
 			case "/login/oauth/access_token":
 				return json({ access_token: "user-oauth-token" });
 			case "/user":
+				return json({ login: state.login, id: state.userId });
 			case "/users/alice":
 				return json({ ...member, id: state.userId });
 			case "/user/memberships/orgs/leitwerk-dev":
 			case "/orgs/leitwerk-dev/memberships/alice":
+			case "/orgs/leitwerk-dev/memberships/bob":
 				return membership();
 			case "/app/installations/55/access_tokens":
 				return json(
@@ -101,6 +104,7 @@ async function setup(withSockets = false) {
 					201,
 				);
 			case "/repos/leitwerk-dev/leitwerk/collaborators/alice":
+			case "/repos/leitwerk-dev/leitwerk/collaborators/bob":
 				return new Response(null, { status: state.collaboration });
 			case "/installation/repositories":
 				return json({ repositories: [state.scopedRepository] });
@@ -246,6 +250,60 @@ it("accepts only a confirmed collaborator on the configured repository using a s
 	expect((await auth.apiTokens.resolve(secret)).actor).toEqual(actor);
 });
 
+it("denies a first login if the collaborator handle changed owners after OAuth", async () => {
+	const { callback, pause, state, repos } = await setup();
+	const { started, resume } = pause("/repos/leitwerk-dev/leitwerk/collaborators/alice");
+	const login = callback();
+	await started.promise;
+	state.userId = 43;
+	resume.resolve();
+	expect((await login).statusCode).toBe(403);
+	expect(repos.githubAdmissions.get(actor.id)).toBeUndefined();
+});
+
+it("denies an old callback without revoking a newer login after access returns", async () => {
+	const { callback, pause, state, credentials, auth } = await setup();
+	state.collaboration = 404;
+	const { started, resume } = pause("/repos/leitwerk-dev/leitwerk/collaborators/alice");
+	const older = callback();
+	await started.promise;
+	state.collaboration = 204;
+	const { session, secret } = await credentials();
+	resume.resolve();
+	expect((await older).statusCode).toBe(403);
+	expect(await auth.resolveSession(session)).toEqual(actor);
+	expect((await auth.apiTokens.resolve(secret)).actor).toEqual(actor);
+});
+
+it("keeps a delayed login from restoring access after a completed removal check", async () => {
+	const { state, credentials, auth, pause, callback } = await setup();
+	await credentials();
+	const { started, resume } = pause("/repos/leitwerk-dev/leitwerk/collaborators/alice");
+	const login = callback();
+	await started.promise;
+	state.collaboration = 404;
+	await auth.githubAccess?.sweep();
+	resume.resolve();
+	expect((await login).statusCode).toBe(403);
+});
+
+it("requires fresh evidence for every handle when one account loses access", async () => {
+	const { state, credentials, auth, pause } = await setup();
+	state.membership = "active";
+	const alice = await credentials();
+	state.login = "Bob";
+	const bob = await credentials();
+	state.membership = 404;
+	state.collaboration = 404;
+	const { started, resume } = pause("/app/installations/55/access_tokens");
+	const removal = auth.githubAccess?.removed(member.id);
+	await started.promise;
+	const requests = [alice, bob].map(({ session }) => auth.resolveSession(session));
+	resume.resolve();
+	expect(await Promise.all(requests)).toEqual([null, null]);
+	await removal;
+});
+
 it.each([
 	404,
 	"pending",
@@ -312,12 +370,13 @@ it("rechecks once across concurrent requests, denies outages without deleting cr
 	const { app, auth, credentials, fake, state, restart, logger } = await setup();
 	const { headers, secret, session, owner } = await credentials();
 	const bearer = { authorization: `Bearer ${secret}` };
+	fake.mockClear();
 	vi.setSystemTime(Date.now() + 300_001);
 	state.membership = 503;
 	const blocked = await Promise.all([auth.resolveSession(session), auth.apiTokens.resolve(secret)]);
 	expect(blocked[0]).toBeNull();
 	expect(blocked[1].actor).toBeNull();
-	expect(fake).toHaveBeenCalledTimes(6);
+	expect(fake).toHaveBeenCalledTimes(1);
 	expect(auth.apiTokens.list(owner)[0].revokedAt).toBeNull();
 	expect((await app.inject({ url: "/api/auth/tokens", headers })).statusCode).toBe(401);
 	state.membership = 404;
@@ -378,14 +437,15 @@ it("requires a signed removal from the configured installation and rechecks both
 	const { webhook, auth, credentials, state, fake } = await setup();
 	const { session, secret } = await credentials();
 	const event = { action: "removed", member, installation, repository };
+	fake.mockClear();
 	expect((await webhook("member", event, "wrong-key")).statusCode).toBe(401);
 	await webhook("member", { ...event, repository: { full_name: "leitwerk-dev/other" } });
 	await webhook("member", { ...event, installation: { id: 123 } });
-	expect(fake).toHaveBeenCalledTimes(5);
+	expect(fake).not.toHaveBeenCalled();
 	state.membership = "active";
 	state.collaboration = 404;
 	expect((await webhook("member", event)).statusCode).toBe(204);
-	expect(fake).toHaveBeenCalledTimes(6);
+	expect(fake).toHaveBeenCalledTimes(1);
 	expect(await auth.resolveSession(session)).toEqual(actor);
 	state.membership = 404;
 	await webhook("organization", {

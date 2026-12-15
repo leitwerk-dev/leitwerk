@@ -27,7 +27,7 @@ export function createGithubAccess(
 	const validUntil = new Map<string, number>();
 	const pending = new Map<string, Promise<Decision>>();
 	const loginRemovals = new Set<Set<number>>();
-	const recheckAfterRemoval = new Set<string>();
+	const superseded = new Set<string>();
 	const disconnected = new Set<(actorId: string) => void>();
 	function invalidate(actorId: string) {
 		validUntil.delete(actorId);
@@ -51,6 +51,9 @@ export function createGithubAccess(
 		invalidate(actorId);
 		auditRevocations(repo.revoke(actorId));
 	}
+	function cancelLogins(userId: number) {
+		for (const removed of loginRemovals) removed.add(userId);
+	}
 
 	// Remove stale credentials before accepting any requests, including on rollback.
 	if (app) auditRevocations(repo.revokeUnbound());
@@ -72,19 +75,22 @@ export function createGithubAccess(
 		const { actorId, userId } = grant;
 		let source: GithubAdmission["source"] | null;
 		try {
-			// A removal received during an in-flight lookup supersedes its answer.
 			do {
-				recheckAfterRemoval.delete(actorId);
+				superseded.delete(actorId);
 				source = await app.recheck(actorId.slice("github:".length), userId);
-			} while (recheckAfterRemoval.has(actorId));
+			} while (superseded.has(actorId));
 		} catch {
 			// A temporary outage blocks new work without destroying credentials.
 			logger?.warn("GitHub admission check unavailable");
 			invalidate(actorId);
 			return "unavailable";
+		} finally {
+			pending.delete(actorId);
+			superseded.delete(actorId);
 		}
 		if (!source) {
 			logger?.warn("GitHub admission revoked");
+			cancelLogins(userId);
 			revoke(actorId);
 			return "denied";
 		}
@@ -96,13 +102,16 @@ export function createGithubAccess(
 		const actorId = grant.actorId;
 		let work = pending.get(actorId);
 		if (!work) {
-			work = check(grant).finally(() => {
-				pending.delete(actorId);
-				recheckAfterRemoval.delete(actorId);
-			});
+			work = check(grant);
 			pending.set(actorId, work);
 		}
 		return work;
+	}
+
+	function requireFreshCheck(grant: GithubAdmission) {
+		validUntil.delete(grant.actorId);
+		if (pending.has(grant.actorId)) superseded.add(grant.actorId);
+		return refresh(grant);
 	}
 
 	return {
@@ -118,11 +127,7 @@ export function createGithubAccess(
 				const { claims, organizationMember } = await exchange();
 				const { login, id: userId } = claims;
 				const actorId = `github:${login}`;
-				const source = organizationMember
-					? "organization"
-					: (await app?.collaborator(login))
-						? "collaborator"
-						: null;
+				const source = organizationMember ? "organization" : await app?.collaborator(login, userId);
 				const checking = pending.get(actorId);
 				if (checking) {
 					const decision = await checking;
@@ -131,7 +136,9 @@ export function createGithubAccess(
 				if (removed.has(userId)) throw new LoginError("denied");
 				const previous = repo.get(actorId);
 				if (!source || (previous && previous.userId !== userId)) {
-					if (previous) revoke(actorId);
+					// A denied callback may predate a successful login in another browser.
+					if (previous && app) await requireFreshCheck(previous);
+					else if (previous) revoke(actorId);
 					throw new LoginError("denied");
 				}
 				accept({ actorId, userId, organization, repository, source });
@@ -155,16 +162,10 @@ export function createGithubAccess(
 			}
 		},
 		async removed(userId: number) {
-			for (const removed of loginRemovals) removed.add(userId);
-			for (const grant of repo.active()) {
-				if (grant.userId !== userId) continue;
-				// A signed removal is a reason to check both relationships again.
-				// Never grant access based on a webhook payload.
-				const { actorId } = grant;
-				validUntil.delete(actorId);
-				if (pending.has(actorId)) recheckAfterRemoval.add(actorId);
-				await refresh(grant);
-			}
+			if (!app) return;
+			cancelLogins(userId);
+			// Invalidate every handle for this account before waiting on any one lookup.
+			await Promise.all(repo.active(userId).map(requireFreshCheck));
 		},
 		onInvalidated(handler: (actorId: string) => void) {
 			disconnected.add(handler);

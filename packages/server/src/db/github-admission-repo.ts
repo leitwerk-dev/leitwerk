@@ -58,8 +58,9 @@ export function createGithubAdmissionRepo(db: LeitwerkDb) {
 				})
 				.run();
 		},
-		active() {
+		active(userId?: number) {
 			const at = now();
+			const account = userId === undefined ? undefined : eq(githubAdmissions.userId, userId);
 			const sessions = db
 				.select()
 				.from(authSessions)
@@ -83,7 +84,7 @@ export function createGithubAdmissionRepo(db: LeitwerkDb) {
 			return db
 				.select()
 				.from(githubAdmissions)
-				.where(or(exists(sessions), exists(tokens)))
+				.where(and(account, or(exists(sessions), exists(tokens))))
 				.all();
 		},
 		revokeUnbound() {

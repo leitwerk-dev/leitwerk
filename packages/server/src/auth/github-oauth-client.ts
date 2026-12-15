@@ -4,6 +4,7 @@ import { generateOpaqueToken } from "./auth-tokens.js";
 import {
 	githubJson,
 	githubRequest,
+	githubUserId,
 	oauthAccessToken,
 	organizationMembership,
 } from "./github-api.js";
@@ -58,13 +59,8 @@ export function createGithubOauthClient(fetchImpl: typeof fetch = fetch): Github
 				await githubRequest(fetchImpl, `${GITHUB_API_URL}/user`, accessToken),
 			);
 			const login = typeof user.login === "string" ? user.login.trim().toLowerCase() : "";
-			if (
-				!/^[a-z0-9][a-z0-9_-]*$/.test(login) ||
-				typeof user.id !== "number" ||
-				!Number.isSafeInteger(user.id) ||
-				user.id < 1
-			)
-				throw new LoginError("unavailable");
+			const id = githubUserId(user);
+			if (!/^[a-z0-9][a-z0-9_-]*$/.test(login)) throw new LoginError("unavailable");
 
 			const organization = encodeURIComponent(provider.organization);
 			const membership = await organizationMembership(
@@ -77,7 +73,7 @@ export function createGithubOauthClient(fetchImpl: typeof fetch = fetch): Github
 			if (!membership && !provider.collaborators) {
 				throw new LoginError("denied", "GitHub organization membership is not active");
 			}
-			return { claims: { ...user, login, id: user.id }, organizationMember: Boolean(membership) };
+			return { claims: { ...user, login, id }, organizationMember: Boolean(membership) };
 		},
 	};
 }
