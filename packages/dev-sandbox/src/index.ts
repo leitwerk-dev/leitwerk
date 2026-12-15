@@ -144,13 +144,14 @@ export function withSandboxLaunchers<T, S>(
 					submitLabel: "Start scenario",
 				},
 				resolveLaunchConfig(input) {
+					const config = launch(input, `sandbox/${scenario.name}/${randomUUID().slice(0, 8)}`);
 					return {
 						ok: true,
 						launchConfig: {
-							...launch(input, `sandbox/${scenario.name}/${randomUUID().slice(0, 8)}`),
+							...config,
 							startTurnId: definition.entry,
 							externalId: `sandbox:${scenario.name}:${randomUUID()}`,
-							title: `Local: ${scenario.name}`,
+							title: config.title?.trim() || `Local: ${scenario.name}`,
 						},
 					};
 				},

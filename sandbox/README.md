@@ -23,7 +23,8 @@ explains how to check for drift.
 ## Scenarios
 
 The default scenarios launch `sandbox_repository_change_process` through the
-normal launcher API. Review the plan in Leitwerk. Choose **Request revision**
+normal launcher API. Each notebook scenario supplies a task title for the
+Chronicle and dashboard. Review the plan in Leitwerk. Choose **Request revision**
 and enter notes to change it. **Approve plan** starts implementation and can
 publish the change without another approval. The script edits the checkout,
 reviews the change for simplifications, checks whitespace and supplies a commit
@@ -251,6 +252,12 @@ run implementation, simplification analysis and application, and publish two mer
 requests. **Bypass both gates** adds both Jira skip labels before discovery and
 proceeds directly from planning to implementation and publication. Each example
 keeps `use-leitwerk` as its launch trigger.
+
+The Jira issues have task titles. For a direct GitLab launch, enter
+`Clarify the delivery-window contract` to exercise the same staged and unstaged
+edits. Other requests go into `request.txt` as written, along with the latest
+review note. The Chronicle explains the script's limits before approval and
+shows the actual note after implementation.
 
 The implementation scene contains staged README edits, unstaged delivery notes,
 and a new customer-copy file. Simplification removes duplicated wording from the

@@ -115,3 +115,50 @@ test("the production GitLab launcher bypasses both optional turns in the sandbox
 	expect(diff).toContain("+Display the expected delivery date range.");
 	expect(diff).toContain("+Show the date range for expected delivery.");
 }, 60000);
+
+test("custom GitLab requests and revision notes stay together through approval and delivery", async ({
+	onTestFinished,
+}) => {
+	const f = await fixture(onTestFinished, composition);
+	const prompt = "Add a maintenance checklist for the warehouse scanners.";
+	const message = "Include a step to check the charger.";
+	const id = await f.launch(
+		"gitlab_repo_change_process.ui_launcher",
+		{
+			gitlabProfile: "sandbox",
+			gitSshProfile: "sandbox",
+			repository: "1",
+			prompt,
+		},
+		true,
+	);
+	await f.wait(id, "plan_decision");
+	await f.action(id, "request_revision", { message });
+	await f.waitForProcess(
+		id,
+		(p) => p.planRevision === 2 && p.lifecycleStatus === "waiting",
+		"revised plan",
+	);
+	const plan = f.context.deps.turnRecords
+		.listByInstance(id)
+		.filter((t) => t.turnId === "generate_plan")
+		.at(-1)?.turnResultMarkdown;
+	expect(plan).toContain(prompt);
+	expect(plan).toContain(message);
+	expect(plan).not.toContain("delivery windows");
+	await f.action(id, "approve_plan");
+	await f.wait(id, "deliver_change", "waiting");
+	const state = await waitForValue(
+		async () => (await f.context.app.inject("/__local/state")).json(),
+		(state) => state.gitlab.mrs.length === 1,
+		12000,
+	);
+	const url = state.gitlab.mrs[0].web_url;
+	expect(new URL(url).origin).toBe(f.url);
+	const response = await fetch(url);
+	expect(response.status).toBe(200);
+	const diff = await response.text();
+	expect(diff).toContain(`+${prompt}`);
+	expect(diff).toContain(`+Follow-up from the reviewer: ${message}`);
+	expect(diff).not.toContain("customer-copy.md");
+}, 60000);

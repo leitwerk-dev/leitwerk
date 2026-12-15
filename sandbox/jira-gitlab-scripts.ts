@@ -6,7 +6,9 @@ import type { AppContext } from "@leitwerk-dev/server";
 import type { LocalGit } from "@leitwerk-dev/test-support/local-git";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
 
-import { scriptedTools } from "./scripted-turns.js";
+import { quotedNote, reviewerNote, scriptedTools } from "./scripted-turns.js";
+
+const deliveryExample = "Clarify the delivery-window contract";
 
 /** Script the real turn contracts; publication remains owned by the workflow. */
 export function jiraGitLabScripts(
@@ -25,11 +27,23 @@ export function jiraGitLabScripts(
 			)
 				throw new Error(`Unsupported scripted process '${process.processId}'`);
 			const projects = context().deps.projects.listByInstance(process.id);
+			const prompt =
+				process.processId === "gitlab_repo_change_process"
+					? context().deps.processes.getLaunchIntent(process.id)?.launcherInput.prompt
+					: undefined;
+			const custom =
+				typeof prompt === "string" && prompt.trim() && prompt.trim() !== deliveryExample
+					? prompt.trim()
+					: null;
+			const revision = reviewerNote(context(), process.id);
+			const note = custom ? `${custom}${revision}\n` : null;
 			const turn = process.selectedTurnId;
 			const call = scriptedTools(input);
 			const result = (toolName: string, args: Record<string, unknown>) => ({
 				thinkingChunks: [
-					`Scripted example: ${turn}. Keep the delivery wording consistent across the selected repositories and record a separate result for each checkout.`,
+					note
+						? "Record the submitted request and reviewer notes in the selected checkout."
+						: "Keep the delivery wording consistent across the selected repositories and record a separate result for each checkout.",
 				],
 				calls: [call(toolName, args)],
 			});
@@ -41,6 +55,23 @@ export function jiraGitLabScripts(
 				if (!repository) throw new Error("Unknown sandbox repository");
 				return `**${project.key} · ${repository.path_with_namespace}**`;
 			});
+			if (note && turn === "generate_plan") {
+				return result("plan_saved", {
+					summary: "Record the requested change in request.txt",
+					markdown: [
+						"## Document the requested change",
+						"This scripted sandbox saves the request as text. It cannot implement arbitrary changes.",
+						quotedNote(note),
+						...names.map(
+							(name) =>
+								`${name}\n\nWrite request.txt, check the diff and open a local GitLab merge request.`,
+						),
+					].join("\n\n"),
+					acceptanceCriteria: [
+						"The submitted request appears in request.txt in the selected repository.",
+					],
+				});
+			}
 			if (turn === "generate_plan")
 				return result("plan_saved", {
 					summary: "Use consistent delivery-window wording across Atlas",
@@ -51,6 +82,9 @@ export function jiraGitLabScripts(
 							(name) =>
 								`${name}\n\nUpdate the repository overview, delivery contract, and customer-facing wording. Preserve existing date and time-zone behavior.`,
 						),
+						...(revision
+							? ["Include this follow-up in the delivery notes.", quotedNote(revision)]
+							: []),
 						"### Validation\n\nCheck staged, unstaged and new files. Run whitespace checks in every checkout. Follow the selected approval and simplification settings, then publish a merge request for each changed repository.",
 					].join("\n\n"),
 					acceptanceCriteria: [
@@ -59,6 +93,8 @@ export function jiraGitLabScripts(
 						"Each changed repository has a separate merge request",
 					],
 				});
+			if (note && turn === "simplify_implementation")
+				return markdown("Keep the request verbatim in request.txt. No simplifications needed.");
 			if (turn === "simplify_implementation")
 				return markdown(
 					names
@@ -70,7 +106,10 @@ export function jiraGitLabScripts(
 				);
 			if (turn === "generate_commit_message") {
 				const messages = Object.fromEntries(
-					projects.map((project) => [project.key, "docs: clarify delivery-window wording"]),
+					projects.map((project) => [
+						project.key,
+						note ? "docs: record the requested change" : "docs: clarify delivery-window wording",
+					]),
 				);
 				return markdown(JSON.stringify(messages));
 			}
@@ -82,7 +121,12 @@ export function jiraGitLabScripts(
 						assertSandboxPath(git.root, target);
 						writeFileSync(target, content);
 					};
-					if (turn === "implement") {
+					if (note) {
+						if (turn === "implement") {
+							write("request.txt", note);
+							git.run(directory, ["add", "request.txt"]);
+						}
+					} else if (turn === "implement") {
 						write(
 							"README.md",
 							`${readFileSync(path.join(directory, "README.md"), "utf8")}\nDelivery windows use a shared date-range contract.\n`,
@@ -90,7 +134,8 @@ export function jiraGitLabScripts(
 						git.run(directory, ["add", "README.md"]);
 						write(
 							"delivery-notes.md",
-							"# Delivery contract\n\nKeep dates in the customer's time zone. Use the same range in the API and checkout.\n",
+							"# Delivery contract\n\nKeep dates in the customer's time zone. Use the same range in the API and checkout.\n" +
+								(revision ? `\n${quotedNote(revision)}\n` : ""),
 						);
 						write(
 							"customer-copy.md",
@@ -105,9 +150,18 @@ export function jiraGitLabScripts(
 					git.run(directory, ["diff", "--check"]);
 					git.run(directory, ["diff", "--cached", "--check"]);
 				}
+				if (note) {
+					return turn === "implement"
+						? result("implementation_ready", {
+								markdown: `${names.join("\n\n")}\n\nRecorded the request in request.txt and checked the staged diff.\n\n${quotedNote(note)}`,
+							})
+						: markdown(
+								"Kept the original wording in request.txt. The staged diff passed whitespace checks.",
+							);
+				}
 				return turn === "implement"
 					? result("implementation_ready", {
-							markdown: `${names.join("\n\n")}\n\nUpdated the delivery contract and wording. Staged README changes, unstaged notes, and a new customer-copy file are ready for simplification. Whitespace checks passed in every repository.`,
+							markdown: `${names.join("\n\n")}\n\nUpdated the delivery contract and wording. Staged README changes, unstaged notes, and a new customer-copy file are ready for the next step. Whitespace checks passed in every repository.`,
 						})
 					: markdown(
 							"Combined the duplicated customer-copy sentences in every repository and retained the delivery contract. Staged and unstaged whitespace checks passed. Changes remain uncommitted for delivery.",

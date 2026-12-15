@@ -132,6 +132,19 @@ export const scenarioDescriptions = {
 	startup: "Inspect seven seconds of connection delay followed by worker preparation.",
 	"startup-cold": "Inspect a slower cold start, or cancel before the worker connects.",
 };
+
+const notebookTitles: Record<keyof typeof scenarioDescriptions, string> = {
+	"repository-change": "Update the weekly garden notes",
+	ticket: "Prepare a follow-up ticket for the weekly review",
+	question: "Choose a notebook for the weekly review",
+	"long-message": "Review the garden observation log",
+	streaming: "Collect observations for the garden notebook",
+	failure: "Record this week’s planting and watering notes",
+	"turn-rail": "Revise the weekly notebook entry",
+	startup: "Prepare the garden workspace",
+	"startup-cold": "Start a new workspace for the garden review",
+};
+
 export function notebookScenarios(
 	notebook: Notebook,
 	mode: SandboxInput["mode"],
@@ -148,6 +161,7 @@ export function notebookScenarios(
 					: {}),
 			launch: (_input, workBranch) => ({
 				processId: sandboxRepositoryChangeProcessId,
+				title: notebookTitles[name as keyof typeof notebookTitles],
 				params: {
 					repoLocator: notebook.repository,
 					baseBranch: "main",
