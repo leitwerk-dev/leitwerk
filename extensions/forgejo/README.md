@@ -78,7 +78,9 @@ server-owned.
 
 `ForgejoClientLike` describes the public client contract. Alternate compositions
 can call `setupForgejoIntegration` with an implementation and an optional provider
-clock. Tools, ticket approvals, durable writes and issue/PR polling remain shared.
+clock. Settings discovery uses the same clients, profile origins, repository
+IDs and clone aliases. Tools, ticket approvals, durable writes and issue/PR
+polling remain shared.
 Confirmed ticket readback after a lost response records the durable receipt even
 when the original create response was unavailable.
 
@@ -113,7 +115,8 @@ rename durable protocol identities.
 
 Import `LocalForgejoAdapter` from `@leitwerk-dev/forgejo/testing` and supply its
 `client()` through `setupForgejoIntegration`. Construct the adapter with an owned
-`root` directory, a local `baseUrl`, and an optional `now` clock. Provider state
+`root` directory, a local `baseUrl`, and an optional `now` clock. A `webBaseUrl`
+callback can supply the current listener for issue and PR links. Provider state
 persists in `forgejo.json`; unknown resources fail locally. Production registration
 does not import this entrypoint. The adapter never falls back to HTTP.
 

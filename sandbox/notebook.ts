@@ -8,6 +8,7 @@ export interface NotebookSeed {
 export interface ScenarioProgress {
 	name: string;
 	step: number;
+	destinationId?: string;
 }
 export class Notebook {
 	readonly repository: string;

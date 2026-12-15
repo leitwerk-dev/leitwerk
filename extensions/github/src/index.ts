@@ -31,23 +31,6 @@ const extension: LeitwerkExtensionModule = {
 	manifest,
 	setupServer(api, config) {
 		const profiles = parseGitHubProfiles(config);
-		const settings = api.get(scopedSettingsCapability);
-		if (settings && !Array.isArray(settings))
-			settings.registerDiscovery("repository", async () => {
-				const subjects = [];
-				for (const profile of profiles.values()) {
-					for (const repo of await new GitHubClient(profile).listRepositories()) {
-						if (repo.id === undefined) continue;
-						subjects.push({
-							scopeType: "repository",
-							identity: repositorySettingsIdentity(repo.html_url, repo.id),
-							label: repo.full_name,
-							aliases: [repo.ssh_url, ...(repo.clone_url ? [repo.clone_url] : [])],
-						});
-					}
-				}
-				return subjects;
-			});
 		const integration: GitHubReviewIntegration = {
 			profiles: () => [...profiles.keys()],
 			client(profile) {
@@ -65,7 +48,7 @@ const extension: LeitwerkExtensionModule = {
 
 export default extension;
 
-/** Register shared tools and polling with an explicit integration. @public */
+/** Register shared discovery, tools and polling with an explicit integration. @public */
 export function setupGitHubIntegration(
 	api: Parameters<NonNullable<LeitwerkExtensionModule["setupServer"]>>[0],
 	integration: GitHubIntegration,
@@ -77,6 +60,24 @@ export function setupGitHubIntegration(
 	} = {},
 ) {
 	api.provide(githubIntegration, integration);
+	const settings = api.get(scopedSettingsCapability);
+	if (settings && !Array.isArray(settings))
+		settings.registerDiscovery("repository", async () => {
+			const subjects = [];
+			for (const profile of integration.profiles?.() ?? []) {
+				const client = integration.client(profile);
+				for (const repo of await client.listRepositories()) {
+					if (repo.id === undefined) continue;
+					subjects.push({
+						scopeType: "repository",
+						identity: repositorySettingsIdentity(repo.html_url, repo.id),
+						label: repo.full_name,
+						aliases: [repo.ssh_url, ...(repo.clone_url ? [repo.clone_url] : [])],
+					});
+				}
+			}
+			return subjects;
+		});
 	const deps = api.get(coreHostCapabilities.serverSetup);
 	if (!deps || Array.isArray(deps)) return;
 	registerGitHubTools(api, integration);

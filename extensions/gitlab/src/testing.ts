@@ -75,12 +75,22 @@ export class LocalGitLabAdapter {
 		readonly root: string,
 		/** @internal */
 		readonly baseUrl = "https://gitlab.test",
+		/** A local browser listener can move independently of the installation. @internal */
+		private readonly webBaseUrl?: () => string,
 	) {
 		mkdirSync(root, { recursive: true });
 		const file = path.join(root, "gitlab.json");
 		this.state = existsSync(file)
 			? JSON.parse(readFileSync(file, "utf8"))
 			: { projects: [], mrs: [], pipelines: [], notes: {}, diffs: {} };
+		// Earlier local sandboxes recorded the original listener as their installation.
+		if (webBaseUrl && this.state.projects.length)
+			this.baseUrl = new URL(this.state.projects[0].web_url).origin;
+	}
+	private projectUrl(project: GitLabProject) {
+		return this.webBaseUrl
+			? `${this.webBaseUrl()}/${project.path_with_namespace}`
+			: project.web_url;
 	}
 	/** @public */
 	save() {
@@ -146,7 +156,7 @@ export class LocalGitLabAdapter {
 			sha: overrides.sha ?? this.git(project.id, ["rev-parse", branch]),
 			source_branch: branch,
 			target_branch: "main",
-			web_url: `${project.web_url}/-/merge_requests/${this.state.mrs.length + 1}`,
+			web_url: `${this.projectUrl(project)}/-/merge_requests/${this.state.mrs.length + 1}`,
 			...overrides,
 		};
 		this.state.mrs.push(mr);
@@ -179,7 +189,7 @@ export class LocalGitLabAdapter {
 			project_id: projectId,
 			title,
 			description: "",
-			web_url: `${project.web_url}/-/issues/${iid}`,
+			web_url: `${this.projectUrl(project)}/-/issues/${iid}`,
 			state: "opened",
 			labels,
 		};

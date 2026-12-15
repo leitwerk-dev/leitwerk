@@ -11,28 +11,32 @@ import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtim
 import models from "@leitwerk-dev/models";
 import ticketCreation from "@leitwerk-dev/ticket-creation";
 import { LocalTicketAdapter } from "@leitwerk-dev/ticket-creation/testing";
+import { registerLocalLinks } from "./local-links.js";
 import { Notebook, type NotebookSeed } from "./notebook.js";
 import {
 	sandboxRepositoryChangeProcess,
 	sandboxRepositoryChangeProcessId,
 } from "./repository-change-process.js";
-import { notebookScenarios, notebookScripts } from "./scenarios.js";
+import { notebookDestinations, notebookScenarios, notebookScripts } from "./scenarios.js";
 
 export function createNotebookComposition(
 	seed?: NotebookSeed,
 	scripts = notebookScripts,
+	options: { localTickets?: boolean } = {},
 ): SandboxCompositionFactory {
 	return (input) => {
 		const notebook = new Notebook(input.paths.directory, seed);
-		const tickets = new LocalTicketAdapter({
-			file: path.join(input.paths.directory, "tickets.json"),
-			baseUrl: input.urls.backend,
-			destinations: [
-				{ id: "garden", displayName: "Garden notebook" },
-				{ id: "workshop", displayName: "Workshop notebook" },
-			],
-		});
-		const scenarios = notebookScenarios(notebook);
+		const tickets =
+			options.localTickets === false
+				? undefined
+				: new LocalTicketAdapter({
+						file: path.join(input.paths.directory, "tickets.json"),
+						get baseUrl() {
+							return input.urls.backend;
+						},
+						destinations: notebookDestinations,
+					});
+		const scenarios = notebookScenarios(notebook, input.mode);
 		return {
 			processConfigs: Object.fromEntries(
 				[sandboxRepositoryChangeProcessId, "ticket_creation_process"].map((id) => [
@@ -65,20 +69,22 @@ export function createNotebookComposition(
 						},
 					},
 					ticketCreation,
-					tickets.extension(),
+					...(tickets ? [tickets.extension()] : []),
 				]),
 			scriptedPi: (context) => scripts(notebook, context),
 			controlState: () => ({
-				tickets: tickets.state.tickets,
-				lostResponseEnabled: tickets.state.failAfterPersistence,
+				tickets: tickets?.state.tickets ?? [],
+				...(tickets && { lostResponseEnabled: tickets.state.failAfterPersistence }),
 				progress: notebook.state.scenarios,
 			}),
 			registerControls({ app }) {
+				registerLocalLinks(app, input);
 				app.get("/__local", async (_request, reply) =>
 					reply
 						.type("text/html")
 						.send(readFileSync(new URL("./control.html", import.meta.url), "utf8")),
 				);
+				if (!tickets) return;
 				app.get<{ Params: { id: string } }>("/__local/tickets/:id", async (request, reply) => {
 					const ticket = tickets.state.tickets.find((t) => t.id === request.params.id);
 					return ticket

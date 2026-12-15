@@ -38,6 +38,13 @@ export async function startSandboxHarness(
 	};
 	const config = sandboxConfig(input);
 	options.configure?.(config);
+	// listen() updates the server address before recovery and extension start hooks run.
+	input.urls = {
+		ui: input.urls.ui,
+		get backend() {
+			return config.server.base_url;
+		},
+	};
 	let url = "";
 	let sandbox: Awaited<ReturnType<typeof createSandboxApp>> | undefined;
 	const start = async () => {
@@ -47,7 +54,6 @@ export async function startSandboxHarness(
 			port: 0,
 			useBoundAddressAsBaseUrl: true,
 		}));
-		input.urls.backend = config.server.base_url;
 	};
 	const current = () => {
 		if (!sandbox) throw new Error("Sandbox is stopped");

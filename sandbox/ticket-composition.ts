@@ -3,21 +3,22 @@ import { fileURLToPath } from "node:url";
 import type { SandboxCompositionFactory } from "@leitwerk-dev/dev-sandbox";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
 import { setupForgejoIntegration } from "@leitwerk-dev/forgejo";
-import { LocalForgejoAdapter } from "@leitwerk-dev/forgejo/testing";
 import { setupGitHubIntegration } from "@leitwerk-dev/github";
-import { LocalGitHubAdapter } from "@leitwerk-dev/github/testing";
 import { LocalGitLabAdapter, setupGitLabIntegration } from "@leitwerk-dev/gitlab/testing";
 import jiraExtension, { setupJiraIntegration } from "@leitwerk-dev/jira";
 import { LocalJiraAdapter } from "@leitwerk-dev/jira/testing";
 import { createNotebookComposition } from "./composition.js";
+import { localForges } from "./local-forges.js";
 
 const composition: SandboxCompositionFactory = (input) => {
-	const notebook = createNotebookComposition()(input);
-	const options = { root: input.paths.directory, baseUrl: input.urls.backend };
-	const forgejo = new LocalForgejoAdapter(options);
-	const github = new LocalGitHubAdapter(options);
-	const gitlab = new LocalGitLabAdapter(input.paths.directory, input.urls.backend);
-	const jira = new LocalJiraAdapter(input.paths.directory, input.urls.backend);
+	const notebook = createNotebookComposition(undefined, undefined, { localTickets: false })(input);
+	const { forgejo, github, seedGitHub } = localForges(input);
+	const gitlab = new LocalGitLabAdapter(
+		input.paths.directory,
+		"https://gitlab.sandbox.test",
+		() => input.urls.backend,
+	);
+	const jira = new LocalJiraAdapter(input.paths.directory, "https://jira.sandbox.test");
 	const ticketCreation = { enabled: true, defaultLabels: ["created-by-leitwerk"] };
 	return {
 		...notebook,
@@ -33,7 +34,7 @@ const composition: SandboxCompositionFactory = (input) => {
 		async initialize() {
 			await notebook.initialize?.();
 			forgejo.seed({ owner: "examples", name: "garden" });
-			github.seed({ owner: "examples", name: "garden" });
+			seedGitHub("garden");
 			if (!gitlab.state.projects.length)
 				gitlab.addProject(
 					"examples/garden",
@@ -60,9 +61,7 @@ const composition: SandboxCompositionFactory = (input) => {
 		async createCatalog() {
 			const catalog = await notebook.createCatalog();
 			return buildExtensionCatalogFromModules([
-				...catalog.modules
-					.filter((entry) => entry.module.manifest.id !== "local-tickets")
-					.map((entry) => entry.module),
+				...catalog.modules.map((entry) => entry.module),
 				{
 					manifest: { id: "forgejo", version: "1" },
 					setupServer: (api) =>
@@ -95,7 +94,15 @@ const composition: SandboxCompositionFactory = (input) => {
 					setupServer: (api) =>
 						void setupJiraIntegration(
 							api,
-							{ profiles: () => ["local"], client: () => jira.client() },
+							{
+								profiles: () => ["local"],
+								client: () => ({
+									...jira.client(),
+									get webBaseUrl() {
+										return input.urls.backend;
+									},
+								}),
+							},
 							{ ticketCreation },
 						),
 				},
@@ -103,6 +110,32 @@ const composition: SandboxCompositionFactory = (input) => {
 		},
 		controlState: () => ({
 			...notebook.controlState?.(),
+			tickets: [
+				...forgejo.state.repositories.flatMap((r) =>
+					r.issues.map((issue) => ({
+						title: issue.title,
+						url: issue.html_url,
+						destinationId: `Forgejo · ${r.repository.full_name} #${issue.number}`,
+					})),
+				),
+				...github.state.repositories.flatMap((r) =>
+					r.issues.map((issue) => ({
+						title: issue.title,
+						url: issue.html_url,
+						destinationId: `GitHub · ${r.repository.full_name} #${issue.number}`,
+					})),
+				),
+				...(gitlab.state.issues ?? []).map((issue) => ({
+					title: issue.title,
+					url: issue.web_url,
+					destinationId: `GitLab · examples/garden #${issue.iid}`,
+				})),
+				...jira.state.issues.map((issue) => ({
+					title: issue.fields.summary,
+					url: `${input.urls.backend}/browse/${encodeURIComponent(issue.key)}`,
+					destinationId: `Jira · ${issue.key}`,
+				})),
+			],
 			providers: {
 				forgejo: forgejo.state,
 				github: github.state,

@@ -205,12 +205,18 @@ export class LocalForgeStore<
 		root: string;
 		/** @internal */
 		baseUrl: string;
+		/** Resolve browser links independently of the provider identity. @internal */
+		webBaseUrl?: () => string;
 		/** @internal */
 		now?: () => number;
 		/** @internal */
 		nextId?: () => number;
 	},
 > extends LocalProviderStore<S, O> {
+	/** @internal */
+	get webBaseUrl() {
+		return this.options.webBaseUrl?.() ?? this.options.baseUrl;
+	}
 	/** @public */
 	newRepository(seed: LocalRepositorySeed) {
 		const { bare, branch } = this.git.seed(seed);
@@ -374,7 +380,7 @@ export class LocalForgeStore<
 			/** @internal */
 			merge_commit_sha: null,
 			/** @internal */
-			html_url: `${this.options.baseUrl}/__local#pr-${number}`,
+			html_url: `${this.webBaseUrl}/__local#pr-${number}`,
 			/** @internal */
 			head: {
 				/** @internal */

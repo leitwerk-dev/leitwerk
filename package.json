@@ -44,6 +44,7 @@
 		"docs:serve": "python3 scripts/build_docs.py serve",
 		"docs:build": "python3 -m unittest discover -s scripts -p build_docs_test.py && python3 scripts/build_docs.py build --strict",
 		"test:unit": "vitest run --project unit --project unit-isolated --project unit-forks --passWithNoTests",
+		"test:sandbox-start": "vitest run --project integration-isolated sandbox/tests/supervisor.integration.test.ts",
 		"test:integration": "vitest run --project integration --project integration-isolated --passWithNoTests",
 		"test:e2e": "npm run --silent test:e2e:process && npm run --silent test:ui-integration",
 		"test:e2e:process": "vitest run --project e2e --passWithNoTests",

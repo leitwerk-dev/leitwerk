@@ -13,7 +13,7 @@ import {
 	ticketDestinationId,
 	ticketLabelNames,
 } from "@leitwerk-dev/ticket-creation/adapters";
-import type { JiraCreateProject } from "./client.js";
+import { type JiraCreateProject, jiraIssueUrl } from "./client.js";
 import type { JiraIntegration } from "./index.js";
 import { markdownToJira } from "./markdown.js";
 
@@ -207,13 +207,13 @@ export function registerJiraTicketCreation(
 					toMetadata: (issue) => ({
 						id: issue.id,
 						key: issue.key,
-						url: `${target.baseUrl}/browse/${encodeURIComponent(issue.key)}`,
+						url: jiraIssueUrl(client, issue.key),
 					}),
 				},
 			);
 			return {
 				externalId: issue.key,
-				url: `${target.baseUrl}/browse/${encodeURIComponent(issue.key)}`,
+				url: jiraIssueUrl(client, issue.key),
 				result: issue,
 			};
 		},

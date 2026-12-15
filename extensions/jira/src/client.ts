@@ -124,7 +124,15 @@ export interface JiraCreateProject extends JiraProject {
 }
 
 /** @public */
-export interface JiraClientLike extends Pick<JiraClient, keyof JiraClient> {}
+export interface JiraClientLike extends Pick<JiraClient, keyof JiraClient> {
+	/** Optional browser address when the API installation has a separate origin. @internal */
+	readonly webBaseUrl?: string;
+}
+
+/** @internal */
+export function jiraIssueUrl(client: JiraClientLike, key: string) {
+	return `${client.webBaseUrl ?? client.baseUrl}/browse/${encodeURIComponent(key)}`;
+}
 
 /** @internal */
 export interface JiraCreateMetadata {

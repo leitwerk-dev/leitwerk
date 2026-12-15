@@ -1,5 +1,4 @@
 import path from "node:path";
-import { isUnknownRecord as isRecord } from "@leitwerk-dev/domain";
 
 const EXTENSION_MANIFEST_ID_RE = /^[A-Za-z0-9._-]+$/;
 const DEV_UI_SOURCES_ENV = "LEITWERK_DEV_EXTENSION_UI_SOURCES_JSON";
@@ -31,7 +30,8 @@ export function parseExtensionUiDevSources(raw: string | undefined): ExtensionUi
 	}
 	const seenIds = new Set<string>();
 	return parsed.map((value, index) => {
-		if (!isRecord(value)) {
+		// Vite loads this config before workspace source conditions or builds exist.
+		if (!value || typeof value !== "object" || Array.isArray(value)) {
 			throw new Error(`${DEV_UI_SOURCES_ENV}[${index}] must be an object`);
 		}
 		const { extensionManifestId, assetRootDir, packageRootDir } = value;

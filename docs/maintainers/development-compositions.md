@@ -69,6 +69,25 @@ sandboxes:
 
 Run `leitwerk-dev sandbox` to start the only declared sandbox or pass `--sandbox=NAME` to choose among several. Launcher options such as `--llm=real` and `reset` pass through. Press Ctrl-C to stop it. The sandbox runs from installed packages in release mode; selecting local core uses the source supervisor and built-in source scenarios. Keep local settings in `.leitwerk/sandbox/<name>.yaml` and use a released `@leitwerk-dev/dev-sandbox` matching the other `@leitwerk-dev/*` pins.
 
+## Keeping a sandbox in sync
+
+When a workflow changes, update the owning contract, affected scenarios and
+operator guidance together. Identify the last human decision before each
+external write. Exercise a revision, approval or bypass through the application
+and inspect the saved result and the provider effect.
+
+| When changing | Check |
+| --- | --- |
+| Launchers and provider setup | Admit the same seed through the named scenario and UI launcher. Verify a saved repository override, request replay and a denied preparation check. |
+| Turns and scripts | Select by process and turn before checking tools. Reject unsupported turns. Confirm each result has the meaning the next turn expects. |
+| Questions and approvals | Choose a nondefault option. Verify the draft, zero writes before approval and one matching receipt after response loss. |
+| Controls and URLs | Exercise visible actions in each supported mode. Follow complete links on distinct ports and restart with retained settings on another port. |
+
+Use the production launcher for production processes. Keep deliberate local
+differences in the composition guide and identify where the production path is
+verified. Keep extension-dependent checks outside core packages. See
+[Testing](testing.md) for source and built validation.
+
 ## Standalone UI and API prototypes
 
 - **Workflow graph preview (`tools/workflow-graph-prototype`):** `npm run dev:workflow-graph` serves synthetic workflows through `@leitwerk-dev/workflow-graph` on `http://127.0.0.1:4320` with no server or credentials. Validate changes with `npm run check --prefix tools/workflow-graph-prototype` (plus `npm run test:full` if shared `@leitwerk-dev/workflow-graph` changes).

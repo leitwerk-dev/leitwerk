@@ -32,8 +32,13 @@ test("provider controls reject escaping repositories, mismatched IDs and nonloca
 	expect(f.context.deps.processes.listAll()).toHaveLength(0);
 	// Receipt pages are a sandbox control surface, not ticket-creation behavior.
 	const created = await control(f, "create-issue");
+	expect(new URL(created.result.html_url).origin).toBe(f.url);
+	expect((await fetch(created.result.html_url)).status).toBe(200);
 	await f.restart();
-	const receipt = await f.context.app.inject(new URL(created.result.html_url).pathname);
-	expect(receipt.statusCode).toBe(200);
-	expect(receipt.body).toContain(created.result.title);
+	const state = (await f.context.app.inject("/__local/state")).json();
+	const link = state.providers.forgejo.repositories[0].issues[0].html_url;
+	expect(new URL(link).origin).toBe(f.url);
+	const receipt = await fetch(link);
+	expect(receipt.status).toBe(200);
+	expect(await receipt.text()).toContain(created.result.title);
 }, 60000);

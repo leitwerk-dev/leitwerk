@@ -31,8 +31,9 @@ small { color: #526157; }
 </style>
 </head>
 <body>
-<header><h1>Local sandbox</h1><a id="open-ui">Open Leitwerk</a></header>
-<p>Start a scenario, then answer questions and review changes in Leitwerk. The notebook has real Git history. Approved changes are committed and published to a feature branch.</p>
+<header><h1>Local sandbox</h1><strong id="mode"></strong><a id="open-ui">Open Leitwerk</a></header>
+<p>Review the plan in Leitwerk. <strong>Approve plan</strong> starts implementation and can publish the change without another approval. Choose <strong>Request revision</strong> to change the plan first.</p>
+<p id="real-note" hidden>These runs use your configured model. Responses and timing can vary. Repositories and ticket services are local.</p>
 <p id="notice" role="status" aria-live="polite"></p>
 <h2>Start a scenario</h2>
 <div class="actions"><label for="scenario">Scenario</label><select id="scenario"></select><button type="button" id="start">Start fresh scenario</button><button type="button" id="refresh">Refresh</button></div>
@@ -40,20 +41,21 @@ small { color: #526157; }
 <div id="processes"></div>
 <section id="providers" hidden>
 <h2>Forgejo delivery</h2>
-<p>Publish through the Forgejo launcher in Leitwerk, or create a labeled source issue here. Approve the plan and implementation in the process before using these controls.</p>
+<p>Use a Forgejo scenario, open the launcher, or create a labeled source issue here. Once the pull request opens, use its controls to send feedback or run checks.</p>
 <div class="actions"><a id="workflow-launch">Open launchers in Leitwerk</a><label for="repository">Repository</label><select id="repository"></select><button type="button" id="source-issue">Create source issue</button><button type="button" id="poll">Poll providers · +1 minute</button></div>
 <p><label for="feedback-body">Review feedback or pipeline log</label><textarea id="feedback-body" placeholder="Add the watering schedule."></textarea></p>
 <div class="actions"><label><input type="checkbox" id="provider-lost-response"> Lose the next Forgejo ticket response after saving it</label></div>
 <p id="provider-notice" class="provider-notice" role="status" aria-live="polite"></p>
 <div id="provider-actions"></div>
 </section>
-<h2>Local tickets</h2>
-<p>Create a ticket from a durable result in Leitwerk. Choose the local ticket tool, clarify the destination if needed, and review the draft before approving it.</p>
-<label><input type="checkbox" id="lost-response"> Lose the next ticket response after saving it</label>
+<h2 id="tickets-heading">Tickets</h2>
+<p>Choose <strong>Create issue</strong> on a saved result in Leitwerk. <span id="ticket-tools"></span> Review the destination and draft before approving the write.</p>
+<label id="local-loss" hidden><input type="checkbox" id="lost-response"> Lose the next ticket response after saving it</label>
 <div id="tickets"></div>
 <script type="module">
 const get = (id) => document.getElementById(id);
 let state;
+let launchRunId;
 let busy = false;
 let providerSignature = "";
 let pendingFocus;
@@ -68,13 +70,39 @@ const link = (value, url) => { const element = text("a", value); element.href = 
 function describe() { get("description").textContent = state.scenarioDescriptions.find((s) => s.name === get("scenario").value)?.description || ""; }
 async function refresh() {
  state = await request("/__local/state"); get("open-ui").href = state.uiUrl;
- if (!get("scenario").options.length) for (const scenario of state.scenarioDescriptions) { const option = text("option", scenario.name); option.value = scenario.name; get("scenario").append(option); }
+ get("mode").textContent = state.mode === "real" ? "Real model" : "Scripted model";
+ get("real-note").hidden = state.mode !== "real";
+ const localTickets = typeof state.lostResponseEnabled === "boolean";
+ get("tickets-heading").textContent = localTickets ? "Local tickets" : "Provider tickets";
+ get("ticket-tools").textContent = localTickets
+  ? "Select the local ticket tool and choose a notebook."
+  : "Available providers include Forgejo, GitHub, GitLab and Jira.";
+ get("local-loss").hidden = !localTickets;
+ const select = get("scenario");
+ const names = state.scenarioDescriptions.map(s => s.name);
+ if (select.options.length !== names.length || names.some((name, i) => select.options[i].value !== name)) {
+  const previous = select.value;
+  select.replaceChildren(...names.map(name => new Option(name, name)));
+  if (names.includes(previous)) select.value = previous;
+ }
  describe(); get("processes").replaceChildren(); get("tickets").replaceChildren();
  for (const process of state.processes) { const row = document.createElement("article"); row.append(link(process.title || process.id, `${state.uiUrl}/processes/${process.id}`), text("small", `${process.selectedTurnId || "Finished"} · ${process.lifecycleStatus}`)); get("processes").append(row); }
  for (const ticket of state.tickets) { const row = document.createElement("article"); row.append(link(ticket.title, ticket.url), text("small", ticket.destinationId)); get("tickets").append(row); }
- if (!state.tickets.length) get("tickets").append(text("p", "No local tickets yet."));
- get("lost-response").checked = state.lostResponseEnabled;
+ if (!state.tickets.length) get("tickets").append(text("p", "No tickets yet."));
+ if (localTickets) get("lost-response").checked = state.lostResponseEnabled;
  renderProviders();
+ if (launchRunId) {
+  const { launchRun } = await request(`/api/launch-runs/${encodeURIComponent(launchRunId)}`);
+  if (launchRun.id !== launchRunId) return;
+  const failure = launchRun.steps.find(step => step.status === "failed");
+  if (launchRun.status === "failed" || launchRun.status === "cancelled") {
+   notice("notice", failure?.safeSummary || failure?.label || `Launch ${launchRun.status}.`);
+   launchRunId = undefined;
+  } else if (launchRun.instanceId) {
+   notice("notice", "");
+   launchRunId = undefined;
+  }
+ }
 }
 function button(label, action) { const element = text("button", label); element.type = "button"; element.dataset.control = label; element.onclick = () => run(async () => { pendingFocus = { row: element.closest("article")?.id, control: element.dataset.control }; busy = true; element.disabled = true; try { await action(); } finally { busy = false; element.disabled = false; } await refresh(); }, element.closest("article")?.querySelector(".provider-notice")?.id || "provider-notice"); return element; }
 function notice(id, message) {
@@ -101,8 +129,9 @@ function disclosure(key, summary) {
  details.open = openDisclosures.has(key); return details;
 }
 function renderProviders() {
- const provider = state.providers?.forgejo; get("providers").hidden = !provider; if (!provider) return;
- get("workflow-launch").href = `${state.uiUrl}/`;
+ get("providers").hidden = !state.forgejoDelivery; if (!state.forgejoDelivery) return;
+ const provider = state.providers.forgejo;
+ get("workflow-launch").href = `${state.uiUrl}/processes/new`;
  if (!get("repository").options.length) for (const r of provider.repositories) { const option = text("option", r.repository.full_name); option.value = r.repository.full_name; get("repository").append(option); }
  get("provider-lost-response").checked = provider.failAfterIssueWrite;
  const repository = provider.repositories.find(r => r.repository.full_name === get("repository").value);
@@ -121,7 +150,7 @@ function renderProviders() {
   row.append(link(`#${issue.number} ${issue.title}`, issue.html_url), text("small", ` · ${issue.state} · ${issue.labels.map(l => l.name).join(", ") || "No labels"}`));
   if (issue.state === "open" && issue.labels.some(l => l.name === "use-leitwerk")) { const actions = document.createElement("div"); actions.className = "actions"; actions.append(button("Close source issue", () => providerOperation("cancel-issue", { number: issue.number })), button("Remove trigger label", () => providerOperation("remove-trigger", { number: issue.number }))); row.append(actions); } rowNotice(row); container.append(row);
  }
- if (!repository.pulls.length) container.append(text("p", "No pull requests yet. Publish an approved implementation in Leitwerk."));
+ if (!repository.pulls.length) container.append(text("p", "No pull requests yet. Review the plan in Leitwerk to continue."));
  for (const pr of repository.pulls) {
   const row = document.createElement("article"); row.className = "provider-row"; row.id = `${repository.repository.id}-pr-${pr.number}`; row.tabIndex = -1;
   row.append(text("h3", `PR #${pr.number} · ${pr.title}`), text("p", `${pr.head.ref} → ${pr.base.ref} · ${pr.merged ? "merged" : pr.state} · ${pr.head.sha.slice(0, 12)}`));
@@ -145,7 +174,15 @@ get("source-issue").onclick = () => run(async () => { get("source-issue").disabl
 get("poll").onclick = () => run(async () => { await request(`${state.backendUrl}/__local/poll`, {}); await refresh(); });
 get("provider-lost-response").onchange = () => run(async () => { await providerOperation("lost-ticket-response", { enabled: get("provider-lost-response").checked }); await refresh(); });
 async function run(action, target = "notice") { try { await action(); } catch (error) { notice(target, error.message); } }
-get("start").onclick = () => run(async () => { get("start").disabled = true; try { await request("/__local/scenarios", { name: get("scenario").value, requestId: crypto.randomUUID() }); await refresh(); } finally { get("start").disabled = false; } });
+get("start").onclick = () => run(async () => {
+ get("start").disabled = true;
+ try {
+  const result = await request("/__local/scenarios", { name: get("scenario").value, requestId: crypto.randomUUID() });
+  launchRunId = result.launchRunId;
+  notice("notice", "Checking launch requirements…");
+  await refresh();
+ } finally { get("start").disabled = false; }
+});
 get("refresh").onclick = () => run(refresh);
 get("scenario").onchange = describe;
 get("lost-response").onchange = () => run(async () => { await request("/__local/lost-response", { enabled: get("lost-response").checked }); await refresh(); });

@@ -1,18 +1,118 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import type { SandboxScenario } from "@leitwerk-dev/dev-sandbox";
+import type { SandboxInput, SandboxScenario } from "@leitwerk-dev/dev-sandbox";
 import { assertSandboxPath } from "@leitwerk-dev/dev-sandbox/storage";
+import type { TicketCreationDestinationSummary } from "@leitwerk-dev/process-sdk";
 import type { AppContext } from "@leitwerk-dev/server";
 import {
 	StubPiTreeHandleFactory,
 	type StubToolCallScriptCall,
 	type StubToolCallScriptResolver,
 } from "@leitwerk-dev/test-support/worker-testing";
-import type { Notebook } from "./notebook.js";
+import type { Notebook, ScenarioProgress } from "./notebook.js";
 import {
 	type SandboxRepositoryChangeParams,
 	sandboxRepositoryChangeProcessId,
 } from "./repository-change-process.js";
+import { notebookReview, scriptedTools } from "./scripted-turns.js";
+
+export const notebookDestinations = [
+	{ id: "garden", displayName: "Garden notebook" },
+	{ id: "workshop", displayName: "Workshop notebook" },
+];
+
+function choice(question: string, destinations: readonly TicketCreationDestinationSummary[]) {
+	const options = destinations.map(({ displayName, description }, i) => ({
+		label: i === 0 ? `${displayName} (Recommended)` : displayName,
+		details: description ?? (i === 0 ? "Keep the weekly notes together." : `Use ${displayName}.`),
+	}));
+	return {
+		args: { questions: [{ question, selection: "single", options }] },
+		answer(result: unknown) {
+			// Single-choice answers start with the option label, followed by any comments.
+			const first = (result as { answers?: string[] })?.answers?.[0]
+				?.split("\n")[0]
+				?.trim()
+				.toLowerCase();
+			const selected = destinations.filter((item, index) =>
+				[options[index].label, item.displayName, item.id].some(
+					(value) => value.toLowerCase() === first,
+				),
+			);
+			if (selected.length !== 1)
+				throw new Error(
+					"Choose one of the offered destinations to continue the scripted scenario.",
+				);
+			return selected[0];
+		},
+	};
+}
+
+const ticketFields: Record<string, readonly [string, string]> = {
+	local_create_ticket: ["title", "body"],
+	forgejo_create_issue: ["title", "body"],
+	github_create_issue: ["title", "body"],
+	gitlab_create_issue: ["title", "description"],
+	jira_create_issue: ["summary", "description"],
+};
+
+function ticketScript(
+	paramsJson: string | null,
+	progress: ScenarioProgress,
+	save: () => void,
+	call: ReturnType<typeof scriptedTools>,
+) {
+	const {
+		toolName,
+		ticketDestination,
+		ticketDestinations = [],
+	} = JSON.parse(paramsJson ?? "{}") as {
+		toolName: string;
+		ticketDestination?: { summary: TicketCreationDestinationSummary };
+		ticketDestinations?: TicketCreationDestinationSummary[];
+	};
+	if (!Object.hasOwn(ticketFields, toolName))
+		throw new Error(`Unsupported scripted ticket tool '${toolName}'`);
+	if (!ticketDestination && !ticketDestinations.length)
+		throw new Error("No ticket destination is available");
+	const [titleKey, bodyKey] = ticketFields[toolName];
+	const draft = (destination: TicketCreationDestinationSummary) => {
+		progress.destinationId = destination.id;
+		save();
+		return call(toolName, {
+			[titleKey]: `Document the weekly review for ${destination.displayName}`,
+			[bodyKey]: `Update notes.txt with the weekly review and any follow-up work for ${destination.displayName}.`,
+			...(!ticketDestination && { destinationId: destination.id }),
+		});
+	};
+	const known =
+		ticketDestination?.summary ??
+		ticketDestinations.find((d) => d.id === progress.destinationId) ??
+		(ticketDestinations.length === 1 ? ticketDestinations[0] : undefined);
+	const destination = choice("Which destination should receive this ticket?", ticketDestinations);
+	return {
+		calls: [known ? draft(known) : call("ask_questions", destination.args)],
+		thinkingChunks: ["Confirm the destination and request approval before writing the ticket.\n"],
+		afterToolResult(call: StubToolCallScriptCall, result: unknown) {
+			if (call.toolName === "ask_questions") return draft(destination.answer(result));
+			if (
+				call.toolName === toolName &&
+				result &&
+				typeof result === "object" &&
+				"code" in result &&
+				result.code === "operator_feedback"
+			)
+				return {
+					...call,
+					args: {
+						...call.args,
+						[titleKey]: `Revised: ${call.args[titleKey]}`,
+						[bodyKey]: `${call.args[bodyKey]}\n\n${"feedback" in result ? result.feedback : ""}`,
+					},
+				};
+		},
+	};
+}
 
 export const scenarioDescriptions = {
 	"repository-change": "Plan, implement, commit and publish a notebook change.",
@@ -21,32 +121,41 @@ export const scenarioDescriptions = {
 	"long-message": "Inspect a long Markdown plan and its recorded reasoning.",
 	streaming: "Watch the model stream its observations before saving a plan.",
 	failure: "Retry a failed planning turn through the ordinary process UI.",
-	"turn-rail": "Run and accept three plan reviews; answer a question on planning pass four.",
+	"turn-rail":
+		"Request three plan revisions with notes and answer the question on planning pass four.",
 	startup: "Inspect seven seconds of connection delay followed by worker preparation.",
 	"startup-cold": "Inspect a slower cold start, or cancel before the worker connects.",
 };
 export function notebookScenarios(
 	notebook: Notebook,
+	mode: SandboxInput["mode"],
 ): SandboxScenario<SandboxRepositoryChangeParams>[] {
-	return Object.entries(scenarioDescriptions).map(([name, description]) => ({
-		name,
-		description,
-		...(name === "startup"
-			? { startupDelays: { connectMs: 7000, prepareMs: 1000 } }
-			: name === "startup-cold"
-				? { startupDelays: { connectMs: 10800, prepareMs: 1000 } }
-				: {}),
-		launch: (_input, workBranch) => ({
-			processId: sandboxRepositoryChangeProcessId,
-			params: {
-				repoLocator: notebook.repository,
-				baseBranch: "main",
-				workBranch,
-				prompt: "Document the weekly garden review in notes.txt.",
-			},
-			projects: [{ key: "repo", repoLocator: notebook.repository, baseBranch: "main", workBranch }],
-		}),
-	}));
+	return Object.entries(scenarioDescriptions)
+		.filter(([name]) => mode === "scripted" || name === "repository-change" || name === "ticket")
+		.map(([name, description]) => ({
+			name,
+			description,
+			...(name === "startup"
+				? { startupDelays: { connectMs: 7000, prepareMs: 1000 } }
+				: name === "startup-cold"
+					? { startupDelays: { connectMs: 10800, prepareMs: 1000 } }
+					: {}),
+			launch: (_input, workBranch) => ({
+				processId: sandboxRepositoryChangeProcessId,
+				params: {
+					repoLocator: notebook.repository,
+					baseBranch: "main",
+					workBranch,
+					prompt:
+						name === "turn-rail" || name === "question"
+							? "Document a weekly review in notes.txt for the chosen notebook."
+							: "Document the weekly garden review in notes.txt.",
+				},
+				projects: [
+					{ key: "repo", repoLocator: notebook.repository, baseBranch: "main", workBranch },
+				],
+			}),
+		}));
 }
 
 export function notebookScriptResolver(
@@ -63,92 +172,54 @@ export function notebookScriptResolver(
 		const progress = notebook.state.scenarios[process.id];
 		progress.step++;
 		notebook.save();
-		const names = new Set(input.tools.map((t) => t.name));
-		const call = (toolName: string, args: Record<string, unknown>) => ({ toolName, args });
+		const call = scriptedTools(input);
 		const response = (calls: StubToolCallScriptCall[]) => ({
 			calls,
 			thinkingChunks: [
-				"**Preparing the notebook change**\n\nUse the selected turn and its available tools to record the result. The operator reviews each plan and implementation before finalization.\n\n",
+				"Use the chosen notebook. Plan approval starts implementation and automatic publication. Ticket drafts require separate approval.\n",
 			],
 		});
 		const markdown = (markdown: string) => response([call("markdown_result", { markdown })]);
-		const question = (id: string, question: string) =>
-			call("ask_questions", {
-				questions: [
-					{
-						id,
-						question,
-						selection: "single",
-						options: [
-							{ label: "Garden (Recommended)", details: "Keep planting notes together." },
-							{ label: "Workshop", details: "Use the workshop notebook." },
-						],
-					},
-				],
-			});
-		const ticketTool = [
-			"forgejo_create_issue",
-			"github_create_issue",
-			"gitlab_create_issue",
-			"jira_create_issue",
-			"local_create_ticket",
-		].find((name) => names.has(name));
-		if (ticketTool) {
-			const toolName = ticketTool;
-			const params = JSON.parse(process.paramsJson ?? "{}");
-			const titleKey = toolName === "jira_create_issue" ? "summary" : "title";
-			const bodyKey =
-				toolName === "jira_create_issue" || toolName === "gitlab_create_issue"
-					? "description"
-					: "body";
-			const ticket = call(toolName, {
-				[titleKey]: `Improve the garden notebook${progress.step > 1 ? ` (revision ${progress.step})` : ""}`,
-				[bodyKey]: "Document the weekly planting review.",
-				destinationId:
-					toolName === "local_create_ticket" ? "garden" : params.ticketDestinations?.[0]?.id,
-			});
-			const afterToolResult = (
-				call: StubToolCallScriptCall,
-				result: unknown,
-			): StubToolCallScriptCall | undefined => {
-				if (
-					call.toolName === toolName &&
-					result &&
-					typeof result === "object" &&
-					"code" in result &&
-					result.code === "operator_feedback"
-				)
-					return {
-						...call,
-						args: {
-							...call.args,
-							[titleKey]: `Revised: ${call.args[titleKey]}`,
-							[bodyKey]: `Document the weekly planting review.\n\n${"feedback" in result ? result.feedback : ""}`,
-						},
-					};
-				return undefined;
-			};
-			const calls = [ticket];
-			if (progress.step === 1 && /clarify/i.test(params.context?.additionalInstructions ?? ""))
-				calls.unshift(question("ticket-destination", "Which notebook should receive this ticket?"));
-			return { ...response(calls), afterToolResult };
+		if (
+			process.processId === "ticket_creation_process" &&
+			process.selectedTurnId === "create_ticket"
+		) {
+			return ticketScript(process.paramsJson, progress, () => notebook.save(), call);
 		}
+		if (process.processId !== sandboxRepositoryChangeProcessId)
+			throw new Error(
+				`Unsupported scripted process or turn: ${process.processId}/${process.selectedTurnId}`,
+			);
 		if (progress.name === "failure" && progress.step === 1)
 			throw new Error("Scripted turn failure. Retry from the ordinary process UI.");
-		if (names.has("plan_saved")) {
-			const plan = call("plan_saved", {
-				markdown:
-					progress.name === "long-message"
-						? `# Garden notebook\n\n${"A detailed observation for the next planting season.\n\n".repeat(400)}`
-						: "## Plan\n\nUpdate notes.txt with the weekly garden review. Verify, commit and publish the change.",
-				summary: "Document the weekly review",
-				acceptanceCriteria: ["notes.txt documents the weekly review"],
-			});
+		const topic = progress.destinationId === "workshop" ? "workshop" : "garden";
+		if (process.selectedTurnId === "generate_plan") {
+			const planFor = (subject: string) =>
+				call("plan_saved", {
+					markdown:
+						progress.name === "long-message"
+							? `# Garden notebook\n\n${"A detailed observation for the next planting season.\n\n".repeat(400)}`
+							: `## Plan ${process.planRevision + 1}\n\nUpdate notes.txt with the weekly ${subject} review. Verify, commit and publish the change.`,
+					summary: `Document the weekly ${subject} review`,
+					acceptanceCriteria: [`notes.txt documents the weekly ${subject} review`],
+				});
 			if (
-				(progress.name === "question" && process.planRevision === 0) ||
-				(progress.name === "turn-rail" && process.planRevision === 3)
-			)
-				return response([question("notebook", "Which notebook should we update?"), plan]);
+				!progress.destinationId &&
+				((progress.name === "question" && process.planRevision === 0) ||
+					(progress.name === "turn-rail" && process.planRevision === 3))
+			) {
+				const notebookChoice = choice("Which notebook should we update?", notebookDestinations);
+				return {
+					...response([call("ask_questions", notebookChoice.args)]),
+					afterToolResult(call: StubToolCallScriptCall, result: unknown) {
+						if (call.toolName !== "ask_questions") return;
+						progress.destinationId = notebookChoice.answer(result).id;
+						notebook.save();
+						return planFor(progress.destinationId);
+					},
+				};
+			}
+			const plan = planFor(topic);
 			if (["streaming", "startup", "startup-cold"].includes(progress.name))
 				return {
 					...response([plan]),
@@ -160,12 +231,6 @@ export function notebookScriptResolver(
 				};
 			return response([plan]);
 		}
-		if (names.has("request_changes"))
-			return response([
-				call("request_changes", {
-					markdown: "Clarify the watering schedule in the next plan revision.",
-				}),
-			]);
 		if (process.selectedTurnId === "implement") {
 			if (!input.workspaceRoot) throw new Error("Scripted workspace is missing");
 			const directory = path.join(input.workspaceRoot, "repo");
@@ -174,13 +239,22 @@ export function notebookScriptResolver(
 			assertSandboxPath(notebook.directory, path.join(directory, "notes.txt"));
 			writeFileSync(
 				path.join(directory, "notes.txt"),
-				`Weekly review: record planting dates and watering observations.\nRevision ${progress.step}\n`,
+				topic === "workshop"
+					? "Weekly workshop review: record tool maintenance and supplies.\n"
+					: `Weekly review: record planting dates and watering observations.\nRevision ${progress.step}\n`,
 			);
 			return response([
 				call("implementation_ready", { markdown: "Updated notes.txt with the weekly review." }),
 			]);
 		}
-		return markdown('{"repo":"docs: document weekly garden review"}');
+		return markdown(
+			notebookReview(process.selectedTurnId, topic, () => {
+				if (!input.workspaceRoot) throw new Error("Scripted workspace is missing");
+				const directory = path.join(input.workspaceRoot, "repo");
+				notebook.git(directory, ["diff", "--check"]);
+				notebook.git(directory, ["diff", "--cached", "--check"]);
+			}),
+		);
 	};
 	return resolve;
 }

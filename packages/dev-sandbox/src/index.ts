@@ -240,6 +240,7 @@ export async function createSandboxApp(
 		});
 		app.get("/__local/state", async () => ({
 			...composition.controlState?.(),
+			mode: input.mode,
 			scenariosAvailable: composition.scenarios.map((s) => s.name),
 			scenarioDescriptions: composition.scenarios.map(({ name, description }) => ({
 				name,

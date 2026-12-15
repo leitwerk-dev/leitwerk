@@ -13,11 +13,16 @@ import { createPollingTestExtension, fixtureModelProviders } from "@leitwerk-dev
 import { LocalGit } from "@leitwerk-dev/test-support/local-git";
 import { jiraGitLabScripts } from "./jira-gitlab-scripts.js";
 import { type JiraScene, JiraSceneStore, jiraComponents } from "./jira-gitlab-store.js";
+import { localLink, registerLocalLinks } from "./local-links.js";
 
 const composition: SandboxCompositionFactory = (input) => {
 	if (input.mode !== "scripted") throw new Error("Jira/GitLab review scenes require scripted mode");
 	const git = new LocalGit(input.paths.directory);
-	const gitlab = new LocalGitLabAdapter(input.paths.directory, input.urls.backend);
+	const gitlab = new LocalGitLabAdapter(
+		input.paths.directory,
+		"https://gitlab.sandbox.test",
+		() => input.urls.backend,
+	);
 	const store = new JiraSceneStore(input.paths.directory, "https://jira.sandbox.test/context");
 	const now = () => store.state.now;
 	const direct = createGitLabRepoChange({ docker: false });
@@ -38,7 +43,15 @@ const composition: SandboxCompositionFactory = (input) => {
 			...createPollingTestExtension(jira.manifest, (api) =>
 				setupJiraIntegration(
 					api,
-					{ profiles: () => ["sandbox"], client: client(store.client()) },
+					{
+						profiles: () => ["sandbox"],
+						client: client({
+							...store.client(),
+							get webBaseUrl() {
+								return `${input.urls.backend}/jira`;
+							},
+						}),
+					},
 					{ now },
 				),
 			),
@@ -144,6 +157,7 @@ const composition: SandboxCompositionFactory = (input) => {
 		controlState: () => ({ jira: store.state, gitlab: gitlab.state }),
 		poll,
 		async registerControls(context) {
+			registerLocalLinks(context.app, input);
 			const settings = context.deps.scopedSettingsService;
 			if (!settings) throw new Error("Scoped settings are required");
 			await settings.refresh();
@@ -180,6 +194,9 @@ const composition: SandboxCompositionFactory = (input) => {
 				store.state.mappingsSeeded = true;
 				store.save();
 			}
+			context.app.get<{ Params: { id: string } }>("/processes/:id", async (request, reply) =>
+				reply.redirect(`${input.urls.ui}/processes/${encodeURIComponent(request.params.id)}`),
+			);
 			context.app.get("/__local", async (_request, reply) =>
 				reply
 					.type("text/html")
@@ -204,7 +221,7 @@ const composition: SandboxCompositionFactory = (input) => {
 				return reply
 					.type("text/plain")
 					.send(
-						`${issue.key}: ${issue.fields.summary}\n\n${issue.fields.description}\n\nStatus: ${issue.fields.status.name ?? issue.fields.status.statusCategory.key}\nLabels: ${issue.fields.labels.join(", ")}\n\nLinks:\n${(store.state.remoteLinks[issue.id] ?? []).map((link) => `${link.object.title}: ${link.object.url}`).join("\n")}\n\n${(store.state.comments[issue.id] ?? []).map((comment) => comment.body).join("\n\n")}`,
+						`${issue.key}: ${issue.fields.summary}\n\n${issue.fields.description}\n\nStatus: ${issue.fields.status.name ?? issue.fields.status.statusCategory.key}\nLabels: ${issue.fields.labels.join(", ")}\n\nLinks:\n${(store.state.remoteLinks[issue.id] ?? []).map((link) => `${link.object.title}: ${localLink(link.object.url, input.urls.backend)}`).join("\n")}\n\n${(store.state.comments[issue.id] ?? []).map((comment) => comment.body).join("\n\n")}`,
 					);
 			});
 			context.app.get<{ Params: { repo: string; iid: string } }>(

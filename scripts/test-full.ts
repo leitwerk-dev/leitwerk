@@ -11,6 +11,8 @@ const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 activateDevelopmentComposition(process.cwd());
 const phases = [
 	"lint",
+	// A build can mask missing workspace exports during source startup.
+	"test:sandbox-start",
 	"parity:build",
 	"test:server-start",
 	"test:default-worker",
@@ -27,6 +29,7 @@ const phases = [
 
 const validationEnv = validationEnvironment();
 const vitestPhases = new Set([
+	"test:sandbox-start",
 	"test:unit",
 	"test:integration",
 	"test:e2e:process",
@@ -62,6 +65,7 @@ for (const phase of phases) {
 			cwd: process.cwd(),
 			env: {
 				...validationEnv,
+				LEITWERK_FULL_TEST_PHASE: phase,
 				TURBO_DISABLE_UPDATE_CHECK: "1",
 				NODE_OPTIONS: [process.env.NODE_OPTIONS, "--no-deprecation"].filter(Boolean).join(" "),
 			},

@@ -24,23 +24,6 @@ const extension: LeitwerkExtensionModule = {
 	setupServer(api, config) {
 		const profiles = parseForgejoProfiles(config);
 		const ticketCreation = parseForgejoTicketCreationConfig(config);
-		const settings = api.get(scopedSettingsCapability);
-		if (settings && !Array.isArray(settings))
-			settings.registerDiscovery("repository", async () => {
-				const subjects = [];
-				for (const profile of profiles.values()) {
-					for (const repo of await new ForgejoClient(profile).listRepositories()) {
-						if (repo.id === undefined) continue;
-						subjects.push({
-							scopeType: "repository",
-							identity: repositorySettingsIdentity(profile.baseUrl, repo.id),
-							label: repo.full_name,
-							aliases: [repo.ssh_url, ...(repo.clone_url ? [repo.clone_url] : [])],
-						});
-					}
-				}
-				return subjects;
-			});
 		const integration: ForgejoIntegration = {
 			profiles() {
 				return [...profiles.keys()].sort();
@@ -57,7 +40,7 @@ const extension: LeitwerkExtensionModule = {
 
 export default extension;
 
-/** Register shared tools and polling with an explicit integration. @public */
+/** Register shared discovery, tools and polling with an explicit integration. @public */
 export function setupForgejoIntegration(
 	api: Parameters<NonNullable<LeitwerkExtensionModule["setupServer"]>>[0],
 	integration: ForgejoIntegration,
@@ -72,6 +55,24 @@ export function setupForgejoIntegration(
 	} = {},
 ) {
 	api.provide(forgejoIntegration, integration);
+	const settings = api.get(scopedSettingsCapability);
+	if (settings && !Array.isArray(settings))
+		settings.registerDiscovery("repository", async () => {
+			const subjects = [];
+			for (const profile of integration.profiles()) {
+				const client = integration.client(profile);
+				for (const repo of await client.listRepositories()) {
+					if (repo.id === undefined) continue;
+					subjects.push({
+						scopeType: "repository",
+						identity: repositorySettingsIdentity(client.profile.baseUrl, repo.id),
+						label: repo.full_name,
+						aliases: [repo.ssh_url, ...(repo.clone_url ? [repo.clone_url] : [])],
+					});
+				}
+			}
+			return subjects;
+		});
 	const deps = api.get(coreHostCapabilities.serverSetup);
 	if (!deps || Array.isArray(deps)) return;
 	registerForgejoTools(api, integration, ticketCreation, deps.projects);

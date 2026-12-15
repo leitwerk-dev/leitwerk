@@ -18,10 +18,15 @@ import { withDefaultModelFixture } from "@leitwerk-dev/test-support";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
 import { expect, onTestFinished, test } from "vitest";
 import { sandboxConfig } from "./config.js";
-import type { SandboxCompositionFactory, SandboxInput } from "./index.js";
+import {
+	type SandboxCompositionFactory,
+	type SandboxInput,
+	scriptedSandboxModel,
+} from "./index.js";
 import { sandboxEnvironment } from "./launcher.js";
 import { preflightSandbox } from "./preflight.js";
 import { processIdentity, resetSandbox, sandboxDirectory } from "./storage.js";
+import { startSandboxHarness } from "./testing.js";
 
 const root = () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "sandbox-contract-"));
@@ -64,6 +69,32 @@ test("excludes ambient provider, Pi, Git and Node overrides", () => {
 		"SSH_AUTH_SOCK",
 	])
 		expect(env[name]).toBeUndefined();
+});
+
+test("startup hooks see the bound sandbox listener on both initial start and restart", async () => {
+	const starts: string[] = [];
+	const sandbox = await startSandboxHarness(({ urls }) => ({
+		processConfigs: {},
+		development: { extensions: [], watchPaths: [] },
+		scenarios: [],
+		createCatalog: () =>
+			buildExtensionCatalogFromModules([
+				scriptedSandboxModel,
+				{
+					manifest: { id: "local-links", version: "1.0.0" },
+					setupServer(api) {
+						api.onStart(() => {
+							starts.push(urls.backend);
+						});
+					},
+				},
+			]),
+		scriptedPi: () => new StubPiTreeHandleFactory(),
+	}));
+	onTestFinished(() => sandbox.stop());
+	const first = sandbox.url;
+	await sandbox.restart();
+	expect(starts).toEqual([first, sandbox.url]);
 });
 
 test("preflight initializes and cleans adapters only in disposable storage", async () => {
