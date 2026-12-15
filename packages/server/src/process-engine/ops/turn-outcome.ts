@@ -186,12 +186,14 @@ async function applyOutcome(
 		}
 		const candidate = mutation.process;
 		if (
-			!mutation.start &&
+			mutation.start?.turnType !== "automatic" &&
 			candidate.selectedTurnId === turnId &&
 			candidate.lifecycleStatus === "active"
 		) {
 			const route = findOutcomeTransition(processGraphs, process.processId, turnId, outcome);
-			if (route) {
+			if (route && (!mutation.start || route.toTurnId !== turnId)) {
+				// A same-turn handler reservation is provisional until the declared route is applied.
+				mutation.start = undefined;
 				const failure = selectTurn(mutation, processGraphs, route);
 				if (failure) return failure;
 			}

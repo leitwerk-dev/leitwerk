@@ -14,6 +14,7 @@ import {
 } from "../test-helpers/process-fixtures.js";
 import { createSelectedTurnStart } from "../test-helpers/unit-deps.js";
 import { createProcessEngine } from "./engine.js";
+import { Mutation } from "./mutation.js";
 import type { ProcessEngineDeps } from "./types.js";
 
 const definition = createFixtureProcess({
@@ -234,6 +235,35 @@ describe("durable process changes", () => {
 		expect(sent.find((frame) => frame.type === "process.updated")).toMatchObject({
 			payload: { process: { selectedTurnId: "review", updatedAt: result.process?.updatedAt } },
 		});
+	});
+
+	it("reports the title saved by SQLite and omits unchanged fields", async () => {
+		const { id, engine, frames, host } = fixture();
+		const updated = vi.fn();
+		host.on("process_updated", updated);
+		for (const title of ["   ", "  A   title "]) {
+			await engine.run(
+				{
+					kind: "rename",
+					decide({ process }) {
+						const mutation = new Mutation(process);
+						mutation.patch = { title, planRevision: process.planRevision + 1 };
+						return { ok: true, mutation, data: undefined };
+					},
+				},
+				{ instanceId: id },
+			);
+		}
+		expect(updated.mock.calls[0][0].changedFields).not.toContain("title");
+		expect(frames().filter((frame) => frame.type === "process.updated")).toMatchObject([
+			{ payload: { changedFields: expect.not.arrayContaining(["title"]) } },
+			{
+				payload: {
+					process: { title: "A title" },
+					changedFields: expect.arrayContaining(["title"]),
+				},
+			},
+		]);
 	});
 
 	it("reports committed closure timestamps and the human decision to connected clients", async () => {

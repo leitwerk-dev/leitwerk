@@ -133,7 +133,8 @@ describe("ContinueFailedTurn", () => {
 			},
 		});
 		expect(result.ok).toBe(true);
-		expect(current?.selectedTurnModelProfileId).toBe("claude_fast");
+		// This catalog has no profiles. Retain the request on the start only.
+		expect(current?.selectedTurnModelProfileId).toBeNull();
 		expect(current?.metadata).toEqual({
 			...recovery,
 			externalRef: "JRA-123",

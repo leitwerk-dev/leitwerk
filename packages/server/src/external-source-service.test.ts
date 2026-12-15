@@ -510,6 +510,28 @@ describe("ExternalSourceService", () => {
 		});
 	});
 
+	it("continues draining after a committed fire's hook fails", async () => {
+		const { deps, service, engineDeps } = createHarness();
+		const { id } = createWaitingProcess(deps);
+		deps.processes.update(id, { lifecycleStatus: "active" });
+		for (const path of ["first", "second"])
+			await service.fire({
+				instanceId: id,
+				armingId: "review:file_done",
+				input: {},
+				event: { path },
+				mergeKey: path,
+			});
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toHaveLength(2);
+		deps.processes.update(id, { lifecycleStatus: "waiting" });
+		await service.reconcileArmings(id);
+		engineDeps.afterSuccessHooks.add(vi.fn().mockRejectedValueOnce(new Error("After commit")));
+		await service.drainQueued(id);
+		expect(deps.processes.getById(id)?.lifecycleStatus).toBe("completed");
+		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
+		expect(deps.events.listByInstanceEventTypes(id, ["external_source_consumed"])).toHaveLength(1);
+	});
+
 	it("coalesces queued fires by merge key before draining", async () => {
 		const { deps, service } = createHarness();
 		const process = createWaitingProcess(deps);

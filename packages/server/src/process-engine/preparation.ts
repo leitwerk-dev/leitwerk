@@ -72,12 +72,9 @@ async function prepareModel(
 			return;
 		}
 		const { selection } = resolution;
-		// A legacy process may carry its only model on the failed turn record.
-		if (selection || override || before.selectedTurnModelProfileId) {
-			patch.selectedTurnModelProfileId = selection?.modelProfileId ?? null;
-			patch.selectedTurnModelKind = selection?.provenance.kind ?? null;
-			patch.selectedTurnModelSource = selection?.provenance.source ?? null;
-		}
+		patch.selectedTurnModelProfileId = selection?.modelProfileId ?? null;
+		patch.selectedTurnModelKind = selection?.provenance.kind ?? null;
+		patch.selectedTurnModelSource = selection?.provenance.source ?? null;
 	}
 	const prepared = await deps.prepareTurnStarts?.(
 		mutation,

@@ -192,6 +192,17 @@ describe("process command failures", () => {
 		expect(afterSuccess).not.toHaveBeenCalled();
 	});
 
+	it("delivers pending inputs in sequence when a later batch overtakes the first", async () => {
+		const { id, engine, supervisor, engineDeps } = fixture(true);
+		const delivered = vi.spyOn(supervisor, "deliverInputs");
+		engineDeps.afterRecord = async () => {
+			engineDeps.afterRecord = undefined;
+			await engine.queueInputs(id, [{ ...instruction, bodyMarkdown: "Second" }]);
+		};
+		expect((await engine.queueInputs(id, [instruction])).ok).toBe(true);
+		expect(delivered.mock.calls[0]?.[1].map((item) => item.sequence)).toEqual([1, 2]);
+	});
+
 	it("returns committed inputs in FIFO order when direct delivery fails", async () => {
 		const { id, engine, supervisor, deps, afterSuccess, logger } = fixture(true);
 		const failure = new Error("worker disconnected");

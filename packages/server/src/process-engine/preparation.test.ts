@@ -45,18 +45,22 @@ function fixture() {
 }
 
 describe("worker start preparation", () => {
-	it("clears an inherited model on retry when no profile meets the current requirements", async () => {
+	it.each([
+		[true, false],
+		[false, false],
+		[false, true],
+	])("applies current policy on retry (process selection present: %s, eligible: %s)", async (selected, eligible) => {
 		const { policy } = createTestModelPolicy({
-			turnRequirements: { labels: { all_of: ["vision"] } },
+			turnRequirements: eligible ? undefined : { labels: { all_of: ["vision"] } },
 		});
 		const deps = dependencies(policy);
 		const { id } = deps.processes.create({
 			processId: "policy",
 			selectedTurnId: "run",
 			lifecycleStatus: "error",
-			selectedTurnModelProfileId: "first",
-			selectedTurnModelKind: "inherited",
-			selectedTurnModelSource: "catalog_default",
+			selectedTurnModelProfileId: selected ? "first" : null,
+			selectedTurnModelKind: selected ? "inherited" : null,
+			selectedTurnModelSource: selected ? "catalog_default" : null,
 		});
 		const failed = deps.turnRecords.create({
 			instanceId: id,
@@ -74,9 +78,9 @@ describe("worker start preparation", () => {
 		if (!decision.ok || !decision.mutation) throw new Error("Missing retry");
 		expect(await prepareMutation(deps, decision.mutation, decision.metadata)).toBeUndefined();
 		expect(commitMutation(deps, decision.mutation).process).toMatchObject({
-			selectedTurnModelProfileId: null,
-			selectedTurnModelKind: null,
-			selectedTurnModelSource: null,
+			selectedTurnModelProfileId: eligible ? "first" : null,
+			selectedTurnModelKind: eligible ? "inherited" : null,
+			selectedTurnModelSource: eligible ? "catalog_default" : null,
 		});
 		expect(deps.turnRecords.listByInstance(id)).toEqual([failed]);
 	});

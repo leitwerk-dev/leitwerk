@@ -246,7 +246,7 @@ describe("createProcessEngine retry lifecycle effects", () => {
 	});
 
 	it("reactivates a failed llm turn for continuation from the latest saved descendant", async () => {
-		const deps = createTestDeps();
+		const deps = createTestDeps({ config: createLlmTestConfig() });
 		const treeFilesDir = await createTempRoot();
 		const process = deps.processes.create({
 			processId: "ticket_issue_process",

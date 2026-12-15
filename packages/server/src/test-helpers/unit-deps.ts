@@ -47,13 +47,15 @@ export function createTestDeps(
 	options: {
 		/** @internal */
 		sqlitePath?: string;
+		/** @internal */
+		config?: ReturnType<typeof getDefaultConfig>;
 	} = {},
 ): TestDeps {
 	const db = options.sqlitePath
 		? createDatabase({ sqlitePath: options.sqlitePath, enableWAL: false })
 		: createInMemoryDatabase();
 	const repos = createAllRepos(db);
-	const config = getDefaultConfig();
+	const config = options.config ?? getDefaultConfig();
 	const processModelPolicy = createServerProcessModelPolicy({
 		config,
 		processGraphs: createDefaultTestProcessGraphRegistry(),

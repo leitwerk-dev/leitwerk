@@ -96,11 +96,14 @@ function setup(
 				payload: { startRecordId, proposedTurnRecordId: "turn" },
 			}),
 		);
-	const sendTerminal = (kind: "outcome" | "failure") => {
+	const sendTerminal = (
+		kind: "outcome" | "failure",
+		turnType: "llm" | "automatic" = "automatic",
+	) => {
 		const correlation = {
 			turnRecordId: "turn",
 			turnId: "work",
-			turnType: "automatic" as const,
+			turnType,
 			pathType: "primary" as const,
 		};
 		handler.handleMessage(
@@ -210,6 +213,20 @@ describe("worker turn acknowledgements through durable recording", () => {
 		expect(s.callbacks.onWorkerFailed).toHaveBeenCalledTimes(2);
 		expect(s.deps.turnRecords.listByInstance(s.process.id)).toEqual([]);
 		expect(s.deps.turnStarts.getById(s.start.id)?.state.kind).toBe("starting");
+	});
+
+	it("leaves the accepted attempt running when a failure reports the wrong turn type", async () => {
+		const s = setup();
+		s.sendStart();
+		await flush();
+		s.sendTerminal("failure", "llm");
+		await flush();
+		expect(s.callbacks.onTurnTerminalRecordingFailed).toHaveBeenCalledWith(
+			expect.objectContaining({ code: "stale_turn" }),
+		);
+		expect(s.deps.turnRecords.getById("turn")?.status).toBe("running");
+		expect(s.deps.processes.getById(s.process.id)?.lifecycleStatus).toBe("active");
+		expect(s.send).toHaveBeenCalledTimes(1);
 	});
 
 	it("keeps a retry authoritative over an old worker outcome queued behind it", async () => {

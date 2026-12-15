@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
 	type Actor,
 	areSemanticEntryRefsEqual,
@@ -247,28 +248,18 @@ export class MutationContext {
 	}
 
 	private patchProcess(before: ProcessInstance, mutation: Mutation) {
-		const patch = Object.fromEntries(
-			Object.entries(mutation.patch).filter(([key, value]) => {
-				if (value === undefined) return false;
-				if (key === "currentExecution" && mutation.refreshExecution) return true;
-				const current = before[key as keyof ProcessInstance];
-				return key === "metadata" || key === "currentExecution"
-					? JSON.stringify(current ?? null) !== JSON.stringify(value ?? null)
-					: current !== value;
-			}),
-		);
-		const changedFields = Object.keys(patch);
-		if (!changedFields.length) return before;
-		const process = this.repos.processes.update(this.instanceId, patch, {
+		const changed = ([key, value]: [string, unknown]) =>
+			value !== undefined && !isDeepStrictEqual(before[key as keyof ProcessInstance], value);
+		if (!mutation.refreshExecution && !Object.entries(mutation.patch).some(changed)) return before;
+		const process = this.repos.processes.update(this.instanceId, mutation.patch, {
 			preserveUpdatedAt: mutation.preserveUpdatedAt,
 		});
 		if (!process) throw new Error(`Process '${this.instanceId}' disappeared during commit`);
+		const patch = Object.fromEntries(Object.entries(process).filter(changed));
+		const changedFields = Object.keys(patch);
+		if (!changedFields.length && !mutation.refreshExecution) return process;
 		patch.updatedAt = process.updatedAt;
-		if (process.updatedAt !== before.updatedAt) changedFields.push("updatedAt");
-		if (process.closedAt !== before.closedAt) {
-			patch.closedAt = process.closedAt;
-			changedFields.push("closedAt");
-		}
+		if (mutation.refreshExecution) patch.currentExecution = process.currentExecution;
 		this.frames.push({
 			type: "process.updated",
 			instanceId: this.instanceId,

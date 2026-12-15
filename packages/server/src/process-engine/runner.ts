@@ -118,9 +118,16 @@ async function dispatch<Input extends { instanceId: string }, Data>(
 	// A newly spawned worker reads the persisted queue during startup.
 	if (inputs.length && !started && stillCurrent(deps, process)) {
 		try {
-			await dispatchProcessInputs({ supervisor: deps.getSupervisor() }, process.id, inputs, {
-				spawnIfMissing: selectedTurnRequiresWorker(deps.processGraphs, process),
-			});
+			// A later commit can finish its hooks first. Replay pending rows in sequence;
+			// the worker deduplicates by input ID and ignores consumed sequences.
+			await dispatchProcessInputs(
+				{ supervisor: deps.getSupervisor() },
+				process.id,
+				deps.inputs.listUnconsumed(process.id),
+				{
+					spawnIfMissing: selectedTurnRequiresWorker(deps.processGraphs, process),
+				},
+			);
 		} catch (error) {
 			log("input_dispatch_failed", error);
 			return {

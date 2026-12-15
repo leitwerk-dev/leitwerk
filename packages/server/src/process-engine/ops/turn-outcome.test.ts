@@ -221,6 +221,31 @@ describe("turn outcomes", () => {
 		});
 	});
 
+	it("follows a declared route when a handler reselects the active LLM turn", async () => {
+		const { submit, deps, id } = fixture(
+			{
+				...createTicketFixture(),
+				server: {
+					turnOutcomeHandlers: {
+						generate_plan: async (_event, ctx) => {
+							await ctx.transition({ turnId: "generate_plan" });
+						},
+					},
+				},
+			},
+			"generate_plan",
+		);
+		expect(await submit("plan_saved", plan)).toMatchObject({
+			ok: true,
+			process: {
+				selectedTurnId: "plan_review",
+				lifecycleStatus: "waiting",
+				currentExecution: null,
+			},
+		});
+		expect(deps.turnStarts.listByInstance(id)).toHaveLength(1);
+	});
+
 	it.each(["automatic", "llm"])("honors a wait on the same %s turn", async (kind) => {
 		const created = {
 			description: "Wait for an external event",

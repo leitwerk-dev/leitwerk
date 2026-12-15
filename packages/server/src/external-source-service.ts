@@ -1095,6 +1095,9 @@ export function createExternalSourceService(
 						result.code ?? "external_source_failed",
 						result.error,
 					);
+				} else {
+					// The committed fire removed its rows even if a hook failed before requesting a drain.
+					drainAgain.add(instanceId);
 				}
 			} while (drainAgain.has(instanceId));
 		} finally {

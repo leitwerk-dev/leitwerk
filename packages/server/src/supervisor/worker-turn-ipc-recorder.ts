@@ -135,6 +135,8 @@ export function createWorkerTurnIpcRecorder(
 			terminalType: input.terminalType,
 			...details,
 		});
+		// A mismatched turn or type is not a storage failure for the accepted attempt.
+		if (details.code === "stale_turn") return;
 		try {
 			if (terminalWasAlreadyRecorded(deps, input.turnRecordId, input.terminalType)) {
 				acknowledge(input.instanceId, input.workerId, input.turnRecordId);
