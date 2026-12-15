@@ -28,9 +28,10 @@ function fixture() {
 		workspaces: ["extensions/*"],
 	});
 	json("extensions/example/package.json", { name: "example-extension", version: "1.0.0" });
+	json("extra/package.json", { name: "extra" });
 	writeFileSync(
 		path.join(root, "leitwerk.composition.yaml"),
-		"version: 1\nruntime_config: ./leitwerk.yaml\nextensions: [./extensions/example]\n",
+		"version: 1\nruntime_config: ./leitwerk.yaml\nextensions: [./extensions/example, ./extra]\n",
 	);
 	writeFileSync(path.join(root, "leitwerk.yaml"), "{}\n");
 	return { root, json, options: { workspaceRoot: root } };
@@ -56,6 +57,13 @@ function commit(seed: string, message: string) {
 	return git(seed, "rev-parse", "HEAD");
 }
 
+function npm(cwd: string, ...args: string[]) {
+	return execFileSync("npm", [...args, "--offline", "--ignore-scripts", "--silent"], {
+		cwd,
+		encoding: "utf8",
+	}).trim();
+}
+
 function coreFixture() {
 	const { root, json, options } = fixture();
 	json("seed/package.json", {
@@ -67,25 +75,8 @@ function coreFixture() {
 	});
 	json("seed/packages/sdk/package.json", { name: "@leitwerk-dev/example-sdk", version: "1.0.0" });
 	json("seed/packages/tools/package.json", { name: "@leitwerk-dev/dev-tools", version: "1.0.0" });
-	for (const [directory, ...dirs] of [
-		[".", "extensions/example"],
-		["seed", "packages/sdk", "packages/tools"],
-	]) {
-		const { name, version, workspaces } = readJson(path.join(root, directory, "package.json"));
-		const packages: Record<string, unknown> = { "": { name, version, workspaces } };
-		for (const dir of dirs) {
-			const workspace = readJson(path.join(root, directory, dir, "package.json"));
-			packages[dir] = workspace;
-			packages[`node_modules/${workspace.name}`] = { resolved: dir, link: true };
-		}
-		json(path.join(directory, "package-lock.json"), {
-			name,
-			version,
-			lockfileVersion: 3,
-			packages,
-		});
-	}
 	const seed = path.join(root, "seed");
+	for (const cwd of [root, seed]) npm(cwd, "install", "--package-lock-only");
 	writeFileSync(path.join(seed, "README.md"), "original\n");
 	writeFileSync(path.join(seed, ".gitignore"), "node_modules/\n");
 	writeFileSync(path.join(seed, "packages/sdk/index.js"), 'module.exports = "source";');
@@ -116,17 +107,12 @@ function withRelease(name: string) {
 			'#!/usr/bin/env node\nconsole.log("installed");\n',
 		);
 	}
-	const npm = (...args: string[]) =>
-		execFileSync("npm", [...args, "--offline", "--ignore-scripts", "--silent"], {
-			cwd: root,
-			encoding: "utf8",
-		}).trim();
-	const tarball = npm("pack", "./published");
+	const tarball = npm(root, "pack", "./published");
 	json("package.json", {
 		...readJson(path.join(root, "package.json")),
 		dependencies: { [name]: `file:${tarball}` },
 	});
-	npm("install", "--package-lock-only", "--no-audit", "--no-fund");
+	npm(root, "install", "--package-lock-only");
 	return workspace;
 }
 
@@ -235,9 +221,8 @@ describe("extension development commands", () => {
 		expect(status).toContain(`development ${adaptation} (dirty)`);
 		expect(status).toContain(`${source} (1 ahead, 0 behind)`);
 
-		json("extensions/example/node_modules/@leitwerk-dev/example-sdk/package.json", {
+		json("extra/node_modules/@leitwerk-dev/example-sdk/package.json", {
 			name: "@leitwerk-dev/example-sdk",
-			version: "1.0.0",
 		});
 		await expect(runDevelopment("core:status", options)).rejects.toThrow(
 			"does not resolve to local source",
@@ -246,8 +231,11 @@ describe("extension development commands", () => {
 
 	it("keeps the pin when a release marker points outside main or disagrees with the parent", async () => {
 		const { root, seed, options, revision, source } = coreFixture();
-		git(seed, "switch", "release");
-		for (const marker of [revision, source]) {
+		for (const [branch, marker] of [
+			["release", revision],
+			["main", source],
+		]) {
+			git(seed, "switch", branch);
 			const pin = commit(seed, `chore(release): v1.0.1\n\nRelease-Source: ${marker}`);
 			writeFileSync(path.join(root, "leitwerk-base.lock.yaml"), `public_git_sha: ${pin}\n`);
 			const checkout = await prepareCheckout(root, path.join(root, marker), options);
@@ -330,6 +318,16 @@ describe("extension development commands", () => {
 		const { root, options } = withRelease(name);
 		await expect(runDevelopment("core:use-local", options)).rejects.toThrow(name);
 		expect(packageDirectory(name, root)).toBe(path.join(root, "node_modules", name));
+	}, 30_000);
+
+	it("rejects a package installed only under a composed extension when core lacks it", async () => {
+		const { json, options } = coreFixture();
+		json("extra/node_modules/@leitwerk-dev/missing/package.json", {
+			name: "@leitwerk-dev/missing",
+		});
+		await expect(runDevelopment("core:use-local", options)).rejects.toThrow(
+			"@leitwerk-dev/missing",
+		);
 	}, 30_000);
 
 	it("clones an explicit revision, preserves branches and edits on reuse, then restores release dependencies", async () => {

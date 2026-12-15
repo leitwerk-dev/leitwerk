@@ -21,7 +21,6 @@ export async function runSandbox(options: DevelopmentOptions, args: string[]): P
 		});
 		return;
 	}
-	if (!selection.checkout) throw new Error("Local core selection has no checkout");
 	const child = spawn(
 		process.execPath,
 		[

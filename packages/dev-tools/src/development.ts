@@ -63,10 +63,9 @@ export async function runDevelopment(
 		await hook(root, "leitwerk:before-test");
 	}
 	if (selection.mode === "local") {
-		const checkout = selection.checkout as string;
 		await run("npm", ["run", command], {
-			cwd: checkout,
-			env: { ...process.env, LEITWERK_COMPOSITION_PATH: localComposition(options, checkout) },
+			cwd: selection.checkout,
+			env: { ...process.env, LEITWERK_COMPOSITION_PATH: localComposition(root, selection) },
 		});
 	} else if (command === "dev") {
 		await (await import("./dev.js")).develop(options);

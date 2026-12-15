@@ -97,8 +97,9 @@ Keep released packages in the extension workspace. When migrating from `file:`
 dependencies, regenerate stale links in `package-lock.json` and verify `npm ci`
 in a fresh clone. Selection installs each locked dependency graph independently
 and builds core before linking the workspace's `node_modules/@leitwerk-dev` to
-the checkout's matching directory. Core must supply the entire scope. A package
-missing from core or a nested copy that shadows core blocks selection.
+the checkout's matching directory. Core must supply the entire scope. Selection
+and status check both npm workspaces and extensions listed only in the composition.
+A package missing from core or a nested copy that shadows core blocks selection.
 The installed `leitwerk-dev` launcher stays available even if the checkout moves
 or its build output is removed. Run `core:use-release` to restore the workspace
 or `core:use-local --checkout PATH` to select the new location.

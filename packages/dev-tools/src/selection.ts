@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import {
 	existsSync,
 	lstatSync,
@@ -51,8 +51,10 @@ export function compositionPath(options: DevelopmentOptions): string {
 function statePath(root: string) {
 	return path.join(root, ".leitwerk", "development.json");
 }
-function hash(file: string) {
-	return createHash("sha256").update(readFileSync(file)).digest("hex");
+
+function lockHashes(root: string, checkout: string) {
+	const digest = (dir: string) => hash("sha256", readFileSync(path.join(dir, "package-lock.json")));
+	return { privateLock: digest(root), publicLock: digest(checkout) };
 }
 
 function readSelection(root: string): Selection {
@@ -71,23 +73,20 @@ function writeSelection(root: string, state: Selection) {
 	renameSync(`${file}.tmp`, file);
 }
 
-export function assertSelection(options: DevelopmentOptions): Selection {
+export function assertSelection(options: DevelopmentOptions) {
 	const root = workspaceRoot(options);
 	const selection = readSelection(root);
 	if (selection.mode === "switching")
 		throw new Error("Dependency switch did not finish. Rerun core:use-local or core:use-release.");
 	if (selection.mode === "local") {
 		const checkout = realpathSync(selection.checkout ?? path.join(root, ".leitwerk-base"));
-		if (
-			selection.privateLock !== hash(path.join(root, "package-lock.json")) ||
-			selection.publicLock !== hash(path.join(checkout, "package-lock.json"))
-		)
+		const { privateLock, publicLock } = lockHashes(root, checkout);
+		if (selection.privateLock !== privateLock || selection.publicLock !== publicLock)
 			throw new Error("Dependencies changed. Run core:use-local again.");
-		assertLocalPackages(root, checkout);
-		return { ...selection, checkout };
+		return loadLocalSelection(options, root, checkout);
 	}
 	assertReleasedPackages(root);
-	return selection;
+	return { mode: "release" } as const;
 }
 
 function assertReleasedPackages(root: string) {
@@ -105,29 +104,48 @@ function assertReleasedPackages(root: string) {
 	}
 }
 
-function corePackages(checkout: string) {
+function loadLocalSelection(
+	options: DevelopmentOptions,
+	root: string,
+	checkout: string,
+	released: string[] = [],
+) {
+	const input = loadWorkspaceComposition(compositionPath(options));
 	const sources = workspacePackages(checkout);
 	if (!sources.length || sources.some(({ name }) => !name.startsWith(`${scope}/`)))
 		throw new Error(`Expected core workspaces under ${scope} in ${checkout}`);
-	return sources;
-}
-
-function assertLocalPackages(root: string, checkout: string, sources = corePackages(checkout)) {
-	const packages = [...workspacePackages(root), ...sources];
-	const consumers = [root, checkout, ...packages.map((entry) => entry.dir)];
-	for (const source of sources) {
-		for (const consumer of consumers) {
+	const entries = new Set(released);
+	const consumers = new Set([root, input.workspaceRoot, checkout]);
+	for (const { dir } of [...input.packages, ...sources]) consumers.add(dir);
+	if (input.workspaceRoot !== root) {
+		for (const { dir } of workspacePackages(root)) consumers.add(dir);
+	}
+	for (const consumer of consumers) {
+		const installed = path.join(consumer, "node_modules", scope);
+		if (existsSync(installed)) {
+			for (const entry of readdirSync(installed)) entries.add(entry);
+		}
+		for (const source of sources) {
 			if (packageDirectory(source.name, consumer) !== source.dir)
 				throw new Error(
 					`${source.name} does not resolve to local source from ${consumer}. Run core:use-local again.`,
 				);
 		}
 	}
+	const names = new Set(sources.map(({ name }) => name));
+	for (const entry of entries) {
+		const name = `${scope}/${entry}`;
+		if (!names.has(name))
+			throw new Error(`Core checkout does not provide ${name}. Check the selected revision.`);
+	}
+	return { mode: "local", checkout, input } as const;
 }
 
-export function localComposition(options: DevelopmentOptions, checkout: string): string {
-	const input = loadWorkspaceComposition(compositionPath(options));
-	const file = path.join(workspaceRoot(options), ".leitwerk", "development.composition.yaml");
+export function localComposition(
+	root: string,
+	{ checkout, input }: ReturnType<typeof loadLocalSelection>,
+) {
+	const file = path.join(root, ".leitwerk", "development.composition.yaml");
 	mkdirSync(path.dirname(file), { recursive: true });
 	writeFileSync(
 		file,
@@ -162,16 +180,8 @@ function activateLocal(options: DevelopmentOptions, root: string, checkout: stri
 	const modules = path.join(root, "node_modules");
 	const installed = path.join(modules, scope);
 	const local = path.join(checkout, "node_modules", scope);
-	const sources = corePackages(checkout);
-	const names = new Set(sources.map((source) => source.name));
 	const hadRelease = existsSync(installed);
-	for (const directory of hadRelease ? [local, installed] : [local]) {
-		for (const entry of readdirSync(directory)) {
-			const name = `${scope}/${entry}`;
-			if (!names.has(name))
-				throw new Error(`Core checkout does not provide ${name}. Check the selected revision.`);
-		}
-	}
+	const released = hadRelease ? readdirSync(installed) : [];
 
 	// npm already linked core's workspace packages. Switch the whole scope only
 	// after building, so the installed CLI stays usable if the build fails.
@@ -193,14 +203,8 @@ function activateLocal(options: DevelopmentOptions, root: string, checkout: stri
 			symlinkSync("../.leitwerk-release/dev-tools/dist/cli.js", launcher);
 		}
 		symlinkSync(path.relative(modules, local), installed, "dir");
-		assertLocalPackages(root, checkout, sources);
-		localComposition(options, checkout);
-		writeSelection(root, {
-			mode: "local",
-			checkout,
-			privateLock: hash(path.join(root, "package-lock.json")),
-			publicLock: hash(path.join(checkout, "package-lock.json")),
-		});
+		localComposition(root, loadLocalSelection(options, root, checkout, released));
+		writeSelection(root, { mode: "local", checkout, ...lockHashes(root, checkout) });
 	} catch (error) {
 		if (lstatSync(installed, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(installed);
 		if (ownsLauncher && lstatSync(savedLauncher, { throwIfNoEntry: false }))
