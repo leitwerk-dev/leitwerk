@@ -7,19 +7,12 @@ export interface ScheduledActionLockFailure {
 	code: "scheduled_action_missing" | "action_locked_by_schedule";
 }
 
-export function queuedInputsRequireScheduledActionLockBypass(
-	queuedInputs: Pick<ProcessInput, "source">[],
-): boolean {
-	return queuedInputs.some((input) => input.source !== "system");
-}
-
 export function isQueuedInputBlockedByScheduledAction(input: {
 	scheduledAction: Pick<FutureExecution, "id"> | null;
-	queuedInputs: Pick<ProcessInput, "source">[];
+	queuedInputs: readonly Pick<ProcessInput, "source">[];
 }): boolean {
 	return (
-		input.scheduledAction !== null &&
-		queuedInputsRequireScheduledActionLockBypass(input.queuedInputs)
+		input.scheduledAction !== null && input.queuedInputs.some(({ source }) => source !== "system")
 	);
 }
 

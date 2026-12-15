@@ -35,7 +35,7 @@ import type { ExternalWriteLogRepoLike, PublicationStore } from "./external-writ
 
 /** @internal */
 export interface ProcessCreateInputLike {
-	processId?: ProcessInstance["processId"];
+	processId: ProcessInstance["processId"];
 	selectedTurnId?: ProcessInstance["selectedTurnId"];
 	lifecycleStatus?: ProcessInstance["lifecycleStatus"];
 	title?: string | null;
@@ -531,8 +531,6 @@ export interface RegisteredProcessWatcherLike<TConfig = unknown, TEvent = unknow
 	readonly presentation: ProcessWatcherPresentation;
 	/** @internal */
 	readonly launchModelConfig: LaunchModelConfigInput;
-	/** @internal */
-	resolveLaunch(event: TEvent, ctx?: LauncherContext): Promise<ProcessLaunchPlan | null>;
 	/** @internal */
 	resolveLaunchAttempt(
 		event: TEvent,

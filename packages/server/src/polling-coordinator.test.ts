@@ -14,14 +14,16 @@ function logger() {
 }
 
 describe("polling coordinator", () => {
-	it("logs scheduled exceptions with poller context and continues polling", async () => {
+	it.each(["throws", "rejects"])("logs and retries when pollOnce %s", async (mode) => {
 		vi.useFakeTimers();
 		const log = logger();
 		const failure = new Error("remote unavailable");
 		const pollOnce = vi
-			.fn<() => Promise<ReturnType<typeof emptyPollResult>>>()
-			.mockRejectedValueOnce(failure)
-			.mockResolvedValue(emptyPollResult());
+			.fn(async () => emptyPollResult())
+			.mockImplementationOnce(() => {
+				if (mode === "throws") throw failure;
+				return Promise.reject(failure);
+			});
 		const coordinator = createPollingCoordinator(log);
 		coordinator.create({
 			id: "work-queue",
@@ -41,6 +43,7 @@ describe("polling coordinator", () => {
 
 			await vi.advanceTimersByTimeAsync(1_000);
 			expect(pollOnce).toHaveBeenCalledTimes(2);
+			expect(log.error).toHaveBeenCalledTimes(1);
 		} finally {
 			await coordinator.stop();
 		}

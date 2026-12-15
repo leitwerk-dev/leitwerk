@@ -21,9 +21,6 @@ const watcher: RegisteredProcessWatcherLike = {
 	config: {},
 	presentation: { targetSummary: "Open issues", pollInterval: "7s", schedulerTickMs: 5_000 },
 	launchModelConfig: {},
-	async resolveLaunch() {
-		return null;
-	},
 	async resolveLaunchAttempt() {
 		return null;
 	},
