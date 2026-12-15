@@ -2,14 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 import type { Actor, ProcessLifecycleStatus, TurnId, WorkerErrorClass } from "@leitwerk-dev/domain";
 import { accept } from "../decision.js";
 import { defineOperation } from "../operation.js";
-import { buildTurnSelectionWrites } from "../writes/build-turn-selection-writes.js";
+import { buildTurnSelectionWrites } from "../transitions.js";
 import {
 	appendProcessEvent,
 	applyProcessPatchField,
 	createWrites,
 	mergeWrites,
 	stampActorOnEvents,
-} from "../writes/writes.js";
+} from "../writes.js";
 
 /** @internal */
 export interface DeferredProcessActivationExpected {
@@ -201,7 +201,6 @@ export const ActivateDeferredProcess = defineOperation<
 		}
 		const activation = createWrites({
 			processPatch: { paramsJson: prepared.paramsJson },
-			changedFields: ctx.process.paramsJson === prepared.paramsJson ? [] : ["paramsJson"],
 			projectWrite: {
 				id: project.id,
 				input: {

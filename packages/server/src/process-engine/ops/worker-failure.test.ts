@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createOwnedTestDeps as createTestDeps } from "../../test-helpers/owned-test-deps.js";
 import { createDefaultTestProcessGraphRegistry } from "../../test-helpers/process-fixtures.js";
-import { buildWorkerFailureWrites } from "../ops/worker-failure.js";
+import { buildWorkerFailureWrites } from "./worker-failure.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
 

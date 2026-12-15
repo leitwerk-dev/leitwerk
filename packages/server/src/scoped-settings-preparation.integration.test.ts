@@ -9,7 +9,7 @@ import { createPiResourceBundleCache } from "./pi-resources/index.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessEngine } from "./process-engine/engine.js";
 import { prepareCreatedTurnStarts } from "./process-engine/turn-start-preflight.js";
-import { createWrites } from "./process-engine/writes/writes.js";
+import { createWrites } from "./process-engine/writes.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { createFakeWorkerSupervisor } from "./test-helpers/fake-worker-supervisor.js";
 import { ownedProviderSet } from "./test-helpers/model-provider-fixtures.js";

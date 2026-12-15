@@ -7,7 +7,7 @@ import {
 	applyProcessPatchField,
 	createWrites,
 	stampActorOnEvents,
-} from "../writes/writes.js";
+} from "../writes.js";
 
 export interface RetryStartupInput {
 	instanceId: string;

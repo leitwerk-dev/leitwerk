@@ -13,13 +13,9 @@ import { presentProcessModelPolicyFailure } from "../../process-model-policy/ind
 import { mergeProductRefPatchIntoStateJson } from "../../product-ref-state.js";
 import { accept, reject } from "../decision.js";
 import { defineOperation } from "../operation.js";
+import { transitionStartReferences } from "../transitions.js";
 import type { ProcessEngine } from "../types.js";
-import { transitionStartReferences } from "../writes/build-server-transition-writes.js";
-import {
-	appendProcessEvent,
-	applyProcessPatchField,
-	stampActorOnQueuedInputs,
-} from "../writes/writes.js";
+import { appendProcessEvent, applyProcessPatchField, stampActorOnQueuedInputs } from "../writes.js";
 
 const DEFAULT_ACTION_ORIGIN_BY_SOURCE: Record<
 	ProcessActionExecutionSource,

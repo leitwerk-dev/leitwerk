@@ -3,17 +3,10 @@ import { generateId } from "../db/repo-helpers.js";
 import type { PostCommitEffect } from "../effects/post-commit-effect.js";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
 import {
-	commitWrites,
-	deriveReactions,
-	type RecordCommit,
-	type RecordWritesDeps,
-} from "../process-engine/writes/commit-writes.js";
-import type { WorkerIntent, Writes } from "../process-engine/writes/writes.js";
-import { applyProcessPatchField } from "../process-engine/writes/writes.js";
-import {
 	evaluateAtStableAvailabilityRevision,
 	presentProcessModelPolicyFailure,
 } from "../process-model-policy/index.js";
+import { commitWrites, deriveReactions, type RecordCommit } from "./commit.js";
 import type { Decision, Reaction } from "./decision.js";
 import { logProcessEngineError, publicInternalEngineFailureMessage } from "./internal-failures.js";
 import { planMappedTurnEntries } from "./mapped-turns.js";
@@ -23,7 +16,7 @@ import type {
 	OperationInputBase,
 	OperationSpec,
 } from "./operation.js";
-import { deferTurnWaitStarts, pendingTurnWait } from "./turn-wait-state.js";
+import { pendingTurnWait } from "./turn-wait-state.js";
 import type {
 	EngineErrorCode,
 	ProcessEngineDeps,
@@ -31,23 +24,7 @@ import type {
 	RecordedDecision,
 	RecordResult,
 } from "./types.js";
-
-function getRecordDeps(deps: ProcessEngineDeps): RecordWritesDeps {
-	return {
-		processes: deps.processes,
-		projects: deps.projects,
-		events: deps.events,
-		inputs: deps.inputs,
-		leafOutcomeSnapshots: deps.leafOutcomeSnapshots,
-		turnRecords: deps.turnRecords,
-		turnStarts: deps.turnStarts,
-		turnAnnotations: deps.turnAnnotations,
-		futureExecutions: deps.futureExecutions,
-		pendingExternalSourceFires: deps.pendingExternalSourceFires,
-		questionRequests: deps.questionRequests,
-		transaction: deps.transaction,
-	};
-}
+import { applyProcessPatchField, type WorkerIntent, type Writes } from "./writes.js";
 
 export function getTurnSelectionChange(
 	initialProcess: ProcessInstance,
@@ -166,7 +143,6 @@ export async function record<TOp extends OperationSpec<string, OperationInputBas
 	 * commits all writes in one SQLite transaction, then derives a complete
 	 * reaction list for the post-commit stage.
 	 */
-	deferTurnWaitStarts(deps.processGraphs, initialProcess, decision.writes, decision.metadata);
 	const mappedPlan = await planMappedTurnEntries({
 		processGraphs: deps.processGraphs,
 		registry: deps.getProcessActionRegistry?.(),
@@ -174,11 +150,11 @@ export async function record<TOp extends OperationSpec<string, OperationInputBas
 		projects: deps.projects,
 		process: initialProcess,
 		writes: decision.writes,
+		metadata: decision.metadata,
 	});
 	if (!mappedPlan.ok) {
 		return { ok: false, stage: "pre_commit", code: mappedPlan.code, message: mappedPlan.message };
 	}
-	deferTurnWaitStarts(deps.processGraphs, initialProcess, decision.writes, decision.metadata);
 	const baselineWrites = structuredClone(decision.writes);
 	const runModelPreparation = async (availability: ModelStatusCacheSnapshot) => {
 		const candidateProcess: ProcessInstance = {
@@ -317,7 +293,7 @@ export async function record<TOp extends OperationSpec<string, OperationInputBas
 
 	let commit: RecordCommit;
 	try {
-		commit = commitWrites(getRecordDeps(deps), input.instanceId, decision.writes);
+		commit = commitWrites(deps, input.instanceId, decision.writes);
 	} catch (error) {
 		logProcessEngineError(deps.logger, {
 			err: error,

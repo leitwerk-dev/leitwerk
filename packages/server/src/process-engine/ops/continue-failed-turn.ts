@@ -18,17 +18,14 @@ import type { ReadonlyPiSessionTree } from "../../pi-session-tree.js";
 import { isTurnAvailableForProcessGraph, type ProcessGraphRegistry } from "../../process-graph.js";
 import { accept, modelOverrideMetadata, reject } from "../decision.js";
 import { defineOperation } from "../operation.js";
+import { buildRecoveryStartWrites, type RecoveryStartWritesInput } from "../transitions.js";
 import type { ProcessEngine, ProcessEngineDeps } from "../types.js";
-import {
-	buildRecoveryStartWrites,
-	type RecoveryStartWritesInput,
-} from "../writes/build-recovery-start-writes.js";
 import {
 	appendProcessEvent,
 	stampActorOnEvents,
 	updateProcessMetadata,
 	type Writes,
-} from "../writes/writes.js";
+} from "../writes.js";
 
 function readCurrentPrimaryPathLeafEntryId(stateJson: string | null | undefined): string | null {
 	return (

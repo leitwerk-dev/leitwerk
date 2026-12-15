@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { reconcileWorkerForProcessTurnSelection } from "../effects/post-commit-runner.js";
 import { createFakeWorkerSupervisor } from "../test-helpers/fake-worker-supervisor.js";
 import {
 	createProcessGraphRegistry,
 	createTurnOwnershipFixtureProcess,
 } from "../test-helpers/process-fixtures.js";
-import { reconcileWorkerForProcessTurnSelection } from "./worker-reconciliation.js";
 
 const processId = "worker_reconciliation_process";
 const instanceId = "proc_1";

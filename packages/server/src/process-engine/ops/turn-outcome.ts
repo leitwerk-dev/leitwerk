@@ -22,19 +22,9 @@ import {
 	validateTurnOutcome,
 } from "../../domain-logic/outcome-tools.js";
 import { findOutcomeTransition } from "../../domain-logic/process-state-machine.js";
+import { createDeferredExtensionEvent } from "../../effects/post-commit-effect.js";
 import { captureLeafOutcomeSnapshot } from "../../leaf-outcome-snapshot-capture.js";
 import type { ProcessActionRegistry } from "../../process-action-registry.js";
-import {
-	appendProcessEffects,
-	appendProcessEvent,
-	applyProcessPatchField,
-	createWrites,
-	isWriteBuildFailure,
-	mergeWrites,
-	type WriteBuildFailure,
-	type WriteBuildResult,
-	type Writes,
-} from "../../process-engine/writes/writes.js";
 import { getProcessTurnGraph, type ProcessGraphRegistry } from "../../process-graph.js";
 import { validateQueuedProcessInput } from "../../process-input-dispatch.js";
 import {
@@ -51,11 +41,21 @@ import { buildMappedItemOutcomeWrites } from "../mapped-turns.js";
 import { defineOperation } from "../operation.js";
 import {
 	buildServerTransitionWrites,
+	buildTurnSelectionWrites,
+	createProcessPlanCollector,
 	transitionStartReferences,
-} from "../writes/build-server-transition-writes.js";
-import { buildTurnSelectionWrites } from "../writes/build-turn-selection-writes.js";
-import { createDeferredExtensionEvent } from "../writes/deferred-extension-events.js";
-import { createProcessPlanCollector } from "../writes/process-plan-collector.js";
+} from "../transitions.js";
+import {
+	appendProcessEffects,
+	appendProcessEvent,
+	applyProcessPatchField,
+	createWrites,
+	isWriteBuildFailure,
+	mergeWrites,
+	type WriteBuildFailure,
+	type WriteBuildResult,
+	type Writes,
+} from "../writes.js";
 
 function hasExplicitTurnSelectionChange(process: ProcessInstance, writes: Writes): boolean {
 	return (

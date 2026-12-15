@@ -9,8 +9,8 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getDefaultConfig } from "../config/config-loader.js";
 import { closeDatabase } from "../db/database.js";
 import { buildProcessActionRegistry } from "../process-action-registry.js";
+import * as commitWrites from "../process-engine/commit.js";
 import { createProcessEngine } from "../process-engine/engine.js";
-import * as commitWrites from "../process-engine/writes/commit-writes.js";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import {
 	createFixtureAutomaticTurn,

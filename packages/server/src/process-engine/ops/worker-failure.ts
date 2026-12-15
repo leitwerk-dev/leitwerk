@@ -6,9 +6,9 @@ import type {
 } from "@leitwerk-dev/domain";
 import { accept, noWrites } from "../decision.js";
 import { defineOperation } from "../operation.js";
-import { selectedTurnRequiresWorker } from "../turn-worker-requirement.js";
-import { createWrites, isWriteBuildFailure, mergeWrites, type Writes } from "../writes/writes.js";
-import { buildParkProcessWrites } from "./park-process.js";
+import { selectedTurnRequiresWorker } from "../transitions.js";
+import { createWrites, isWriteBuildFailure, mergeWrites, type Writes } from "../writes.js";
+import { buildParkProcessWrites } from "./lifecycle-ops.js";
 import { buildTurnFailedWrites } from "./turn-failed.js";
 
 /** @internal */
@@ -151,7 +151,6 @@ export const WorkerFailure = defineOperation<"worker_failure", WorkerFailureInpu
 						},
 					],
 					processPatch: { lifecycleStatus: "error" },
-					changedFields: ["lifecycleStatus"],
 					workerIntent: {
 						kind: "stop_with_reason",
 						reason: `worker_failed:${input.payload.errorCode}`,

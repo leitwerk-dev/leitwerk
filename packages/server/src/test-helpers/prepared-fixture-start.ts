@@ -4,7 +4,7 @@ import type { PiResourceBundle } from "@leitwerk-dev/worker-protocol";
 import type { AppContext } from "../app.js";
 import { createPiResourceBundleCache } from "../pi-resources/index.js";
 import { prepareCreatedTurnStarts } from "../process-engine/turn-start-preflight.js";
-import { createWrites, type TurnStartWrite } from "../process-engine/writes/writes.js";
+import { createWrites, type TurnStartWrite } from "../process-engine/writes.js";
 
 /** Prepare fixture resources through the same provider preflight as admitted work. @internal */
 export async function prepareAcceptedFixtureStart(

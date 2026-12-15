@@ -12,8 +12,8 @@ import {
 	humanTurn,
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
+import { collectProcessActionPlan } from "./process-action-planner.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
-import { collectProcessActionPlan } from "./process-engine/writes/build-process-action-writes.js";
 import {
 	createDefaultTestProcessGraphRegistry,
 	createFixtureAutomaticTurn,

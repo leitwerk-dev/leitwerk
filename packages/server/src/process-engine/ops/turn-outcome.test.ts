@@ -20,7 +20,7 @@ import {
 	createPlanSavedOutcomeTools,
 	createTestLlmTurn,
 } from "../../test-helpers/turn-fixtures.js";
-import { buildTurnOutcomeWrites } from "../ops/turn-outcome.js";
+import { buildTurnOutcomeWrites } from "./turn-outcome.js";
 
 const processGraphs = createDefaultTestProcessGraphRegistry();
 const ticketProcessGraph = getProcessGraph(processGraphs, "ticket_issue_process");
@@ -527,7 +527,6 @@ describe("buildTurnOutcomeWrites", () => {
 				readyForHumanReview: true,
 			}),
 		});
-		expect(planned.changedFields).toEqual(expect.arrayContaining(["stateJson", "selectedTurnId"]));
 	});
 
 	it("returns safe outcome-planning failures without reducing them to operation_failed", async () => {

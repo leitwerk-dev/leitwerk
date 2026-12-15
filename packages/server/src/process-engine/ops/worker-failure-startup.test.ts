@@ -76,7 +76,6 @@ describe("WorkerFailure startup correlation", () => {
 		expect(decision).toMatchObject({ ok: true });
 		if (decision.ok) {
 			expect(decision.writes.turnStartWrites).toEqual([]);
-			expect(decision.writes.changedFields).toEqual([]);
 			expect(decision.writes.processPatch).toEqual({});
 			expect(decision.writes.turnRecordWrites).toEqual([]);
 			expect(decision.writes.workerIntent).toBeUndefined();

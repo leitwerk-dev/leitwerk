@@ -6,7 +6,12 @@ import type {
 } from "@leitwerk-dev/domain";
 import { canAbort } from "../../domain-logic/process-state-machine.js";
 import { planCancelScheduledAction } from "../../future-execution/transition-planner.js";
-import { buildTurnSelectionWrites } from "../../process-engine/writes/build-turn-selection-writes.js";
+import { resolveCurrentExecutionTurnRecordId } from "../../process-execution.js";
+import type { ProcessGraphRegistry } from "../../process-graph.js";
+import { accept, reject } from "../decision.js";
+import { defineOperation } from "../operation.js";
+import { buildTurnSelectionWrites } from "../transitions.js";
+import type { DecideContext } from "../types.js";
 import {
 	appendProcessEffects,
 	appendProcessEvent,
@@ -17,12 +22,7 @@ import {
 	stampActorOnEvents,
 	type WriteBuildResult,
 	type Writes,
-} from "../../process-engine/writes/writes.js";
-import { resolveCurrentExecutionTurnRecordId } from "../../process-execution.js";
-import type { ProcessGraphRegistry } from "../../process-graph.js";
-import { accept, reject } from "../decision.js";
-import { defineOperation } from "../operation.js";
-import type { DecideContext } from "../types.js";
+} from "../writes.js";
 
 /** Fence accepted and pending execution without choosing the next business position. @internal */
 export function supersedeExecution(

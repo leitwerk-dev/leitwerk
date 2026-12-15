@@ -7,32 +7,29 @@ import {
 } from "@leitwerk-dev/domain";
 import type { ProcessLifecycleEffects } from "@leitwerk-dev/process-sdk";
 import type { DurableWsFrameInput } from "@leitwerk-dev/protocol";
-import type {
-	CompleteMappedItemInput,
-	CreateMappedRunInput,
-} from "../../db/mapped-llm-run-repo.js";
+import type { CompleteMappedItemInput, CreateMappedRunInput } from "../db/mapped-llm-run-repo.js";
 import type {
 	CreatePendingExternalSourceFireInput,
 	UpdatePendingExternalSourceFireInput,
-} from "../../db/pending-external-source-fire-repo.js";
-import type { CreateProcessEventInput } from "../../db/process-event-repo.js";
-import type { UpdateProcessInstanceInput } from "../../db/process-instance-repo.js";
-import type { CreateProcessLeafOutcomeSnapshotInput } from "../../db/process-leaf-outcome-snapshot-repo.js";
+} from "../db/pending-external-source-fire-repo.js";
+import type { CreateProcessEventInput } from "../db/process-event-repo.js";
+import type { UpdateProcessInstanceInput } from "../db/process-instance-repo.js";
+import type { CreateProcessLeafOutcomeSnapshotInput } from "../db/process-leaf-outcome-snapshot-repo.js";
 import type {
 	CreateProcessProjectInput,
 	UpdateProcessProjectInput,
-} from "../../db/process-project-repo.js";
+} from "../db/process-project-repo.js";
 import type {
 	CreateProcessTurnAnnotationInput,
 	UpdateProcessTurnAnnotationInput,
-} from "../../db/process-turn-annotation-repo.js";
+} from "../db/process-turn-annotation-repo.js";
 import type {
 	CreateProcessTurnRecordInput,
 	UpdateProcessTurnRecordInput,
-} from "../../db/process-turn-record-repo.js";
-import type { FutureExecutionTransitionPlan } from "../../future-execution/transition-planner.js";
-import type { QueuedProcessInput } from "../../process-input-dispatch.js";
-import type { DeferredProcessExtensionEvent } from "./deferred-extension-events.js";
+} from "../db/process-turn-record-repo.js";
+import type { DeferredProcessExtensionEvent } from "../effects/post-commit-effect.js";
+import type { FutureExecutionTransitionPlan } from "../future-execution/transition-planner.js";
+import type { QueuedProcessInput } from "../process-input-dispatch.js";
 
 /** @internal */
 export type DurableBroadcast = DurableWsFrameInput;
@@ -164,8 +161,8 @@ export interface Writes {
 	waitForAdmission?: string;
 	/** @internal */
 	processPatch: UpdateProcessInstanceInput;
-	/** @internal */
-	changedFields: string[];
+	/** Fields in `processPatch` whose UI projection changed even if the column value did not. @internal */
+	refreshFields?: string[];
 	/** @internal */
 	projectWrite?: {
 		/** @internal */
@@ -219,7 +216,7 @@ export function createWrites(init: Partial<Writes> = {}): Writes {
 		...(init.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
 		...(init.waitForAdmission ? { waitForAdmission: init.waitForAdmission } : {}),
 		processPatch: init.processPatch ?? {},
-		changedFields: [...(init.changedFields ?? [])],
+		...(init.refreshFields?.length ? { refreshFields: [...init.refreshFields] } : {}),
 		...(init.projectWrite ? { projectWrite: init.projectWrite } : {}),
 		...(init.initialProjects ? { initialProjects: [...init.initialProjects] } : {}),
 		turnRecordWrites: [...(init.turnRecordWrites ?? [])],
@@ -243,9 +240,10 @@ export function mergeWrites(...writesList: Array<Writes | undefined>): Writes {
 		if (!writes) continue;
 		Object.assign(merged.processPatch, writes.processPatch);
 		if (writes.waitForAdmission) merged.waitForAdmission = writes.waitForAdmission;
-		for (const field of writes.changedFields) {
-			if (!merged.changedFields.includes(field)) {
-				merged.changedFields.push(field);
+		for (const field of writes.refreshFields ?? []) {
+			merged.refreshFields ??= [];
+			if (!merged.refreshFields.includes(field)) {
+				merged.refreshFields.push(field);
 			}
 		}
 		if (writes.projectWrite) {
@@ -289,9 +287,6 @@ export function applyProcessPatchField<K extends keyof UpdateProcessInstanceInpu
 		return;
 	}
 	writes.processPatch[field] = value;
-	if (!writes.changedFields.includes(field as string)) {
-		writes.changedFields.push(field as string);
-	}
 }
 
 export function applyMetadataPatch(
@@ -303,9 +298,6 @@ export function applyMetadataPatch(
 		return;
 	}
 	writes.processPatch.metadata = nextMetadata;
-	if (!writes.changedFields.includes("metadata")) {
-		writes.changedFields.push("metadata");
-	}
 }
 
 export function updateProcessMetadata(

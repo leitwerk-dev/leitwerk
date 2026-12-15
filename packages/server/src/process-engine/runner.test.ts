@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWrites } from "../process-engine/writes/writes.js";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
 import { createDefaultTestProcessGraphRegistry } from "../test-helpers/process-fixtures.js";
@@ -7,6 +6,7 @@ import { accept, reject } from "./decision.js";
 import { defineOperation } from "./operation.js";
 import { createEngineRunner } from "./runner.js";
 import type { ProcessEngineDeps } from "./types.js";
+import { createWrites } from "./writes.js";
 
 function createDeps(
 	overrides: Partial<ProcessEngineDeps> & { base?: ReturnType<typeof createTestDeps> } = {},
@@ -203,7 +203,6 @@ describe("ProcessEngine runner", () => {
 				decide() {
 					const writes = createWrites({
 						processPatch: { lifecycleStatus: "active" },
-						changedFields: ["lifecycleStatus"],
 					});
 					return accept({
 						writes,
@@ -262,7 +261,6 @@ describe("ProcessEngine runner", () => {
 			decide() {
 				const writes = createWrites({ workerIntent: { kind: "start_if_needed" } });
 				writes.processPatch.lifecycleStatus = "active";
-				writes.changedFields.push("lifecycleStatus");
 				return accept({
 					writes,
 					result: { ok: true, code: "accepted", message: "Accepted", data: undefined },

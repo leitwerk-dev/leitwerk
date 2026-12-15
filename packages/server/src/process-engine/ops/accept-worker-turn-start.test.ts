@@ -13,8 +13,8 @@ import {
 	createFixtureProcess,
 	createProcessGraphRegistry,
 } from "../../test-helpers/process-fixtures.js";
+import { commitWrites } from "../commit.js";
 import type { DecideContext, ProcessEngineDeps } from "../types.js";
-import { commitWrites } from "../writes/commit-writes.js";
 import { AcceptWorkerTurnStart } from "./accept-worker-turn-start.js";
 
 function setup(

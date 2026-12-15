@@ -6,7 +6,7 @@ import {
 	type DecisionMetadata,
 	type TurnStartWrite,
 	type Writes,
-} from "./writes/writes.js";
+} from "./writes.js";
 
 const KEY = "turnWait";
 
@@ -120,7 +120,5 @@ export function deferTurnWaitStarts(
 	writeTurnWait(writes, process, wait);
 	writes.processPatch.currentExecution = null;
 	writes.processPatch.lifecycleStatus = "waiting";
-	for (const field of ["currentExecution", "lifecycleStatus"])
-		if (!writes.changedFields.includes(field)) writes.changedFields.push(field);
 	writes.workerIntent = { kind: "reconcile" };
 }

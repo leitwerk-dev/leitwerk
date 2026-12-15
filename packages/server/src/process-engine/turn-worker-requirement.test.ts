@@ -3,7 +3,7 @@ import {
 	createProcessGraphRegistry,
 	createTurnOwnershipFixtureProcess,
 } from "../test-helpers/process-fixtures.js";
-import { selectedTurnRequiresWorker } from "./turn-worker-requirement.js";
+import { selectedTurnRequiresWorker } from "./transitions.js";
 
 const processId = "worker_requirement_process";
 const workerRequirementGraphs = createProcessGraphRegistry([

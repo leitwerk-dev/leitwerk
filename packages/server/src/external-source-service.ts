@@ -25,6 +25,7 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { generateId, now } from "./db/repo-helpers.js";
 import type { PendingExternalSourceFire, RepositoryBundle } from "./db/repositories.js";
+import { createDeferredExtensionEvent } from "./effects/post-commit-effect.js";
 import {
 	normalizeExternalEventDescription,
 	normalizeExternalObservation,
@@ -32,12 +33,11 @@ import {
 import type { ProcessActionRegistry } from "./process-action-registry.js";
 import { accept, reject } from "./process-engine/decision.js";
 import { defineOperation } from "./process-engine/operation.js";
-import type { EngineFailure, ProcessEngine } from "./process-engine/types.js";
 import {
 	buildServerTransitionWrites,
 	transitionStartReferences,
-} from "./process-engine/writes/build-server-transition-writes.js";
-import { createDeferredExtensionEvent } from "./process-engine/writes/deferred-extension-events.js";
+} from "./process-engine/transitions.js";
+import type { EngineFailure, ProcessEngine } from "./process-engine/types.js";
 import {
 	appendProcessEffects,
 	applyProcessPatchField,
@@ -45,7 +45,7 @@ import {
 	isWriteBuildFailure,
 	mergeWrites,
 	type Writes,
-} from "./process-engine/writes/writes.js";
+} from "./process-engine/writes.js";
 import { validateQueuedProcessInput } from "./process-input-dispatch.js";
 import { mergeProductRefPatchIntoStateJson } from "./product-ref-state.js";
 
