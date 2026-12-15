@@ -56,19 +56,16 @@ function makeTracePreview(overrides: Partial<TurnTracePreview> = {}): TurnTraceP
 	};
 }
 
-function makeInput(overrides: Partial<ProcessInput> = {}): ProcessInput {
+function makeInput(id: string, source: ProcessInput["source"]) {
 	return {
-		id: "inp_1",
-		instanceId: "agt_1",
+		id,
 		sequence: 1,
-		source: "app_steer",
+		source,
 		kind: "instruction",
-		target: null,
 		bodyMarkdown: "Please revise this.",
 		receivedAt: "2026-04-18T10:01:00.000Z",
 		consumedAt: null,
-		...overrides,
-	};
+	} as const;
 }
 
 function makeSnapshot(
@@ -211,9 +208,9 @@ describe("buildChronicleProjection", () => {
 				}),
 			},
 			inputs: [
-				makeInput(),
-				makeInput({ id: "action", source: "action_prompt" }),
-				makeInput({ id: "system", source: "system" }),
+				makeInput("inp_1", "app_steer"),
+				makeInput("action", "action_prompt"),
+				makeInput("system", "system"),
 			],
 			activeTurn: makeActiveTurn({
 				assistant: { text: "", thinking: "Still drafting", lastUpdatedAt: null },
@@ -225,8 +222,6 @@ describe("buildChronicleProjection", () => {
 			"trn_live",
 		]);
 		expect(projection.turnRailItems.at(-1)?.anchorId).toBe(projection.liveTail?.anchorId);
-		expect(projection.initialFocusedTurnId).toBe("trn_live");
-		expect(projection.initialAnchorId).toBe(projection.liveTail?.anchorId);
 		expect(projection.timelineItems.map((item) => item.kind)).toEqual([
 			"turn_cluster",
 			"operator_input",
@@ -324,7 +319,7 @@ describe("buildChronicleProjection", () => {
 		const prompt = "    const value = 1;\n\n    return value;\n";
 		const projection = buildProjection({
 			turnRecords: [makeTurnRecord()],
-			initialUserInputText: prompt,
+			prompt: { text: prompt, createdAt: null },
 			turnTracePreviewIndex: {
 				trn_1: makeTracePreview({
 					hasReasoningDetails: true,
@@ -337,20 +332,24 @@ describe("buildChronicleProjection", () => {
 			},
 		});
 		expect(projection.promptItem?.text).toBe(prompt);
-		expect(clusters(projection)[0].piInput).toEqual({
-			fullPrompt: prompt,
-			createdAt: "2026-04-18T10:00:00.000Z",
-		});
+		expect(clusters(projection)[0].prompt).toBe(prompt);
 		expect(extractChronicleReasoningTurnRecordIds(projection)).toEqual(["trn_1"]);
 	});
 
 	it("prepends a prompt when supplied, and leaves an empty process empty", () => {
-		const withPrompt = buildProjection({ turnRecords: [makeTurnRecord()], promptText: "Ship it" });
-		expect(withPrompt.timelineItems[0]).toMatchObject({ kind: "prompt", text: "Ship it" });
+		const createdAt = "2026-04-18T09:59:00.000Z";
+		const withPrompt = buildProjection({
+			turnRecords: [makeTurnRecord()],
+			prompt: { text: "Ship it", createdAt },
+		});
+		expect(withPrompt.timelineItems[0]).toMatchObject({
+			kind: "prompt",
+			text: "Ship it",
+			createdAt,
+		});
 		const empty = buildProjection();
 		expect(empty.promptItem).toBeNull();
 		expect(empty.timelineItems).toEqual([]);
-		expect(empty.initialAnchorId).toBeNull();
 	});
 
 	it.each([
@@ -369,7 +368,6 @@ describe("buildChronicleProjection", () => {
 			preview,
 			previewTruncated: false,
 		});
-		expect(projection.liveTail?.copy).toBe(preview);
 	});
 
 	it("keeps a durable result even when it matches the assistant preview", () => {
@@ -401,10 +399,9 @@ describe("buildChronicleProjection", () => {
 			status,
 			turnRecordId: "trn_1",
 		});
-		expect(projection.initialAnchorId).toBe("chronicle-leaf-outcome-los_1");
 	});
 
-	it("orders snapshots after matching turns and prefers the latest review snapshot", () => {
+	it("orders snapshots after matching turns", () => {
 		const projection = buildProjection({
 			turnRecords: [
 				makeTurnRecord(),
@@ -426,8 +423,10 @@ describe("buildChronicleProjection", () => {
 			"turn_cluster",
 			"leaf_outcome",
 		]);
-		expect(projection.initialFocusedTurnId).toBe("review");
-		expect(projection.initialAnchorId).toBe("chronicle-leaf-outcome-review_snapshot");
+		expect(projection.timelineItems.at(-1)).toMatchObject({
+			turnRecordId: "review",
+			anchorId: "chronicle-leaf-outcome-review_snapshot",
+		});
 	});
 
 	it.each([
@@ -450,7 +449,6 @@ describe("buildChronicleProjection", () => {
 		});
 		expect(projection.liveTail).toMatchObject({
 			state: "tool_running",
-			copy: "Running Read…",
 			toolCall: tool,
 			reasoningSection: { toolCallCount: 1 },
 		});
@@ -492,7 +490,6 @@ describe("buildChronicleProjection", () => {
 		expect(projection.timelineItems.map((item) => item.kind)).toEqual(
 			definesLeafOutcome ? ["turn_cluster", "leaf_outcome_placeholder"] : ["turn_cluster"],
 		);
-		expect(projection.initialAnchorId).toBe(projection.turnRailItems[0].anchorId);
 	});
 
 	it.each([
@@ -505,6 +502,5 @@ describe("buildChronicleProjection", () => {
 			anchorId: `chronicle-terminal-${lifecycleStatus}`,
 			title: lifecycleStatus === "completed" ? "Completed" : "Aborted",
 		});
-		expect(projection.initialAnchorId).toBe(projection.terminalRailItem?.anchorId);
 	});
 });

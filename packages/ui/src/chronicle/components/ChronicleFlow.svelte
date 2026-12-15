@@ -1,23 +1,9 @@
 <script lang="ts">
-import type { ProcessQuestionRequest, ProcessToolApprovalRequest } from "@leitwerk-dev/domain";
-import type {
-	ProcessExternalTriggerSignal,
-	ProcessStartupSummary,
-	StartupRecoverySummary,
-} from "@leitwerk-dev/protocol";
-import type {
-	ProcessExternalTriggerSummary,
-	ProcessModelConfigurationView,
-	ProcessSelectedTurnSummary,
-	ScheduledActionDetail,
-} from "@leitwerk-dev/protocol/http-contracts";
+import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
 import { SvelteMap } from "svelte/reactivity";
-import type {
-	ActionSectionController,
-	LiveTailController,
-	RecoveryController,
-	ScheduledActionController,
-} from "../lib/action-bindings.js";
+import type { ProcessDetailData } from "../../lib/api.js";
+import type { ProcessDetailActions } from "../../pages/process-detail/process-detail-actions.svelte.js";
+import type { ChronicleNavigation } from "../../pages/process-detail/process-detail-view-model.js";
 import type { ChronicleProjection, ChronicleTimelineItem } from "../lib/chronicle-projection.js";
 import {
 	CHRONICLE_ACTION_SECTION_ANCHOR_ID,
@@ -42,71 +28,33 @@ import ChronicleTurnCluster from "./ChronicleTurnCluster.svelte";
 
 interface Props {
 	instanceId: string;
+	detail: ProcessDetailData;
+	actionsController: ProcessDetailActions;
 	projection: ChronicleProjection;
-	questionRequests?: readonly ProcessQuestionRequest[];
-	toolApprovalRequests?: readonly ProcessToolApprovalRequest[];
 	activeAnchorId: string | null;
-	definesLeafOutcome: boolean;
-	actionSectionController: ActionSectionController;
-	scheduledActionController: ScheduledActionController;
-	recoveryController: RecoveryController;
-	liveTailController: LiveTailController;
-	externalTriggers: readonly ProcessExternalTriggerSummary[];
-	externalTriggerSignals: readonly ProcessExternalTriggerSignal[];
-	selectedTurn?: ProcessSelectedTurnSummary | null;
-	scheduledAction?: ScheduledActionDetail | null;
-	recovery?: {
-		turnRecordId: string;
-		title: string;
-		summary: string;
-		guidance?: string;
-		technicalDetail?: string | null;
-		defaultContinuePrompt: string;
-		canContinue: boolean;
-		supportsModelOverride: boolean;
-		defaultModelProfileId: string | null;
-		providerOptions: Record<string, string>;
-	} | null;
-	startup: ProcessStartupSummary;
-	startupRecovery?: StartupRecoverySummary | null;
-	processError?: {
-		title: string;
-		summary: string;
-		guidance?: string;
-		technicalDetail?: string | null;
-		canRetry?: boolean;
-	} | null;
-	modelConfiguration: ProcessModelConfigurationView;
+	navigation: ChronicleNavigation;
 	onOpenReasoningDetails: (turnRecordId: string, itemId?: string) => void;
-	onDraftTicket?: (artifact: ChronicleTicketArtifact) => void;
-	hasTerminalSummary?: boolean;
+	onDraftTicket: (artifact: ChronicleTicketArtifact) => void;
 }
 
 let {
 	instanceId,
+	detail,
+	actionsController,
 	projection,
-	questionRequests = [],
-	toolApprovalRequests = [],
 	activeAnchorId,
-	definesLeafOutcome,
-	actionSectionController: actionBindings,
-	scheduledActionController,
-	recoveryController,
-	liveTailController,
-	externalTriggers = [],
-	externalTriggerSignals = [],
-	selectedTurn = null,
-	scheduledAction = null,
-	recovery = null,
-	startup,
-	startupRecovery = null,
-	processError = null,
-	modelConfiguration,
+	navigation,
 	onOpenReasoningDetails,
 	onDraftTicket,
-	hasTerminalSummary = false,
 }: Props = $props();
 
+const { modelConfiguration, selectedTurn, recovery = null, processError = null } = $derived(detail);
+const startupRecovery = $derived(detail.startup?.recovery ?? null);
+const scheduledAction = $derived(
+	detail.scheduledAction && actionsController.editingScheduledActionId !== detail.scheduledAction.id
+		? detail.scheduledAction
+		: null,
+);
 const recoveryProfiles = $derived(
 	modelConfiguration.profilesByTurn?.[selectedTurn?.turnId ?? ""] ??
 		modelConfiguration.availableProfiles,
@@ -149,7 +97,7 @@ const questionRequestsByTurn = $derived.by(() => {
 		string,
 		{ open: ProcessQuestionRequest | null; closed: ProcessQuestionRequest[] }
 	>();
-	for (const request of questionRequests) {
+	for (const request of detail.questionRequests ?? []) {
 		const requests = grouped.get(request.turnRecordId) ?? { open: null, closed: [] };
 		if (request.status === "open") requests.open = request;
 		else requests.closed.push(request);
@@ -190,46 +138,17 @@ const hasEmbeddedRecovery = $derived(
 			),
 	),
 );
-const waitingTurn = $derived.by(() => {
-	if (
-		scheduledAction ||
-		recovery ||
-		startupRecovery ||
-		processError ||
-		actionBindings.actionConfirmation ||
-		actionBindings.actionSectionActions.length > 0 ||
-		externalTriggers.length === 0 ||
-		!selectedTurn
-	)
-		return null;
-	// A repeated turn definition does not make an earlier execution the current wait.
-	const latestTurn = projection.timelineItems.findLast(
-		(item) => item.kind === "turn_cluster" || item.kind === "live_tail",
-	);
-	return latestTurn?.kind === "turn_cluster" && latestTurn.turnId === selectedTurn.turnId
-		? latestTurn
-		: null;
-});
-const hasTrailingProcessSection = $derived(
-	scheduledAction !== null ||
-		recovery !== null ||
-		startupRecovery !== null ||
-		processError !== null ||
-		Boolean(actionBindings.actionConfirmation) ||
-		selectedTurn?.readiness !== undefined ||
-		actionBindings.actionSectionActions.length > 0 ||
-		externalTriggers.length > 0,
-);
+const { hasTrailingProcessSection, waitingTurnRecordId, externalTriggers } = $derived(navigation);
 const shouldRenderInlineTrailingProcessSection = $derived(
 	hasTrailingProcessSection &&
-		waitingTurn === null &&
+		waitingTurnRecordId === null &&
 		recovery === null &&
 		startupRecovery === null &&
 		projection.timelineItems.length > 0,
 );
 const shouldRenderTrailingAfterFlow = $derived(
 	hasTrailingProcessSection &&
-		waitingTurn === null &&
+		waitingTurnRecordId === null &&
 		!hasEmbeddedRecovery &&
 		(recovery !== null || startupRecovery !== null || projection.timelineItems.length === 0),
 );
@@ -254,27 +173,27 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 				turnRecordId={recovery.turnRecordId}
 				canContinue={recovery.canContinue}
 				supportsModelOverride={recovery.supportsModelOverride}
-				continueBusy={recoveryController.continueBusyTurnRecordId === recovery.turnRecordId}
+				continueBusy={actionsController.continueBusyTurnRecordId === recovery.turnRecordId}
 				continueError={
-					recoveryController.continueError?.turnRecordId === recovery.turnRecordId
-						? recoveryController.continueError.message
+					actionsController.continueError?.turnRecordId === recovery.turnRecordId
+						? actionsController.continueError.message
 						: null
 				}
 				continuePrompt={recovery.defaultContinuePrompt}
-				retryBusy={recoveryController.retryBusy}
-				retryError={recoveryController.retryError}
+				retryBusy={actionsController.retryBusy}
+				retryError={actionsController.retryError}
 				modelProfiles={recoveryProfiles}
 				defaultModelProfileId={recoveryModel}
                 inheritedModelProfileId={inheritedRecoveryModel}
 				defaultProviderOptions={recovery.providerOptions}
 				onContinue={(prompt, modelProfileId, providerOptions) =>
-					recoveryController.continueFailedTurn(
+					actionsController.continueFailedTurn(
 						recovery.turnRecordId,
 						prompt,
 						modelProfileId,
 						providerOptions,
 					)}
-				onRetry={recoveryController.retryFailedTurn}
+				onRetry={actionsController.retryFailedTurn}
 			/>
 		{/key}
 	{/if}
@@ -293,11 +212,11 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 		<ChronicleScheduledActionSection
 			anchorId={CHRONICLE_ACTION_SECTION_ANCHOR_ID}
 			isFocused={activeAnchorId === CHRONICLE_ACTION_SECTION_ANCHOR_ID}
-			scheduledAction={scheduledAction}
-			busy={scheduledActionController.scheduledActionBusy}
-			error={scheduledActionController.scheduledActionError}
-			onEdit={scheduledActionController.editScheduledAction}
-			onCancel={scheduledActionController.cancelScheduledAction}
+			{scheduledAction}
+			busy={actionsController.scheduledActionBusy}
+			error={actionsController.scheduledActionError}
+			onEdit={actionsController.editScheduledAction}
+			onCancel={actionsController.cancelScheduledAction}
 		/>
 	{:else if recovery}
 		{@render recoverySection(false)}
@@ -308,9 +227,9 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 			modelProfiles={recoveryProfiles}
 			defaultModelProfileId={recoveryModel}
             inheritedModelProfileId={inheritedRecoveryModel}
-			busy={recoveryController.startupRetryBusy}
-			error={recoveryController.startupRetryError}
-			onRetry={recoveryController.retryStartup}
+			busy={actionsController.startupRetryBusy}
+			error={actionsController.startupRetryError}
+			onRetry={actionsController.retryStartup}
 		/>
 	{:else if processError}
 		<ChronicleProcessErrorSection
@@ -320,19 +239,19 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 			summary={processError.summary}
 			guidance={processError.guidance}
 			technicalDetail={processError.technicalDetail}
-			onRetry={processError.canRetry ? () => recoveryController.retryFailedTurn() : undefined}
-			busy={recoveryController.retryBusy}
-			error={recoveryController.retryError}
+			onRetry={processError.canRetry ? () => actionsController.retryFailedTurn() : undefined}
+			busy={actionsController.retryBusy}
+			error={actionsController.retryError}
 		/>
 	{:else}
 		<ChronicleActionSection
 			{embedded}
 			anchorId={CHRONICLE_ACTION_SECTION_ANCHOR_ID}
 			isFocused={activeAnchorId === CHRONICLE_ACTION_SECTION_ANCHOR_ID}
-			actionSectionController={actionBindings}
-			externalTriggers={externalTriggers}
-			externalTriggerSignals={externalTriggerSignals}
-			selectedTurn={selectedTurn}
+			actionSectionController={actionsController}
+			{externalTriggers}
+			externalTriggerSignals={detail.timeline.externalTriggerSignals ?? []}
+			{selectedTurn}
 			{modelConfiguration}
 		/>
 	{/if}
@@ -345,8 +264,8 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 			<ChronicleTurnCluster
 				cluster={retryTotal > 1 ? { ...item, title: `${item.title} · ${item.failure ? "Failed" : "Completed"} after ${retryTotal} attempts` } : item}
                 recoveryContent={recovery?.turnRecordId === item.turnRecordId ? embeddedRecovery : undefined}
-				waitingContent={waitingTurn === item ? embeddedWaiting : undefined}
-				isFocused={activeAnchorId === item.anchorId || (waitingTurn === item && activeAnchorId === CHRONICLE_ACTION_SECTION_ANCHOR_ID)}
+				waitingContent={waitingTurnRecordId === item.turnRecordId ? embeddedWaiting : undefined}
+				isFocused={activeAnchorId === item.anchorId || (waitingTurnRecordId === item.turnRecordId && activeAnchorId === CHRONICLE_ACTION_SECTION_ANCHOR_ID)}
 				compressHistory={item !== latestResultItem}
 				questionRequests={questionRequestsForTurn(item.turnRecordId)}
 				onOpenReasoningDetails={onOpenReasoningDetails}
@@ -369,9 +288,9 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 				questionRequests={questionRequestsForTurn(item.turnRecordId)}
 				isFocused={activeAnchorId === item.anchorId}
 				onOpenReasoningDetails={onOpenReasoningDetails}
-				onAbortTurn={item.turnType === "llm" ? liveTailController.abortRunningTurn : null}
-				abortBusy={liveTailController.abortTurnBusy}
-				abortError={liveTailController.abortTurnError}
+				onAbortTurn={item.turnType === "llm" ? actionsController.abortRunningTurn : null}
+				abortBusy={actionsController.abortTurnBusy}
+				abortError={actionsController.abortTurnError}
 			/>
 		{/if}
 
@@ -380,10 +299,10 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 		{/if}
 {/snippet}
 
-<div class="chronicle-flow" class:has-terminal-summary={hasTerminalSummary} data-section="chronicle-flow">
-	<ChronicleStartupHistory {startup} />
-	{#if actionBindings.actionConfirmation && (recovery || startupRecovery || processError)}
-		<ActionConfirmation confirmation={actionBindings.actionConfirmation} />
+<div class="chronicle-flow" class:has-terminal-summary={projection.terminalRailItem !== null} data-section="chronicle-flow">
+	{#if detail.startup}<ChronicleStartupHistory startup={detail.startup} />{/if}
+	{#if actionsController.actionConfirmation && (recovery || startupRecovery || processError)}
+		<ActionConfirmation confirmation={actionsController.actionConfirmation} />
 	{/if}
 	{#each retryGroups as group, groupIndex (chronicleItemKey(group[0], groupIndex))}
 		{#if group.length > 1 && group[0].kind === "turn_cluster"}
@@ -400,7 +319,7 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 		{/if}
 	{/each}
 
-	{#each toolApprovalRequests.filter((request) => request.status === "open") as request (request.id)}
+	{#each (detail.toolApprovalRequests ?? []).filter((request) => request.status === "open") as request (request.id)}
 		<ChronicleToolApproval {request} />
 	{/each}
 

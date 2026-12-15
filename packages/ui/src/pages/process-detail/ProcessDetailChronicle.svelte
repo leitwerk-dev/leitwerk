@@ -1,20 +1,16 @@
 <script lang="ts">
-import type { ProcessExternalTriggerSignal } from "@leitwerk-dev/protocol";
-import type {
-	ProcessExternalTriggerSummary,
-	ProcessSelectedTurnSummary,
-	ScheduledActionDetail,
-} from "@leitwerk-dev/protocol/http-contracts";
 import { tick } from "svelte";
 import ChronicleFlow from "../../chronicle/components/ChronicleFlow.svelte";
 import ChronicleTerminalSummary from "../../chronicle/components/ChronicleTerminalSummary.svelte";
 import ChronicleTurnRail from "../../chronicle/components/ChronicleTurnRail.svelte";
 import CompactActionComposer from "../../chronicle/components/CompactActionComposer.svelte";
 import { actionConfirmationTitle } from "../../chronicle/lib/action-bindings.js";
-import type { ChronicleProjection } from "../../chronicle/lib/chronicle-projection.js";
+import {
+	type ChronicleProjection,
+	extractChronicleReasoningTurnRecordIds,
+} from "../../chronicle/lib/chronicle-projection.js";
 import {
 	CHRONICLE_ACTION_SECTION_ANCHOR_ID,
-	type ChronicleSelectableItem,
 	moveChronicleAnchorByOffset,
 	resolveChronicleTurnRecordIdForAnchor,
 } from "../../chronicle/lib/chronicle-selectable-items.js";
@@ -26,16 +22,12 @@ import { readTicketResultSelection } from "../../chronicle/ticket-selection.js";
 import ModalShell from "../../components/ModalShell.svelte";
 import ProcessActionsMenu from "../../components/ProcessActionsMenu.svelte";
 import type { ProcessDetailData } from "../../lib/api.js";
-import type { ProcessTerminalStatus } from "../../lib/format.js";
 import { shouldIgnorePlainShortcut } from "../../lib/keyboard.js";
 import { historyState, loadEarlierProcessHistory } from "../../lib/processes.svelte.js";
-import type { createProcessDetailActions } from "./process-detail-actions.svelte.js";
+import type { ProcessDetailActions } from "./process-detail-actions.svelte.js";
 import { fitChronicleToViewport } from "./process-detail-chronicle-dom.js";
 import { createProcessDetailChronicleScroll } from "./process-detail-chronicle-scroll.svelte.js";
-import type {
-	CurrentProcessErrorViewModel,
-	CurrentTurnRecoveryViewModel,
-} from "./process-detail-view-model.js";
+import { buildChronicleNavigation } from "./process-detail-view-model.js";
 import TicketCreationComposer from "./TicketCreationComposer.svelte";
 
 interface Props {
@@ -44,24 +36,9 @@ interface Props {
 	loading: boolean;
 	error: string | null;
 	projection: ChronicleProjection;
-	railItems: readonly ChronicleSelectableItem[];
-	headingId: string;
-	terminalSummaryStatus: ProcessTerminalStatus | null;
-	definesLeafOutcome: boolean;
-	actionsController: ReturnType<typeof createProcessDetailActions>;
-	externalTriggers: readonly ProcessExternalTriggerSummary[];
-	externalTriggerSignals: readonly ProcessExternalTriggerSignal[];
-	selectedTurn?: ProcessSelectedTurnSummary | null;
-	recovery: CurrentTurnRecoveryViewModel | null;
-	startup: ProcessDetailData["startup"];
-	startupRecovery: ProcessDetailData["startupRecovery"];
-	processError: CurrentProcessErrorViewModel | null;
-	scheduledActionDetail: ScheduledActionDetail | null;
-	reasoningTurnRecordIds: readonly string[];
+	actionsController: ProcessDetailActions;
 	hasBlockingDetailOverlay: boolean;
 	launchWarning?: string | null;
-	persistedModelSelectionWarning?: string | null;
-	jumpToLatestLabel: string;
 	onDismissLaunchWarning: () => void;
 	onOpenReasoningDetails: (turnRecordId: string, itemId?: string) => void;
 	onCloseBlockingDetailOverlays: () => void;
@@ -76,24 +53,9 @@ let {
 	loading,
 	error,
 	projection,
-	railItems,
-	headingId,
-	terminalSummaryStatus,
-	definesLeafOutcome,
 	actionsController,
-	externalTriggers,
-	externalTriggerSignals,
-	selectedTurn = null,
-	recovery,
-	startup,
-	startupRecovery,
-	processError,
-	scheduledActionDetail,
-	reasoningTurnRecordIds,
 	hasBlockingDetailOverlay,
 	launchWarning = null,
-	persistedModelSelectionWarning = null,
-	jumpToLatestLabel,
 	onDismissLaunchWarning,
 	onOpenReasoningDetails,
 	onCloseBlockingDetailOverlays,
@@ -102,6 +64,12 @@ let {
 	onDeleted,
 }: Props = $props();
 
+const headingId = "process-timeline-heading";
+const navigation = $derived(buildChronicleNavigation(detail, actionsController, projection));
+const railItems = $derived(navigation.railItems);
+const reasoningTurnRecordIds = $derived(
+	extractChronicleReasoningTurnRecordIds(projection, detail?.questionRequests ?? []),
+);
 let chronicleViewport: HTMLDivElement | null = $state(null);
 let mobileQuickNavOpen = $state(false);
 let matchingStep = $state<string | null>(null);
@@ -355,11 +323,11 @@ function handleWindowKeydown(event: KeyboardEvent) {
 					</button>
 				</div>
 			{/if}
-			{#if persistedModelSelectionWarning}
+			{#if detail?.persistedModelSelectionWarning}
 				<div class="warning-banner" role="status" data-section="persisted-model-selection-warning">
 					<div>
 						<p class="warning-title">Startup adjusted invalid model settings</p>
-						<p class="warning-copy">{persistedModelSelectionWarning}</p>
+						<p class="warning-copy">{detail.persistedModelSelectionWarning}</p>
 					</div>
 				</div>
 			{/if}
@@ -382,7 +350,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 					</div>
 				{/if}
 
-				{#if projection.timelineItems.length === 0 && startup.attempts.length === 0 && !startupRecovery && !processError && !selectedTurn?.readiness && !actionsController.actionConfirmation && actionsController.actionSectionActions.length === 0}
+				{#if !projection.timelineItems.length && !detail.startup?.attempts.length && !navigation.hasTrailingProcessSection}
 					<div class="empty-state" data-section="chronicle-empty-state">
 						<p>
 							This process has not recorded activity yet. As the worker plans, acts, and saves results, the timeline will fill in here.
@@ -392,37 +360,21 @@ function handleWindowKeydown(event: KeyboardEvent) {
 					<ChronicleFlow
 						{instanceId}
 						{projection}
-						questionRequests={detail.questionRequests}
-						toolApprovalRequests={detail.toolApprovalRequests}
+						{detail}
+						{actionsController}
+						{navigation}
 						activeAnchorId={chronicleScroll.activeAnchorId}
-						{definesLeafOutcome}
-						hasTerminalSummary={terminalSummaryStatus !== null}
-						actionSectionController={actionsController}
-						scheduledActionController={actionsController}
-						recoveryController={actionsController}
-						liveTailController={actionsController}
-						{externalTriggers}
-						externalTriggerSignals={externalTriggerSignals}
-						selectedTurn={selectedTurn}
-						{recovery}
-						{startup}
-						{startupRecovery}
-						{processError}
-						scheduledAction={scheduledActionDetail && actionsController.editingScheduledActionId !== scheduledActionDetail.id
-							? scheduledActionDetail
-							: null}
-						modelConfiguration={detail.modelConfiguration}
-						onOpenReasoningDetails={onOpenReasoningDetails}
+						{onOpenReasoningDetails}
 						onDraftTicket={openTicketComposer}
 					/>
 				{/if}
 
-				{#if terminalSummaryStatus}
+				{#if projection.terminalRailItem}
 					<ChronicleTerminalSummary
-						status={terminalSummaryStatus}
+						status={projection.terminalRailItem.terminalStatus}
 						updatedAt={detail.process.updatedAt}
-						anchorId={projection.terminalRailItem?.anchorId ?? null}
-						isFocused={chronicleScroll.activeAnchorId === projection.terminalRailItem?.anchorId}
+						anchorId={projection.terminalRailItem.anchorId}
+						isFocused={chronicleScroll.activeAnchorId === projection.terminalRailItem.anchorId}
 					/>
 				{/if}
 			{/if}
@@ -432,7 +384,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 			<CompactActionComposer
 				actionSectionController={actionsController}
 				onOpenDetails={openDetailedActionForm}
-				decisionTitle={selectedTurn?.description}
+				decisionTitle={detail?.selectedTurn?.description}
 				onViewContext={chronicleScroll.jumpToLatest}
 			/>
 		{:else if chronicleScroll.showJumpToLatest}
@@ -442,7 +394,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 				data-pressable="true"
 				onclick={chronicleScroll.jumpToLatest}
 			>
-				{jumpToLatestLabel}
+				{navigation.jumpToLatestLabel}
 			</button>
 		{/if}
 	</section>

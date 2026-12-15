@@ -18,7 +18,7 @@ function liveTail(overrides: Partial<ChronicleLiveTailItem> = {}): ChronicleLive
 		iteration: { runId: "run", itemKey: "garden", index: 0, count: 2, label: "garden" },
 		state: "thinking",
 		stateLabel: "Reasoning",
-		copy: "Checking the watering schedule.",
+		waitingPreview: null,
 		assistantTextPreview: "",
 		reasoningSection: {
 			kind: "thinking_preview",
@@ -31,7 +31,6 @@ function liveTail(overrides: Partial<ChronicleLiveTailItem> = {}): ChronicleLive
 		toolCall: null,
 		usage: null,
 		modelProfileId: "sandbox",
-		piInput: null,
 		facts: { startedAt: "2026-10-07T10:00:00Z", endedAt: null },
 		progress: {
 			// Older saved reports must not look like completed investigations either.
@@ -75,7 +74,7 @@ describe("live investigation progress", () => {
 				state: "waiting",
 				stateLabel: summary,
 				activitySummary: summary,
-				copy: "Current step: publish_tickets",
+				waitingPreview: "Current step: publish_tickets",
 				reasoningSection: null,
 				progress: { title: "Ticket publication", summary, steps: [] },
 				progressRecordedAt: recordedAt,

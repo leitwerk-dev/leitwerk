@@ -28,7 +28,6 @@ function createProjection(): Pick<
 			anchorId: "chronicle-prompt",
 			createdAt: null,
 			text: "Prompt",
-			preview: "Prompt",
 		},
 		turnRailItems: [
 			{
@@ -68,7 +67,6 @@ function createProjection(): Pick<
 				anchorId: "chronicle-prompt",
 				createdAt: null,
 				text: "Prompt",
-				preview: "Prompt",
 			},
 			{
 				kind: "turn_cluster",
@@ -82,7 +80,7 @@ function createProjection(): Pick<
 				sections: [],
 				modelProfileId: null,
 				usage: null,
-				piInput: null,
+				prompt: null,
 				facts: defaultTurnFacts,
 			},
 			{
@@ -120,7 +118,7 @@ function createProjection(): Pick<
 				sections: [],
 				modelProfileId: null,
 				usage: null,
-				piInput: null,
+				prompt: null,
 				facts: defaultTurnFacts,
 			},
 		],
@@ -152,11 +150,10 @@ function createRetryProjection() {
 			kind: "live_tail",
 			state: "waiting",
 			stateLabel: "Waiting for activity",
-			copy: "Waiting for more activity…",
+			waitingPreview: "Waiting for more activity…",
 			reasoningSection: null,
 			toolCall: null,
 			modelProfileId: null,
-			piInput: null,
 			facts: defaultTurnFacts,
 		},
 	];
@@ -326,7 +323,7 @@ describe("chronicle selectable items", () => {
 						modelProfileId: null,
 						usage: null,
 						triggeringInput: null,
-						piInput: null,
+						prompt: null,
 						facts: defaultTurnFacts,
 					},
 				],
@@ -531,7 +528,7 @@ describe("chronicle selectable items", () => {
 					sections: [],
 					modelProfileId: null,
 					usage: null,
-					piInput: null,
+					prompt: null,
 					facts: defaultTurnFacts,
 				};
 			},

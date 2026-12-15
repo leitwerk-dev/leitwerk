@@ -7,6 +7,7 @@ import type {
 } from "@leitwerk-dev/domain";
 import {
 	type CompactActiveTurnSnapshot,
+	type ProcessTimelineSnapshot,
 	type ProcessTimelineTurnSummary,
 	REASONING_PREVIEW_MAX_CHARS,
 	reasoningPreviewTail,
@@ -19,9 +20,7 @@ type ChronicleInput = Pick<
 	"id" | "sequence" | "source" | "kind" | "bodyMarkdown" | "receivedAt" | "consumedAt"
 >;
 
-import { formatDefinition } from "../../lib/format";
 import { getProcessTerminalRailTitle, type ProcessTerminalStatus } from "../../lib/format.js";
-import { truncateText } from "../../lib/markdown";
 import { hasDisplayableText } from "../../lib/pi-stream.js";
 
 type TurnRecordView = ProcessTimelineTurnSummary;
@@ -53,11 +52,6 @@ export interface ChronicleThinkingSection {
 	previewTruncated: boolean;
 	toolCallCount: number;
 	traceItemCount: number;
-}
-
-export interface ChroniclePiInputSummary {
-	fullPrompt: string;
-	createdAt: string;
 }
 
 export interface ChronicleTurnFacts {
@@ -106,7 +100,7 @@ export interface ChronicleTurnClusterItem {
 	sections: ChronicleTurnClusterSection[];
 	modelProfileId: string | null;
 	usage: TurnUsageSnapshot | null;
-	piInput: ChroniclePiInputSummary | null;
+	prompt: string | null;
 	facts: ChronicleTurnFacts;
 	failure?: { summary: string };
 }
@@ -116,7 +110,6 @@ export interface ChroniclePromptItem {
 	anchorId: string;
 	createdAt: string | null;
 	text: string;
-	preview: string;
 }
 
 export interface ChronicleOperatorInputItem {
@@ -172,13 +165,12 @@ export interface ChronicleLiveTailItem {
 	state: "tool_running" | "thinking" | "streaming" | "waiting";
 	stateLabel: string;
 	activitySummary?: string;
-	copy: string;
+	waitingPreview: string | null;
 	assistantTextPreview: string;
 	reasoningSection: ChronicleThinkingSection | null;
 	toolCall: CompactActiveTurnSnapshot["currentTool"];
 	usage: TurnUsageSnapshot | null;
 	modelProfileId: string | null;
-	piInput: ChroniclePiInputSummary | null;
 	facts: ChronicleTurnFacts;
 }
 
@@ -195,15 +187,13 @@ export interface ChronicleProjection {
 	turnRailItems: ChronicleProjectedTurnRailItem[];
 	terminalRailItem: ChronicleTerminalRailItem | null;
 	timelineItems: ChronicleTimelineItem[];
-	initialAnchorId: string | null;
-	initialFocusedTurnId: string | null;
 	liveTail: ChronicleLiveTailItem | null;
 }
 
 export interface BuildChronicleProjectionInput {
 	turnRecords: readonly TurnRecordView[];
 	turnTracePreviewIndex?: Record<string, TurnTracePreview | undefined>;
-	initialUserInputText?: string | null;
+	prompt?: ProcessTimelineSnapshot["prompt"];
 	inputs: readonly ChronicleInput[];
 	leafOutcomeSnapshots: readonly ProcessLeafOutcomeSnapshot[];
 	definesLeafOutcome: boolean;
@@ -211,8 +201,6 @@ export interface BuildChronicleProjectionInput {
 	lifecycleStatus?: string | null;
 	selectedTurnId?: string | null;
 	processUpdatedAt?: string | null;
-	promptText?: string | null;
-	promptCreatedAt?: string | null;
 }
 
 // Tunable inline reasoning window: keep the preview calm, recent, and line-based.
@@ -312,18 +300,6 @@ function sourceLabel(source: ProcessInput["source"]): string {
 		default:
 			return "Input";
 	}
-}
-
-function toPiInputSummary(preview: TurnTracePreview | undefined): ChroniclePiInputSummary | null {
-	const previewInput = preview?.piInput;
-	const fullPrompt = previewInput?.userInputPreview ?? "";
-	if (fullPrompt.trim() === "") {
-		return null;
-	}
-	return {
-		fullPrompt,
-		createdAt: previewInput?.createdAt ?? "",
-	};
 }
 
 function hasChronicleInputBody(input: ChronicleInput): boolean {
@@ -432,7 +408,7 @@ function buildTurnClusterItem(input: {
 		sections,
 		modelProfileId: turnRecord.modelProfileId,
 		usage: turnTracePreview?.usage ?? null,
-		piInput: toPiInputSummary(turnTracePreview),
+		prompt: turnTracePreview?.piInput?.userInputPreview ?? null,
 		facts: { startedAt: turnRecord.startedAt, endedAt: turnRecord.endedAt },
 		failure:
 			turnRecord.outcome === "failed"
@@ -477,21 +453,13 @@ function buildLeafOutcomeItems(
 	}));
 }
 
-function promptOrNull(value: string | null | undefined): string | null {
-	return value?.trim() ? value : null;
-}
-
-function buildPromptItem(
-	text: string | null | undefined,
-	createdAt: string | null | undefined,
-): ChroniclePromptItem {
-	const resolvedText = promptOrNull(text) ?? "";
+function buildPromptItem(prompt?: ProcessTimelineSnapshot["prompt"]): ChroniclePromptItem | null {
+	if (!prompt?.text?.trim()) return null;
 	return {
 		kind: "prompt",
 		anchorId: buildPromptAnchorId(),
-		createdAt: typeof createdAt === "string" && createdAt.trim() !== "" ? createdAt : null,
-		text: resolvedText,
-		preview: truncateText(resolvedText || "No prompt recorded.", 120),
+		createdAt: prompt.createdAt?.trim() ? prompt.createdAt : null,
+		text: prompt.text,
 	};
 }
 
@@ -538,14 +506,6 @@ function buildLiveTail(input: {
 			(turnRecord.turnType === "llm" && !preparationCompleted && !hasModelActivity))
 			? progressSummary
 			: undefined;
-	const copy =
-		state === "tool_running"
-			? `Running ${formatDefinition(runningToolCall?.toolName ?? "tool")}…`
-			: state === "thinking"
-				? (reasoningSection?.preview ?? "")
-				: state === "streaming"
-					? truncateText(assistantText, 320)
-					: getChronicleTurnPreview(turnRecord, 220) || "Waiting for more activity…";
 	const stateLabel =
 		activitySummary ??
 		(state === "tool_running"
@@ -572,7 +532,10 @@ function buildLiveTail(input: {
 		state,
 		stateLabel,
 		activitySummary,
-		copy,
+		waitingPreview:
+			state === "waiting"
+				? getChronicleTurnPreview(turnRecord, 220) || "Waiting for more activity…"
+				: null,
 		assistantTextPreview: reasoningPreviewTail(assistantText),
 		reasoningSection:
 			reasoningSection ??
@@ -582,7 +545,6 @@ function buildLiveTail(input: {
 		toolCall: runningToolCall,
 		usage: activeTurn?.usage ?? null,
 		modelProfileId: turnRecord.modelProfileId,
-		piInput: toPiInputSummary(turnTracePreview),
 		facts: {
 			startedAt: turnRecord.startedAt ?? activeTurn?.startedAt ?? null,
 			endedAt: turnRecord.endedAt,
@@ -694,15 +656,8 @@ export function extractChronicleReasoningTurnRecordIds(
 export function buildChronicleProjection(
 	input: BuildChronicleProjectionInput,
 ): ChronicleProjection {
-	const isTerminal = input.lifecycleStatus === "completed" || input.lifecycleStatus === "aborted";
-	const resolvedTerminalStatus: ProcessTerminalStatus | null = isTerminal
-		? (input.lifecycleStatus as ProcessTerminalStatus)
-		: null;
-	const displayPromptText =
-		promptOrNull(input.initialUserInputText) ?? promptOrNull(input.promptText);
-	const promptItem = displayPromptText
-		? buildPromptItem(displayPromptText, input.promptCreatedAt)
-		: null;
+	const { lifecycleStatus } = input;
+	const promptItem = buildPromptItem(input.prompt);
 	const completedTurnRecords = input.turnRecords.filter(
 		(turnRecord) => turnRecord.status === "completed",
 	);
@@ -748,7 +703,9 @@ export function buildChronicleProjection(
 			? input.turnTracePreviewIndex?.[activeTurnRecord.id]
 			: undefined,
 	});
-	const terminalRailItem = buildTerminalRailItem(resolvedTerminalStatus);
+	const terminalRailItem = buildTerminalRailItem(
+		lifecycleStatus === "completed" || lifecycleStatus === "aborted" ? lifecycleStatus : null,
+	);
 	const timelineItems: ChronicleTimelineItem[] = [
 		...(promptItem ? [promptItem] : []),
 		...completedTurnClusters,
@@ -769,26 +726,11 @@ export function buildChronicleProjection(
 		});
 	}
 
-	const latestAnchorableTimelineItem = timelineItems.findLast((item) => "anchorId" in item);
-	const latestFocusedTurnId = timelineItems.findLast((item) => {
-		return (
-			((item.kind === "turn_cluster" || item.kind === "live_tail") &&
-				typeof item.turnRecordId === "string") ||
-			item.kind === "leaf_outcome"
-		);
-	});
-
 	return {
 		promptItem,
 		turnRailItems: buildTurnRailItems(input.turnRecords, liveTail),
 		terminalRailItem,
 		timelineItems,
-		initialAnchorId: terminalRailItem?.anchorId ?? latestAnchorableTimelineItem?.anchorId ?? null,
-		initialFocusedTurnId:
-			activeTurnRecord?.id ??
-			(latestFocusedTurnId && "turnRecordId" in latestFocusedTurnId
-				? latestFocusedTurnId.turnRecordId
-				: (input.turnRecords.at(-1)?.id ?? null)),
 		liveTail,
 	};
 }

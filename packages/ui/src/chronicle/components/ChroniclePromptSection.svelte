@@ -20,10 +20,7 @@ let { prompt, isFocused }: Props = $props();
 	data-section="chronicle-prompt"
 >
 	<ChronicleEntryHeader title="Initial prompt" kind="prompt" timestamp={prompt.createdAt} />
-	<ChronicleMarkdown
-		markdown={prompt.text && prompt.text.trim() !== "" ? prompt.text : "No prompt recorded."}
-		className="prompt-markdown"
-	/>
+	<ChronicleMarkdown markdown={prompt.text} className="prompt-markdown" />
 </section>
 
 <style>

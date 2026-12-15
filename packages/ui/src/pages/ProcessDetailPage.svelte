@@ -5,19 +5,9 @@ import {
 } from "@leitwerk-dev/protocol";
 import { onDestroy } from "svelte";
 
-import {
-	buildChronicleProjection,
-	extractChronicleReasoningTurnRecordIds,
-} from "../chronicle/lib/chronicle-projection.js";
-import {
-	buildChronicleSelectableItems,
-	CHRONICLE_ACTION_SECTION_ANCHOR_ID,
-	CHRONICLE_PROCESS_ERROR_SECTION_ANCHOR_ID,
-} from "../chronicle/lib/chronicle-selectable-items.js";
-
+import { buildChronicleProjection } from "../chronicle/lib/chronicle-projection.js";
 import type { ProcessDetailData } from "../lib/api.js";
 import { getBrowserStorage } from "../lib/browser-storage.js";
-import type { ProcessTerminalStatus } from "../lib/format.js";
 import { shouldIgnorePlainShortcut } from "../lib/keyboard.js";
 import { getPrimaryPathActiveTurnOutput } from "../lib/primary-path-detail.js";
 import {
@@ -35,10 +25,6 @@ import ProcessDetailChronicle from "./process-detail/ProcessDetailChronicle.svel
 import ProcessDetailHeader from "./process-detail/ProcessDetailHeader.svelte";
 import ProcessSummary from "./process-detail/ProcessSummary.svelte";
 import { createProcessDetailActions } from "./process-detail/process-detail-actions.svelte.js";
-import {
-	buildJumpToLatestLabel,
-	buildPendingRailItem,
-} from "./process-detail/process-detail-view-model.js";
 
 interface Props {
 	instanceId: string;
@@ -97,7 +83,6 @@ let observedInstanceId: string | null = null;
 let loadedInstanceId = $state<string | null>(null);
 let observedReconnectCount = $state<number | null>(null);
 const processDetailTitleId = "process-detail-title";
-const processTimelineHeadingId = "process-timeline-heading";
 
 const detailActions = createProcessDetailActions({
 	get instanceId() {
@@ -194,15 +179,11 @@ const turnRecords = $derived.by(() => {
 				: turn.displayTurn,
 	}));
 });
-const chroniclePrompt = $derived({
-	text: $detailState.data?.timeline.prompt.text ?? null,
-	createdAt: $detailState.data?.timeline.prompt.createdAt ?? null,
-});
 const chronicleProjection = $derived(
 	buildChronicleProjection({
 		turnRecords,
 		turnTracePreviewIndex: $detailState.data?.timeline.tracePreviewsByTurnRecordId ?? {},
-		initialUserInputText: $detailState.data?.timeline.prompt.text ?? null,
+		prompt: $detailState.data?.timeline.prompt,
 		inputs: $detailState.data?.timeline.inputs ?? [],
 		leafOutcomeSnapshots: $detailState.data?.leafOutcomeSnapshots ?? [],
 		definesLeafOutcome: $detailState.data?.definesLeafOutcome ?? false,
@@ -210,15 +191,7 @@ const chronicleProjection = $derived(
 		lifecycleStatus: $detailState.data?.process.lifecycleStatus ?? null,
 		selectedTurnId: $detailState.data?.process.selectedTurnId ?? null,
 		processUpdatedAt: $detailState.data?.process.updatedAt ?? null,
-		promptText: chroniclePrompt.text,
-		promptCreatedAt: chroniclePrompt.createdAt,
 	}),
-);
-const reasoningTurnRecordIds = $derived(
-	extractChronicleReasoningTurnRecordIds(
-		chronicleProjection,
-		$detailState.data?.questionRequests ?? [],
-	),
 );
 const inspectorTarget = $derived(readInspectorTarget($locationStore));
 const isProcessInfoOverlayOpen = $derived(inspectorTarget?.scope === "process");
@@ -242,64 +215,6 @@ $effect(() => {
 	$locationStore;
 	void inspectorNavigation.restoreRoute();
 });
-const scheduledActionDetail = $derived($detailState.data?.scheduledAction ?? null);
-const isTerminalProcess = $derived.by(() => {
-	const lifecycleStatus = $detailState.data?.process.lifecycleStatus ?? null;
-	return lifecycleStatus === "completed" || lifecycleStatus === "aborted";
-});
-const selectedTurnExternalTriggers = $derived(
-	scheduledActionDetail ? [] : ($detailState.data?.selectedTurn?.externalTriggers ?? []),
-);
-const visibleExternalTriggers = $derived(isTerminalProcess ? [] : selectedTurnExternalTriggers);
-const selectedTurnExternalTriggerSignals = $derived(
-	$detailState.data?.timeline.externalTriggerSignals ?? [],
-);
-const currentTurnRecovery = $derived($detailState.data?.recovery ?? null);
-const startup = $derived(
-	$detailState.data?.startup ?? { authoritativeAttemptId: null, attempts: [], recovery: null },
-);
-const startupRecovery = $derived(startup.recovery);
-const currentProcessError = $derived($detailState.data?.processError ?? null);
-const pendingRailItem = $derived(
-	buildPendingRailItem({
-		scheduledActionDetail,
-		editingScheduledActionId: detailActions.editingScheduledActionId,
-		currentTurnRecovery,
-		currentProcessError,
-		availableActions: detailActions.availableActions,
-		visibleExternalTriggers,
-		selectedTurnDescription: $detailState.data?.selectedTurn?.description ?? null,
-		actionSectionAnchorId: CHRONICLE_ACTION_SECTION_ANCHOR_ID,
-		processErrorSectionAnchorId: CHRONICLE_PROCESS_ERROR_SECTION_ANCHOR_ID,
-	}),
-);
-const jumpToLatestLabel = $derived(
-	buildJumpToLatestLabel({
-		currentTurnRecovery,
-		currentProcessError,
-		availableActions: detailActions.availableActions,
-		scheduledActionDetail,
-		hasLiveTail: chronicleProjection.liveTail !== null,
-	}),
-);
-const chronicleSelectableItems = $derived(
-	buildChronicleSelectableItems({
-		projection: chronicleProjection,
-		pendingRailItem,
-		externalWaitingTurnId: startupRecovery ? null : $detailState.data?.selectedTurn?.turnId,
-	}),
-);
-const terminalSummaryStatus = $derived.by((): ProcessTerminalStatus | null => {
-	const lifecycleStatus = $detailState.data?.process.lifecycleStatus ?? null;
-	if (lifecycleStatus === "completed" || lifecycleStatus === "aborted") {
-		return lifecycleStatus;
-	}
-	return null;
-});
-
-const persistedModelSelectionWarning = $derived(
-	$detailState.data?.persistedModelSelectionWarning ?? null,
-);
 
 function handlePageKeydown(event: KeyboardEvent) {
 	if (shouldIgnorePlainShortcut(event)) return;
@@ -351,30 +266,15 @@ function openReasoningDetails(turnRecordId: string, itemId?: string) {
 		{/if}
 
 		<ProcessDetailChronicle
-            bind:this={chronicle}
+			bind:this={chronicle}
 			{instanceId}
 			detail={$detailState.data}
 			loading={$detailState.loading}
 			error={$detailState.error}
 			projection={chronicleProjection}
-			railItems={chronicleSelectableItems}
-			headingId={processTimelineHeadingId}
-			{terminalSummaryStatus}
-			definesLeafOutcome={$detailState.data?.definesLeafOutcome ?? false}
 			actionsController={detailActions}
-			externalTriggers={visibleExternalTriggers}
-			externalTriggerSignals={selectedTurnExternalTriggerSignals}
-			selectedTurn={$detailState.data?.selectedTurn ?? null}
-			recovery={currentTurnRecovery}
-			{startup}
-			{startupRecovery}
-			processError={currentProcessError}
-			{scheduledActionDetail}
-			{reasoningTurnRecordIds}
 			{hasBlockingDetailOverlay}
 			{launchWarning}
-			{persistedModelSelectionWarning}
-			{jumpToLatestLabel}
 			onDismissLaunchWarning={dismissLaunchWarning}
 			onOpenReasoningDetails={openReasoningDetails}
 			onCloseBlockingDetailOverlays={closeBlockingDetailOverlays}
