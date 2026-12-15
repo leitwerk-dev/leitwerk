@@ -100,7 +100,7 @@ async function prepareModel(
 			retained: !!retainedSelection,
 			providerOptions: metadata?.providerOptions,
 		});
-		if (prepared && !prepared.ok) return reject(prepared.code, prepared.message);
+		if (prepared && !prepared.ok) return prepared;
 		if (start.startKind === "selected_turn" && start.state.kind === "preparation_failed")
 			patch.lifecycleStatus = "error";
 	}

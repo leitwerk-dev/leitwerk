@@ -2,7 +2,7 @@ import { VERSION as PI_RUNTIME_VERSION } from "@earendil-works/pi-coding-agent";
 import type {
 	ProcessInstance,
 	ResolvedTurnStart,
-	TurnStartRecordState,
+	TurnStartPreparationFailureCode,
 } from "@leitwerk-dev/domain";
 import { resolveOutcomeContract } from "@leitwerk-dev/process-sdk";
 import { IPC_PROTOCOL_VERSION, WORKER_API_VERSION } from "@leitwerk-dev/worker-protocol";
@@ -21,6 +21,7 @@ import {
 	defaultWorkerRuntimeProfile,
 	selectWorkerRuntimeProfile,
 } from "../worker-runtime-profile-selection.js";
+import { type RejectedDecision, reject } from "./decision.js";
 import { mappedIteration } from "./mapped-turns.js";
 import type { Mutation } from "./mutation.js";
 
@@ -39,7 +40,7 @@ export interface TurnStartPreflightDeps {
 	processSkills: Pick<RepositoryBundle["processSkills"], "listResourceLayers">;
 }
 
-export type TurnStartPreflightResult = { ok: true } | { ok: false; code: string; message: string };
+export type TurnStartPreflightResult = { ok: true } | RejectedDecision;
 
 /** @internal */
 export interface TurnStartPreflightInput {
@@ -174,9 +175,22 @@ export async function prepareCreatedTurnStarts(
 	if (start?.turnType !== "llm") return { ok: true };
 
 	const parkFailure = (
-		failure: Omit<Extract<TurnStartRecordState, { kind: "preparation_failed" }>, "kind">,
+		code: TurnStartPreparationFailureCode,
+		safeSummary: string,
+		providerOptions?: Readonly<Record<string, string>>,
 	) => {
-		start.state = { ...failure, kind: "preparation_failed" };
+		start.state = {
+			kind: "preparation_failed",
+			code,
+			safeSummary,
+			requestedModelProfileId: evaluated.selection?.modelProfileId ?? null,
+			providerOptions: { ...providerOptions },
+		};
+		if (!evaluated.ok) {
+			start.state.availabilityRevision = evaluated.availabilityRevision;
+			if (evaluated.selection)
+				start.state.modelSelectionProvenance = evaluated.selection.provenance;
+		}
 		mutation.patch.lifecycleStatus = "error";
 		// Reconcile obsolete workers without launching this failed start.
 		mutation.worker = undefined;
@@ -220,11 +234,10 @@ export async function prepareCreatedTurnStarts(
 				),
 			};
 		} catch (error) {
-			return {
-				ok: false,
-				code: "invalid_outcome_contract",
-				message: error instanceof Error ? error.message : "Unable to resolve outcome contract",
-			};
+			return reject(
+				"invalid_outcome_contract",
+				error instanceof Error ? error.message : "Unable to resolve outcome contract",
+			);
 		}
 	}
 
@@ -235,26 +248,24 @@ export async function prepareCreatedTurnStarts(
 			evaluated.code === "model_required"
 				? evaluated.code
 				: "invalid_model_configuration";
-		return parkFailure({
-			requestedModelProfileId: evaluated.selection?.modelProfileId ?? null,
-			providerOptions: { ...prior?.providerOptions },
-			code,
-			safeSummary: presentProcessModelPolicyFailure(evaluated),
-			...(evaluated.selection ? { modelSelectionProvenance: evaluated.selection.provenance } : {}),
-			availabilityRevision: evaluated.availabilityRevision,
-		});
+		return parkFailure(code, presentProcessModelPolicyFailure(evaluated), prior?.providerOptions);
 	}
 	if (!evaluated.selection)
-		return {
-			ok: false,
-			code: "invalid_outcome_contract",
-			message: "Selected LLM turn is unavailable",
-		};
+		return reject("invalid_outcome_contract", "Selected LLM turn is unavailable");
+	const { modelProfileId: requestedProfileId, provenance } = evaluated.selection;
+	const profile = deps.config.pi.model_profiles.find((item) => item.id === requestedProfileId);
+	if (!profile)
+		return reject("invalid_model_profile", `Unknown model profile '${requestedProfileId}'`);
 	if (prepared) {
+		const { providerId, modelId } = prepared.model;
+		if (profile.provider !== providerId || profile.model_id !== modelId)
+			return parkFailure(
+				"invalid_model_configuration",
+				"The prepared profile now uses a different provider or model. Retry manually.",
+			);
 		await restorePreparedBundle(deps, nextProcess.id, prepared);
 		return { ok: true };
 	}
-	const { modelProfileId: requestedProfileId, provenance } = evaluated.selection;
 	// Capture settings synchronously before resource assembly can yield to an edit.
 	let scopedSettings: ReturnType<ScopedSettingsService["capture"]>;
 	try {
@@ -264,21 +275,10 @@ export async function prepareCreatedTurnStarts(
 			!retained && provenance.source === "scoped_purpose_default",
 		);
 	} catch (error) {
-		return parkFailure({
-			requestedModelProfileId: requestedProfileId,
-			providerOptions: {},
-			code: "invalid_model_configuration",
-			safeSummary:
-				error instanceof Error ? error.message : "Correct invalid scoped settings before retrying",
-		});
-	}
-	const profile = deps.config.pi.model_profiles.find((item) => item.id === requestedProfileId);
-	if (!profile) {
-		return {
-			ok: false,
-			code: "invalid_model_profile",
-			message: `Unknown model profile '${requestedProfileId}'`,
-		};
+		return parkFailure(
+			"invalid_model_configuration",
+			error instanceof Error ? error.message : "Correct invalid scoped settings before retrying",
+		);
 	}
 	const provider = deps.registry.require(profile.provider);
 	const retainedProviderId =
@@ -286,11 +286,9 @@ export async function prepareCreatedTurnStarts(
 			? prior.model.providerId
 			: deps.config.pi.model_profiles.find((item) => item.id === prior?.requestedModelProfileId)
 					?.provider;
-	const recoveryOptions = explicitProviderOptions
-		? { ...explicitProviderOptions }
-		: retainedProviderId && retainedProviderId !== provider.id
-			? {}
-			: { ...prior?.providerOptions };
+	const providerChanged = retainedProviderId && retainedProviderId !== provider.id;
+	const recoveryOptions =
+		explicitProviderOptions ?? (providerChanged ? undefined : prior?.providerOptions);
 	const optionResult = resolveRegisteredProviderOptions({
 		provider,
 		explicit: recoveryOptions,
@@ -299,19 +297,8 @@ export async function prepareCreatedTurnStarts(
 	if (!optionResult.ok) {
 		const onlyRequired = optionResult.issues.every((issue) => issue.code === "required");
 		const message = optionResult.issues.map((issue) => issue.message).join("; ");
-		if (!onlyRequired) {
-			return {
-				ok: false,
-				code: "invalid_provider_options",
-				message,
-			};
-		}
-		return parkFailure({
-			requestedModelProfileId: profile.id,
-			providerOptions: recoveryOptions,
-			code: "provider_options_required",
-			safeSummary: message,
-		});
+		if (!onlyRequired) return reject("invalid_provider_options", message);
+		return parkFailure("provider_options_required", message, recoveryOptions);
 	}
 
 	try {
@@ -349,12 +336,11 @@ export async function prepareCreatedTurnStarts(
 		mutation.patch.lifecycleStatus = "active";
 		mutation.worker = { kind: "restart_worker" };
 	} catch {
-		return parkFailure({
-			requestedModelProfileId: profile.id,
-			providerOptions: { ...optionResult.value },
-			code: "provider_preflight_failed",
-			safeSummary: "The provider could not prepare this worker start",
-		});
+		return parkFailure(
+			"provider_preflight_failed",
+			"The provider could not prepare this worker start",
+			optionResult.value,
+		);
 	}
 	return { ok: true };
 }
