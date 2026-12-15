@@ -234,8 +234,50 @@ const sidebarRows = sql`with sidebar_rows as (
 	where f.kind = 'launch' or (f.kind = 'action' and p.lifecycle_status not in ('completed', 'aborted'))
 )`;
 
+/** A null patch consumes the occurrence. @internal */
+export interface OccurrenceChange {
+	expected: Pick<FutureExecution, "id" | "kind" | "nextRunAt">;
+	patch:
+		| { nextRunAt: string; blockedReason?: never; modelSelection?: never }
+		| {
+				nextRunAt?: string;
+				blockedReason: FutureExecutionBlockReason;
+				modelSelection: DurableModelSelection | null;
+		  }
+		| null;
+}
+
 /** @internal */
 export function createFutureExecutionRepo(db: LeitwerkDb) {
+	function scheduledActionFor(instanceId: string) {
+		return and(
+			eq(s.futureExecutions.instanceId, instanceId),
+			eq(s.futureExecutions.kind, "action"),
+		);
+	}
+
+	function applyOccurrence({ expected, patch }: OccurrenceChange): FutureExecution | null {
+		const where = and(
+			eq(s.futureExecutions.id, expected.id),
+			eq(s.futureExecutions.kind, expected.kind),
+			eq(s.futureExecutions.nextRunAt, expected.nextRunAt),
+		);
+		const change = patch
+			? db.update(s.futureExecutions).set({
+					updatedAt: now(),
+					nextRunAt: patch.nextRunAt,
+					...(patch.blockedReason
+						? {
+								blockedReasonJson: patch.blockedReason,
+								...modelSelectionColumns(patch.modelSelection),
+							}
+						: {}),
+				})
+			: db.delete(s.futureExecutions);
+		const row = change.where(where).returning().get();
+		return row ? rowToFutureExecution(row) : null;
+	}
+
 	return {
 		/** @internal */
 		countSidebarByType() {
@@ -421,17 +463,6 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listByInstance(instanceId: string): FutureExecution[] {
-			return db
-				.select()
-				.from(s.futureExecutions)
-				.where(eq(s.futureExecutions.instanceId, instanceId))
-				.orderBy(asc(s.futureExecutions.nextRunAt), asc(s.futureExecutions.createdAt))
-				.all()
-				.map(rowToFutureExecution);
-		},
-
-		/** @internal */
 		listRunnableDue(asOf: string): FutureExecution[] {
 			return db
 				.select()
@@ -466,14 +497,7 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 
 		/** @internal */
 		getScheduledActionByInstance(instanceId: string): FutureExecution | null {
-			const row = db
-				.select()
-				.from(s.futureExecutions)
-				.where(
-					and(eq(s.futureExecutions.instanceId, instanceId), eq(s.futureExecutions.kind, "action")),
-				)
-				.orderBy(asc(s.futureExecutions.nextRunAt), asc(s.futureExecutions.createdAt))
-				.get();
+			const row = db.select().from(s.futureExecutions).where(scheduledActionFor(instanceId)).get();
 			return row ? rowToFutureExecution(row) : null;
 		},
 
@@ -522,6 +546,26 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 				.returning()
 				.get();
 			return updated ? rowToFutureExecution(updated) : null;
+		},
+
+		/** @internal */
+		applyOccurrence,
+
+		/** @internal */
+		commitOccurrence(change: OccurrenceChange) {
+			const execution = applyOccurrence(change);
+			if (!execution) throw new Error("Future execution changed before atomic commit");
+			return execution;
+		},
+
+		/** @internal */
+		cancelScheduledAction(instanceId: string) {
+			const row = db
+				.delete(s.futureExecutions)
+				.where(scheduledActionFor(instanceId))
+				.returning()
+				.get();
+			return row ? rowToFutureExecution(row) : null;
 		},
 
 		/** @internal */

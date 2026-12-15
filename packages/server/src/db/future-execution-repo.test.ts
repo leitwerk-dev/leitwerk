@@ -34,6 +34,34 @@ describe("future execution repo", () => {
 		expect(repo.listRunnableDue("2026-04-27T09:00:00.000Z")).toHaveLength(1);
 	});
 
+	it("rejects stale changes and consumes only the expected kind and due time", () => {
+		const repo = createFutureExecutionRepo(createInMemoryDatabase());
+		const execution = repo.create({
+			kind: "launch",
+			scheduleKind: "once",
+			processId: "demo_process",
+			launcherId: "demo.launcher",
+			payloadJson: "{}",
+			nextRunAt: "2026-04-25T09:00:00.000Z",
+		});
+		const nextRunAt = "2026-04-25T09:01:00.000Z";
+		const advanced = repo.applyOccurrence({ expected: execution, patch: { nextRunAt } });
+		expect(advanced).toMatchObject({ nextRunAt });
+		expect(repo.applyOccurrence({ expected: execution, patch: null })).toBeNull();
+		expect(
+			repo.applyOccurrence({
+				expected: execution,
+				patch: { nextRunAt: "2026-04-25T09:02:00.000Z" },
+			}),
+		).toBeNull();
+		const expected = { ...execution, nextRunAt };
+		expect(
+			repo.applyOccurrence({ expected: { ...expected, kind: "action" }, patch: null }),
+		).toBeNull();
+		expect(repo.applyOccurrence({ expected, patch: null })).toEqual(advanced);
+		expect(repo.getById(execution.id)).toBeNull();
+	});
+
 	it("round-trips provenance and keeps blocked one-time rows out of runnable due work", () => {
 		const db = createInMemoryDatabase();
 		const repo = createFutureExecutionRepo(db);
@@ -131,7 +159,6 @@ describe("future execution repo", () => {
 		});
 
 		expect(repo.getScheduledActionByInstance(process.id)?.id).toBe(created.id);
-		expect(repo.listByInstance(process.id)).toHaveLength(1);
 		expect(() =>
 			repo.create({
 				kind: "action",
@@ -143,7 +170,9 @@ describe("future execution repo", () => {
 				nextRunAt: "2026-04-25T11:00:00.000Z",
 			}),
 		).toThrow();
-		expect(repo.delete(created.id)).toBe(true);
+		expect(repo.cancelScheduledAction("someone-else")).toBeNull();
+		const rescheduled = repo.update(created.id, { nextRunAt: "2026-04-25T13:00:00.000Z" });
+		expect(repo.cancelScheduledAction(process.id)).toEqual(rescheduled);
 		expect(repo.getScheduledActionByInstance(process.id)).toBeNull();
 	});
 });

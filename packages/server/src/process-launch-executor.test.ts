@@ -3,7 +3,6 @@ import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
 import { createExtensionHost } from "./extensions/extension-host.js";
-import { planConsumeFutureExecution } from "./future-execution/transition-planner.js";
 import { initialLaunchSteps } from "./launch-pipeline.js";
 import { commitProcessLaunch, createProcessFromLaunchPlan } from "./process-launch-executor.js";
 import { createOwnedTestDeps } from "./test-helpers/owned-test-deps.js";
@@ -205,11 +204,10 @@ describe("process launch durable boundary", () => {
 			nextRunAt: "2026-04-25T10:00:00.000Z",
 		});
 
-		const commit = commitProcessLaunch(
-			deps,
-			createLaunchPlan(),
-			planConsumeFutureExecution(execution),
-		);
+		const commit = commitProcessLaunch(deps, createLaunchPlan(), {
+			expected: execution,
+			patch: null,
+		});
 
 		expect(deps.processes.getById(commit.process.id)).toEqual(commit.process);
 		expect(deps.futureExecutions.getById(execution.id)).toBeNull();
@@ -252,7 +250,7 @@ describe("process launch durable boundary", () => {
 			payloadJson: "{}",
 			nextRunAt: "2026-04-25T10:00:00.000Z",
 		});
-		const plan = planConsumeFutureExecution(execution);
+		const plan = { expected: execution, patch: null };
 		const run = deps.launchRuns.create({
 			launcherId: "demo.launcher",
 			origin: "scheduled",

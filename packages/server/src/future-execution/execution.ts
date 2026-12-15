@@ -5,6 +5,7 @@ import {
 	parseFutureActionPayloadJson,
 	parseFutureLaunchPayloadJson,
 } from "@leitwerk-dev/protocol";
+import type { OccurrenceChange } from "../db/future-execution-repo.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { nextCronOccurrenceUtc } from "../domain-logic/cron.js";
 import type { ExtensionHost } from "../extensions/extension-host.js";
@@ -30,14 +31,6 @@ import {
 	publishFutureUpdates,
 	runFutureExecutionExclusive,
 } from "./support.js";
-import {
-	applyFutureExecutionTransitionPlan,
-	type FutureExecutionTransitionPlan,
-	planAdvanceFutureExecution,
-	planBlockFutureExecution,
-	planConsumeFutureExecution,
-	planRetryFutureExecution,
-} from "./transition-planner.js";
 
 const ONE_TIME_FAILURE_RETRY_DELAY_MS = 60_000;
 
@@ -160,7 +153,7 @@ async function executeScheduledLaunch(
 	type ScheduledPrepared = {
 		payload: FutureLaunchPayload;
 		launchPlan: ProcessLaunchPlan;
-		transitionPlan: FutureExecutionTransitionPlan;
+		occurrence: OccurrenceChange;
 	};
 	const result = await deps.launchPipeline.run<
 		FutureLaunchPayload,
@@ -200,23 +193,24 @@ async function executeScheduledLaunch(
 					},
 				};
 			}
-			const transitionPlan =
+			const patch =
 				execution.scheduleKind === "cron"
-					? planAdvanceFutureExecution(
-							execution,
-							computeNextCronRun(execution, new Date(execution.nextRunAt)),
-						)
-					: planConsumeFutureExecution(execution);
+					? { nextRunAt: computeNextCronRun(execution, new Date(execution.nextRunAt)) }
+					: null;
 			return {
 				ok: true as const,
-				value: { payload, launchPlan: prepared.launchPlan, transitionPlan },
+				value: {
+					payload,
+					launchPlan: prepared.launchPlan,
+					occurrence: { expected: execution, patch },
+				},
 			};
 		},
 		async commit(prepared, ctx) {
 			const created = await createScheduledProcessFromLaunchPlan(
 				deps,
 				prepared.launchPlan,
-				prepared.transitionPlan,
+				prepared.occurrence,
 				{
 					...(prepared.payload.actor ? { actor: prepared.payload.actor } : {}),
 					resourceSelections: prepared.payload.resourceSelections,
@@ -322,19 +316,13 @@ async function executeScheduledAction(
 }
 
 export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps) {
-	function applyTransition(
-		plan: FutureExecutionTransitionPlan,
+	function changeOccurrence(
+		expected: FutureExecution,
+		patch: OccurrenceChange["patch"],
 		frames: FutureUpdatedFrame[],
-	): FutureExecution | null | undefined {
-		const applied = applyFutureExecutionTransitionPlan(deps.futureExecutions, plan);
-		if (applied.kind === "stale") return undefined;
-		frames.push(
-			futureUpdatedFrame(
-				applied.execution ?? applied.previous,
-				applied.execution ? "updated" : "deleted",
-			),
-		);
-		return applied.execution;
+	) {
+		const changed = deps.futureExecutions.applyOccurrence({ expected, patch });
+		if (changed) frames.push(futureUpdatedFrame(changed, patch ? "updated" : "deleted"));
 	}
 
 	function evaluateStoredSelection(execution: FutureExecution, operationTime: Date) {
@@ -374,7 +362,7 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 		const nextRunAt = new Date(
 			operationTime.getTime() + ONE_TIME_FAILURE_RETRY_DELAY_MS,
 		).toISOString();
-		applyTransition(planRetryFutureExecution(execution, nextRunAt), frames);
+		changeOccurrence(execution, { nextRunAt }, frames);
 	}
 
 	async function advanceCronRows(rows: readonly FutureExecution[], currentIso: string) {
@@ -386,7 +374,7 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 				if (!existing || existing.scheduleKind !== "cron" || existing.nextRunAt > currentIso)
 					return;
 				const nextRunAt = computeNextCronRun(existing, new Date(currentIso));
-				applyTransition(planAdvanceFutureExecution(existing, nextRunAt), frames);
+				changeOccurrence(existing, { nextRunAt }, frames);
 			});
 		}
 		return publishFutureUpdates(deps.broadcaster, frames);
@@ -468,17 +456,15 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 				}
 				const policyState = evaluateStoredSelection(latest, operationTime);
 				if (policyState?.blockedReason) {
-					const nextRunAt =
-						latest.scheduleKind === "cron"
-							? computeNextCronRun(latest, operationTime)
-							: latest.nextRunAt;
-					applyTransition(
-						planBlockFutureExecution(
-							latest,
-							policyState.blockedReason,
-							policyState.selection,
-							latest.scheduleKind === "cron" ? nextRunAt : undefined,
-						),
+					changeOccurrence(
+						latest,
+						{
+							blockedReason: policyState.blockedReason,
+							modelSelection: policyState.selection,
+							...(latest.scheduleKind === "cron"
+								? { nextRunAt: computeNextCronRun(latest, operationTime) }
+								: {}),
+						},
 						frames,
 					);
 					outcome =
@@ -520,10 +506,10 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 					}
 					if (latest.scheduleKind === "cron") {
 						const nextRunAt = computeNextCronRun(latest, new Date(latest.nextRunAt));
-						applyTransition(planAdvanceFutureExecution(latest, nextRunAt), frames);
+						changeOccurrence(latest, { nextRunAt }, frames);
 						return;
 					}
-					applyTransition(planConsumeFutureExecution(latest), frames);
+					changeOccurrence(latest, null, frames);
 					return;
 				}
 				deps.logger?.error?.(
@@ -539,14 +525,14 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 					"Failed to execute future execution",
 				);
 				if (result.kind === "remove") {
-					applyTransition(planConsumeFutureExecution(latest), frames);
+					changeOccurrence(latest, null, frames);
 					outcome = { kind: "terminal_invalid_removed" };
 					return;
 				}
 				if (latest.scheduleKind === "cron") {
 					try {
 						const nextRunAt = computeNextCronRun(latest, operationTime);
-						applyTransition(planAdvanceFutureExecution(latest, nextRunAt), frames);
+						changeOccurrence(latest, { nextRunAt }, frames);
 					} catch (advanceError) {
 						deps.logger?.error?.(
 							{ err: advanceError, futureExecutionId: latest.id },

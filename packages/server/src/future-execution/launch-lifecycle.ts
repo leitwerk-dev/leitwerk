@@ -46,7 +46,6 @@ import {
 	resolveStoredScheduleRequest,
 	runFutureExecutionExclusive,
 } from "./support.js";
-import { planConsumeFutureExecution } from "./transition-planner.js";
 
 /** @internal */
 export interface FutureExecutionIssue extends LauncherValidationError {}
@@ -440,7 +439,7 @@ export function createFutureLaunchLifecycle(
 				const created = await createScheduledProcessFromLaunchPlan(
 					deps,
 					prepared.launchPlan,
-					planConsumeFutureExecution(existing),
+					{ expected: existing, patch: null },
 					{
 						actor: prepared.actor,
 						resourceSelections: prepared.resourceSelections,

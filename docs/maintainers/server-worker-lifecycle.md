@@ -161,6 +161,13 @@ Every launch attempt creates a durable `LaunchRun` for checklist projection with
 
 Validation uses optional `resolvePreviewConfig` (falling back to `resolveLaunchConfig`) without creating runs, processes, titles, or preparation checks. Revising a scheduled launch to `now` runs preparation checks and creates a `LaunchRun`.
 
+The scheduler identifies each occurrence by execution ID, kind, and next run time.
+The database checks all three when consuming, advancing, retrying, or blocking it.
+A stale sweep leaves the row alone. A stale occurrence during a launch or action
+rolls back the transaction. Aborting a process or interrupting it for maintenance
+cancels the process's current scheduled action, even if it was rescheduled or
+replaced. The notification identifies the action the transaction deleted.
+
 Server-observed startup milestones (`turn.prompt_started`, first nonempty `pi.stream.delta` with `streamType: "text"` — excluding thinking and tool output — plus Kubernetes Pod/PVC observations) are recorded per physical lease in `startup.workerStarts`. Server receipt totals and Kubernetes source-time intervals use separate clocks and must not be added together.
 
 ## Credentials on worker start

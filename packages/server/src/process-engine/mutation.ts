@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
 	type Actor,
 	areSemanticEntryRefsEqual,
+	type FutureExecution,
 	type ProcessInput,
 	type ProcessInstance,
 	type ProcessTurnRecord,
@@ -33,10 +34,6 @@ import type {
 } from "../db/process-turn-record-repo.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { futureUpdatedFrame } from "../future-execution/support.js";
-import {
-	applyRequiredFutureExecutionTransitionPlan,
-	type FutureExecutionTransitionPlan,
-} from "../future-execution/transition-planner.js";
 import {
 	persistQueuedProcessInputs,
 	type QueuedProcessInput,
@@ -244,12 +241,15 @@ export class MutationContext {
 		this.frames.push(projectUpdatedFrame(this.repos.projects.create(input)));
 	}
 
-	applyFuture(plan: FutureExecutionTransitionPlan) {
-		const { previous, execution } = applyRequiredFutureExecutionTransitionPlan(
-			this.repos.futureExecutions,
-			plan,
-		);
-		this.frames.push(futureUpdatedFrame(execution ?? previous, execution ? "updated" : "deleted"));
+	consumeScheduledAction(expected: FutureExecution) {
+		const deleted = this.repos.futureExecutions.commitOccurrence({ expected, patch: null });
+		if (deleted.instanceId !== this.instanceId) throw new Error("Scheduled action changed owner");
+		this.frames.push(futureUpdatedFrame(deleted, "deleted"));
+	}
+
+	cancelScheduledAction() {
+		const deleted = this.repos.futureExecutions.cancelScheduledAction(this.instanceId);
+		if (deleted) this.frames.push(futureUpdatedFrame(deleted, "deleted"));
 	}
 
 	private patchProcess(before: ProcessInstance, mutation: Mutation) {
