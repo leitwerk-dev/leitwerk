@@ -35,8 +35,7 @@ interface PreparedSessionBase {
 	selectedTurnId: string;
 	startRecordId: string;
 	proposedTurnRecordId: string;
-	acceptedTurnRecordId: string | null;
-	startKind: WorkerStartPayload["turnStart"]["startKind"];
+	startAccepted: boolean;
 	llmPreparation?: NonNullable<WorkerStartPayload["llmPreparation"]>;
 	treeFile: string;
 	workspaceRoot: string;
@@ -51,15 +50,12 @@ interface PreparedSessionBase {
 export interface PreparedAutomaticSession extends PreparedSessionBase {
 	kind: "automatic";
 	piAvailable: false;
-	activeModelProfileId: null;
 }
 
 export interface PreparedLlmSession extends PreparedSessionBase {
 	kind: "llm";
 	preparedTurnStart: PreparedTurnStart;
-	configSnapshot: Extract<WorkerStartPayload, { bootstrap: { kind: "llm" } }>["configSnapshot"];
 	piAvailable: boolean;
-	activeModelProfileId: string | null;
 }
 
 export type PreparedWorkerSession = PreparedAutomaticSession | PreparedLlmSession;
@@ -84,7 +80,7 @@ function prepareSession(
 	const process = bootstrapped.resolvedWorkerProcess;
 	if (!process)
 		throw new Error(`Worker process '${bootstrapped.processSnapshot.processId}' is unavailable`);
-	const selectedTurnId = bootstrapped.processSnapshot.selectedTurnId ?? process.entryTurnId;
+	const selectedTurnId = payload.turnStart.turnId;
 	const binding = process.turns.get(selectedTurnId);
 	const handler = process.workerTurns.get(selectedTurnId);
 	if (!binding || !handler) throw new Error(`Selected turn '${selectedTurnId}' is unavailable`);
@@ -110,9 +106,7 @@ function prepareSession(
 		scopedSettings:
 			turnStartState.start?.kind === "llm" ? turnStartState.start.scopedSettings : undefined,
 		proposedTurnRecordId: payload.turnStart.proposedTurnRecordId,
-		acceptedTurnRecordId:
-			payload.turnStart.state.kind === "accepted" ? payload.turnStart.state.turnRecordId : null,
-		startKind: payload.turnStart.startKind,
+		startAccepted: turnStartState.kind === "accepted",
 		...(payload.llmPreparation ? { llmPreparation: payload.llmPreparation } : {}),
 		treeFile: payload.treePaths.primaryTreeFile,
 		workspaceRoot: payload.treePaths.workspaceRoot,
@@ -124,7 +118,7 @@ function prepareSession(
 		...(payload.iteration ? { iteration: payload.iteration } : {}),
 	};
 	if (binding.definition.kind === "automatic") {
-		return { ...base, kind: "automatic", piAvailable: false, activeModelProfileId: null };
+		return { ...base, kind: "automatic", piAvailable: false };
 	}
 	if (!isLlmWorkerStartPayload(payload) || bootstrapped.readyPayload.receipt.kind !== "llm") {
 		throw new Error(`Selected LLM turn '${selectedTurnId}' lacks LLM bootstrap resources`);
@@ -136,9 +130,7 @@ function prepareSession(
 		...base,
 		kind: "llm",
 		preparedTurnStart,
-		configSnapshot: payload.configSnapshot,
 		piAvailable: false,
-		activeModelProfileId: bootstrapped.processSnapshot.selectedTurnModelProfileId ?? null,
 	};
 }
 
@@ -175,6 +167,15 @@ export class WorkerLiveResources {
 		payload: WorkerStartPayload,
 		settings: WorkerRuntimeSettings,
 	): Promise<WorkerBootstrapCompletion> {
+		const { id, turnId, proposedTurnRecordId, state } = payload.turnStart;
+		if (
+			!id?.trim() ||
+			!turnId?.trim() ||
+			!proposedTurnRecordId?.trim() ||
+			payload.processSnapshot.selectedTurnId !== turnId ||
+			(state.kind === "accepted" && state.turnRecordId !== proposedTurnRecordId)
+		)
+			throw new Error("Worker start does not identify the selected turn and its reserved record");
 		const toolPreparationAbort = new AbortController();
 		this.#toolPreparationAbort = toolPreparationAbort;
 		try {
@@ -218,7 +219,7 @@ export class WorkerLiveResources {
 	}
 
 	async activate(startRecordId: string, turnRecordId: string, session: PreparedWorkerSession) {
-		if (session.proposedTurnRecordId !== turnRecordId) {
+		if (session.startRecordId !== startRecordId || session.proposedTurnRecordId !== turnRecordId) {
 			throw new Error("Accepted turn record id does not match the prepared worker start");
 		}
 		const activation = this.#provisional.get(startRecordId);
@@ -234,16 +235,15 @@ export class WorkerLiveResources {
 	}
 
 	async uploadSnapshot(
-		source: { kind: "automatic" | "llm"; treeFile: string },
+		treeFile: string,
 		reason: string,
 		metadata: { turnRecordId: string | null; required: boolean },
 	): Promise<void> {
-		if (source.kind === "automatic") return;
 		if (!this.deps.sessionSnapshots) throw new Error("Session snapshot exchange is unavailable");
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= 3; attempt++) {
 			try {
-				const result = await this.deps.sessionSnapshots.uploadSnapshot(source.treeFile, reason, {
+				const result = await this.deps.sessionSnapshots.uploadSnapshot(treeFile, reason, {
 					turnRecordId: metadata.turnRecordId,
 				});
 				if (result.kind === "uploaded") return;

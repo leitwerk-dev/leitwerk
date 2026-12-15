@@ -59,7 +59,7 @@ describe("mandatory snapshot transport diagnostics", () => {
 			diagnosticTrace() {},
 		});
 		const error = await resources
-			.uploadSnapshot({ kind: "llm", treeFile }, "before_turn_outcome", {
+			.uploadSnapshot(treeFile, "before_turn_outcome", {
 				turnRecordId: "trn_1",
 				required: true,
 			})

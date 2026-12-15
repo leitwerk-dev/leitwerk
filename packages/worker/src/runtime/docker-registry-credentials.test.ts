@@ -93,7 +93,13 @@ it("removes credential files when later bootstrap work fails", async () => {
 		resources.bootstrap(
 			{
 				bootstrap: { kind: "automatic" },
-				processSnapshot: { processId: "test" },
+				processSnapshot: { processId: "test", selectedTurnId: "run" },
+				turnStart: {
+					id: "start_1",
+					turnId: "run",
+					proposedTurnRecordId: "record_1",
+					state: { kind: "starting", start: { kind: "automatic" } },
+				},
 				projectSnapshots: [],
 				dockerRegistryCredentials: [credential],
 			} as unknown as WorkerStartPayload,

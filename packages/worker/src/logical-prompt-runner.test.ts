@@ -17,7 +17,7 @@ describe("executeLogicalPromptPlan terminal acknowledgement", () => {
 	it("keeps accepted outcome Markdown and traces an ignored acknowledgement failure", async () => {
 		const emissions: WorkerOperationEmission[] = [];
 		const toolSession = createTurnOutcomeToolSession({ turnId: "plan", turnDef });
-		const prompt = vi.fn(async (_text: string, options: PiPromptOptions) => {
+		const promptCustom = vi.fn(async (_message: unknown, options: PiPromptOptions) => {
 			const outcomeTool = options.tools?.find((tool) => tool.name === "plan_saved");
 			await outcomeTool?.execute({ markdown: "## Durable plan" });
 			options.terminalAcknowledgement?.markFailed("provider unavailable");
@@ -30,7 +30,8 @@ describe("executeLogicalPromptPlan terminal acknowledgement", () => {
 			};
 		});
 		const piHandle = {
-			prompt,
+			promptCustom,
+			getTree: () => [],
 			getLeafId: () => "assistant-error",
 			getEntry: () => undefined,
 			subscribe: () => () => {},
@@ -38,7 +39,10 @@ describe("executeLogicalPromptPlan terminal acknowledgement", () => {
 		} as unknown as PiTreeHandle;
 
 		const result = await executeLogicalPromptPlan({
-			plan: { kind: "prompt", promptText: "Create a plan" },
+			plan: {
+				continueUserPrompt: "Create a plan",
+				identifiedPrompt: { kind: "turn_prompt", startRecordId: "start_plan", purpose: "kickoff" },
+			},
 			turnId: "plan",
 			turnRecordId: "trn_plan_1",
 			piHandle,
@@ -81,7 +85,8 @@ it("carries Pi argument-validation errors into outcome recovery without executin
 		},
 	};
 	const piHandle = {
-		prompt: async () => ({
+		getTree: () => [],
+		promptCustom: async () => ({
 			startLeafId: "user",
 			endLeafId: "reply",
 			resultEntryId: "reply",
@@ -94,7 +99,10 @@ it("carries Pi argument-validation errors into outcome recovery without executin
 		abortTurn: async () => {},
 	} as unknown as PiTreeHandle;
 	const result = await executeLogicalPromptPlan({
-		plan: { kind: "prompt", promptText: "Submit findings" },
+		plan: {
+			continueUserPrompt: "Submit findings",
+			identifiedPrompt: { kind: "turn_prompt", startRecordId: "start_plan", purpose: "kickoff" },
+		},
 		turnId: "plan",
 		turnRecordId: "record",
 		piHandle,

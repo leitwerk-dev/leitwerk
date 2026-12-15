@@ -74,17 +74,13 @@ export function shouldAutoContinueAfterCompactionError(input: {
 	);
 }
 
-export type LogicalTurnPromptPlan =
-	| { kind: "prompt"; promptText: string }
-	| {
-			kind: "continue";
-			continueUserPrompt: string | null;
-			identifiedPrompt?: LeitwerkPromptIdentity;
-			prepareForContinuation?: () => Promise<void>;
-	  };
+export interface LogicalTurnPromptPlan {
+	continueUserPrompt: string | null;
+	identifiedPrompt?: LeitwerkPromptIdentity;
+	prepareForContinuation?: () => Promise<void>;
+}
 
 const DEFAULT_CONTINUATION_PLAN: LogicalTurnPromptPlan = {
-	kind: "continue",
 	continueUserPrompt: DEFAULT_CONTINUE_PROMPT,
 };
 
@@ -164,46 +160,41 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 			},
 		};
 
-		let runPrompt = () =>
-			plan.kind === "continue"
-				? input.piHandle.continueTurn(promptOptions)
-				: input.piHandle.prompt(plan.promptText ?? "", promptOptions);
-		if (plan.kind === "continue") {
-			try {
-				await plan.prepareForContinuation?.();
-				if (plan.continueUserPrompt !== null) {
-					const content = plan.continueUserPrompt;
-					const identity = plan.identifiedPrompt;
-					if (identity) {
-						const expectedParentId = input.piHandle.getLeafId();
-						if (findIdentifiedPrompt(input.piHandle, identity)) {
-							await ensureIdentifiedPrompt({
-								piHandle: input.piHandle,
-								identity,
-								content,
-								expectedParentId,
-							});
-						} else {
-							runPrompt = () =>
-								input.piHandle.promptCustom({ content, details: identity }, promptOptions);
-						}
-					} else {
-						const promptText = await prepareContinuationUserPrompt({
+		let runPrompt = () => input.piHandle.continueTurn(promptOptions);
+		try {
+			await plan.prepareForContinuation?.();
+			if (plan.continueUserPrompt !== null) {
+				const content = plan.continueUserPrompt;
+				const identity = plan.identifiedPrompt;
+				if (identity) {
+					const expectedParentId = input.piHandle.getLeafId();
+					if (findIdentifiedPrompt(input.piHandle, identity)) {
+						await ensureIdentifiedPrompt({
 							piHandle: input.piHandle,
-							turnId: input.turnId,
-							promptText: content,
+							identity,
+							content,
+							expectedParentId,
 						});
-						if (promptText) {
-							runPrompt = () => input.piHandle.promptLiteral(promptText, promptOptions);
-						}
+					} else {
+						runPrompt = () =>
+							input.piHandle.promptCustom({ content, details: identity }, promptOptions);
+					}
+				} else {
+					const promptText = await prepareContinuationUserPrompt({
+						piHandle: input.piHandle,
+						turnId: input.turnId,
+						promptText: content,
+					});
+					if (promptText) {
+						runPrompt = () => input.piHandle.promptLiteral(promptText, promptOptions);
 					}
 				}
-			} catch (error: unknown) {
-				return failTurnFromError(error, {
-					...failureContext(),
-					code: "turn.continue_prepare_failed",
-				});
 			}
+		} catch (error: unknown) {
+			return failTurnFromError(error, {
+				...failureContext(),
+				code: "turn.continue_prepare_failed",
+			});
 		}
 
 		try {
@@ -280,15 +271,12 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 			}
 			return failTurnFromError(error, {
 				...failureContext(),
-				code: plan.kind === "continue" ? "turn.continue_failed" : "turn.prompt_failed",
+				code: "turn.continue_failed",
 				emitWorkerError: !(
 					error instanceof PromptTimeoutError || error instanceof OperatorAbortError
 				),
 				fallbackErrorClass: "llm_error",
-				messagePrefix:
-					plan.kind === "continue"
-						? `Turn '${input.turnId}' continuation failed`
-						: `Turn '${input.turnId}' prompt failed`,
+				messagePrefix: `Turn '${input.turnId}' continuation failed`,
 			});
 		}
 	}
@@ -357,7 +345,6 @@ export async function runMissingToolRecovery<TOutcome extends string>(input: {
 		const previousAttempt = finalAttempt;
 		finalAttempt = await input.executeLogicalPromptPlan(
 			{
-				kind: "continue",
 				continueUserPrompt: recoveryContext.suggestedContinuePrompt,
 				prepareForContinuation: async () =>
 					await input.piHandle.branch(previousAttempt.promptResult.resultEntryId),

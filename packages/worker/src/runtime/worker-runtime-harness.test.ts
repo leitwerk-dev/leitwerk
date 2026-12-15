@@ -120,7 +120,12 @@ function automaticStart(
 			continuation: null,
 			state:
 				options.state === "accepted"
-					? { kind: "accepted", turnRecordId }
+					? {
+							kind: "accepted",
+							turnRecordId,
+							start: { kind: "automatic" },
+							acceptedWorkerLeaseId: "lease_1",
+						}
 					: { kind: "starting", start: { kind: "automatic" } },
 			createdAt: "2025-01-01T00:00:00.000Z",
 			updatedAt: "2025-01-01T00:00:00.000Z",
@@ -175,9 +180,11 @@ function createAutomaticHarness(
 	handler: WorkerTurnHandler = async (run) => {
 		await run.complete({ outcome: "done", params: {} });
 	},
+	options: Pick<WorkerRuntimeHarnessOptions, "autoAcknowledgeTerminals"> = {},
 ): WorkerRuntimeHarness {
 	const process = automaticProcess(handler);
 	return createWorkerRuntimeHarness({
+		...options,
 		adapters: {
 			piFactory: new StubPiTreeHandleFactory(),
 			gitOps: new FakeGitOps(new Map()),
@@ -226,6 +233,34 @@ describe("worker runtime harness", () => {
 		expect(slept).toBe(true);
 	});
 
+	const start = automaticStart();
+	it.each([
+		["blank start id", automaticStart({ startRecordId: " " })],
+		["blank reserved record", automaticStart({ turnRecordId: " " })],
+		[
+			"missing selected turn",
+			{ ...start, processSnapshot: { ...start.processSnapshot, selectedTurnId: null } },
+		],
+		["different selected turn", { ...start, turnStart: { ...start.turnStart, turnId: "another" } }],
+		[
+			"different accepted record",
+			{
+				...start,
+				turnStart: {
+					...start.turnStart,
+					state: automaticStart({ state: "accepted", turnRecordId: "other" }).turnStart.state,
+				},
+			},
+		],
+	] as const)("rejects a worker start with a %s before announcing readiness", async (_reason, payload) => {
+		const handler = vi.fn();
+		const harness = createAutomaticHarness(handler);
+		await harness.start(payload);
+		expect(types(harness)).toContain("worker.failed");
+		expect(types(harness)).not.toContain("worker.ready");
+		expect(handler).not.toHaveBeenCalled();
+	});
+
 	it("does not execute an automatic turn before start acceptance", async () => {
 		const handler = vi.fn(async (run) => {
 			await run.complete({ outcome: "done", params: {} });
@@ -248,7 +283,9 @@ describe("worker runtime harness", () => {
 		harness.deliver("worker.turn_start_accepted", accepted);
 		await harness.flush();
 		expect(handler).toHaveBeenCalledOnce();
-		expect(types(harness).filter((type) => type === "worker.turn_outcome")).toHaveLength(1);
+		expect(
+			harness.outgoing.filter((message) => message.type === "worker.turn_outcome"),
+		).toMatchObject([{ payload: { turnRecordId: accepted.turnRecordId } }]);
 	});
 
 	it("runs a start that was already accepted without requesting acceptance again", async () => {
@@ -340,16 +377,24 @@ describe("worker runtime harness", () => {
 		expect(types(harness)).toEqual(["worker.hello", "worker.bootstrap_progress"]);
 	});
 
-	it("ignores acceptance for a stale start record", async () => {
-		const handler = vi.fn();
+	it.each([
+		{ startRecordId: "stale" },
+		{ turnRecordId: "other" },
+	])("ignores mismatched acceptance %j and runs once when both ids match", async (stale) => {
+		const handler = vi.fn(async (run) => {
+			await run.complete({ outcome: "done" });
+		});
 		const harness = createAutomaticHarness(handler);
 		await startHarness(harness);
-		harness.deliver("worker.turn_start_accepted", {
-			startRecordId: "start_stale",
-			turnRecordId: "trn_stale",
-		});
-		await harness.flush();
+		await harness.acceptStart(stale);
 		expect(handler).not.toHaveBeenCalled();
+		expect(types(harness)).not.toContain("worker.lifecycle_parked");
+
+		await harness.acceptStart();
+		expect(handler).toHaveBeenCalledOnce();
+		expect(
+			harness.outgoing.filter((message) => message.type === "worker.turn_outcome"),
+		).toMatchObject([{ payload: { turnRecordId: "trn_1" } }]);
 	});
 
 	it("re-announces identity and input position on reconnect", async () => {
@@ -377,6 +422,26 @@ describe("worker runtime harness", () => {
 		const cleanupTypes = types(harness).filter((type) => type.startsWith("worker.cleanup_"));
 		expect(cleanupTypes).toEqual(["worker.cleanup_started", "worker.cleanup_completed"]);
 		expect(harness.transportStopCount).toBe(1);
+		expect(harness.exitCodes).toEqual([0]);
+	});
+
+	it("retries a pending outcome during shutdown until the matching acknowledgement", async () => {
+		const handler = vi.fn<WorkerTurnHandler>((run) => run.complete({ outcome: "done" }));
+		const harness = createAutomaticHarness(handler, { autoAcknowledgeTerminals: false });
+		await harness.start(automaticStart({ state: "accepted" }));
+		const first = await harness.waitForMessage("worker.turn_outcome");
+		harness.deliver("worker.stop", { reason: "operator_stop" });
+		harness.deliver("worker.turn_terminal_recorded", { turnRecordId: "stale" });
+		await harness.scheduler.advanceBy(5_000);
+		expect(
+			harness.outgoing.filter((message) => message.type === "worker.turn_outcome"),
+		).toMatchObject([{ payload: first.payload }, { payload: first.payload }]);
+		expect(handler).toHaveBeenCalledOnce();
+		expect(types(harness)).not.toContain("worker.cleanup_started");
+
+		harness.deliver("worker.turn_terminal_recorded", { turnRecordId: first.payload.turnRecordId });
+		await harness.flush();
+		expect(types(harness)).toContain("worker.cleanup_completed");
 		expect(harness.exitCodes).toEqual([0]);
 	});
 
@@ -461,6 +526,23 @@ describe("worker runtime harness", () => {
 
 		expect(uploads).toEqual([]);
 		expect(harness.transportStopCount).toBe(1);
+		expect(types(harness)).toContain("worker.cleanup_completed");
+	});
+
+	it("closes Pi and can stop if the retry fork disappears during activation", async () => {
+		const piFactory = new StubPiTreeHandleFactory();
+		piFactory.inspectPrimaryTree = async () => ({
+			currentLeafId: "fork",
+			entries: [{ id: "fork", parentId: null }],
+		});
+		const { harness, startPayload } = createLlmHarness("worker-runtime-lost-fork-", { piFactory });
+		startPayload.resume = true;
+		startPayload.processSnapshot.metadata = { retryForkPiEntryId: "fork" };
+
+		const parked = await harness.startLlmTo("worker.lifecycle_parked");
+		expect(parked.payload.reason).toContain("Retry fork Pi entry 'fork'");
+		expect(piFactory.sessions[0]?.closed).toBe(true);
+		await harness.stop("after_failed_activation");
 		expect(types(harness)).toContain("worker.cleanup_completed");
 	});
 

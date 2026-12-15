@@ -319,10 +319,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 				return;
 			case "upload_snapshot":
 				void resources
-					.uploadSnapshot(command.source, command.point, {
-						turnRecordId: command.turnRecordId,
-						required: command.required,
-					})
+					.uploadSnapshot(command.treeFile, command.point, command)
 					.then(() =>
 						complete({
 							kind: "snapshot_succeeded",

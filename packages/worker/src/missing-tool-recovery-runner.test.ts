@@ -62,7 +62,6 @@ it("continues from each rejected attempt with its latest validation feedback", a
 			plan: LogicalTurnPromptPlan,
 			options?: { baseState?: ToolCompletionSnapshot<"done"> },
 		) => {
-			if (plan.kind !== "continue") throw new Error("Expected continuation");
 			await plan.prepareForContinuation?.();
 			prompts.push(plan.continueUserPrompt ?? "");
 			f.toolSession.reset(options?.baseState);
@@ -101,7 +100,7 @@ it("bounds repeated identical rejections and keeps the last failed attempt", asy
 		turnRecordId: "record",
 		initialAttempt,
 		executeLogicalPromptPlan: async (plan, options) => {
-			if (plan.kind === "continue") await plan.prepareForContinuation?.();
+			await plan.prepareForContinuation?.();
 			f.toolSession.reset(options?.baseState);
 			await f.tool.execute({});
 			return f.attempt(`rejected-${++count}`);

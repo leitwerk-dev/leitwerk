@@ -26,22 +26,19 @@ function session(process: ResolvedWorkerProcess, checkpoint?: unknown): Prepared
 		selectedTurnId: "analyze",
 		startRecordId: "start_1",
 		proposedTurnRecordId: "turn_1",
-		acceptedTurnRecordId: "turn_1",
-		startKind: "selected_turn",
+		startAccepted: true,
 		...(checkpoint === undefined
 			? {}
 			: { llmPreparation: { sourceTurnRecordId: "turn_1", data: checkpoint } }),
 		treeFile: "/tmp/tree.jsonl",
 		workspaceRoot: "/tmp/workspace",
-		activeModelProfileId: "test",
 		piAvailable: true,
 		preparedTurnStart: {
 			pathType: "primary",
 			contextMode: "fresh",
-			startTarget: { kind: "session_root" },
+			startTarget: { kind: "root" },
 			forkPiEntryId: null,
 		},
-		configSnapshot: {} as never,
 		integrationTools: [],
 		settings: {
 			heartbeatIntervalMs: 30_000,

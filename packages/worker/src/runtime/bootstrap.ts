@@ -199,12 +199,17 @@ export async function activatePreparedStart(input: {
 		piConfig: prepared.resolvedPiConfig,
 		...(prepared.startPayload.iteration ? { iteration: prepared.startPayload.iteration } : {}),
 	});
-	const diagnostics = await restorePrimaryPathLeaf(
-		piHandle,
-		prepared.processSnapshot,
-		prepared.startPayload,
-	);
-	return { piHandle, diagnostics };
+	try {
+		const diagnostics = await restorePrimaryPathLeaf(
+			piHandle,
+			prepared.processSnapshot,
+			prepared.startPayload,
+		);
+		return { piHandle, diagnostics };
+	} catch (error) {
+		await piHandle.close();
+		throw error;
+	}
 }
 
 export async function bootstrapWorkerRuntime(

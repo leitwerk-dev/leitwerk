@@ -6,9 +6,7 @@ import {
 	type ProcessTurnType,
 	type WorkerErrorClass,
 } from "@leitwerk-dev/domain";
-import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import type { LlmTurnDefinition, WorkerProcessContext } from "@leitwerk-dev/process-sdk";
-import type { ConfigSnapshot } from "@leitwerk-dev/protocol";
 import type { WorkerDiagnosticPayload, WorkerOperationEmitter } from "../diagnostics.js";
 import {
 	ensureIdentifiedCompaction,
@@ -31,7 +29,6 @@ import {
 import type { WorkerQuestionRequest } from "../question-tool.js";
 import {
 	failTurnFromError,
-	resolveTurnRecordIdForExecution,
 	TurnExecutionError,
 	type TurnFailureReportOptions,
 	toErrorMessage,
@@ -101,21 +98,19 @@ export interface LlmTurnExecutorCallbacks {
 	): void;
 	emit?: WorkerOperationEmitter;
 	integrationTools?: readonly import("@leitwerk-dev/process-sdk").PiCustomTool[];
-	callIntegrationTool?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
-	reportProgress?: import("@leitwerk-dev/process-sdk").LlmTurnPreparationContext["reportProgress"];
+	callIntegrationTool: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+	reportProgress: import("@leitwerk-dev/process-sdk").LlmTurnPreparationContext["reportProgress"];
 }
 
 export async function executeLlmTurn<TOutcome extends string>(input: {
-	resolvedWorkerProcess: ResolvedWorkerProcess;
 	ctx: WorkerProcessContext;
 	prepared?: unknown;
 	piHandle: PiTreeHandle;
 	turnDef: LlmTurnDefinition<TOutcome, unknown, unknown>;
 	turnId: string;
-	acceptedTurnRecordId: string | null;
-	turnStartRecordId?: string | null;
+	turnRecordId: string;
+	turnStartRecordId: string;
 	preparedTurnStart: PreparedTurnStart;
-	configSnapshot?: ConfigSnapshot;
 	preTurnTargetedInputs?: readonly PreTurnTargetedInput[];
 	scheduler: WorkerRuntimeScheduler;
 	resultImageTools: ResultImageToolFactory;
@@ -125,7 +120,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 	operatorAbortSignal?: AbortSignal;
 	callbacks: LlmTurnExecutorCallbacks;
 }): Promise<LlmTurnExecutionSuccess<TOutcome>> {
-	const turnId = input.turnId;
+	const { turnId, turnRecordId, turnStartRecordId: startRecordId } = input;
 	const trace = (payload: WorkerDiagnosticPayload) =>
 		input.callbacks.emit?.({ kind: "trace", payload });
 	const reportError = (payload: WorkerDiagnosticPayload) =>
@@ -134,12 +129,6 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 	const turnType: ProcessTurnType = "llm";
 	const rootEntryId = resolveRootEntryIdFromHandle(activePiHandle);
 	const pathType: ProcessTurnRecordPathType = input.turnDef.branchType;
-	const turnRecordId = resolveTurnRecordIdForExecution(
-		input.ctx.process,
-		turnId,
-		input.acceptedTurnRecordId,
-	);
-	const turnStartRecordId = input.turnStartRecordId;
 	const preTurnTargetedInputs = input.preTurnTargetedInputs ?? [];
 	const continuationState = resolveTurnContinuationState({
 		process: input.ctx.process,
@@ -147,21 +136,14 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		state: input.ctx.state,
 	});
 	const currentLeafIdBeforePlan = activePiHandle.getLeafId();
-	const acceptedStartKickoff = turnStartRecordId
-		? findIdentifiedPrompt(activePiHandle, {
-				kind: "turn_prompt",
-				startRecordId: turnStartRecordId,
-				purpose: "kickoff",
-			})
-		: null;
+	const kickoff = { kind: "turn_prompt", startRecordId, purpose: "kickoff" } as const;
+	const compaction = { kind: "turn_compaction", startRecordId } as const;
+	const acceptedStartKickoff = findIdentifiedPrompt(activePiHandle, kickoff);
 	const hasActiveTurnResume =
 		!continuationState &&
 		acceptedStartKickoff !== null &&
 		activePiHandle.isResumed &&
-		currentLeafIdBeforePlan !== null &&
-		input.ctx.process.selectedTurnId === turnId &&
-		typeof input.acceptedTurnRecordId === "string" &&
-		input.acceptedTurnRecordId.trim() !== "";
+		currentLeafIdBeforePlan !== null;
 	const semanticEntryRefs = readProcessSemanticEntryRefs(input.ctx.state);
 	const treePlan = resolveAcceptedTurnTreePlan({
 		preparedStart: input.preparedTurnStart,
@@ -172,14 +154,11 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		semanticEntryRefs,
 		currentLeafIdBeforePlan,
 	});
-	const initialPromptlessTurnResumeReason = continuationState
-		? "failed_turn_continue"
-		: preTurnTargetedInputs.length &&
-				preTurnTargetedInputs.every((item) => item.source === "action_prompt")
-			? "targeted_follow_up"
-			: hasActiveTurnResume
-				? "active_turn_resume"
-				: null;
+	const targetedFollowUp =
+		!continuationState &&
+		preTurnTargetedInputs.length > 0 &&
+		preTurnTargetedInputs.every((item) => item.source === "action_prompt");
+	const validateOutcome = input.turnDef.validateOutcome?.bind(input.turnDef);
 	const toolSession = createTurnOutcomeToolSession({
 		turnId,
 		turnRecordId,
@@ -188,27 +167,18 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 			...input.ctx,
 			prepared: input.prepared,
 		}),
-		...(input.turnDef.validateOutcome
-			? {
-					validateOutcome: async (outcome: {
-						outcome: TOutcome;
-						params: Record<string, unknown>;
-					}) =>
-						input.turnDef.validateOutcome!(
-							{
-								...input.ctx,
-								prepared: input.prepared,
-								callIntegrationTool:
-									input.callbacks.callIntegrationTool ??
-									(async () => {
-										throw new Error("Integration tools unavailable");
-									}),
-								reportProgress: input.callbacks.reportProgress ?? (() => {}),
-							},
-							outcome,
-						),
-				}
-			: {}),
+		validateOutcome: validateOutcome
+			? async (outcome) =>
+					validateOutcome(
+						{
+							...input.ctx,
+							prepared: input.prepared,
+							callIntegrationTool: input.callbacks.callIntegrationTool,
+							reportProgress: input.callbacks.reportProgress,
+						},
+						outcome,
+					)
+			: undefined,
 		requestQuestions: input.callbacks.requestQuestions,
 		integrationTools: input.callbacks.integrationTools,
 		resultImageTool: input.resultImageTools.create({
@@ -217,14 +187,13 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 			turnRecordId,
 		}),
 	});
-	const promptlessTargetedFollowUpGuidance =
-		initialPromptlessTurnResumeReason === "targeted_follow_up"
-			? buildPromptlessTargetedFollowUpGuidance({
-					turnId,
-					activeToolNames: toolSession.activeTools,
-					promptSuffix: toolSession.addPromptSuffix(""),
-				})
-			: null;
+	const promptlessTargetedFollowUpGuidance = targetedFollowUp
+		? buildPromptlessTargetedFollowUpGuidance({
+				turnId,
+				activeToolNames: toolSession.activeTools,
+				promptSuffix: toolSession.addPromptSuffix(""),
+			})
+		: null;
 	const preTurnTargetedInputsToApply = appendGuidanceToLastTargetedInput(
 		preTurnTargetedInputs,
 		promptlessTargetedFollowUpGuidance,
@@ -314,10 +283,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		});
 
 	let promptText: string | null = null;
-	if (
-		initialPromptlessTurnResumeReason === null ||
-		initialPromptlessTurnResumeReason === "active_turn_resume"
-	) {
+	if (!continuationState && !targetedFollowUp) {
 		try {
 			promptText = await input.turnDef.prompt({ ...input.ctx, prepared: input.prepared });
 		} catch (error: unknown) {
@@ -343,21 +309,13 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		);
 	}
 	if (!continuationState && input.turnDef.context === "compacted") {
-		if (!turnStartRecordId) {
-			return reportFailedTurn(
-				"infrastructure",
-				`Turn '${turnId}' requested compacted context without an accepted start identity`,
-				activePiHandle.getLeafId(),
-				{ restorePrimaryLeaf: false },
-			);
-		}
 		try {
 			const expectedParentId = hasActiveTurnResume
 				? input.preparedTurnStart.forkPiEntryId
 				: activePiHandle.getLeafId();
 			await ensureIdentifiedCompaction({
 				piHandle: activePiHandle,
-				identity: { kind: "turn_compaction", startRecordId: turnStartRecordId },
+				identity: compaction,
 				expectedParentId,
 				allowDescendantParent:
 					hasActiveTurnResume && input.preparedTurnStart.startTarget.kind === "current_leaf",
@@ -419,36 +377,32 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 			);
 		}
 	}
-	if (
-		(initialPromptlessTurnResumeReason === null ||
-			initialPromptlessTurnResumeReason === "active_turn_resume") &&
-		promptText !== null
-	) {
-		promptText = toolSession.addPromptSuffix(promptText);
-	}
-	if (
-		initialPromptlessTurnResumeReason === "active_turn_resume" &&
-		turnStartRecordId &&
-		promptText !== null
-	) {
-		validateIdentifiedPrompt({
-			piHandle: activePiHandle,
-			identity: {
-				kind: "turn_prompt",
-				startRecordId: turnStartRecordId,
-				purpose: "kickoff",
-			},
-			content: promptText,
-			expectedParentId:
-				input.turnDef.context === "compacted"
-					? (findIdentifiedPrompt(activePiHandle, {
-							kind: "turn_compaction",
-							startRecordId: turnStartRecordId,
-						})?.id ?? null)
-					: input.preparedTurnStart.forkPiEntryId,
-			allowDescendantParent: hasActiveTurnResume,
-			requireOnCurrentBranch: true,
-		});
+	let initialPromptPlan: LogicalTurnPromptPlan;
+	if (continuationState) {
+		initialPromptPlan = {
+			continueUserPrompt: continuationState.continuePrompt ?? DEFAULT_CONTINUE_PROMPT,
+			identifiedPrompt: { ...kickoff, purpose: "continue" },
+		};
+	} else if (targetedFollowUp) {
+		initialPromptPlan = { continueUserPrompt: null };
+	} else {
+		const content = toolSession.addPromptSuffix(promptText ?? "");
+		if (hasActiveTurnResume) {
+			validateIdentifiedPrompt({
+				piHandle: activePiHandle,
+				identity: kickoff,
+				content,
+				expectedParentId:
+					input.turnDef.context === "compacted"
+						? (findIdentifiedPrompt(activePiHandle, compaction)?.id ?? null)
+						: input.preparedTurnStart.forkPiEntryId,
+				allowDescendantParent: true,
+				requireOnCurrentBranch: true,
+			});
+			initialPromptPlan = { continueUserPrompt: DEFAULT_CONTINUE_PROMPT };
+		} else {
+			initialPromptPlan = { continueUserPrompt: content, identifiedPrompt: kickoff };
+		}
 	}
 
 	const executeLogicalPromptPlan = (
@@ -472,37 +426,6 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 			reportFailedTurn,
 		});
 
-	const initialPromptPlan: LogicalTurnPromptPlan =
-		initialPromptlessTurnResumeReason === null
-			? turnStartRecordId
-				? {
-						kind: "continue",
-						continueUserPrompt: promptText ?? "",
-						identifiedPrompt: {
-							kind: "turn_prompt",
-							startRecordId: turnStartRecordId,
-							purpose: "kickoff",
-						},
-					}
-				: { kind: "prompt", promptText: promptText ?? "" }
-			: {
-					kind: "continue",
-					continueUserPrompt:
-						initialPromptlessTurnResumeReason === "targeted_follow_up"
-							? null
-							: initialPromptlessTurnResumeReason === "failed_turn_continue"
-								? (continuationState?.continuePrompt ?? DEFAULT_CONTINUE_PROMPT)
-								: DEFAULT_CONTINUE_PROMPT,
-					...(turnStartRecordId && initialPromptlessTurnResumeReason === "failed_turn_continue"
-						? {
-								identifiedPrompt: {
-									kind: "turn_prompt" as const,
-									startRecordId: turnStartRecordId,
-									purpose: "continue" as const,
-								},
-							}
-						: {}),
-				};
 	const initialAttempt = await executeLogicalPromptPlan(initialPromptPlan);
 	const recoveryResult = await runMissingToolRecovery({
 		turnId,

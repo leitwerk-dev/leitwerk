@@ -8,13 +8,12 @@ import type {
 import type { WorkerDiagnosticPayload } from "../diagnostics.js";
 import { transportErrorDetails } from "../transport-error.js";
 import { classifyRuntimeError, type TurnExecutionError } from "../turn-execution-error.js";
-import type { WorkerRuntimeState } from "./lifecycle-reducer.js";
-import type { WorkerSnapshotPoint } from "./snapshot-policy.js";
+import type { WorkerRuntimeState, WorkerSnapshotPoint } from "./lifecycle-reducer.js";
 
 export interface WorkerFailureSessionContext {
 	selectedTurnId: string | null;
 	lifecycleStatus: string;
-	snapshotSource: WorkerFailureSnapshotRequest["source"];
+	snapshotTreeFile?: string;
 }
 
 export interface WorkerTurnFailureCorrelation {
@@ -57,18 +56,10 @@ export type WorkerFailureTerminal =
 	| { kind: "park"; payload: WorkerLifecycleParkedPayload }
 	| { kind: "transport_lost" };
 
-export interface WorkerFailureSnapshotRequest {
-	point: "before_worker_failed";
-	source: {
-		kind: "automatic" | "llm";
-		treeFile: string;
-	};
-}
-
 export interface WorkerFailureDisposition {
 	diagnostic: WorkerDiagnosticPayload | null;
 	stderrMessage: string;
-	snapshot?: WorkerFailureSnapshotRequest;
+	snapshotTreeFile?: string;
 	terminal: WorkerFailureTerminal;
 	exitCode?: number;
 }
@@ -204,13 +195,10 @@ export function normalizeWorkerFailure(failure: WorkerFailure): WorkerFailureDis
 				errorClass: "infrastructure",
 			},
 			stderrMessage: summary,
-			snapshot: {
-				point: "before_worker_failed",
-				source: {
-					kind: failure.payload.bootstrap.kind,
-					treeFile: failure.payload.treePaths.primaryTreeFile,
-				},
-			},
+			snapshotTreeFile:
+				failure.payload.bootstrap.kind === "llm"
+					? failure.payload.treePaths.primaryTreeFile
+					: undefined,
 			terminal: {
 				kind: "worker_failed",
 				payload: {
@@ -252,14 +240,7 @@ export function normalizeWorkerFailure(failure: WorkerFailure): WorkerFailureDis
 	return {
 		diagnostic,
 		stderrMessage: summary,
-		...(session
-			? {
-					snapshot: {
-						point: "before_worker_failed" as const,
-						source: session.snapshotSource,
-					},
-				}
-			: {}),
+		snapshotTreeFile: session?.snapshotTreeFile,
 		terminal: {
 			kind: "worker_failed",
 			payload: {

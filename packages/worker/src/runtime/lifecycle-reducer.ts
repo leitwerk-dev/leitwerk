@@ -14,47 +14,34 @@ import type {
 	WorkerBootstrapCompletion,
 } from "./bootstrap-session.js";
 import { normalizeWorkerFailure, type WorkerFailure } from "./failure-policy.js";
-import { resolveWorkerSnapshotPolicy, type WorkerSnapshotPoint } from "./snapshot-policy.js";
 import type { AppliedTargetedInput, SelectedTurnExecutionResult } from "./turn-execution.js";
 
-export type WorkerRuntimeStateName =
-	| "init"
-	| "waiting_for_start"
-	| "bootstrapping"
-	| "idle"
-	| "busy"
-	| "draining"
-	| "cleanup"
-	| "exited";
-/** Compatibility type used by pure failure normalization. */
-export type WorkerRuntimeState = WorkerRuntimeStateName;
+export type WorkerRuntimeState = ReturnType<typeof currentStateName>;
 export type ReportedWorkerState = "idle" | "busy" | "draining";
 export type WorkerTimerName = "heartbeat" | "acceptance_retry" | "credential_poll" | "terminal_ack";
 
 type ActiveTurnStatus = "pending" | "executing" | "completed";
-type DrainingOperation =
-	| { kind: "bootstrap"; startRecordId: string; proposedTurnRecordId: string }
-	| { kind: "activation"; startRecordId: string; turnRecordId: string }
-	| { kind: "turn"; turnRecordId: string }
-	| null;
+type OperationPhase =
+	| { kind: "bootstrapping"; startRecordId: string; proposedTurnRecordId: string }
+	| { kind: "activating"; startRecordId: string; turnRecordId: string }
+	| { kind: "active"; startRecordId: string; turnRecordId: string; turnStatus: ActiveTurnStatus };
 export type WorkerRuntimePhase =
+	| OperationPhase
 	| { kind: "init" }
 	| { kind: "waiting_for_start" }
-	| { kind: "bootstrapping"; startRecordId: string; proposedTurnRecordId: string }
 	| {
 			kind: "readying";
 			startRecordId: string;
 			proposedTurnRecordId: string;
-			acceptedId: string | null;
+			accepted: boolean;
 	  }
 	| { kind: "waiting_for_acceptance"; startRecordId: string; proposedTurnRecordId: string }
-	| { kind: "activating"; startRecordId: string; turnRecordId: string }
-	| { kind: "active"; startRecordId: string; turnRecordId: string; turnStatus: ActiveTurnStatus }
+	| { kind: "parked" }
 	| {
 			kind: "draining";
 			reason: string;
 			exitAfterCleanup: boolean;
-			operation: DrainingOperation;
+			operation: OperationPhase | null;
 	  }
 	| {
 			kind: "cleaning";
@@ -83,47 +70,18 @@ interface PendingFatal {
 	exitCode?: number;
 }
 
+type SnapshotPublication =
+	| { kind: "after_worker_ready" }
+	| { kind: "before_turn_outcome" | "before_turn_failed"; terminal: PendingTerminal }
+	| { kind: "before_cleanup_completed" }
+	| { kind: "before_worker_failed"; fatal: PendingFatal; afterSnapshot: "exit" | "cleanup" };
+
+export type WorkerSnapshotPoint = SnapshotPublication["kind"];
+
 type PublicationState =
 	| { kind: "none" }
-	| {
-			kind: "ready_snapshot";
-			snapshot: {
-				point: "after_worker_ready";
-				turnRecordId: null;
-				required: false;
-			};
-	  }
-	| {
-			kind: "terminal_snapshot";
-			snapshot: {
-				point: "before_turn_outcome" | "before_turn_failed";
-				turnRecordId: string;
-				required: true;
-			};
-			terminal: PendingTerminal;
-	  }
-	| {
-			kind: "terminal_pending_ack";
-			terminal: PendingTerminal;
-	  }
-	| {
-			kind: "cleanup_snapshot";
-			snapshot: {
-				point: "before_cleanup_completed";
-				turnRecordId: null;
-				required: true;
-			};
-	  }
-	| {
-			kind: "fatal_snapshot";
-			snapshot: {
-				point: "before_worker_failed";
-				turnRecordId: null;
-				required: false;
-			};
-			fatal: PendingFatal;
-			afterSnapshot: "exit" | "cleanup";
-	  }
+	| SnapshotPublication
+	| { kind: "terminal_pending_ack"; terminal: PendingTerminal }
 	| { kind: "fatal_pending_cleanup"; fatal: PendingFatal };
 
 interface ActiveWork {
@@ -154,10 +112,6 @@ export type WorkerDiagnosticFact = {
 	stderr?: string;
 };
 export type WorkerStderrFact = { kind: "stderr"; message: string };
-export interface WorkerSnapshotSource {
-	kind: "automatic" | "llm";
-	treeFile: string;
-}
 
 export type WorkerRuntimeCommand =
 	| { kind: "bootstrap"; startRecordId: string; payload: WorkerStartPayload }
@@ -184,7 +138,7 @@ export type WorkerRuntimeCommand =
 			point: WorkerSnapshotPoint;
 			turnRecordId: string | null;
 			required: boolean;
-			source: WorkerSnapshotSource;
+			treeFile: string;
 	  }
 	| { kind: "sample_credentials"; descriptor: CredentialRefreshDescriptor; baseline: boolean }
 	| { kind: "cleanup" }
@@ -293,9 +247,7 @@ export function deriveReportedWorkerState(state: WorkerRuntimeStateMachine): Rep
 	if (state.phase.kind === "draining" || state.phase.kind === "cleaning") return "draining";
 	if (
 		(state.phase.kind === "active" &&
-			(state.phase.turnStatus === "executing" ||
-				state.work.publication.kind === "terminal_snapshot" ||
-				state.work.publication.kind === "terminal_pending_ack")) ||
+			(state.phase.turnStatus === "executing" || "terminal" in state.work.publication)) ||
 		state.work.deliveryHeadSequence !== null
 	)
 		return "busy";
@@ -357,18 +309,16 @@ function protocol<T extends WorkerToServerMessage["type"]>(
 	return { kind: "protocol", type, payload } as unknown as WorkerProtocolFact<T>;
 }
 
-function currentStateName(state: WorkerRuntimeStateMachine): WorkerRuntimeStateName {
+function currentStateName(state: WorkerRuntimeStateMachine) {
 	switch (state.phase.kind) {
+		case "parked":
 		case "readying":
 		case "waiting_for_acceptance":
 			return "idle";
 		case "activating":
 			return "busy";
 		case "active":
-			return state.phase.turnStatus === "executing" ||
-				state.work.publication.kind === "terminal_snapshot"
-				? "busy"
-				: "idle";
+			return deriveReportedWorkerState(state);
 		case "cleaning":
 			return "cleanup";
 		default:
@@ -381,28 +331,9 @@ function failureContext(state: WorkerRuntimeStateMachine) {
 		? {
 				selectedTurnId: state.session.selectedTurnId,
 				lifecycleStatus: state.session.processSnapshot.lifecycleStatus,
-				snapshotSource: sessionSnapshotSource(state.session),
+				snapshotTreeFile: state.session.kind === "llm" ? state.session.treeFile : undefined,
 			}
 		: null;
-}
-
-function sessionSnapshotSource(session: PreparedWorkerSession): WorkerSnapshotSource {
-	return {
-		kind: session.kind,
-		treeFile: session.treeFile,
-	};
-}
-
-type SnapshotCompletionEvent = {
-	point: WorkerSnapshotPoint;
-	turnRecordId: string | null;
-};
-
-function snapshotMatches(
-	snapshot: { point: WorkerSnapshotPoint; turnRecordId: string | null },
-	event: SnapshotCompletionEvent,
-): boolean {
-	return snapshot.point === event.point && snapshot.turnRecordId === event.turnRecordId;
 }
 
 function hasActivePublication(state: WorkerRuntimeStateMachine): boolean {
@@ -411,12 +342,18 @@ function hasActivePublication(state: WorkerRuntimeStateMachine): boolean {
 
 function beginSnapshot(
 	state: WorkerRuntimeStateMachine,
-	publication: Extract<PublicationState, { snapshot: SnapshotCompletionEvent }>,
-	source: WorkerSnapshotSource,
+	publication: SnapshotPublication,
+	treeFile: string,
 	outputs: WorkerRuntimeOutput[],
 ): WorkerRuntimeStateMachine {
 	if (hasActivePublication(state)) throw new Error("Snapshot publication is already active");
-	outputs.push({ kind: "upload_snapshot", ...publication.snapshot, source });
+	outputs.push({
+		kind: "upload_snapshot",
+		point: publication.kind,
+		turnRecordId: "terminal" in publication ? publication.terminal.payload.turnRecordId : null,
+		required: "terminal" in publication || publication.kind === "before_cleanup_completed",
+		treeFile,
+	});
 	return { ...state, work: { ...state.work, publication } };
 }
 
@@ -478,7 +415,11 @@ function failureOutputs(
 	let next = state;
 	switch (disposition.terminal.kind) {
 		case "turn_failed":
-			outputs.push(protocol("worker.turn_failed", disposition.terminal.payload));
+			next = publishTerminalAndAwaitAcknowledgement(
+				state,
+				protocol("worker.turn_failed", disposition.terminal.payload),
+				outputs,
+			);
 			break;
 		case "park":
 			outputs.push(protocol("worker.lifecycle_parked", disposition.terminal.payload));
@@ -488,7 +429,7 @@ function failureOutputs(
 				payload: disposition.terminal.payload,
 				...(disposition.exitCode === undefined ? {} : { exitCode: disposition.exitCode }),
 			};
-			if (disposition.snapshot && !hasActivePublication(state)) {
+			if (disposition.snapshotTreeFile !== undefined && !hasActivePublication(state)) {
 				const afterSnapshot =
 					state.phase.kind === "cleaning" && state.phase.stage === "publication"
 						? "cleanup"
@@ -496,12 +437,11 @@ function failureOutputs(
 				next = beginSnapshot(
 					next,
 					{
-						kind: "fatal_snapshot",
-						snapshot: { point: "before_worker_failed", turnRecordId: null, required: false },
+						kind: "before_worker_failed",
 						fatal,
 						afterSnapshot,
 					},
-					disposition.snapshot.source,
+					disposition.snapshotTreeFile,
 					outputs,
 				);
 				break;
@@ -523,13 +463,37 @@ function failureOutputs(
 	return { state: next, outputs };
 }
 
+function activeOperation(phase: WorkerRuntimePhase): OperationPhase | null {
+	if (phase.kind === "draining") return phase.operation;
+	if (phase.kind === "bootstrapping" || phase.kind === "activating") return phase;
+	return phase.kind === "active" && phase.turnStatus === "executing" ? phase : null;
+}
+
+function beginDraining(
+	state: WorkerRuntimeStateMachine,
+	outputs: WorkerRuntimeOutput[],
+	reason: string,
+	exitAfterCleanup = true,
+): WorkerRuntimeStateMachine {
+	const { phase } = state;
+	if (phase.kind === "cleaning" || phase.kind === "draining") return state;
+	const timers = { ...state.timers };
+	for (const name of Object.keys(timers) as WorkerTimerName[]) {
+		if (name === "terminal_ack") continue;
+		timers[name] = null;
+		outputs.push({ kind: "cancel_timer", name });
+	}
+	return {
+		...state,
+		phase: { kind: "draining", reason, exitAfterCleanup, operation: activeOperation(phase) },
+		timers,
+		credential: null,
+	};
+}
+
 function matchesBootstrap(state: WorkerRuntimeStateMachine, startRecordId: string): boolean {
-	return (
-		(state.phase.kind === "bootstrapping" && state.phase.startRecordId === startRecordId) ||
-		(state.phase.kind === "draining" &&
-			state.phase.operation?.kind === "bootstrap" &&
-			state.phase.operation.startRecordId === startRecordId)
-	);
+	const operation = activeOperation(state.phase);
+	return operation?.kind === "bootstrapping" && operation.startRecordId === startRecordId;
 }
 
 function matchesActivation(
@@ -537,26 +501,17 @@ function matchesActivation(
 	startRecordId: string,
 	turnRecordId: string,
 ): boolean {
-	if (state.phase.kind === "activating") {
-		return state.phase.startRecordId === startRecordId && state.phase.turnRecordId === turnRecordId;
-	}
-	const operation = state.phase.kind === "draining" ? state.phase.operation : null;
+	const operation = activeOperation(state.phase);
 	return (
-		operation?.kind === "activation" &&
+		operation?.kind === "activating" &&
 		operation.startRecordId === startRecordId &&
 		operation.turnRecordId === turnRecordId
 	);
 }
 
 function matchesTurn(state: WorkerRuntimeStateMachine, turnRecordId: string): boolean {
-	if (state.phase.kind === "active") {
-		return state.phase.turnStatus === "executing" && state.phase.turnRecordId === turnRecordId;
-	}
-	return (
-		state.phase.kind === "draining" &&
-		state.phase.operation?.kind === "turn" &&
-		state.phase.operation.turnRecordId === turnRecordId
-	);
+	const operation = activeOperation(state.phase);
+	return operation?.kind === "active" && operation.turnRecordId === turnRecordId;
 }
 
 function finishDrainingOperation(state: WorkerRuntimeStateMachine): WorkerRuntimeStateMachine {
@@ -636,15 +591,13 @@ function finishReadying(
 	state: WorkerRuntimeStateMachine,
 	outputs: WorkerRuntimeOutput[],
 ): WorkerRuntimeStateMachine {
-	if (state.phase.kind !== "readying" || state.credential?.sampling) return state;
-	const readying = state.phase;
-	const next = state;
-	if (hasActivePublication(next)) return next;
-	const { startRecordId, proposedTurnRecordId, acceptedId } = readying;
-	if (acceptedId) return beginActivation(next, startRecordId, acceptedId, outputs);
+	if (state.phase.kind !== "readying" || state.credential?.sampling || hasActivePublication(state))
+		return state;
+	const { startRecordId, proposedTurnRecordId, accepted } = state.phase;
+	if (accepted) return beginActivation(state, startRecordId, proposedTurnRecordId, outputs);
 	outputs.push(protocol("worker.turn_started", { startRecordId, proposedTurnRecordId }));
 	return armTimer(
-		{ ...next, phase: { kind: "waiting_for_acceptance", startRecordId, proposedTurnRecordId } },
+		{ ...state, phase: { kind: "waiting_for_acceptance", startRecordId, proposedTurnRecordId } },
 		outputs,
 		"acceptance_retry",
 		1_000,
@@ -660,24 +613,14 @@ function advance(
 	if (next.phase.kind === "draining" && noActiveWork(next)) {
 		const { reason, exitAfterCleanup } = next.phase;
 		outputs.push(protocol("worker.cleanup_started", { reason }));
-		const cleanupSnapshot = next.session
-			? resolveWorkerSnapshotPolicy(
-					"before_cleanup_completed",
-					next.session.kind,
-					next.session.piAvailable,
-				)
-			: { upload: false as const };
-		if (cleanupSnapshot.upload && next.session) {
+		if (next.session?.piAvailable) {
 			next = beginSnapshot(
 				{
 					...next,
 					phase: { kind: "cleaning", reason, exitAfterCleanup, stage: "publication" },
 				},
-				{
-					kind: "cleanup_snapshot",
-					snapshot: { point: "before_cleanup_completed", turnRecordId: null, required: true },
-				},
-				sessionSnapshotSource(next.session),
+				{ kind: "before_cleanup_completed" },
+				next.session.treeFile,
 				outputs,
 			);
 		} else {
@@ -762,7 +705,8 @@ function withReportedTransition(
 	const from = deriveReportedWorkerState(previous);
 	const to = deriveReportedWorkerState(next);
 	if (from !== to && next.phase.kind !== "exited") {
-		outputs.push(protocol("worker.state", { from, to, reason: event.kind }));
+		const reason = to === "draining" ? "stop_requested" : event.kind;
+		outputs.push(protocol("worker.state", { from, to, reason }));
 	}
 	return { state: next, outputs };
 }
@@ -811,46 +755,7 @@ export function reduceWorkerRuntime(
 			break;
 		}
 		case "stop_requested":
-			if (state.phase.kind === "cleaning" || state.phase.kind === "draining") break;
-			{
-				const operation: DrainingOperation =
-					state.phase.kind === "bootstrapping"
-						? {
-								kind: "bootstrap",
-								startRecordId: state.phase.startRecordId,
-								proposedTurnRecordId: state.phase.proposedTurnRecordId,
-							}
-						: state.phase.kind === "activating"
-							? {
-									kind: "activation",
-									startRecordId: state.phase.startRecordId,
-									turnRecordId: state.phase.turnRecordId,
-								}
-							: state.phase.kind === "active" && state.phase.turnStatus === "executing"
-								? { kind: "turn", turnRecordId: state.phase.turnRecordId }
-								: null;
-				next = {
-					...state,
-					phase: {
-						kind: "draining",
-						reason: event.reason,
-						exitAfterCleanup: event.exitAfterCleanup,
-						operation,
-					},
-				};
-			}
-			for (const name of Object.keys(state.timers) as WorkerTimerName[])
-				outputs.push({ kind: "cancel_timer", name });
-			next = {
-				...next,
-				timers: {
-					heartbeat: null,
-					acceptance_retry: null,
-					credential_poll: null,
-					terminal_ack: null,
-				},
-				credential: null,
-			};
+			next = beginDraining(state, outputs, event.reason, event.exitAfterCleanup);
 			break;
 		case "operator_abort_observed":
 			break;
@@ -873,11 +778,8 @@ export function reduceWorkerRuntime(
 		case "server_message": {
 			const message = event.message;
 			if (message.type === "worker.stop") {
-				return reduceWorkerRuntime(state, {
-					kind: "stop_requested",
-					reason: message.payload.reason,
-					exitAfterCleanup: true,
-				});
+				next = beginDraining(state, outputs, message.payload.reason);
+				break;
 			}
 			if (message.type === "worker.abort_turn") break;
 			if (message.type === "worker.start") {
@@ -905,24 +807,18 @@ export function reduceWorkerRuntime(
 				break;
 			}
 			if (message.type === "worker.turn_start_accepted") {
+				const { phase } = state;
+				const { startRecordId, turnRecordId } = message.payload;
 				if (
-					state.phase.kind === "readying" &&
-					message.payload.startRecordId === state.phase.startRecordId
-				) {
-					next = { ...state, phase: { ...state.phase, acceptedId: message.payload.turnRecordId } };
-					break;
-				}
-				if (
-					state.phase.kind !== "waiting_for_acceptance" ||
-					message.payload.startRecordId !== state.phase.startRecordId
+					(phase.kind !== "readying" && phase.kind !== "waiting_for_acceptance") ||
+					phase.startRecordId !== startRecordId ||
+					phase.proposedTurnRecordId !== turnRecordId
 				)
 					break;
-				next = beginActivation(
-					state,
-					message.payload.startRecordId,
-					message.payload.turnRecordId,
-					outputs,
-				);
+				next =
+					phase.kind === "readying"
+						? { ...state, phase: { ...phase, accepted: true } }
+						: beginActivation(state, startRecordId, turnRecordId, outputs);
 				break;
 			}
 			if (
@@ -942,11 +838,7 @@ export function reduceWorkerRuntime(
 					timers: { ...state.timers, terminal_ack: null },
 				};
 				if (message.type === "worker.turn_terminal_rejected")
-					return reduceWorkerRuntime(next, {
-						kind: "stop_requested",
-						reason: "Terminal report rejected",
-						exitAfterCleanup: true,
-					});
+					next = beginDraining(next, outputs, "Terminal report rejected");
 				break;
 			}
 			if (message.type === "worker.credential_update_accepted") {
@@ -1000,7 +892,6 @@ export function reduceWorkerRuntime(
 		case "bootstrap_succeeded": {
 			if (!matchesBootstrap(state, event.startRecordId)) break;
 			const completion = event.completion;
-			const acceptedId = completion.session.acceptedTurnRecordId;
 			const credential = completion.credentialRefresh
 				? {
 						descriptor: completion.credentialRefresh,
@@ -1022,7 +913,7 @@ export function reduceWorkerRuntime(
 								kind: "readying",
 								startRecordId: event.startRecordId,
 								proposedTurnRecordId: completion.session.proposedTurnRecordId,
-								acceptedId,
+								accepted: completion.session.startAccepted,
 							},
 				session: completion.session,
 				inputQueue: enqueueInputs(
@@ -1040,19 +931,11 @@ export function reduceWorkerRuntime(
 			outputs.push(protocol("worker.bootstrap_progress", { phase: "preparing_turn" }));
 			outputs.push(protocol("worker.ready", completion.readyPayload));
 			if (wasDraining) break;
-			const readySnapshot = resolveWorkerSnapshotPolicy(
-				"after_worker_ready",
-				completion.session.kind,
-				completion.session.piAvailable,
-			);
-			if (readySnapshot.upload)
+			if (completion.session.kind === "llm")
 				next = beginSnapshot(
 					next,
-					{
-						kind: "ready_snapshot",
-						snapshot: { point: "after_worker_ready", turnRecordId: null, required: false },
-					},
-					sessionSnapshotSource(completion.session),
+					{ kind: "after_worker_ready" },
+					completion.session.treeFile,
 					outputs,
 				);
 			next = armTimer(
@@ -1100,14 +983,7 @@ export function reduceWorkerRuntime(
 								turnStatus: "pending",
 							},
 				session:
-					state.session?.kind === "llm"
-						? {
-								...state.session,
-								piAvailable: true,
-								activeModelProfileId:
-									state.session.processSnapshot.selectedTurnModelProfileId ?? null,
-							}
-						: state.session,
+					state.session?.kind === "llm" ? { ...state.session, piAvailable: true } : state.session,
 			};
 			for (const message of event.diagnostics)
 				outputs.push({
@@ -1135,6 +1011,7 @@ export function reduceWorkerRuntime(
 			if (state.phase.kind === "draining") {
 				next = finishDrainingOperation(state);
 			} else {
+				next = { ...state, phase: { kind: "parked" } };
 				const failed = failureOutputs(next, {
 					kind: "dispatch",
 					error: event.error,
@@ -1235,23 +1112,14 @@ export function reduceWorkerRuntime(
 			if (state.session?.kind === "automatic") {
 				next = publishTerminalAndAwaitAcknowledgement(next, pending, outputs);
 			} else if (state.session) {
-				const point =
-					event.result.kind === "outcome" ? "before_turn_outcome" : "before_turn_failed";
-				const snapshotPolicy = resolveWorkerSnapshotPolicy(
-					point,
-					state.session.kind,
-					state.session.piAvailable,
-				);
-				if (!snapshotPolicy.upload)
-					throw new Error("LLM terminal snapshot policy unexpectedly skipped upload");
 				next = beginSnapshot(
 					next,
 					{
-						kind: "terminal_snapshot",
-						snapshot: { point, turnRecordId: event.turnRecordId, required: true },
+						kind:
+							pending.type === "worker.turn_outcome" ? "before_turn_outcome" : "before_turn_failed",
 						terminal: pending,
 					},
-					sessionSnapshotSource(state.session),
+					state.session.treeFile,
 					outputs,
 				);
 			}
@@ -1260,22 +1128,22 @@ export function reduceWorkerRuntime(
 		case "snapshot_succeeded":
 		case "snapshot_failed": {
 			const publication = state.work.publication;
-			if (!("snapshot" in publication) || !snapshotMatches(publication.snapshot, event)) break;
+			if (publication.kind !== event.point) break;
+			const turnRecordId =
+				"terminal" in publication ? publication.terminal.payload.turnRecordId : null;
+			if (turnRecordId !== event.turnRecordId) break;
 			const completion = event.kind === "snapshot_succeeded" ? "completed" : "failed";
 			switch (publication.kind) {
-				case "ready_snapshot":
+				case "after_worker_ready":
 					next = { ...state, work: { ...state.work, publication: { kind: "none" } } };
 					break;
-				case "terminal_snapshot": {
+				case "before_turn_outcome":
+				case "before_turn_failed": {
 					if (event.kind === "snapshot_succeeded") {
 						next = publishTerminalAndAwaitAcknowledgement(state, publication.terminal, outputs);
 						break;
 					}
-					const cleared = {
-						...state,
-						work: { ...state.work, publication: { kind: "none" } as const },
-					};
-					const failed = failureOutputs(cleared, {
+					const failed = failureOutputs(state, {
 						kind: "mandatory_snapshot",
 						error: event.error,
 						point: event.point,
@@ -1285,7 +1153,7 @@ export function reduceWorkerRuntime(
 					outputs.push(...failed.outputs);
 					break;
 				}
-				case "cleanup_snapshot": {
+				case "before_cleanup_completed": {
 					if (state.phase.kind !== "cleaning" || state.phase.stage !== "publication")
 						throw new Error(`Cleanup snapshot ${completion} outside cleanup publication`);
 					const cleared = {
@@ -1306,7 +1174,7 @@ export function reduceWorkerRuntime(
 					}
 					break;
 				}
-				case "fatal_snapshot":
+				case "before_worker_failed":
 					if (publication.afterSnapshot === "exit") {
 						const finished = finishFatal(state, publication.fatal);
 						next = finished.state;

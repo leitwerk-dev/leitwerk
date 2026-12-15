@@ -21,7 +21,7 @@ function execute(
 	sessionOverrides: Partial<PreparedAutomaticSession> = {},
 	emit: WorkerOperationEmitter = () => {},
 ) {
-	const session = {
+	const session: PreparedAutomaticSession = {
 		resolvedWorkerProcess: process,
 		processSnapshot: createTestProcessInstance({
 			id: "proc_1",
@@ -36,10 +36,9 @@ function execute(
 		selectedTurnId: "run",
 		startRecordId: "start_1",
 		proposedTurnRecordId: "turn_1",
-		acceptedTurnRecordId: "turn_1",
+		startAccepted: true,
 		treeFile: "/tmp/tree.jsonl",
 		workspaceRoot: "/tmp/workspace",
-		activeModelProfileId: null,
 		piAvailable: false,
 		settings: {
 			heartbeatIntervalMs: 30_000,
@@ -47,7 +46,8 @@ function execute(
 			turnInactivityTimeoutMs: 10_000,
 			turnAbortGracePeriodMs: 1_000,
 		},
-	} as PreparedAutomaticSession;
+		integrationTools: [],
+	};
 	return executeSelectedTurn({
 		session: { ...session, ...sessionOverrides },
 		piHandle: null,
@@ -121,18 +121,26 @@ describe("executeSelectedTurn", () => {
 	});
 
 	it("returns an automatic turn outcome directly", async () => {
-		const result = await execute(
-			automaticProcess(async (run) => {
-				await run.complete({ outcome: "done", params: { value: 1 }, markdown: "Done" });
-			}),
-		);
+		const process = automaticProcess(async (run) => {
+			await run.complete({ outcome: "done", params: { value: 1 }, markdown: "Done" });
+		});
+		const result = await execute({
+			...process,
+			state: { semanticEntryRefs: { rootEntry: { entryId: "root", turnRecordId: null } } },
+		});
 
 		expect(result).toMatchObject({
 			kind: "outcome",
 			turnId: "run",
 			outcome: "done",
 			params: { value: 1 },
-			meta: { turnRecordId: "turn_1", turnType: "automatic", pathType: "primary" },
+			meta: {
+				turnRecordId: "turn_1",
+				turnType: "automatic",
+				pathType: "primary",
+				rootEntryId: "root",
+				turnResultMarkdown: "Done",
+			},
 		});
 	});
 
@@ -151,9 +159,29 @@ describe("executeSelectedTurn", () => {
 		});
 	});
 
-	it("returns a parked terminal fact", async () => {
+	it("rejects a second completion on the same accepted automatic turn", async () => {
 		const result = await execute(
 			automaticProcess(async (run) => {
+				await run.complete({ outcome: "first" });
+				await run.complete({ outcome: "second" });
+			}),
+		);
+		expect(result).toMatchObject({
+			kind: "failed",
+			failure: {
+				turnRecordId: "turn_1",
+				failure: {
+					errorClass: "protocol_error",
+					message: expect.stringContaining("more than once"),
+				},
+			},
+		});
+	});
+
+	it.each([true, false])("honors park with a prior completion of %s", async (complete) => {
+		const result = await execute(
+			automaticProcess(async (run) => {
+				if (complete) await run.complete({ outcome: "done" });
 				run.park("waiting");
 			}),
 		);
