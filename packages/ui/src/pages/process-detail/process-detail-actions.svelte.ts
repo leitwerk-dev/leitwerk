@@ -67,6 +67,8 @@ function actionModelPreviewRequestKey(
 	return JSON.stringify({ instanceId, actionId: action.id, input });
 }
 
+export type ProcessDetailActions = ReturnType<typeof createProcessDetailActions>;
+
 export function createProcessDetailActions(args: {
 	get instanceId(): string;
 	get detail(): ProcessDetailData | null;
@@ -191,12 +193,11 @@ export function createProcessDetailActions(args: {
 		if (!processId) return;
 
 		if (actionFormState) {
-			const editingId = actionFormState.editingScheduledActionId;
+			const { actionId, editingScheduledActionId: editingId } = actionFormState;
 			const editIsValid =
 				!editingId ||
-				(scheduledActionDetail?.id === editingId &&
-					scheduledActionDetail.action.id === actionFormState.actionId);
-			if (editIsValid && actions.some((action) => action.id === actionFormState.actionId)) return;
+				(scheduledActionDetail?.id === editingId && scheduledActionDetail.action.id === actionId);
+			if (editIsValid && actions.some((action) => action.id === actionId)) return;
 			if (editingId || scheduledActionDetail) {
 				drafts.reset();
 				mutations.clearErrors(["cancel-scheduled-action"]);

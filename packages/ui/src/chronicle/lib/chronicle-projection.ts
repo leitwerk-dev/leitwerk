@@ -7,6 +7,7 @@ import type {
 } from "@leitwerk-dev/domain";
 import {
 	type CompactActiveTurnSnapshot,
+	type ProcessTimelineSnapshot,
 	type ProcessTimelineTurnSummary,
 	REASONING_PREVIEW_MAX_CHARS,
 	reasoningPreviewTail,
@@ -203,7 +204,7 @@ export interface ChronicleProjection {
 export interface BuildChronicleProjectionInput {
 	turnRecords: readonly TurnRecordView[];
 	turnTracePreviewIndex?: Record<string, TurnTracePreview | undefined>;
-	initialUserInputText?: string | null;
+	prompt?: ProcessTimelineSnapshot["prompt"];
 	inputs: readonly ChronicleInput[];
 	leafOutcomeSnapshots: readonly ProcessLeafOutcomeSnapshot[];
 	definesLeafOutcome: boolean;
@@ -211,8 +212,6 @@ export interface BuildChronicleProjectionInput {
 	lifecycleStatus?: string | null;
 	selectedTurnId?: string | null;
 	processUpdatedAt?: string | null;
-	promptText?: string | null;
-	promptCreatedAt?: string | null;
 }
 
 // Tunable inline reasoning window: keep the preview calm, recent, and line-based.
@@ -477,21 +476,14 @@ function buildLeafOutcomeItems(
 	}));
 }
 
-function promptOrNull(value: string | null | undefined): string | null {
-	return value?.trim() ? value : null;
-}
-
-function buildPromptItem(
-	text: string | null | undefined,
-	createdAt: string | null | undefined,
-): ChroniclePromptItem {
-	const resolvedText = promptOrNull(text) ?? "";
+function buildPromptItem(prompt?: ProcessTimelineSnapshot["prompt"]): ChroniclePromptItem | null {
+	if (!prompt?.text?.trim()) return null;
 	return {
 		kind: "prompt",
 		anchorId: buildPromptAnchorId(),
-		createdAt: typeof createdAt === "string" && createdAt.trim() !== "" ? createdAt : null,
-		text: resolvedText,
-		preview: truncateText(resolvedText || "No prompt recorded.", 120),
+		createdAt: prompt.createdAt?.trim() ? prompt.createdAt : null,
+		text: prompt.text,
+		preview: truncateText(prompt.text, 120),
 	};
 }
 
@@ -694,15 +686,8 @@ export function extractChronicleReasoningTurnRecordIds(
 export function buildChronicleProjection(
 	input: BuildChronicleProjectionInput,
 ): ChronicleProjection {
-	const isTerminal = input.lifecycleStatus === "completed" || input.lifecycleStatus === "aborted";
-	const resolvedTerminalStatus: ProcessTerminalStatus | null = isTerminal
-		? (input.lifecycleStatus as ProcessTerminalStatus)
-		: null;
-	const displayPromptText =
-		promptOrNull(input.initialUserInputText) ?? promptOrNull(input.promptText);
-	const promptItem = displayPromptText
-		? buildPromptItem(displayPromptText, input.promptCreatedAt)
-		: null;
+	const { lifecycleStatus } = input;
+	const promptItem = buildPromptItem(input.prompt);
 	const completedTurnRecords = input.turnRecords.filter(
 		(turnRecord) => turnRecord.status === "completed",
 	);
@@ -748,7 +733,9 @@ export function buildChronicleProjection(
 			? input.turnTracePreviewIndex?.[activeTurnRecord.id]
 			: undefined,
 	});
-	const terminalRailItem = buildTerminalRailItem(resolvedTerminalStatus);
+	const terminalRailItem = buildTerminalRailItem(
+		lifecycleStatus === "completed" || lifecycleStatus === "aborted" ? lifecycleStatus : null,
+	);
 	const timelineItems: ChronicleTimelineItem[] = [
 		...(promptItem ? [promptItem] : []),
 		...completedTurnClusters,

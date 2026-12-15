@@ -1,136 +1,133 @@
-import type {
-	CurrentProcessErrorSummary,
-	CurrentTurnRecoverySummary,
-	ProcessActionSummary,
-	ProcessExternalTriggerSummary,
-} from "@leitwerk-dev/protocol/http-contracts";
+import type { ProcessActionSummary } from "@leitwerk-dev/protocol/http-contracts";
+import type { ChronicleProjection } from "../../chronicle/lib/chronicle-projection.js";
+import {
+	buildChronicleSelectableItems,
+	CHRONICLE_ACTION_SECTION_ANCHOR_ID,
+	CHRONICLE_PROCESS_ERROR_SECTION_ANCHOR_ID,
+	type ChroniclePendingRailItem,
+	resolveChronicleTurnRecordIdForAnchor,
+} from "../../chronicle/lib/chronicle-selectable-items.js";
 import { describeActionPreview } from "../../chronicle/lib/chronicle-view-model.js";
 import type { ProcessDetailData } from "../../lib/api.js";
+import type { ProcessDetailActions } from "./process-detail-actions.svelte.js";
 
-export interface CurrentTurnRecoveryViewModel extends CurrentTurnRecoverySummary {}
+type NavigationActions = Pick<
+	ProcessDetailActions,
+	"editingScheduledActionId" | "availableActions" | "actionConfirmation"
+>;
 
-export interface CurrentProcessErrorViewModel extends CurrentProcessErrorSummary {}
-
-export interface PendingRailItemViewModel {
-	label: string;
-	title: string;
-	detail: string | null;
-	anchorId?: string;
-	tone: "operator_decision" | "scheduled_action" | "error_recovery" | "external_trigger";
-	markerText?: string;
-	relatedTurnRecordId?: string;
-}
-
-export function describePendingActionDetail(
-	action: ProcessActionSummary,
-	fallbackLabel: string,
-): string {
+function describePendingActionDetail(action: ProcessActionSummary, fallbackLabel: string): string {
 	const preview = describeActionPreview(action);
 	return preview ? `${fallbackLabel} → ${preview}` : fallbackLabel;
 }
 
-export function buildPendingRailItem(input: {
-	scheduledActionDetail: ProcessDetailData["scheduledAction"] | null;
-	editingScheduledActionId: string | null;
-	currentTurnRecovery: CurrentTurnRecoveryViewModel | null;
-	currentProcessError: CurrentProcessErrorViewModel | null;
-	availableActions: readonly ProcessActionSummary[];
-	visibleExternalTriggers: readonly ProcessExternalTriggerSummary[];
-	selectedTurnDescription: string | null;
-	actionSectionAnchorId: string;
-	processErrorSectionAnchorId: string;
-}): PendingRailItemViewModel | null {
-	const {
-		scheduledActionDetail,
-		editingScheduledActionId,
-		currentTurnRecovery,
-		currentProcessError,
-		availableActions,
-		visibleExternalTriggers,
-		selectedTurnDescription,
-		actionSectionAnchorId,
-		processErrorSectionAnchorId,
-	} = input;
-	if (scheduledActionDetail) {
-		if (editingScheduledActionId === scheduledActionDetail.id) {
+function buildPendingRailItem(
+	detail: ProcessDetailData,
+	actions: NavigationActions,
+	hasExternalTriggers: boolean,
+): ChroniclePendingRailItem | null {
+	const { scheduledAction, recovery, processError, selectedTurn } = detail;
+	if (scheduledAction) {
+		if (actions.editingScheduledActionId === scheduledAction.id) {
 			return {
 				label: "Operator decision",
 				title: "Decide what happens next",
 				detail:
-					selectedTurnDescription ??
-					describePendingActionDetail(
-						scheduledActionDetail.action,
-						scheduledActionDetail.actionLabel,
-					),
+					selectedTurn?.description ??
+					describePendingActionDetail(scheduledAction.action, scheduledAction.actionLabel),
 				tone: "operator_decision",
 			};
 		}
 		return {
 			label: "Scheduled action",
 			title: "Scheduled next step",
-			detail: describePendingActionDetail(
-				scheduledActionDetail.action,
-				scheduledActionDetail.actionLabel,
-			),
+			detail: describePendingActionDetail(scheduledAction.action, scheduledAction.actionLabel),
 			tone: "scheduled_action",
 			markerText: "⏱",
 		};
 	}
-	if (currentTurnRecovery) {
+	if (recovery) {
 		return {
 			label: "Current turn",
-			title: currentTurnRecovery.title,
-			detail: currentTurnRecovery.summary,
-			anchorId: actionSectionAnchorId,
+			title: recovery.title,
+			detail: recovery.summary,
+			anchorId: CHRONICLE_ACTION_SECTION_ANCHOR_ID,
 			tone: "error_recovery",
 			markerText: "!",
-			relatedTurnRecordId: currentTurnRecovery.turnRecordId,
+			relatedTurnRecordId: recovery.turnRecordId,
 		};
 	}
-	if (currentProcessError) {
+	if (processError) {
 		return {
 			label: "Process issue",
-			title: currentProcessError.title,
-			detail: currentProcessError.summary,
-			anchorId: processErrorSectionAnchorId,
+			title: processError.title,
+			detail: processError.summary,
+			anchorId: CHRONICLE_PROCESS_ERROR_SECTION_ANCHOR_ID,
 			tone: "error_recovery",
 			markerText: "!",
 		};
 	}
-	if (availableActions.length > 0) {
+	if (actions.availableActions.length > 0) {
 		return {
 			label: "Operator decision",
-			title: selectedTurnDescription ?? "Decide what happens next",
+			title: selectedTurn?.description ?? "Decide what happens next",
 			detail: "Awaiting your decision",
 			tone: "operator_decision",
 		};
 	}
-	if (visibleExternalTriggers.length > 0) {
+	if (hasExternalTriggers) {
 		return {
 			label: "External trigger",
 			title: "Waiting for an update",
-			detail: selectedTurnDescription,
+			detail: selectedTurn?.description,
 			tone: "external_trigger",
 		};
 	}
 	return null;
 }
 
-export function buildJumpToLatestLabel(input: {
-	currentTurnRecovery: CurrentTurnRecoveryViewModel | null;
-	currentProcessError: CurrentProcessErrorViewModel | null;
-	availableActions: readonly ProcessActionSummary[];
-	scheduledActionDetail: ProcessDetailData["scheduledAction"] | null;
-	hasLiveTail: boolean;
-}): string {
-	if (input.currentTurnRecovery || input.currentProcessError) {
-		return "Jump to current issue";
-	}
-	if (input.availableActions.length > 0 || input.scheduledActionDetail) {
-		return "Decide on next action";
-	}
-	if (input.hasLiveTail) {
-		return "Jump to live turn";
-	}
-	return "Jump to latest";
+function buildJumpToLatestLabel(
+	detail: ProcessDetailData | null,
+	actions: NavigationActions,
+	hasLiveTail: boolean,
+): string {
+	if (detail?.recovery || detail?.processError) return "Jump to current issue";
+	if (actions.availableActions.length || detail?.scheduledAction) return "Decide on next action";
+	return hasLiveTail ? "Jump to live turn" : "Jump to latest";
 }
+
+export function buildChronicleNavigation(
+	detail: ProcessDetailData | null,
+	actions: NavigationActions,
+	projection: ChronicleProjection,
+) {
+	const externalTriggers =
+		projection.terminalRailItem || detail?.scheduledAction
+			? []
+			: (detail?.selectedTurn?.externalTriggers ?? []);
+	const pendingRailItem = detail
+		? buildPendingRailItem(detail, actions, externalTriggers.length > 0)
+		: null;
+	const railItems = buildChronicleSelectableItems({
+		projection,
+		pendingRailItem,
+		externalWaitingTurnId: detail?.startup?.recovery ? null : detail?.selectedTurn?.turnId,
+	});
+	return {
+		externalTriggers,
+		railItems,
+		hasTrailingProcessSection: Boolean(
+			pendingRailItem ||
+				detail?.startup?.recovery ||
+				detail?.selectedTurn?.readiness ||
+				actions.actionConfirmation,
+		),
+		waitingTurnRecordId:
+			pendingRailItem?.tone === "external_trigger" && !actions.actionConfirmation
+				? resolveChronicleTurnRecordIdForAnchor(railItems, CHRONICLE_ACTION_SECTION_ANCHOR_ID)
+				: null,
+		jumpToLatestLabel: buildJumpToLatestLabel(detail, actions, projection.liveTail !== null),
+	};
+}
+
+export type ChronicleNavigation = ReturnType<typeof buildChronicleNavigation>;

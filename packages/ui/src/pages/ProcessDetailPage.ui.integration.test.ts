@@ -2989,6 +2989,27 @@ describe("ProcessDetailPage", () => {
 		expect(target.textContent).toContain("Completed");
 	});
 
+	it.each([
+		["Scheduled for", createScheduledActionRailDetail],
+		["Waiting for an event", createExternalTriggerRailDetail],
+	] as const)("shows the rail target for %s before the first turn", async (text, makeDetail) => {
+		const detail = compactTestDetail(makeDetail());
+		detail.timeline = {
+			...detail.timeline,
+			turns: [],
+			inputs: [],
+			prompt: { text: null, createdAt: null },
+		};
+		const { target } = await mountSubject(detail);
+		await flushUi();
+
+		const anchor = target
+			.querySelector('[data-section="action-required-indicator"]')
+			?.getAttribute("data-rail-anchor-id");
+		expect(target.querySelector(`[data-anchor-id="${anchor}"]`)?.textContent).toContain(text);
+		expect(target.querySelector('[data-section="chronicle-empty-state"]')).toBeNull();
+	});
+
 	it("renders recovery controls for the current failed llm turn and reloads after continuing", async () => {
 		mockPostProcessTurnContinue.mockResolvedValue(undefined);
 		const { target } = await mountSubject(createContinuableFailedDetail());
