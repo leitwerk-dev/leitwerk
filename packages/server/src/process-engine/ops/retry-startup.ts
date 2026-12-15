@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
 	type Actor,
 	type AutomaticStartupRecoverySummary,
@@ -7,7 +8,12 @@ import {
 	type TurnStartRecordState,
 } from "@leitwerk-dev/domain";
 import { generateId } from "../../db/repo-helpers.js";
-import { automaticStartupRecovery, startupRetryState } from "../../startup-retry-policy.js";
+import {
+	automaticStartupRecovery,
+	capturedModelSelection,
+	startupModelInput,
+	startupRetryState,
+} from "../../startup-retry-policy.js";
 import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
 import { type DecisionMetadata, Mutation } from "../mutation.js";
 import type { DecideContext } from "../types.js";
@@ -37,34 +43,48 @@ function currentFailedStart({ process, deps }: DecideContext, id: string) {
 	return { ok: true as const, failed: { ...start, state: start.state } };
 }
 
+// A prepared bootstrap retry can park on model readiness before the next worker starts.
+function automaticRetryInput({ deps }: DecideContext, failed: FailedStart, episodeId: string) {
+	const { state } = failed;
+	if (state.kind !== "preparation_failed" || episodeId === failed.id) return state;
+	const original = deps.turnStarts.getById(episodeId);
+	if (
+		original?.instanceId === failed.instanceId &&
+		original.turnId === failed.turnId &&
+		isDeepStrictEqual(original.iteration, failed.iteration) &&
+		original.state.kind === "bootstrap_failed" &&
+		original.state.start.kind === "llm" &&
+		isDeepStrictEqual(capturedModelSelection(original.state), capturedModelSelection(state))
+	)
+		return original.state;
+	return state;
+}
+
 /** A replacement is a reservation, never an attempt. */
 function reserveRetry(
 	mutation: Mutation,
 	failed: FailedStart,
 	actor: Actor = SYSTEM_ACTOR,
 	automaticRetry?: StartupRetryState,
+	previous = failed.state,
 ) {
 	const id = generateId("tsr");
 	// Operator retries validate current inputs; the old failure stays on its record.
-	const preparation = {
-		code: "model_required" as const,
-		safeSummary: "LLM start requires retry preparation",
-	};
-	const state: TurnStartRecordState =
-		failed.state.kind === "preparation_failed"
-			? { ...failed.state, ...preparation }
-			: automaticRetry || failed.state.start.kind === "automatic"
-				? { kind: "starting", start: failed.state.start }
-				: {
-						kind: "preparation_failed",
-						requestedModelProfileId: failed.state.start.model.profileId,
-						providerOptions: { ...failed.state.start.providerOptions },
-						...(failed.state.start.modelSelectionProvenance
-							? { modelSelectionProvenance: failed.state.start.modelSelectionProvenance }
-							: {}),
-						...preparation,
-					};
-	state.automaticRetry = automaticRetry;
+	let state: TurnStartRecordState;
+	if (
+		previous.kind === "bootstrap_failed" &&
+		(automaticRetry || previous.start.kind === "automatic")
+	) {
+		state = { kind: "starting", start: previous.start, automaticRetry };
+	} else {
+		state = {
+			kind: "preparation_failed",
+			...startupModelInput(previous),
+			code: "model_required",
+			safeSummary: "LLM start requires retry preparation",
+			automaticRetry,
+		};
+	}
 
 	if (state.kind === "starting") mutation.worker = { kind: "restart_worker" };
 	mutation.start = {
@@ -165,11 +185,13 @@ export const AutomaticRetryStartup: OperationSpec<
 			return accept({ data: summary, mutation });
 		}
 
-		reserveRetry(mutation, start, SYSTEM_ACTOR, {
-			...retry,
-			starts: retry.starts + 1,
-			nextRetryAt: null,
-		});
+		reserveRetry(
+			mutation,
+			start,
+			SYSTEM_ACTOR,
+			{ ...retry, starts: retry.starts + 1, nextRetryAt: null },
+			automaticRetryInput(ctx, start, retry.episodeStartRecordId),
+		);
 		return accept({
 			mutation,
 			data: {

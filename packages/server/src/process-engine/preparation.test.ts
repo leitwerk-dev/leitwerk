@@ -85,6 +85,25 @@ describe("worker start preparation", () => {
 		expect(deps.turnRecords.listByInstance(id)).toEqual([failed]);
 	});
 
+	it("rejects a reservation whose selected LLM turn has disappeared", async () => {
+		const { deps, mutation } = fixture();
+		deps.processGraphs = createProcessGraphRegistry([]);
+		expect(await prepareMutation(deps, mutation)).toMatchObject({
+			code: "invalid_outcome_contract",
+		});
+	});
+
+	it("rejects provider options for a model override that a fixed purpose supersedes", async () => {
+		const { deps, mutation } = fixture();
+		deps.processModelPolicy = createTestModelPolicy({ purposeProfileId: "first" }).policy;
+		expect(
+			await prepareMutation(deps, mutation, {
+				nextTurnModelProfileId: "second",
+				providerOptions: { account: "other-provider" },
+			}),
+		).toMatchObject({ ok: false, code: "invalid_provider_options" });
+	});
+
 	it("parks an invalid model configuration before the worker can accept the start", async () => {
 		const { deps, mutation, process } = fixture();
 		mutation.patch.turnConfigsJson = "invalid";

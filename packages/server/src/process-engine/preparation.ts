@@ -3,6 +3,7 @@ import {
 	evaluateAtStableAvailabilityRevision,
 	presentProcessModelPolicyFailure,
 } from "../process-model-policy/index.js";
+import { capturedModelSelection, startupModelInput } from "../startup-retry-policy.js";
 import { type RejectedDecision, reject } from "./decision.js";
 import { planMappedTurnEntries } from "./mapped-turns.js";
 import type { DecisionMetadata, Mutation } from "./mutation.js";
@@ -22,6 +23,8 @@ async function prepareModel(
 	const isModelTurn =
 		turnId &&
 		deps.processGraphs.get(process.processId)?.turns.get(turnId)?.definition.kind === "llm";
+	if (start && (!isModelTurn || start.turnId !== turnId))
+		return reject("invalid_outcome_contract", "Selected LLM turn is unavailable");
 	const pendingLaunch =
 		!turnId &&
 		process.lifecycleStatus === "discovered" &&
@@ -39,11 +42,15 @@ async function prepareModel(
 			override)
 	) {
 		const wait = pendingTurnWait(before);
+		const retainedSelection = start?.state.automaticRetry
+			? capturedModelSelection(start.state)
+			: undefined;
 		const resolution = deps.processModelPolicy.evaluate({
 			kind: "process_turn",
 			process,
 			turnId,
 			availability,
+			retainedSelection,
 			startKind: start?.startKind,
 			initialSelection:
 				(mutation.waitForAdmission === wait?.id && wait?.initialSelection === true) ||
@@ -55,15 +62,15 @@ async function prepareModel(
 		});
 		if (
 			!resolution.ok &&
+			!(retainedSelection && resolution.selection) &&
 			!["model_unavailable", "model_stale", "model_required"].includes(resolution.code)
 		) {
 			const message = presentProcessModelPolicyFailure(resolution);
 			if (!start) return reject(resolution.code, message);
 			start.state = {
 				kind: "preparation_failed",
+				...startupModelInput(start.state),
 				requestedModelProfileId: process.selectedTurnModelProfileId?.trim() || null,
-				providerOptions:
-					start.state.kind === "preparation_failed" ? { ...start.state.providerOptions } : {},
 				code: "invalid_model_configuration",
 				safeSummary: message,
 			};
@@ -72,19 +79,29 @@ async function prepareModel(
 			return;
 		}
 		const { selection } = resolution;
+		if (
+			metadata?.providerOptions &&
+			metadata.nextTurnModelProfileId &&
+			metadata.nextTurnModelProfileId !== selection?.modelProfileId
+		)
+			return reject(
+				"invalid_provider_options",
+				"Provider options must match the effective model profile",
+			);
 		patch.selectedTurnModelProfileId = selection?.modelProfileId ?? null;
 		patch.selectedTurnModelKind = selection?.provenance.kind ?? null;
 		patch.selectedTurnModelSource = selection?.provenance.source ?? null;
+
+		if (!start) return;
+		const prepared = await deps.prepareTurnStarts?.(mutation, {
+			model: resolution,
+			retained: !!retainedSelection,
+			providerOptions: metadata?.providerOptions,
+		});
+		if (prepared && !prepared.ok) return prepared;
+		if (start.startKind === "selected_turn" && start.state.kind === "preparation_failed")
+			patch.lifecycleStatus = "error";
 	}
-	const prepared = await deps.prepareTurnStarts?.(
-		mutation,
-		metadata?.providerOptions,
-		availability,
-	);
-	if (prepared && !prepared.ok) return reject(prepared.code, prepared.message);
-	// Routing can still choose to wait. Park only a selection left unprepared after preflight.
-	if (start?.startKind === "selected_turn" && start.state.kind === "preparation_failed")
-		patch.lifecycleStatus = "error";
 }
 
 /** Freeze routes once. Only model preparation can retry when availability changes. @internal */

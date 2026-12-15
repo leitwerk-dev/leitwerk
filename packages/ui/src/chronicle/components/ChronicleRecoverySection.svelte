@@ -25,7 +25,6 @@ interface Props {
 	modelProfiles?: readonly ModelProfileOptionSummary[];
 	defaultModelProfileId?: string | null;
 	inheritedModelProfileId?: string | null;
-	defaultProviderOptions?: Readonly<Record<string, string>>;
 	onContinue: (
 		prompt: string,
 		nextTurnModelProfileId?: string | null,
@@ -57,7 +56,6 @@ let {
 	modelProfiles = [],
 	defaultModelProfileId = null,
 	inheritedModelProfileId = null,
-	defaultProviderOptions = {},
 	onContinue,
 	onRetry,
 }: Props = $props();
@@ -130,7 +128,6 @@ let optionsExpanded = $state(false);
     {modelProfiles}
     defaultModelProfileId={defaultModelProfileId ?? null}
     {inheritedModelProfileId}
-    initialProviderOptions={defaultProviderOptions}
     disabled={controlsBusy}
     selectId={`recovery-model-${turnRecordId}`}
     selectLabel="Model for the new attempt"

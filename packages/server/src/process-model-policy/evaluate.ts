@@ -1,10 +1,10 @@
 import type { DurableModelSelection, TurnStartRecord } from "@leitwerk-dev/domain";
 import { trimToNull } from "@leitwerk-dev/domain";
 import { compareModelProfileIds, modelCostRank } from "@leitwerk-dev/protocol";
+import { candidate } from "./input.js";
 import type {
 	ExistingTurnSelection,
 	ModelConfiguration,
-	ModelOverride,
 	PolicyProcess,
 	PolicyProfile,
 	PolicySnapshot,
@@ -14,7 +14,7 @@ import type {
 	SkippedModelPreference,
 	ValidModelConfiguration,
 } from "./types.js";
-import { isPinnedModelSelection, provenanceKindForSource } from "./types.js";
+import { isPinnedModelSelection } from "./types.js";
 
 /** @internal */
 export function requirementLayers(policy: PolicyProcess, turnId?: string) {
@@ -184,25 +184,6 @@ export function validateSelection(
 	};
 }
 
-function candidate(
-	modelProfileId: string | null | undefined,
-	source:
-		| "instance_turn_config"
-		| "process_config_turn"
-		| "instance_default"
-		| "process_config_default"
-		| "catalog_default"
-		| "scoped_purpose_default"
-		| "marked_default"
-		| "automatic"
-		| "fixed_purpose",
-): DurableModelSelection | null {
-	const id = trimToNull(modelProfileId);
-	return id
-		? { modelProfileId: id, provenance: { kind: provenanceKindForSource(source), source } }
-		: null;
-}
-
 function resolvedDefault(
 	snapshot: PolicySnapshot,
 	configuration: ValidModelConfiguration,
@@ -244,20 +225,26 @@ export function resolveTurn(
 	snapshot: PolicySnapshot,
 	configuration: ModelConfiguration,
 	turnId: string,
-	preservePinnedSelection: boolean,
-	existingSelection: ExistingTurnSelection,
-	override: ModelOverride,
 	availability?: ProcessModelAvailabilitySnapshot,
+	options: {
+		preservePinnedSelection?: boolean;
+		existingSelection?: ExistingTurnSelection;
+		/** Omit to keep a pin, or pass null to clear it. */
+		override?: DurableModelSelection | null;
+		retainedSelection?: DurableModelSelection;
+	} = {},
 ): ProcessModelPolicyEvaluation {
 	const policy = processPolicy(snapshot, configuration.processId);
 	if (!policy.llmTurnIds.has(turnId)) return { ok: true, selection: null };
 	if (configuration.kind === "invalid") return invalidConfiguration(configuration);
+	const { existingSelection, override, retainedSelection } = options;
 	const validate = (selection: DurableModelSelection | null) =>
 		validateSelection(snapshot, configuration.processId, selection, availability, turnId);
 	// A configured code-defined purpose is authoritative over launch/action overrides.
 	const purposeProfileId = policy.purposeProfileIdsByTurn[turnId];
-	if (purposeProfileId) return validate(candidate(purposeProfileId, "fixed_purpose"));
-	if (existingSelection.kind === "invalid" && existingSelection.turnId === turnId)
+	if (!retainedSelection && purposeProfileId)
+		return validate(candidate(purposeProfileId, "fixed_purpose"));
+	if (existingSelection?.kind === "invalid" && existingSelection.turnId === turnId)
 		return {
 			ok: false,
 			code: "invalid_model_configuration",
@@ -266,17 +253,12 @@ export function resolveTurn(
 			issues: existingSelection.issues,
 			...(availability ? { availabilityRevision: availability.revision } : {}),
 		};
-	if (override.kind === "clear") {
-		existingSelection = { kind: "none" };
-	}
-	if (override.kind === "profile")
-		return validate({
-			modelProfileId: override.profileId,
-			provenance: { kind: "explicit", source: override.source },
-		});
+	if (retainedSelection) return validate(retainedSelection);
+	if (override) return validate(override);
 	if (
-		existingSelection.kind === "selected" &&
-		preservePinnedSelection &&
+		override === undefined &&
+		existingSelection?.kind === "selected" &&
+		options.preservePinnedSelection &&
 		existingSelection.turnId === turnId &&
 		isPinnedModelSelection(existingSelection.selection)
 	)

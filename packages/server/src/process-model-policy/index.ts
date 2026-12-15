@@ -14,11 +14,10 @@ import {
 	validateSelection,
 } from "./evaluate.js";
 import {
+	candidate,
 	existingTurnSelectionFromProcess,
 	modelConfigurationFromLaunchInput,
 	modelConfigurationFromPersistedInput,
-	modelConfigurationFromProcess,
-	modelOverride,
 } from "./input.js";
 import { prepareLaunchPlan, presentLaunchPlanPreparationIssues } from "./launch.js";
 import { projectPolicy } from "./project.js";
@@ -133,7 +132,7 @@ function inspectPersistedModelIntegrity(
 	process: ProcessInstance,
 ): PersistedModelIntegrity {
 	const issues: PersistedModelIntegrityIssue[] = [];
-	const configuration = modelConfigurationFromProcess(process);
+	const configuration = modelConfigurationFromPersistedInput(process);
 	if (configuration.kind === "invalid") {
 		issues.push(...configuration.issues);
 	} else {
@@ -183,19 +182,21 @@ function evaluateSubject(
 	if (request.kind === "process_turn") {
 		return resolveTurn(
 			snapshot,
-			modelConfigurationFromProcess(request.process),
+			modelConfigurationFromPersistedInput(request.process),
 			request.turnId,
-			request.initialSelection === true ||
-				request.startKind === "retry" ||
-				request.startKind === "startup_retry" ||
-				request.startKind === "continue",
-			existingTurnSelectionFromProcess(request.process),
-			modelOverride(
-				request.modelOverride,
-				Object.hasOwn(request, "modelOverride"),
-				"action_override",
-			),
 			request.availability,
+			{
+				retainedSelection: request.retainedSelection,
+				preservePinnedSelection:
+					request.initialSelection === true ||
+					request.startKind === "retry" ||
+					request.startKind === "startup_retry" ||
+					request.startKind === "continue",
+				existingSelection: existingTurnSelectionFromProcess(request.process),
+				override: Object.hasOwn(request, "modelOverride")
+					? candidate(request.modelOverride, "action_override")
+					: undefined,
+			},
 		);
 	}
 	if (request.kind === "process_default_turn") {
@@ -203,14 +204,11 @@ function evaluateSubject(
 			snapshot,
 			modelConfigurationFromLaunchInput(request.processId, {}),
 			request.turnId,
-			false,
-			{ kind: "none" },
-			{ kind: "inherit" },
 			request.availability,
 		);
 	}
 	if (request.kind === "launch_plan_turn") {
-		const selected = request.plan.processInput.selectedTurnModelProfileId ?? null;
+		const selected = request.plan.processInput.selectedTurnModelProfileId;
 		return resolveTurn(
 			snapshot,
 			modelConfigurationFromPersistedInput({
@@ -219,10 +217,8 @@ function evaluateSubject(
 				turnConfigsJson: request.plan.processInput.turnConfigsJson,
 			}),
 			request.turnId,
-			false,
-			{ kind: "none" },
-			modelOverride(selected, selected !== null, "launch_override"),
 			request.availability,
+			{ override: candidate(selected, "launch_override") },
 		);
 	}
 	if (request.kind === "runtime_selection") {
@@ -237,7 +233,7 @@ function evaluateSubject(
 	return recoverPreparation(
 		snapshot,
 		request.cause,
-		modelConfigurationFromProcess(request.process),
+		modelConfigurationFromPersistedInput(request.process),
 		request.currentStart,
 		request.availability,
 	);

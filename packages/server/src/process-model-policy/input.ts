@@ -1,4 +1,5 @@
 import {
+	type DurableModelSelection,
 	type LaunchModelConfigInput,
 	type ProcessInstance,
 	type ProcessSelectedTurnModelSource,
@@ -8,7 +9,6 @@ import {
 import type {
 	ExistingTurnSelection,
 	ModelConfiguration,
-	ModelOverride,
 	PersistedModelConfigurationIssue,
 	ValidModelConfiguration,
 } from "./types.js";
@@ -38,10 +38,6 @@ export function modelConfigurationFromPersistedInput(
 	});
 }
 
-export function modelConfigurationFromProcess(process: ProcessInstance): ModelConfiguration {
-	return modelConfigurationFromPersistedInput(process);
-}
-
 /** Constructs validated configuration from structured model input. */
 export function modelConfigurationFromLaunchInput(
 	processId: string,
@@ -60,46 +56,36 @@ export function modelConfigurationFromLaunchInput(
 	};
 }
 
+/** @internal */
+export function candidate(
+	value: string | null | undefined,
+	source: ProcessSelectedTurnModelSource,
+): DurableModelSelection | null {
+	const modelProfileId = trimToNull(value);
+	return modelProfileId
+		? { modelProfileId, provenance: { kind: provenanceKindForSource(source), source } }
+		: null;
+}
+
 export function existingTurnSelectionFromProcess(process: ProcessInstance): ExistingTurnSelection {
-	const profileId = trimToNull(process.selectedTurnModelProfileId);
-	// An orphaned profile is stale metadata, not an active selection.
-	if (!process.selectedTurnId || !profileId) return { kind: "none" };
+	const { selectedTurnId: turnId, selectedTurnModelKind: kind } = process;
 	const source = process.selectedTurnModelSource ?? "legacy_persisted";
-	const derivedKind = provenanceKindForSource(source);
-	if (process.selectedTurnModelKind && process.selectedTurnModelKind !== derivedKind) {
+	const selection = candidate(process.selectedTurnModelProfileId, source);
+	if (!turnId || !selection) return { kind: "none" };
+	if (kind && kind !== selection.provenance.kind) {
 		return {
 			kind: "invalid",
-			turnId: process.selectedTurnId,
+			turnId,
 			issues: [
 				{
 					code: "contradictory_provenance",
-					turnId: process.selectedTurnId,
-					modelProfileId: profileId,
-					kind: process.selectedTurnModelKind,
+					turnId,
+					modelProfileId: selection.modelProfileId,
+					kind,
 					source,
 				},
 			],
 		};
 	}
-	return {
-		kind: "selected",
-		turnId: process.selectedTurnId,
-		selection: {
-			modelProfileId: profileId,
-			provenance: {
-				kind: process.selectedTurnModelKind ?? derivedKind,
-				source,
-			},
-		},
-	};
-}
-
-export function modelOverride(
-	value: string | null | undefined,
-	provided: boolean,
-	source: Extract<ProcessSelectedTurnModelSource, "action_override" | "launch_override">,
-): ModelOverride {
-	if (!provided) return { kind: "inherit" };
-	const profileId = trimToNull(value);
-	return profileId ? { kind: "profile", profileId, source } : { kind: "clear" };
+	return { kind: "selected", turnId, selection };
 }

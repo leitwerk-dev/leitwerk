@@ -1,6 +1,5 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
 import { describe, expect, it, vi } from "vitest";
-import type { ServerProcessModelPolicy } from "./process-model-policy/index.js";
 import {
 	applyProcessModelAvailabilityTransitions,
 	reconcilePersistedProcessModelIntegrity,
@@ -8,9 +7,7 @@ import {
 } from "./process-model-reconciliation.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
 import {
-	createModelAvailabilitySnapshot,
 	createTestModelPolicy,
-	createTestProcessInstance,
 	createTestTurnStart,
 } from "./test-helpers/process-model-fixtures.js";
 
@@ -27,66 +24,33 @@ function availabilitySnapshot() {
 	};
 }
 
-function errorProcess() {
-	return createTestProcessInstance({
-		id: "p1",
+function pendingStart(code: "model_unavailable" | "model_stale" | "provider_preflight_failed") {
+	const { processes, turnStarts } = createTestDeps();
+	const process = processes.create({
+		processId: "policy",
+		selectedTurnId: "run",
 		lifecycleStatus: "error",
-		currentExecution: { kind: "worker_start", id: "s1" },
-		planRevision: 1,
-		selectedTurnModelProfileId: "profile",
-		selectedTurnModelKind: "inherited",
-		selectedTurnModelSource: "catalog_default",
 	});
-}
-
-function failedStart(code: "model_unavailable" | "model_stale" | "provider_preflight_failed") {
-	return createTestTurnStart({
-		instanceId: "p1",
-		state: {
-			kind: "preparation_failed" as const,
-			requestedModelProfileId: "profile",
-			providerOptions: {},
-			code,
-			safeSummary: "Unavailable",
-			modelSelectionProvenance: { kind: "inherited" as const, source: "catalog_default" as const },
-			availabilityRevision: 1,
-		},
-	});
-}
-
-const recoveryAvailability = createModelAvailabilitySnapshot([], 2);
-
-function recoveryPolicy(): ServerProcessModelPolicy {
-	const base = createTestModelPolicy().policy;
-	return {
-		...base,
-		evaluate: (request) =>
-			request.kind === "preparation_recovery"
-				? {
-						ok: true,
-						selection: {
-							modelProfileId: "profile",
-							provenance: { kind: "inherited", source: "catalog_default" },
-						},
-						availabilityRevision: 2,
-					}
-				: base.evaluate(request),
-	};
-}
-
-function recover(
-	commands: Parameters<typeof recoverModelAvailabilityFailures>[0]["commands"],
-	overrides: Partial<Parameters<typeof recoverModelAvailabilityFailures>[0]> = {},
-) {
-	return recoverModelAvailabilityFailures({
-		processes: { listAll: () => [errorProcess()] },
-		turnStarts: { getById: (id) => (id === "s1" ? failedStart("model_unavailable") : null) },
-		commands,
-		policy: recoveryPolicy(),
-		availability: recoveryAvailability,
-		cause: "availability_transition",
-		...overrides,
-	});
+	for (const id of ["old", "current"]) {
+		turnStarts.create(
+			createTestTurnStart({
+				id,
+				instanceId: process.id,
+				proposedTurnRecordId: `turn_${id}`,
+				state: {
+					kind: "preparation_failed",
+					requestedModelProfileId: "profile",
+					providerOptions: {},
+					code,
+					safeSummary: "Unavailable",
+					availabilityRevision: 1,
+					modelSelectionProvenance: { kind: "inherited", source: "catalog_default" },
+				},
+			}),
+		);
+	}
+	processes.update(process.id, { currentExecution: { kind: "worker_start", id: "current" } });
+	return { process, turnStarts };
 }
 
 describe("process model availability transition wiring", () => {
@@ -110,13 +74,11 @@ describe("process model availability transition wiring", () => {
 });
 
 describe("model availability recovery", () => {
-	it.each([
-		["a current pre-acceptance availability failure", undefined],
-		["inherited recovery when the requested profile changes", new Set(["replacement"])],
-	])("retries %s", async (_case, profileIds) => {
+	it("only retries the current start when the captured profile returns", async () => {
+		const { process, turnStarts } = pendingStart("model_unavailable");
 		const retryStartupAutomatically = vi.fn(async () => ({
 			ok: true as const,
-			process: errorProcess(),
+			process,
 			data: {
 				status: "retried" as const,
 				reason: "Restored",
@@ -125,39 +87,43 @@ describe("model availability recovery", () => {
 				nextRetryAt: null,
 			},
 		}));
-		const recovered = await recover({ retryStartupAutomatically }, { profileIds });
-		expect(recovered).toBe(1);
-		expect(retryStartupAutomatically).toHaveBeenCalledWith("p1", "s1", {
+		const recover = (profileId: string) =>
+			recoverModelAvailabilityFailures({
+				turnStarts,
+				commands: { retryStartupAutomatically },
+				profileIds: new Set([profileId]),
+			});
+		expect(await recover("replacement")).toBe(0);
+		expect(await recover("profile")).toBe(1);
+		expect(retryStartupAutomatically).toHaveBeenCalledExactlyOnceWith(process.id, "current", {
 			availabilityCause: "availability_transition",
 		});
 	});
 
-	it("suppresses the benign stale turn-start race", async () => {
+	it("suppresses the benign stale turn-start race at startup", async () => {
+		const { process, turnStarts } = pendingStart("model_stale");
 		const warn = vi.fn();
 		const retryStartupAutomatically = vi.fn(async () => ({
 			ok: false as const,
 			code: "stale_turn_start" as const,
 			error: "already replaced",
 		}));
-		const recovered = await recover({ retryStartupAutomatically }, { logger: { warn } });
-		expect(retryStartupAutomatically).toHaveBeenCalledExactlyOnceWith("p1", "s1", {
-			availabilityCause: "availability_transition",
+		const recovered = await recoverModelAvailabilityFailures({
+			turnStarts,
+			commands: { retryStartupAutomatically },
+			logger: { warn },
+		});
+		expect(retryStartupAutomatically).toHaveBeenCalledExactlyOnceWith(process.id, "current", {
+			availabilityCause: "startup_reconciliation",
 		});
 		expect(recovered).toBe(0);
 		expect(warn).not.toHaveBeenCalled();
 	});
 
 	it("never retries provider preflight failures", async () => {
+		const { turnStarts } = pendingStart("provider_preflight_failed");
 		const retryStartupAutomatically = vi.fn();
-		await recover(
-			{ retryStartupAutomatically },
-			{
-				turnStarts: {
-					getById: (id) => (id === "s1" ? failedStart("provider_preflight_failed") : null),
-				},
-				cause: "startup_reconciliation",
-			},
-		);
+		await recoverModelAvailabilityFailures({ turnStarts, commands: { retryStartupAutomatically } });
 		expect(retryStartupAutomatically).not.toHaveBeenCalled();
 	});
 });

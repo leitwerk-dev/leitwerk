@@ -1,57 +1,32 @@
 <script lang="ts">
 import type { ModelProviderOptionsResponseBody } from "@leitwerk-dev/protocol";
 import { fetchModelProviderOptions } from "../../lib/api.js";
+import { LatestRequest } from "../../lib/latest-request.svelte.js";
 
 interface Props {
 	instanceId: string;
 	modelProfileId: string | null;
-	initialValues?: Readonly<Record<string, string>>;
 	disabled?: boolean;
 	onChange: (values: Readonly<Record<string, string>> | undefined) => void;
 }
 
-let {
-	instanceId,
-	modelProfileId,
-	initialValues = {},
-	disabled = false,
-	onChange,
-}: Props = $props();
+let { instanceId, modelProfileId, disabled = false, onChange }: Props = $props();
 
 let catalog = $state.raw<ModelProviderOptionsResponseBody | null>(null);
 let values = $state<Record<string, string>>({});
-let loading = $state(false);
-let error = $state<string | null>(null);
-let requestGeneration = 0;
+let details: HTMLDetailsElement | undefined = $state();
+const request = new LatestRequest("Couldn't load provider options");
 
-function applyCatalog(nextCatalog: ModelProviderOptionsResponseBody) {
-	const nextValues: Record<string, string> = {};
-	for (const field of nextCatalog.fields) {
-		const previous = initialValues[field.id];
-		if (previous !== undefined) {
-			nextValues[field.id] = previous;
-		} else if (field.defaultValue !== null) {
-			nextValues[field.id] = field.defaultValue;
-		}
-	}
-	values = nextValues;
-	onChange({ ...nextValues });
-}
-
-async function load(profileId: string, generation: number) {
-	loading = true;
-	error = null;
-	try {
+function load(profileId: string) {
+	void request.run(async (isCurrent) => {
 		const result = await fetchModelProviderOptions(instanceId, profileId);
-		if (generation !== requestGeneration || modelProfileId !== profileId) return;
+		if (!isCurrent() || modelProfileId !== profileId) return;
 		catalog = result;
-		applyCatalog(result);
-	} catch (cause) {
-		if (generation !== requestGeneration || modelProfileId !== profileId) return;
-		error = cause instanceof Error ? cause.message : "Couldn't load provider options";
-	} finally {
-		if (generation === requestGeneration) loading = false;
-	}
+		const defaults: Record<string, string> = {};
+		for (const { id, defaultValue } of result.fields)
+			if (defaultValue !== null) defaults[id] = defaultValue;
+		values = defaults;
+	});
 }
 
 function setValue(fieldId: string, value: string, required: boolean) {
@@ -62,32 +37,27 @@ function setValue(fieldId: string, value: string, required: boolean) {
 	onChange({ ...next });
 }
 
-function handleToggle(event: Event) {
-	const details = event.currentTarget as HTMLDetailsElement;
-	const profileId = modelProfileId;
-	if (!details.open || !profileId || catalog || loading) return;
-	requestGeneration += 1;
-	void load(profileId, requestGeneration);
+function handleToggle() {
+	if (details?.open && modelProfileId && !catalog) load(modelProfileId);
 }
 
 $effect(() => {
-	modelProfileId;
-	requestGeneration += 1;
+	const profileId = modelProfileId;
 	catalog = null;
 	values = {};
-	error = null;
-	loading = false;
 	onChange(undefined);
+	if (profileId && details?.open) load(profileId);
+	return () => request.invalidate();
 });
 </script>
 
 {#if modelProfileId}
-	<details class="provider-options" data-section="provider-options" ontoggle={handleToggle}>
+	<details bind:this={details} class="provider-options" data-section="provider-options" ontoggle={handleToggle}>
 		<summary>Advanced provider options</summary>
-		{#if loading}
+		{#if request.loading}
 			<p class="muted">Loading current provider options…</p>
-		{:else if error}
-			<p class="error" role="alert">{error}</p>
+		{:else if request.error}
+			<p class="error" role="alert">{request.error}</p>
 		{:else if catalog && catalog.fields.length === 0}
 			<p class="muted">This provider has no per-start options.</p>
 		{:else if catalog}

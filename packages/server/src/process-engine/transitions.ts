@@ -14,6 +14,7 @@ import type { ServerProcessContext, ServerTransitionRequest } from "@leitwerk-de
 import { generateId } from "../db/repo-helpers.js";
 import { tryTransition } from "../domain-logic/process-state-machine.js";
 import { getProcessTurnGraph, type ProcessGraphRegistry } from "../process-graph.js";
+import { startupModelInput } from "../startup-retry-policy.js";
 
 import {
 	createTurnMarkdownReader,
@@ -262,11 +263,8 @@ export function reserveRecoveryStart(
 				? { kind: "starting", start: { kind: "automatic" } }
 				: {
 						kind: "preparation_failed",
+						...startupModelInput(acceptedStart.state),
 						requestedModelProfileId: failedRun.modelProfileId,
-						providerOptions:
-							acceptedStart.state.start.kind === "llm"
-								? { ...acceptedStart.state.start.providerOptions }
-								: {},
 						code: "model_required",
 						safeSummary: `Model selection is pending ${recovery.startKind} preparation`,
 						modelSelectionProvenance: provenance,

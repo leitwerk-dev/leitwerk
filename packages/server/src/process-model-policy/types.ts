@@ -103,18 +103,6 @@ export type ExistingTurnSelection =
 			readonly issues: readonly PersistedModelSelectionIssue[];
 	  };
 
-export type ModelOverride =
-	| { readonly kind: "inherit" }
-	| { readonly kind: "clear" }
-	| {
-			readonly kind: "profile";
-			readonly profileId: string;
-			readonly source: Extract<
-				ProcessSelectedTurnModelSource,
-				"action_override" | "launch_override"
-			>;
-	  };
-
 /** @internal */
 type ProcessModelPolicyFailureBase = {
 	readonly ranking?: ModelRankingEvidence;
@@ -208,6 +196,8 @@ export type ProcessModelPolicyEvaluationSubject =
 			readonly startKind?: TurnStartKind;
 			/** True only when selecting the first turn of a persisted process. @internal */
 			readonly initialSelection?: boolean;
+			/** Automatic startup recovery validates this choice without consulting defaults. @internal */
+			readonly retainedSelection?: DurableModelSelection;
 			/** @internal */
 			readonly modelOverride?: string | null;
 	  }

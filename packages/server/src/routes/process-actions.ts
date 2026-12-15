@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { FutureExecutionLifecycle } from "../future-execution/index.js";
 import { loadProviderOptionChoices } from "../model-providers/provider-options.js";
 import { listVisibleActionsForProcess } from "../process-action-presenter.js";
+import { savedProviderOptions } from "../startup-retry-policy.js";
 import { sendEngineFailure } from "./process-engine-http.js";
 import {
 	getProcessOrReply,
@@ -50,6 +51,11 @@ export function registerProcessActionRoutes(
 			}
 
 			const provider = deps.modelProviderRegistry.require(profile.provider);
+			const start =
+				process.lifecycleStatus === "error" && process.currentExecution
+					? deps.turnStarts.getById(process.currentExecution.id)
+					: null;
+			const saved = start && savedProviderOptions(start.state, profile.provider);
 			const choicesResult = await loadProviderOptionChoices({
 				provider,
 				credentialStatus: deps.modelProviderCredentialStatus,
@@ -67,7 +73,7 @@ export function registerProcessActionRoutes(
 						required: field.required === true,
 						minLength: field.minLength ?? null,
 						maxLength: field.maxLength ?? null,
-						defaultValue: profileDefault ?? declaredDefault ?? null,
+						defaultValue: saved?.[fieldId] ?? profileDefault ?? declaredDefault ?? null,
 						choices: choicesResult.ok ? (choicesResult.choices[fieldId] ?? []) : [],
 					};
 				},

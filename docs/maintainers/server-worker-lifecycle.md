@@ -42,7 +42,11 @@ Only the running attempt linked to the accepted start can record a terminal resu
 
 During an LLM turn, automatic handler, or LLM preparation, `worker.integration_tool_request` validates the active turn record, selected turn, project, and tool authorization, replaying identical tool-call identities across reconnects. When stopped, `worker.integration_tool_cancel` aborts `ctx.signal`; committed external writes are not rolled back (see [External writes](../extensions/external-writes-and-adapters.md#typed-external-writes)).
 
-A model readiness failure retains the selected profile and provenance before worker acceptance. Automatic recovery rechecks the captured selection under current policy without reranking; operator retry prepares anew and may refresh inherited choices. Accepted work keeps its capture. Classification labels and automatic-candidate flags are server-only selection metadata, not worker configuration or adoption-fingerprint inputs.
+The process and its reserved start share one model decision per availability revision. A readiness failure keeps the selected profile and provenance on both records. After a restart, the status cache continues from the highest revision on current preparation failures so a later restoration can wake a waiting start.
+
+Automatic startup recovery checks the captured profile under the process lock. If a prepared start encounters a readiness failure during recovery, the next automatic retry reuses the original inputs, including the settings snapshot and resource digest. An operator retry starts a new recovery episode and can refresh inherited choices. Accepted work keeps its capture.
+
+Classification labels and automatic-candidate flags only affect server selection. They do not enter worker configuration or adoption fingerprints.
 
 ### Execution inspection and session snapshots
 

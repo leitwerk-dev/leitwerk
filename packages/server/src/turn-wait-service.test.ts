@@ -23,7 +23,7 @@ import {
 	createFixtureProcess,
 	createProcessGraphRegistry,
 } from "./test-helpers/process-fixtures.js";
-import { createModelAvailabilitySnapshot } from "./test-helpers/process-model-fixtures.js";
+import { createTestTurnStart } from "./test-helpers/process-model-fixtures.js";
 import { prepareSuccessfulLlmTurnStarts } from "./test-helpers/turn-start-preflight-fixtures.js";
 import { createTurnWaitService } from "./turn-wait-service.js";
 
@@ -32,7 +32,6 @@ function setup(
 	kind: "automatic" | "llm" = "automatic",
 	overrides: Partial<ExtensionProcessDefinition> = {},
 ) {
-	const deps = createOwnedTestDeps();
 	const definition = {
 		...createFixtureProcess({
 			id: "wait_fixture",
@@ -52,7 +51,9 @@ function setup(
 	config.pi.default_model_profile = "fixture-profile";
 	config.pi.model_profiles = [
 		{ id: "fixture-profile", provider: "fixture-provider", model_id: "fixture-model" },
+		{ id: "first", provider: "test", model_id: "one" },
 	];
+	const deps = createOwnedTestDeps({ config });
 	const supervisor = createFakeWorkerSupervisor();
 	const engine = createProcessEngine({
 		...deps,
@@ -61,10 +62,6 @@ function setup(
 			processGraphs,
 			processActionRegistry: registry,
 		}),
-		getModelAvailabilitySnapshot: () =>
-			createModelAvailabilitySnapshot([
-				{ profileId: "fixture-profile", providerId: "fixture-provider", modelId: "fixture-model" },
-			]),
 		processGraphs,
 		processOperations: createProcessOperationCoordinator(),
 		getSupervisor: () => supervisor,
@@ -454,6 +451,49 @@ describe("server-owned turn readiness", () => {
 		expect(s.read().lifecycleStatus).toBe("waiting");
 		expect(predicate).toHaveBeenCalledTimes(2);
 		expect(s.counts()).toEqual([0, 0, 0, 0]);
+	});
+
+	it.each([
+		["action_override", "fixture-profile"],
+		["instance_default", null],
+	] as const)("uses %s when an operator retries a failed wait during bootstrap recovery", async (source, nextTurnModelProfileId) => {
+		let broken = true;
+		const s = setup(() => {
+			if (broken) throw new Error("Invalid configuration");
+			return true;
+		}, "llm");
+		const { id } = s.process;
+		const start = s.deps.turnStarts.create(createTestTurnStart({ instanceId: id, turnId: "work" }));
+		s.deps.processes.update(id, {
+			selectedTurnId: "work",
+			lifecycleStatus: "active",
+			currentExecution: { kind: "worker_start", id: start.id },
+		});
+		await s.engine.recordWorkerFailure(id, { errorCode: "startup_timeout", message: "Timed out" });
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			vi.advanceTimersByTime(31_000);
+			await s.engine.retryStartupAutomatically(id, start.id);
+		} finally {
+			vi.useRealTimers();
+		}
+		const service = s.service();
+		await service.poll();
+		expect(pendingTurnWait(s.read())?.status).toBe("error");
+		broken = false;
+		expect((await s.engine.retryProcess(id, { nextTurnModelProfileId })).ok).toBe(true);
+		await service.poll();
+		const admitted = s.read();
+		expect(admitted).toMatchObject({
+			lifecycleStatus: "active",
+			selectedTurnModelProfileId: "fixture-profile",
+			selectedTurnModelSource: source,
+		});
+		const current = admitted.currentExecution?.id ?? "";
+		expect(s.deps.turnStarts.getById(current)?.state.automaticRetry).toMatchObject({
+			episodeStartRecordId: current,
+			starts: 1,
+		});
 	});
 
 	it.each([

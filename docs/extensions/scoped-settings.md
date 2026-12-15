@@ -33,7 +33,8 @@ Core renders forms from field metadata: text, multi-line text, single select, mo
 
 Set `executionPurpose` on `llmTurn` or `mappedLlmTurn` to the `id` of a declared `ExecutionPurposeDefinition`.
 
-- Preparation resolves the model and declared settings together when creating each `TurnStartRecord` (including operator retries), capturing values, contributing scopes, schema versions, and override revisions.
+- Preparation captures the values, scopes, schema versions and override revisions of `settingKeys`. It also captures `modelSettingKey` when that setting supplies the model.
+- If model readiness blocks the first preparation, automatic recovery keeps the chosen profile and reads the current `settingKeys`. It includes the current `modelSettingKey` only if you explicitly listed it in `settingKeys`.
 - Workers receive the immutable `ScopedSettingsSnapshot` as `ctx.scopedSettings`. Settings never inject text into system prompts automatically.
 - Edits to settings affect future starts and inherited scheduled runs; prepared starts, active turns, worker recovery, and external-write replays retain their captured snapshot.
 - A schema-version mismatch or invalid stored value blocks preparation with the setting key and remediation details.

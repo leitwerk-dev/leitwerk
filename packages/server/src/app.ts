@@ -479,6 +479,10 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		modelProviderCredentials.initialize();
 		const modelStatusCache = createModelStatusCache({
 			registry: modelProviderRegistry,
+			// Restorations after a restart must be newer than starts still waiting for a model.
+			initialRevision: repos.turnStarts
+				.listCurrentPreparationFailures()
+				.reduce((latest, { state }) => Math.max(latest, state.availabilityRevision ?? 0), 0),
 			modelProfiles: config.pi.model_profiles,
 			credentialStatus:
 				opts.modelProviderCredentialStatus ??
@@ -680,6 +684,14 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		const modelRefreshWork = new Set<Promise<void>>();
 		let modelStatusRefreshTimer: NodeJS.Timeout | null = null;
 		let futureExecutionLifecycle: FutureExecutionLifecycle;
+		async function recoverProcesses(profileIds?: ReadonlySet<string>) {
+			await recoverModelAvailabilityFailures({
+				turnStarts: baseDeps.turnStarts,
+				commands: processEngine,
+				profileIds,
+				logger: app.log,
+			});
+		}
 		async function refreshModelStatusAndApplyTransitions(): Promise<void> {
 			const snapshot = await modelStatusCache.refresh();
 			await applyProcessModelAvailabilityTransitions({
@@ -690,18 +702,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 						profileIds,
 					});
 				},
-				recoverProcesses: async (profileIds) => {
-					await recoverModelAvailabilityFailures({
-						processes: baseDeps.processes,
-						turnStarts: baseDeps.turnStarts,
-						commands: processEngine,
-						policy: processModelPolicy,
-						availability: snapshot,
-						cause: "availability_transition",
-						profileIds,
-						logger: app.log,
-					});
-				},
+				recoverProcesses,
 			});
 		}
 		startHooks.push(() => {
@@ -738,15 +739,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 					availability: modelStatusCache.snapshot(),
 				});
 				assertOpen();
-				await recoverModelAvailabilityFailures({
-					processes: baseDeps.processes,
-					turnStarts: baseDeps.turnStarts,
-					commands: processEngine,
-					policy: processModelPolicy,
-					availability: modelStatusCache.snapshot(),
-					cause: "startup_reconciliation",
-					logger: app.log,
-				});
+				await recoverProcesses();
 				assertOpen();
 				await reconcilePersistedProcessModelIntegrity({
 					processes: baseDeps.processes,
@@ -823,13 +816,11 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 						registry: modelProviderRegistry,
 						processActionRegistry,
 						mappedRuns: baseDeps.mappedRuns,
-						modelStatusCache,
 						piContributions: extensionCatalog.piContributions,
 						bundleCache: piResourceBundles,
 						projects: baseDeps.projects,
 						processSkills: baseDeps.processSkills,
 						scopedSettings,
-						processModelPolicy,
 					},
 					...args,
 				),

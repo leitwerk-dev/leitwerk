@@ -1,39 +1,56 @@
 import { VERSION as PI_RUNTIME_VERSION } from "@earendil-works/pi-coding-agent";
-import { ADMIN_ACTOR, type ProcessInstance, type TurnStartRecord } from "@leitwerk-dev/domain";
+import { ADMIN_ACTOR, type TurnStartRecord } from "@leitwerk-dev/domain";
 import { defineModelProvider } from "@leitwerk-dev/process-sdk";
 import { verifyCanonicalPiResourceBundle } from "@leitwerk-dev/worker-protocol";
-import { describe, expect, it } from "vitest";
+import Fastify from "fastify";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createModelStatusCache } from "./model-providers/model-status-cache.js";
 import { createModelProviderRegistry } from "./model-providers/registry.js";
 import { createPiResourceBundleCache } from "./pi-resources/index.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessEngine } from "./process-engine/engine.js";
-import { Mutation } from "./process-engine/mutation.js";
 import { prepareCreatedTurnStarts } from "./process-engine/turn-start-preflight.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
+import { registerProcessActionRoutes } from "./routes/process-actions.js";
+import type { RouteDeps } from "./routes/process-route-helpers.js";
 import { createFakeWorkerSupervisor } from "./test-helpers/fake-worker-supervisor.js";
 import { ownedProviderSet } from "./test-helpers/model-provider-fixtures.js";
 import { createOwnedTestDeps } from "./test-helpers/owned-test-deps.js";
-import { createTestTurnStart } from "./test-helpers/process-model-fixtures.js";
 import {
 	createSettingsFixture,
 	model,
 	repositoryLabel,
 } from "./test-helpers/scoped-settings-fixtures.js";
 
-async function setup() {
+const startupTimeout = { errorCode: "startup_timeout", message: "Timed out" };
+afterEach(() => vi.useRealTimers());
+
+function preparedStart({ state }: TurnStartRecord) {
+	if (state.kind !== "starting" || state.start.kind !== "llm")
+		throw new Error("Expected a prepared LLM start");
+	return state.start;
+}
+
+async function setup(defaultModelProfileId?: string) {
 	const store = createOwnedTestDeps();
 	const fixture = await createSettingsFixture(store);
+	let firstAvailability: "available" | "unavailable" = "available";
 	const provider = defineModelProvider({
 		id: "test",
+		options: { fields: { account: { label: "Account" } } },
 		parseConfig: () => ({ config: {} }),
 		worker: { kind: "builtin_pi_provider", providerId: "test" },
-		models: async () =>
-			["one", "two"].map((modelId) => ({ modelId, availability: "available" as const })),
+		models: async () => [
+			{ modelId: "one", availability: firstAvailability },
+			{ modelId: "two", availability: "available" as const },
+		],
 		secrets: () => ({}),
 	});
 	const registry = createModelProviderRegistry({
-		sets: [ownedProviderSet(provider, "settings-test", "@test/settings")],
+		sets: [
+			ownedProviderSet(provider, "settings-test", "@test/settings"),
+			ownedProviderSet({ ...provider, id: "replacement" }),
+		],
 		piContributions: [],
 		extensionConfig: { "settings-test": {} },
 		modelProfiles: fixture.config.pi.model_profiles,
@@ -45,65 +62,114 @@ async function setup() {
 		credentialStatus: () => ({ available: true, revision: null }),
 	});
 	await modelStatusCache.refresh();
+	const processActionRegistry = buildProcessActionRegistry(fixture.catalog);
 	const deps = {
+		processActionRegistry,
 		config: fixture.config,
 		registry,
-		modelStatusCache,
 		piContributions: [],
 		bundleCache: createPiResourceBundleCache(),
 		projects: fixture.repos.projects,
 		processSkills: fixture.repos.processSkills,
-		processModelPolicy: fixture.policy,
 		scopedSettings: fixture.settings,
 	};
-	const write = (key: string, value: unknown) =>
-		fixture.settings.write({
+	function write(key: string, value: unknown, rawSchemaVersion?: number) {
+		const change = {
 			subjectId: "instance",
 			key,
 			value,
 			reset: false,
-			expectedRevision: fixture.repos.scopedSettings.getOverride("instance", key)?.revision ?? 0,
+			expectedRevision: store.scopedSettings.getOverride("instance", key)?.revision ?? 0,
 			actor: ADMIN_ACTOR,
-		});
-	function prepare(
-		process: ProcessInstance,
-		startKind: TurnStartRecord["startKind"] = "selected_turn",
-	) {
-		const mutation = new Mutation(process);
-		mutation.start = createTestTurnStart({
-			id: crypto.randomUUID(),
-			instanceId: process.id,
-			proposedTurnRecordId: crypto.randomUUID(),
-			startKind,
-		});
-		return {
-			mutation,
-			start: mutation.start,
-			done: prepareCreatedTurnStarts(deps, mutation),
 		};
+		if (rawSchemaVersion !== undefined)
+			return store.scopedSettings.write({
+				...change,
+				schemaVersion: rawSchemaVersion,
+				mode: "replace",
+			});
+		return fixture.settings.write(change);
 	}
-	function createCommands() {
-		const registry = buildProcessActionRegistry(fixture.catalog);
-		const supervisor = createFakeWorkerSupervisor();
-		return createProcessEngine({
-			...store,
-			config: fixture.config,
-			processOperations: createProcessOperationCoordinator(),
-			getSupervisor: () => supervisor,
-			processGraphs: fixture.catalog.processes,
-			getProcessActionRegistry: () => registry,
-			processModelPolicy: fixture.policy,
-			getModelAvailabilitySnapshot: () => modelStatusCache.snapshot(),
-			prepareTurnStarts: (...args) => prepareCreatedTurnStarts(deps, ...args),
-		});
+	const process = store.processes.create({
+		processId: "settings_process",
+		selectedTurnId: "review",
+		lifecycleStatus: "waiting",
+		stateJson: "{}",
+		paramsJson: "{}",
+		defaultModelProfileId,
+	});
+	const { id } = process;
+	const supervisor = createFakeWorkerSupervisor();
+	const preparing = Promise.withResolvers<void>();
+	const commands = createProcessEngine({
+		...store,
+		config: fixture.config,
+		processOperations: createProcessOperationCoordinator(),
+		getSupervisor: () => supervisor,
+		processGraphs: fixture.catalog.processes,
+		getProcessActionRegistry: () => processActionRegistry,
+		processModelPolicy: fixture.policy,
+		getModelAvailabilitySnapshot: () => modelStatusCache.snapshot(),
+		prepareTurnStarts: (...args) => {
+			preparing.resolve();
+			return prepareCreatedTurnStarts(deps, ...args);
+		},
+	});
+	function currentStart() {
+		const execution = store.processes.getById(id)?.currentExecution;
+		const start = execution?.kind === "worker_start" && store.turnStarts.getById(execution.id);
+		if (!start) throw new Error("Missing current worker start");
+		return start;
 	}
-	return { ...fixture, deps, write, prepare, createCommands };
+	async function proceed() {
+		expect((await commands.executeProcessAction(id, "proceed", {})).ok).toBe(true);
+		return currentStart();
+	}
+	function setFirstAvailability(status: typeof firstAvailability) {
+		firstAvailability = status;
+		return modelStatusCache.refresh();
+	}
+	async function failBootstrap(legacy = false) {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		write(model.key, "first");
+		const start = await proceed();
+		const prepared = preparedStart(start);
+		if (legacy) {
+			delete prepared.modelSelectionProvenance;
+			store.turnStarts.compareAndSetState({
+				id: start.id,
+				expectedKind: "starting",
+				state: { kind: "starting", start: prepared },
+			});
+		}
+		expect(await commands.recordWorkerFailure(id, startupTimeout)).toMatchObject({ ok: true });
+		// Let the bootstrap backoff elapse and refresh expired provider status.
+		vi.advanceTimersByTime(31_000);
+		await modelStatusCache.refresh();
+		return { id: start.id, prepared };
+	}
+	return {
+		...fixture,
+		deps,
+		modelStatusCache,
+		write,
+		process,
+		commands,
+		supervisor,
+		currentStart,
+		proceed,
+		setFirstAvailability,
+		failBootstrap,
+		preparing: preparing.promise,
+	};
 }
 
 describe("scoped settings at the turn preparation boundary", () => {
-	it("records the Docker fallback profile in a prepared LLM start while retaining explicit choices", async () => {
-		const fixture = await setup();
-		const { config, catalog, repos, deps } = fixture;
+	it.each([
+		"docker_vm",
+		"generic",
+	])("prepares the %s worker profile for a Docker turn", async (expected) => {
+		const { config, catalog, proceed } = await setup();
 		config.workers.runner = "kubernetes";
 		if (!config.kubernetes) throw new Error("Expected Kubernetes config");
 		config.kubernetes.docker = { worker_runtime_profile: "docker_vm" };
@@ -114,42 +180,20 @@ describe("scoped settings at the turn preparation boundary", () => {
 		const definition = catalog.processes.get("settings_process");
 		if (!definition) throw new Error("Expected process definition");
 		definition.runtime = { docker: true };
-		const process = repos.processes.create({ processId: definition.id, selectedTurnId: "run" });
-		const processActionRegistry = buildProcessActionRegistry(catalog);
-		for (const expected of ["docker_vm", "generic"]) {
-			if (expected === "generic") {
-				config.process_configs ??= {};
-				config.process_configs[definition.id] = {
-					...config.process_configs[definition.id],
-					turn_configs: config.process_configs[definition.id]?.turn_configs ?? {},
-					worker_runtime_profile: "generic",
-				};
-			}
-			const mutation = new Mutation(process);
-			mutation.start = createTestTurnStart({ instanceId: process.id, turnId: "run" });
-			expect(await prepareCreatedTurnStarts({ ...deps, processActionRegistry }, mutation)).toEqual({
-				ok: true,
-			});
-			expect(mutation.start.state).toMatchObject({
-				kind: "starting",
-				start: { kind: "llm", workerRuntimeProfileId: expected },
-			});
+		if (expected === "generic") {
+			config.process_configs ??= {};
+			config.process_configs[definition.id] = {
+				...config.process_configs[definition.id],
+				turn_configs: config.process_configs[definition.id]?.turn_configs ?? {},
+				worker_runtime_profile: "generic",
+			};
 		}
+		expect(preparedStart(await proceed()).workerRuntimeProfileId).toBe(expected);
 	});
 
 	it("records the installed Pi runtime version in prepared resource snapshots", async () => {
-		const { repos, prepare, deps } = await setup();
-		const process = repos.processes.create({
-			processId: "settings_process",
-			selectedTurnId: "run",
-		});
-		const pending = prepare(process);
-		expect(await pending.done).toEqual({ ok: true });
-		if (pending.start.state.kind !== "starting") {
-			throw new Error("Expected prepared turn start");
-		}
-		const start = pending.start.state.start;
-		if (start.kind !== "llm") throw new Error("Expected LLM start");
+		const { proceed, deps } = await setup();
+		const start = preparedStart(await proceed());
 		const bundle = deps.bundleCache.get(start.piResourceSnapshotDigest);
 		if (!bundle) throw new Error("Expected resource bundle");
 		const generated = verifyCanonicalPiResourceBundle(bundle.bytes).find(
@@ -165,157 +209,244 @@ describe("scoped settings at the turn preparation boundary", () => {
 		repositoryLabel,
 		model,
 	])("recovers corrected $key settings on an operator startup retry", async (definition) => {
-		const { repos, settings, write, createCommands } = await setup();
-		const commands = createCommands();
-		const process = repos.processes.create({
-			processId: "settings_process",
-			selectedTurnId: "review",
-			lifecycleStatus: "waiting",
-			stateJson: "{}",
-			paramsJson: "{}",
-		});
-		repos.scopedSettings.write({
-			subjectId: "instance",
-			key: definition.key,
-			value: definition.defaultValue,
-			schemaVersion: 2,
-			mode: "replace",
-			reset: false,
-			expectedRevision: 0,
-			actor: ADMIN_ACTOR,
-		});
-		expect((await commands.executeProcessAction(process.id, "proceed", {})).ok).toBe(true);
-		const first = repos.turnStarts.listByInstance(process.id)[0];
+		const { repos, write, commands, process, proceed, currentStart } = await setup();
+		write(definition.key, definition.defaultValue, 2);
+		const first = await proceed();
 		expect(first.state).toMatchObject({
 			kind: "preparation_failed",
 			code: "invalid_model_configuration",
 		});
 		expect((await commands.retryStartup(process.id, first.id)).ok).toBe(true);
-		const blockedProcess = repos.processes.getById(process.id);
-		if (blockedProcess?.currentExecution?.kind !== "worker_start") throw new Error("Missing start");
-		const blocked = repos.turnStarts.getById(blockedProcess.currentExecution.id);
-		if (!blocked) throw new Error("Missing blocked start");
+		const blocked = currentStart();
 		expect(blocked.state).toMatchObject({
 			kind: "preparation_failed",
 			code: "invalid_model_configuration",
 		});
-		write(definition.key, definition.key === model.key ? "second" : "Corrected report label");
+		const value = definition.key === model.key ? "second" : "Corrected report label";
+		write(definition.key, value);
 		expect((await commands.retryStartup(process.id, blocked.id)).ok).toBe(true);
-		const recovered = repos.processes.getById(process.id);
-		if (recovered?.currentExecution?.kind !== "worker_start") throw new Error("Missing start");
-		expect(recovered.lifecycleStatus).toBe("active");
-		expect(repos.turnStarts.getById(recovered.currentExecution.id)?.state).toMatchObject({
-			kind: "starting",
-			start: { scopedSettings: settings.capture(recovered, "run", definition.key === model.key) },
-		});
+		expect(repos.processes.getById(process.id)?.lifecycleStatus).toBe("active");
+		expect(preparedStart(currentStart()).scopedSettings?.values).toContainEqual(
+			expect.objectContaining({ key: definition.key, value }),
+		);
 		expect(repos.turnStarts.getById(first.id)?.state).toEqual(first.state);
 		expect(repos.turnRecords.listByInstance(process.id)).toEqual([
 			expect.objectContaining({ turnId: "review", turnType: "human", status: "succeeded" }),
 		]);
 	});
-	it("captures model and settings together, retains recovery snapshots, and resolves edits for a new operator retry", async () => {
-		const { repos, write, prepare, deps, policy, catalog } = await setup();
-		const process = repos.processes.create({
-			processId: "settings_process",
-			selectedTurnId: "run",
-		});
+
+	it("captures settings together and applies later edits to an operator retry", async () => {
+		const { repos, write, proceed, preparing, policy, process, commands, currentStart } =
+			await setup();
 		write(model.key, "second");
 		write(repositoryLabel.key, "Before preparation");
-		const first = prepare(process);
-		// Resource assembly yields; edits during it belong only to a later start.
+		const pending = proceed();
+		await Promise.race([preparing, pending]);
+		// Resource assembly yields. Edits during it belong to the next start.
 		write(model.key, "first");
 		write(repositoryLabel.key, "After preparation");
-		expect(await first.done).toEqual({ ok: true });
-		const retained = repos.turnStarts.create(first.start);
-		expect(retained.state).toMatchObject({
-			kind: "starting",
-			start: {
-				model: { profileId: "second" },
-				scopedSettings: {
-					values: expect.arrayContaining([
-						expect.objectContaining({ key: model.key, value: "second" }),
-						expect.objectContaining({ key: repositoryLabel.key, value: "Before preparation" }),
-					]),
-				},
-			},
-		});
-		const fingerprint = policy.fingerprint({ process, currentStart: retained });
-
-		const recovery = new Mutation(process);
-		recovery.start = createTestTurnStart({
-			instanceId: process.id,
-			startKind: "startup_retry",
-			state: {
-				...retained.state,
-				automaticRetry: { episodeStartRecordId: retained.id, starts: 2, nextRetryAt: null },
-			},
-		});
-		const processActionRegistry = buildProcessActionRegistry(catalog);
-		processActionRegistry.resolveContextData = () => {
-			throw new Error("The replacement must reuse its prepared outcome contract");
+		const retained = await pending;
+		const original = preparedStart(retained);
+		expect(original.model.profileId).toBe("second");
+		expect(original.scopedSettings?.values).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ key: model.key, value: "second" }),
+				expect.objectContaining({ key: repositoryLabel.key, value: "Before preparation" }),
+			]),
+		);
+		const fingerprint = () => {
+			const current = repos.processes.getById(process.id);
+			if (!current) throw new Error("Missing process");
+			return policy.fingerprint({ process: current, currentStart: currentStart() });
 		};
-		expect(await prepareCreatedTurnStarts({ ...deps, processActionRegistry }, recovery)).toEqual({
+		const initial = fingerprint();
+		expect(await commands.recordWorkerFailure(process.id, startupTimeout)).toMatchObject({
 			ok: true,
 		});
-		expect(recovery.start.state).toMatchObject(retained.state);
-		const currentStart = repos.turnStarts.getById(retained.id);
-		if (!currentStart) throw new Error("Missing retained start");
-		expect(policy.fingerprint({ process, currentStart })).toBe(fingerprint);
-		const retry = prepare(process, "retry");
-		expect(await retry.done).toEqual({ ok: true });
-		expect(retry.start).toMatchObject({
-			state: {
-				kind: "starting",
-				start: {
-					model: { profileId: "first" },
-					scopedSettings: {
-						values: expect.arrayContaining([
-							expect.objectContaining({ key: repositoryLabel.key, value: "After preparation" }),
-						]),
-					},
-				},
-			},
+		expect(fingerprint()).toBe(initial);
+		expect((await commands.retryStartup(process.id, retained.id)).ok).toBe(true);
+		const retry = preparedStart(currentStart());
+		expect(retry.model.profileId).toBe("first");
+		expect(retry.scopedSettings?.values).toContainEqual(
+			expect.objectContaining({ key: repositoryLabel.key, value: "After preparation" }),
+		);
+		expect(repos.processes.getById(process.id)?.selectedTurnModelProfileId).toBe("first");
+	});
+
+	it("reuses a prepared start even when the edited scoped default is malformed", async () => {
+		const { process, commands, deps, write, failBootstrap, currentStart } = await setup();
+		const { id, prepared } = await failBootstrap();
+		write(model.key, "second", 2);
+		deps.processActionRegistry.resolveContextData = () => {
+			throw new Error("The replacement must reuse its prepared outcome contract");
+		};
+		expect(await commands.retryStartupAutomatically(process.id, id)).toMatchObject({
+			ok: true,
+			data: { status: "retried" },
+		});
+		expect(preparedStart(currentStart())).toEqual(prepared);
+	});
+
+	it.each([
+		false,
+		true,
+	])("restores a prepared model through a readiness failure (legacy: %s)", async (legacy) => {
+		const s = await setup();
+		const { id } = s.process;
+		const { id: failedId, prepared } = await s.failBootstrap(legacy);
+		const source = legacy ? "legacy_persisted" : "scoped_purpose_default";
+		s.write(model.key, "second");
+		s.write(repositoryLabel.key, "Edited after preparation");
+		const { revision } = await s.setFirstAvailability("unavailable");
+		expect(await s.commands.retryStartupAutomatically(id, failedId)).toMatchObject({
+			ok: true,
+			data: { status: "waiting_for_model" },
+		});
+		const parked = s.currentStart();
+		expect(parked.state).toMatchObject({
+			kind: "preparation_failed",
+			code: "model_unavailable",
+			requestedModelProfileId: "first",
+			modelSelectionProvenance: { kind: "inherited", source },
+			availabilityRevision: revision,
+		});
+		expect(s.supervisor.spawnCalls).toEqual([id]);
+		expect(s.supervisor.getWorker(id)).toBeUndefined();
+		expect(s.repos.turnRecords.listByInstance(id)).toEqual([
+			expect.objectContaining({ turnType: "human", turnId: "review" }),
+		]);
+		expect(s.repos.processes.getById(id)).toMatchObject({
+			lifecycleStatus: "error",
+			selectedTurnModelProfileId: "first",
+			selectedTurnModelKind: "inherited",
+			selectedTurnModelSource: source,
+		});
+		s.deps.bundleCache.gc();
+		await s.setFirstAvailability("available");
+		expect(
+			await s.commands.retryStartupAutomatically(id, parked.id, {
+				availabilityCause: "availability_transition",
+			}),
+		).toMatchObject({
+			ok: true,
+			data: { status: "retried" },
+		});
+		expect(preparedStart(s.currentStart())).toEqual(prepared);
+		expect(s.deps.bundleCache.has(prepared.piResourceSnapshotDigest)).toBe(true);
+		expect(s.supervisor.spawnCalls).toEqual([id, id]);
+	});
+
+	it("offers the same provider options in the retry form as in preflight", async () => {
+		const s = await setup();
+		const app = Fastify();
+		onTestFinished(() => app.close());
+		registerProcessActionRoutes(
+			app,
+			{
+				...s.repos,
+				config: s.config,
+				processModelPolicy: s.policy,
+				modelStatusCache: s.modelStatusCache,
+				modelProviderRegistry: s.deps.registry,
+				modelProviderCredentialStatus: () => ({ available: true, revision: null }),
+			} as RouteDeps,
+			{} as Parameters<typeof registerProcessActionRoutes>[2],
+		);
+		const account = async () => {
+			const res = await app.inject(
+				`/api/processes/${s.process.id}/model-profiles/first/provider-options`,
+			);
+			expect(res.statusCode).toBe(200);
+			return res.json().fields[0].defaultValue;
+		};
+		const profile = s.config.pi.model_profiles[0];
+		profile.provider_options = { account: "saved" };
+		await s.failBootstrap();
+		profile.provider_options = { account: "default" };
+		expect(await account()).toBe("saved");
+		profile.provider = "replacement";
+		expect(await account()).toBe("default");
+	});
+
+	it.each([
+		"direct",
+		"after wait",
+	])("keeps saved options with their provider on manual retry (%s)", async (mode) => {
+		const s = await setup();
+		const profile = s.config.pi.model_profiles[0];
+		profile.provider_options = { account: "old" };
+		const failed = await s.failBootstrap();
+		if (mode === "after wait") {
+			await s.setFirstAvailability("unavailable");
+			await s.commands.retryStartupAutomatically(s.process.id, failed.id);
+		}
+		profile.provider = "replacement";
+		profile.provider_options = { account: "new" };
+		await s.setFirstAvailability("available");
+		expect((await s.commands.retryStartup(s.process.id, s.currentStart().id)).ok).toBe(true);
+		expect(preparedStart(s.currentStart())).toMatchObject({
+			model: { providerId: "replacement" },
+			providerOptions: { account: "new" },
+		});
+	});
+
+	it("stops automatic recovery even when the changed provider is unavailable", async () => {
+		const s = await setup();
+		const failed = await s.failBootstrap();
+		s.config.pi.model_profiles[0].provider = "replacement";
+		await s.setFirstAvailability("unavailable");
+		expect(await s.commands.retryStartupAutomatically(s.process.id, failed.id)).toMatchObject({
+			ok: true,
+			data: { status: "blocked" },
+		});
+		expect(s.currentStart().state).toMatchObject({ code: "invalid_model_configuration" });
+		expect(s.supervisor.spawnCalls).toEqual([s.process.id]);
+	});
+
+	it("requires an operator retry if the prepared profile now points to another model", async () => {
+		const s = await setup();
+		const { id } = s.process;
+		const profile = s.config.pi.model_profiles[0];
+		profile.provider_options = { account: "review" };
+		const failed = await s.failBootstrap();
+		await s.setFirstAvailability("unavailable");
+		await s.commands.retryStartupAutomatically(id, failed.id);
+		const parked = s.currentStart();
+		profile.model_id = "two";
+		delete profile.provider_options;
+		await s.setFirstAvailability("available");
+		await s.commands.retryStartupAutomatically(id, parked.id, {
+			availabilityCause: "startup_reconciliation",
+		});
+		const blocked = s.currentStart();
+		expect(blocked.state).toMatchObject({
+			kind: "preparation_failed",
+			code: "invalid_model_configuration",
+		});
+		expect(s.supervisor.spawnCalls).toEqual([id]);
+		expect((await s.commands.retryStartup(id, blocked.id)).ok).toBe(true);
+		expect(preparedStart(s.currentStart())).toMatchObject({
+			model: { profileId: "first", modelId: "two" },
+			providerOptions: { account: "review" },
 		});
 	});
 
 	it("parks invalid required settings without sending a worker start", async () => {
-		const { repos, prepare } = await setup();
-		const process = repos.processes.create({
-			processId: "settings_process",
-			selectedTurnId: "run",
-		});
-		repos.scopedSettings.write({
-			subjectId: "instance",
-			key: repositoryLabel.key,
-			value: 123,
-			mode: "replace",
-			reset: false,
-			expectedRevision: 0,
-			schemaVersion: 1,
-			actor: ADMIN_ACTOR,
-		});
-		const pending = prepare(process);
-		expect(await pending.done).toEqual({ ok: true });
-		expect(pending.mutation.process.lifecycleStatus).toBe("error");
-		expect(pending.mutation.worker).toBeUndefined();
-		expect(pending.start).toMatchObject({
-			state: {
-				kind: "preparation_failed",
-				code: "invalid_model_configuration",
-				safeSummary: expect.stringContaining("Correct"),
-			},
+		const { repos, process, proceed, supervisor, write } = await setup();
+		write(repositoryLabel.key, 123, 1);
+		const failed = await proceed();
+		expect(repos.processes.getById(process.id)?.lifecycleStatus).toBe("error");
+		expect(supervisor.spawnCalls).toEqual([]);
+		expect(failed.state).toMatchObject({
+			kind: "preparation_failed",
+			code: "invalid_model_configuration",
+			safeSummary: expect.stringContaining("Correct"),
 		});
 	});
+
 	it("uses the current model and repository label when dispatching a scheduled action", async () => {
-		const { repos, policy, deps, write, createCommands } = await setup();
-		const commands = createCommands();
-		const process = repos.processes.create({
-			processId: "settings_process",
-			selectedTurnId: "review",
-			lifecycleStatus: "waiting",
-			stateJson: "{}",
-			paramsJson: "{}",
-		});
+		const { repos, policy, modelStatusCache, write, commands, process, currentStart } =
+			await setup();
 		write(model.key, "first");
 		write(repositoryLabel.key, "When scheduled");
 		const scheduled = repos.futureExecutions.create({
@@ -333,98 +464,66 @@ describe("scoped settings at the turn preparation boundary", () => {
 			kind: "process_turn",
 			process,
 			turnId: "run",
-			availability: deps.modelStatusCache.snapshot(),
+			availability: modelStatusCache.snapshot(),
 		});
 		expect(preview).toMatchObject({ ok: true, selection: { modelProfileId: "second" } });
-		expect(
-			(
-				await commands.executeProcessAction(
-					process.id,
-					"proceed",
-					{},
-					{
-						source: "scheduled",
-						scheduledExecutionId: scheduled.id,
-						consumeScheduledExecutionOnSuccess: true,
-					},
-				)
-			).ok,
-		).toBe(true);
+		const dispatch = await commands.executeProcessAction(
+			process.id,
+			"proceed",
+			{},
+			{
+				source: "scheduled",
+				scheduledExecutionId: scheduled.id,
+				consumeScheduledExecutionOnSuccess: true,
+			},
+		);
+		expect(dispatch.ok).toBe(true);
 		expect(repos.futureExecutions.getById(scheduled.id)).toBeNull();
-		const current = repos.processes.getById(process.id)?.currentExecution;
-		if (current?.kind !== "worker_start")
-			throw new Error("Scheduled action did not dispatch a worker start");
-		const prepared = repos.turnStarts.getById(current.id)?.state;
-		if (!prepared || !("start" in prepared) || prepared.start?.kind !== "llm")
-			throw new Error("Scheduled action did not prepare its LLM turn");
-		expect(prepared.start.model.profileId).toBe("second");
-		expect(
-			prepared.start.scopedSettings?.values.find((setting) => setting.key === repositoryLabel.key)
-				?.value,
-		).toBe("When dispatched");
+		const dispatched = preparedStart(currentStart());
+		expect(dispatched.model.profileId).toBe("second");
+		expect(dispatched.scopedSettings?.values).toContainEqual(
+			expect.objectContaining({ key: repositoryLabel.key, value: "When dispatched" }),
+		);
 	});
 
-	it("keeps the captured model through automatic readiness recovery after a settings edit", async () => {
-		const { repos, deps, write } = await setup();
-		const process = repos.processes.create({
-			processId: "settings_process",
-			selectedTurnId: "run",
+	it.each([
+		"automatic",
+		"operator",
+	])("recovers model readiness after an edit on %s retry", async (mode) => {
+		const { process, commands, write, proceed, currentStart, setFirstAvailability } = await setup();
+		write(model.key, "first");
+		await setFirstAvailability("unavailable");
+		const failed = await proceed();
+		expect(failed.state).toMatchObject({
+			kind: "preparation_failed",
+			code: "model_unavailable",
+			requestedModelProfileId: "first",
 		});
 		write(model.key, "second");
-		for (const automatic of [true, false]) {
-			const mutation = new Mutation(process);
-			mutation.start = createTestTurnStart({
-				instanceId: process.id,
-				startKind: "startup_retry",
-				state: {
-					kind: "preparation_failed",
-					requestedModelProfileId: "first",
-					modelSelectionProvenance: { kind: "inherited", source: "catalog_default" },
-					providerOptions: {},
-					code: "model_required",
-					safeSummary: "Retry preparation",
-					...(automatic
-						? {
-								automaticRetry: {
-									episodeStartRecordId: "previous",
-									starts: 2,
-									nextRetryAt: null,
-								},
-							}
-						: {}),
-				},
-			});
-			expect(await prepareCreatedTurnStarts(deps, mutation)).toEqual({ ok: true });
-			expect(mutation.start).toMatchObject({
-				state: {
-					kind: "starting",
-					start: { model: { profileId: automatic ? "first" : "second" } },
-				},
-			});
-		}
+		write(repositoryLabel.key, "Edited before recovery");
+		await setFirstAvailability("available");
+		const automatic = mode === "automatic";
+		const result = automatic
+			? await commands.retryStartupAutomatically(process.id, failed.id, {
+					availabilityCause: "availability_transition",
+				})
+			: await commands.retryStartup(process.id, failed.id);
+		const expected = automatic ? "first" : "second";
+		expect(result).toMatchObject({ ok: true, process: { selectedTurnModelProfileId: expected } });
+		const start = preparedStart(currentStart());
+		expect(start.model.profileId).toBe(expected);
+		const settings = start.scopedSettings?.values;
+		expect(settings).toContainEqual(
+			expect.objectContaining({ key: repositoryLabel.key, value: "Edited before recovery" }),
+		);
+		expect(settings?.find(({ key }) => key === model.key)?.value).toBe(
+			automatic ? undefined : "second",
+		);
 	});
 
 	it("allows explicit models to supersede an incompatible unused scoped model default", async () => {
-		const { repos, prepare } = await setup();
-		const process = repos.processes.create({
-			processId: "settings_process",
-			selectedTurnId: "run",
-			defaultModelProfileId: "first",
-		});
-		repos.scopedSettings.write({
-			subjectId: "instance",
-			key: model.key,
-			value: "removed-profile",
-			mode: "replace",
-			reset: false,
-			expectedRevision: 0,
-			schemaVersion: 1,
-			actor: ADMIN_ACTOR,
-		});
-		const pending = prepare(process);
-		expect(await pending.done).toEqual({ ok: true });
-		expect(pending.start).toMatchObject({
-			state: { kind: "starting", start: { model: { profileId: "first" } } },
-		});
+		const { write, proceed } = await setup("first");
+		write(model.key, "removed-profile", 1);
+		expect(preparedStart(await proceed()).model.profileId).toBe("first");
 	});
 });

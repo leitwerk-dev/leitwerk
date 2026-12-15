@@ -14,7 +14,11 @@ import type {
 } from "@leitwerk-dev/protocol";
 import { completeLaunchWhenReady, failLaunchRun } from "./launch-pipeline.js";
 import { pendingTurnWait } from "./process-engine/turn-wait-state.js";
-import { automaticStartupRecovery, startupRetryState } from "./startup-retry-policy.js";
+import {
+	automaticStartupRecovery,
+	startupModelInput,
+	startupRetryState,
+} from "./startup-retry-policy.js";
 
 export interface StartupEvidenceInput {
 	process: ProcessInstance;
@@ -63,7 +67,7 @@ export function buildStartupRecovery(
 		(start.state.kind !== "preparation_failed" && start.state.kind !== "bootstrap_failed")
 	)
 		return null;
-	const resolvedStart = "start" in start.state ? start.state.start : null;
+	const model = startupModelInput(start.state);
 	return {
 		automaticRetry: automaticStartupRecovery(
 			start,
@@ -72,18 +76,8 @@ export function buildStartupRecovery(
 		startRecordId: start.id,
 		kind: start.state.kind,
 		action: start.state.kind === "bootstrap_failed" ? "retry_startup" : "choose_model",
-		defaultModelProfileId:
-			start.state.kind === "preparation_failed"
-				? start.state.requestedModelProfileId
-				: resolvedStart?.kind === "llm"
-					? resolvedStart.model.profileId
-					: null,
-		providerOptions:
-			start.state.kind === "preparation_failed"
-				? { ...start.state.providerOptions }
-				: resolvedStart?.kind === "llm"
-					? { ...resolvedStart.providerOptions }
-					: {},
+		defaultModelProfileId: model.requestedModelProfileId,
+		providerOptions: { ...model.providerOptions },
 		title:
 			start.state.kind === "bootstrap_failed"
 				? "Worker startup failed"

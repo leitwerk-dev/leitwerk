@@ -13,7 +13,7 @@ import {
 import {
 	existingTurnSelectionFromProcess,
 	modelConfigurationFromLaunchInput,
-	modelConfigurationFromProcess,
+	modelConfigurationFromPersistedInput,
 } from "./input.js";
 import type {
 	PolicyProfile,
@@ -107,7 +107,10 @@ export function projectPolicy(
 			};
 		});
 	const projectProfiles = (turnId?: string) => {
+		const fixed = turnId && policy?.purposeProfileIdsByTurn[turnId];
 		const projected = catalog.map(({ source, option }) => {
+			if (fixed && fixed !== source.id)
+				return { ...option, policyReason: `This turn uses the fixed model ${fixed}` };
 			const rejections = policy ? profileRejections(policy, source, turnId) : [];
 			const policyReason =
 				rejections.map((r) => `${r.code} (${r.values.join(", ")}) from ${r.origin}`).join("; ") ||
@@ -150,7 +153,7 @@ export function projectPolicy(
 	const configuration =
 		request.kind === "launcher_preview"
 			? modelConfigurationFromLaunchInput(processId, request.modelConfig)
-			: modelConfigurationFromProcess(request.process);
+			: modelConfigurationFromPersistedInput(request.process);
 	if (configuration.kind === "invalid") {
 		return {
 			state: { kind: "blocked", issues: configuration.issues },
@@ -172,15 +175,7 @@ export function projectPolicy(
 	const turns = [...(policy?.llmTurnIds ?? [])].map((turnId) => {
 		const instanceModelProfileId = configuration.turnProfileIds.get(turnId) ?? null;
 		const processConfigModelProfileId = trimToNull(policy?.turnProfileIds[turnId]);
-		const resolved = resolveTurn(
-			snapshot,
-			configuration,
-			turnId,
-			false,
-			{ kind: "none" },
-			{ kind: "inherit" },
-			request.availability,
-		);
+		const resolved = resolveTurn(snapshot, configuration, turnId, request.availability);
 		return {
 			turnId,
 			explanation: resolved.skippedPreferences?.length

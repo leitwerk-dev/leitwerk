@@ -59,15 +59,16 @@ const recoveryProfiles = $derived(
 	modelConfiguration.profilesByTurn?.[selectedTurn?.turnId ?? ""] ??
 		modelConfiguration.availableProfiles,
 );
-const inheritedRecoveryModel = $derived(
-	modelConfiguration.turns.find((turn) => turn.turnId === selectedTurn?.turnId)
-		?.effectiveModelProfileId ?? null,
+const recoveryTurn = $derived(
+	modelConfiguration.turns.find((turn) => turn.turnId === selectedTurn?.turnId),
 );
+const inheritedRecoveryModel = $derived(recoveryTurn?.effectiveModelProfileId ?? null);
 const recoveryModel = $derived(
-	modelConfiguration.effectiveSelectedTurn?.source === "action_override" ||
+	recoveryTurn?.fixedModelProfileId ??
+		(modelConfiguration.effectiveSelectedTurn?.source === "action_override" ||
 		modelConfiguration.effectiveSelectedTurn?.source === "launch_override"
-		? modelConfiguration.effectiveSelectedTurn.modelProfileId
-		: inheritedRecoveryModel,
+			? modelConfiguration.effectiveSelectedTurn.modelProfileId
+			: inheritedRecoveryModel),
 );
 
 const retryGroups = $derived(
@@ -185,7 +186,6 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 				modelProfiles={recoveryProfiles}
 				defaultModelProfileId={recoveryModel}
                 inheritedModelProfileId={inheritedRecoveryModel}
-				defaultProviderOptions={recovery.providerOptions}
 				onContinue={(prompt, modelProfileId, providerOptions) =>
 					actionsController.continueFailedTurn(
 						recovery.turnRecordId,
