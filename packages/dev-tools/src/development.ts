@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { run } from "./command.js";
+import { coreStatus } from "./core-checkout.js";
 import {
 	assertSelection,
 	type DevelopmentOptions,
@@ -52,9 +53,7 @@ export async function runDevelopment(
 	const root = workspaceRoot(options);
 	const selection = assertSelection(options);
 	if (command === "core:status") {
-		console.info(
-			selection.mode === "local" ? `Local core: ${selection.checkout}` : "Released npm packages",
-		);
+		console.info(coreStatus(root, selection.mode === "local" ? selection.checkout : undefined));
 		return;
 	}
 	if (!["dev", "build", "typecheck", "test:full"].includes(command))
