@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchSandbox } from "@leitwerk-dev/dev-sandbox/launcher";
 import { selectSandbox } from "./composition.js";
+import { coreEnvironment } from "./core-checkout.js";
 import { assertSelection, compositionPath, type DevelopmentOptions } from "./selection.js";
 
 /**
@@ -33,7 +34,7 @@ export async function runSandbox(options: DevelopmentOptions, args: string[]): P
 			`--composition=${manifest}`,
 			...args,
 		],
-		{ cwd: selection.checkout, stdio: "inherit" },
+		{ cwd: selection.checkout, env: coreEnvironment(), stdio: "inherit" },
 	);
 	const ignore = () => {};
 	process.on("SIGINT", ignore);

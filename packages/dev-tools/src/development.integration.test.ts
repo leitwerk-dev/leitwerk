@@ -71,7 +71,7 @@ function coreFixture() {
 		version: "1.0.0",
 		private: true,
 		workspaces: ["packages/*"],
-		scripts: { build: 'node -e ""' },
+		scripts: { build: "git rev-parse --show-toplevel > node_modules/built-from" },
 	});
 	json("seed/packages/sdk/package.json", { name: "@leitwerk-dev/example-sdk", version: "1.0.0" });
 	json("seed/packages/tools/package.json", { name: "@leitwerk-dev/dev-tools", version: "1.0.0" });
@@ -237,7 +237,11 @@ describe("extension development commands", () => {
 		vi.stubEnv("GIT_WORK_TREE", root);
 		vi.stubEnv("GIT_INDEX_FILE", path.join(root, ".git/index"));
 
-		const checkout = await prepareCheckout(root, path.join(root, "core"), options);
+		await runDevelopment("core:use-local", options);
+		const checkout = path.join(root, ".leitwerk-base");
+		expect(readFileSync(path.join(checkout, "node_modules/built-from"), "utf8").trim()).toBe(
+			checkout,
+		);
 		expect(coreStatus(root, checkout)).toContain(`Checkout: development ${source}`);
 		expect(git(root, "rev-parse", "HEAD")).toBe(head);
 		expect(git(root, "status", "--porcelain", "--untracked-files=no")).toBe("");

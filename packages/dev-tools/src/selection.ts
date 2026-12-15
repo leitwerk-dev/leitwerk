@@ -16,7 +16,7 @@ import path from "node:path";
 import { stringify } from "yaml";
 import { run } from "./command.js";
 import { loadWorkspaceComposition } from "./composition.js";
-import { prepareCheckout } from "./core-checkout.js";
+import { coreEnvironment, prepareCheckout } from "./core-checkout.js";
 import { isInside, packageDirectory, readJson, workspacePackages } from "./workspace.js";
 
 const scope = "@leitwerk-dev";
@@ -214,8 +214,8 @@ function activateLocal(options: DevelopmentOptions, root: string, checkout: stri
 	}
 }
 
-const install = (cwd: string) =>
-	run("npm", ["ci", "--include=dev", "--no-audit", "--no-fund"], { cwd });
+const install = (cwd: string, env = process.env) =>
+	run("npm", ["ci", "--include=dev", "--no-audit", "--no-fund"], { cwd, env });
 
 export async function useLocal(options: DevelopmentOptions): Promise<void> {
 	const root = workspaceRoot(options);
@@ -225,9 +225,8 @@ export async function useLocal(options: DevelopmentOptions): Promise<void> {
 	const checkout = await prepareCheckout(root, directory, options);
 	writeSelection(root, { mode: "switching", checkout });
 	await install(root);
-	await install(checkout);
-	const env = { ...process.env };
-	delete env.LEITWERK_COMPOSITION_PATH;
+	const env = coreEnvironment();
+	await install(checkout, env);
 	await run("npm", ["run", "build"], { cwd: checkout, env });
 	await run("npm", ["run", "--if-present", "build:ext-ui"], { cwd: checkout, env });
 	activateLocal(options, root, checkout);

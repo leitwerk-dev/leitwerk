@@ -92,10 +92,11 @@ works without a release lock.
 `--checkout PATH` and `--repository URL` select a different checkout and clone
 source. Use a Git credential helper or SSH for private repositories. SSH URLs
 may include a username. Omit passwords, HTTPS user information, query strings
-and fragments from clone URLs. When invoked from a Git hook, the CLI ignores
-the hook's repository paths and index. Your Git configuration and authentication
-settings still apply. Existing checkouts retain their branch, commits and edits.
-The initial revision and repository arguments only apply to new checkouts.
+and fragments from clone URLs. When invoked from a Git hook, the CLI excludes
+the hook's repository paths and index from core commands and their npm scripts.
+Your Git configuration and authentication settings still apply. Existing
+checkouts retain their branch, commits and edits. The initial revision and
+repository arguments only apply to new checkouts.
 
 Keep released packages in the extension workspace. When migrating from `file:`
 dependencies, regenerate stale links in `package-lock.json` and verify `npm ci`

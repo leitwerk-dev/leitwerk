@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { run } from "./command.js";
-import { coreStatus } from "./core-checkout.js";
+import { coreEnvironment, coreStatus } from "./core-checkout.js";
 import {
 	assertSelection,
 	type DevelopmentOptions,
@@ -65,7 +65,7 @@ export async function runDevelopment(
 	if (selection.mode === "local") {
 		await run("npm", ["run", command], {
 			cwd: selection.checkout,
-			env: { ...process.env, LEITWERK_COMPOSITION_PATH: localComposition(root, selection) },
+			env: { ...coreEnvironment(), LEITWERK_COMPOSITION_PATH: localComposition(root, selection) },
 		});
 	} else if (command === "dev") {
 		await (await import("./dev.js")).develop(options);

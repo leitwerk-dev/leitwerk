@@ -15,7 +15,8 @@ import type { DevelopmentOptions } from "./selection.js";
 
 let localGitVars: string[] | undefined;
 
-function coreGitEnv() {
+/** Scope every core command, including Git invoked by npm scripts, to its checkout. @internal */
+export function coreEnvironment() {
 	// Hooks export repository paths. Keep the caller's Git configuration and credentials.
 	localGitVars ??= execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" })
 		.trim()
@@ -23,6 +24,7 @@ function coreGitEnv() {
 		.filter((key) => !key.startsWith("GIT_CONFIG"));
 	const env = { ...process.env };
 	for (const key of localGitVars) delete env[key];
+	delete env.LEITWERK_COMPOSITION_PATH;
 	return env;
 }
 
@@ -31,7 +33,7 @@ function git(cwd: string, ...args: string[]) {
 		cwd,
 		encoding: "utf8",
 		stdio: "pipe",
-		env: { ...coreGitEnv(), GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
+		env: { ...coreEnvironment(), GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
 	}).trim();
 }
 
@@ -75,7 +77,7 @@ async function cloneCore(root: string, checkout: string, options: DevelopmentOpt
 	mkdirSync(path.dirname(checkout), { recursive: true });
 	const temp = mkdtempSync(`${checkout}.clone-`);
 	try {
-		const env = coreGitEnv();
+		const env = coreEnvironment();
 		await run("git", ["clone", "--no-checkout", "--filter=blob:none", "--", repository, temp], {
 			cwd: root,
 			env,
