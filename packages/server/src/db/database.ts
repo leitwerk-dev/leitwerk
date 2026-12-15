@@ -18,9 +18,7 @@ export type LeitwerkDb = ReturnType<typeof drizzle>;
 
 /** @internal */
 export interface DatabaseOptions {
-	/** @internal */
 	sqlitePath: string;
-	/** @internal */
 	enableWAL?: boolean;
 }
 

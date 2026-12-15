@@ -51,17 +51,13 @@ export type {
 export interface FutureExecutionLifecycleDeps extends FutureExecutionExecutorDeps {
 	/** @internal */
 	turnRecords: RepositoryBundle["turnRecords"];
-	/** @internal */
 	launcherService?: ProcessLauncherService;
-	/** @internal */
 	launcherRecentValues?: LauncherRecentValuesService;
-	/** @internal */
 	assertRuntimeAvailable?: (processId: string) => Promise<void>;
 }
 
 /** @internal */
 export interface FutureExecutionLifecycleOptions {
-	/** @internal */
 	now?: () => Date;
 }
 
@@ -138,21 +134,15 @@ export type CancelFutureExecutionOutcome =
 
 /** @internal */
 export interface FutureExecutionDueItemOutcome {
-	/** @internal */
 	futureExecutionId: string;
-	/** @internal */
 	kind: FutureExecutionItemOutcome["kind"] | "unexpected_error";
-	/** @internal */
 	error?: string;
 }
 
 /** @internal */
 export interface FutureExecutionDueBatchOutcome {
-	/** @internal */
 	kind: "batch_completed";
-	/** @internal */
 	asOf: string;
-	/** @internal */
 	items: FutureExecutionDueItemOutcome[];
 }
 

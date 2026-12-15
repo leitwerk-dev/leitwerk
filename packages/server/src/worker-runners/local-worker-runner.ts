@@ -29,7 +29,6 @@ export interface LocalWorkerRunnerOptions {
 	cwd?: string;
 	/** Process storage roots used by the read-only session exporter. @internal */
 	processWorkspacesDir?: string;
-	/** @internal */
 	treeFilesDir?: string;
 	/** Explicit acknowledgement that Docker processes inherit host Docker authority. @internal */
 	allowHostDocker?: boolean;

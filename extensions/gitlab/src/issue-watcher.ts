@@ -15,12 +15,9 @@ export const gitlabPollTickMs = 5_000;
 
 /** @public */
 export interface GitLabIssueWatcherConfig extends GitLabSelection {
-	/** @public */
 	profile: string;
 	/** @public */ gitSshProfile?: string;
-	/** @public */
 	pollInterval: string;
-	/** @public */
 	labels: {
 		/** @public */ trigger: string /** @public */;
 		/** @public */
@@ -29,14 +26,10 @@ export interface GitLabIssueWatcherConfig extends GitLabSelection {
 }
 /** @public */
 export interface GitLabIssueWatcherEvent {
-	/** @public */
 	profile: string;
 	/** @public */ gitSshProfile?: string;
-	/** @public */
 	repository: GitLabProject;
-	/** @public */
 	issue: GitLabIssue;
-	/** @public */
 	labels: {
 		/** @public */ trigger: string /** @public */;
 		/** @public */

@@ -26,7 +26,6 @@ export type GitHubReviewClient = Pick<GitHubClient, keyof GitHubClient>;
 export interface GitHubIntegration {
 	/** @public */
 	profiles?(): readonly string[];
-	/** @public */
 	client(profile: string): GitHubClientLike;
 }
 

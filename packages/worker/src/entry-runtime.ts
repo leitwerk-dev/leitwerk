@@ -121,37 +121,21 @@ function getRuntimeCatalog(): Promise<ExtensionCatalog> {
 
 /** @internal */
 export interface WorkerEntryRuntimeOverrides extends Partial<WorkerRuntimeConfig> {
-	/** @internal */
 	piFactory?: PiTreeHandleFactory;
-	/** @internal */
 	gitOps?: RunRootGitOps;
-	/** @internal */
 	developmentTools?: WorkerRuntimeAdapters["developmentTools"];
-	/** @internal */
 	transport?: WorkerIpc;
-	/** @internal */
 	sessionSnapshots?: WorkerSessionSnapshotExchange;
-	/** @internal */
 	resultImageTools?: WorkerRuntimeAdapters["resultImageTools"];
-	/** @internal */
 	scheduler?: WorkerRuntimeScheduler;
-	/** @internal */
 	beforeTurnBootstrap?: WorkerRuntimeAdapters["beforeTurnBootstrap"];
-	/** @internal */
 	stderr?: NodeJS.WritableStream;
-	/** @internal */
 	onConnectionDiagnostic?: (message: string) => void;
-	/** @internal */
 	env?: NodeJS.ProcessEnv;
-	/** @internal */
 	exit?: (code: number) => void;
-	/** @internal */
 	extensionEvents?: WorkerRuntimeAdapters["extensionEvents"];
-	/** @internal */
 	resolveWorkerProcess?: WorkerRuntimeAdapters["resolveWorkerProcess"];
-	/** @internal */
 	extensionCatalog?: ExtensionCatalog | Promise<ExtensionCatalog>;
-	/** @internal */
 	workerExtensionApi?: WorkerExtensionAPI;
 }
 

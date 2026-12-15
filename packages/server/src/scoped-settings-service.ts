@@ -68,80 +68,57 @@ type Project = Pick<
 
 /** @internal */
 interface ProcessScopeContext {
-	/** @internal */
 	context: SettingsContext;
-	/** @internal */
 	subjects: Array<{
 		/** @internal */
 		project: Project;
 		/** @internal */
 		subject: SettingsSubject;
 	}>;
-	/** @internal */
 	explanations: string[];
 }
 /** @internal */
 interface ProcessSettingsPreview {
-	/** @internal */
 	turnId: string;
-	/** @internal */
 	settings: ScopedSettingsSnapshot | null;
-	/** @internal */
 	error: string | null;
 }
 /** Read-only model references without repository discovery or choice providers. @internal */
 export interface ScopedModelReference {
-	/** @internal */
 	key: string;
-	/** @internal */
 	label: string;
 	/** Null for extension-defined defaults. @internal */
 	subjectId: string | null;
-	/** @internal */
 	modelProfileId: string | null;
 	/** Invalid schema, version, or override mode; never includes raw values. @internal */
 	invalid: boolean;
 }
 /** @internal */
 export interface ScopedSettingsService extends ScopedSettingsResolver {
-	/** @internal */
 	modelReferences(): ScopedModelReference[];
-	/** @internal */
 	capture(
 		process: SubjectProcess,
 		turnId: string,
 		includeModelDefault?: boolean,
 	): ScopedSettingsSnapshot | undefined;
-	/** @internal */
 	modelDefault(
 		processId: string,
 		turnId: string,
 		process?: SubjectProcess,
 		plan?: ProcessLaunchPlan,
 	): string | null;
-	/** @internal */
 	preview(subjectId: string, draft?: SettingsDraft): Promise<SettingsPreview>;
-	/** @internal */
 	choices(subjectId: string, key: string, search?: string): Promise<SettingFieldView["choices"]>;
-	/** @internal */
 	write(change: SettingsChange): SettingsOverride;
-	/** @internal */
 	listScopes(): SettingsScopesResponse;
-	/** @internal */
 	overview(scopeType: string): Promise<SettingsOverviewResponse>;
-	/** @internal */
 	forProcess(process: SubjectProcess): ProcessScopeContext;
-	/** @internal */
 	forLaunch(plan: ProcessLaunchPlan): ProcessScopeContext;
-	/** @internal */
 	previewProcess(process: SubjectProcess): ProcessSettingsPreview[];
-	/** @internal */
 	definitions(): Array<
 		Pick<SettingFieldView, "key" | "owner" | "schemaVersion" | "scopes" | "merge" | "form">
 	>;
-	/** @internal */
 	refresh(): Promise<SettingsScopesResponse>;
-	/** @internal */
 	previewDraft(change: Omit<SettingsChange, "expectedRevision">): Promise<SettingsPreview>;
 }
 /** @internal */

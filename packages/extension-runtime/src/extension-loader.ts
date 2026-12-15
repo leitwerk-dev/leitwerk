@@ -45,11 +45,8 @@ export interface DiscoveredExtensionEntry extends Omit<LoadedExtensionModule, "m
 
 /** @internal */
 export interface DiscoveredPiContribution {
-	/** @internal */
 	workerEntryPath?: string;
-	/** @internal */
 	serverEntryPath?: string;
-	/** @internal */
 	resources: {
 		/** @internal */
 		skillDirectories: string[];
@@ -72,25 +69,19 @@ export interface LoadedExtensionModule {
 	pi?: DiscoveredPiContribution;
 	/** Package-contained generated skill-pack manifest. @internal */
 	skillPackPath?: string;
-	/** @public */
 	module: LeitwerkExtensionModule;
 }
 
 /** @internal */
 export interface CatalogPiContribution extends DiscoveredPiContribution {
-	/** @internal */
 	ownerExtensionId: string;
-	/** @internal */
 	packageName: string;
 }
 
 /** @internal */
 export interface OwnedModelProviderSet {
-	/** @internal */
 	ownerExtensionId: string;
-	/** @internal */
 	packageName: string;
-	/** @internal */
 	resolve: NonNullable<LeitwerkExtensionModule["modelProviders"]>;
 }
 
@@ -98,9 +89,7 @@ export interface OwnedModelProviderSet {
 export interface ExtensionCatalog {
 	/** @internal */
 	readonly events: EventBus;
-	/** @public */
 	readonly modules: readonly LoadedExtensionModule[];
-	/** @public */
 	readonly processes: ReadonlyMap<string, CompiledProcess>;
 	/** @internal */
 	readonly toolRenderers: ReadonlyMap<string, ToolCallRendererDefinition>;
@@ -116,9 +105,7 @@ export interface ExtensionCatalog {
 
 /** @internal */
 export interface ResolveExtensionEntriesOptions {
-	/** @internal */
 	startDir?: string;
-	/** @internal */
 	sources?: readonly string[];
 }
 

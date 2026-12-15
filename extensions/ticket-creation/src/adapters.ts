@@ -62,9 +62,7 @@ export async function listTicketDestinations(
 
 /** @internal */
 export interface TicketCreationConfig {
-	/** @internal */
 	enabled: boolean;
-	/** @internal */
 	defaultLabels: string[];
 }
 

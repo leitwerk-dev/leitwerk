@@ -10,9 +10,7 @@ import {
 
 /** @internal */
 export interface ProcessStateJsonParseContext {
-	/** @internal */
 	label?: string;
-	/** @internal */
 	processId?: string;
 }
 

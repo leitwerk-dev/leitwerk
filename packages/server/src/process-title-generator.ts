@@ -30,13 +30,11 @@ export type ProcessTitleStatus = "pending" | "completed" | "failed";
 
 /** @internal */
 export interface ProcessTitleLogger {
-	/** @internal */
 	warn(message: string, details?: Record<string, unknown>): void;
 }
 
 /** @internal */
 export interface ProcessTitleGenerator {
-	/** @internal */
 	queueProcessTitleGeneration(input: {
 		/** @internal */
 		processId: string;
@@ -45,7 +43,6 @@ export interface ProcessTitleGenerator {
 		/** @internal */
 		launchRunId?: string;
 	}): void;
-	/** @internal */
 	queueFutureExecutionTitleGeneration(input: {
 		/** @internal */
 		futureExecutionId: string;
@@ -54,19 +51,14 @@ export interface ProcessTitleGenerator {
 		/** @internal */
 		expectedPayloadJson?: string;
 	}): void;
-	/** @internal */
 	getProcessTitleStatus?(processId: string, launchRunId?: string): ProcessTitleStatus | null;
-	/** @internal */
 	close?(): Promise<void>;
 }
 
 /** @internal */
 interface ProcessTitleProviderOptions {
-	/** @internal */
 	timeoutMs?: number;
-	/** @internal */
 	maxRetries?: number;
-	/** @internal */
 	maxRetryDelayMs: number;
 }
 
@@ -105,7 +97,6 @@ export type FutureExecutionTitleApplier = (input: {
 
 /** @internal */
 export interface ProcessTitleGeneratorRuntimeDeps {
-	/** @internal */
 	generateTitle(input: {
 		/** @internal */
 		provider: string;
@@ -118,12 +109,10 @@ export interface ProcessTitleGeneratorRuntimeDeps {
 		/** @internal */
 		providerOptions: ProcessTitleProviderOptions;
 	}): Promise<string>;
-	/** @internal */
 	defer(work: () => void): {
 		/** @internal */
 		unref?(): void;
 	};
-	/** @internal */
 	schedule(
 		work: () => void,
 		delayMs: number,

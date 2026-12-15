@@ -11,31 +11,18 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface CreateProcessLeafOutcomeSnapshotInput {
-	/** @internal */
 	id?: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	leafEntryId: string;
-	/** @internal */
 	turnRecordId?: string | null;
-	/** @internal */
 	rendererId?: string | null;
-	/** @internal */
 	schemaVersion?: number | null;
-	/** @internal */
 	props?: Record<string, unknown> | null;
-	/** @internal */
 	fallbackMarkdown?: string | null;
-	/** @internal */
 	status: ProcessLeafOutcomeSnapshotStatus;
-	/** @internal */
 	warningCode?: string | null;
-	/** @internal */
 	warningMessage?: string | null;
-	/** @internal */
 	anchoredAt: string;
-	/** @internal */
 	createdAt?: string;
 }
 

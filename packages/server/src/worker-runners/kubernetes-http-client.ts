@@ -74,13 +74,9 @@ interface KubernetesApiObject extends Partial<KubernetesResource> {
 
 /** @internal */
 export interface KubernetesHttpApiClientOptions {
-	/** @internal */
 	apiServerUrl?: string;
-	/** @internal */
 	bearerToken?: string;
-	/** @internal */
 	caFile?: string;
-	/** @internal */
 	pollIntervalMs?: number;
 }
 

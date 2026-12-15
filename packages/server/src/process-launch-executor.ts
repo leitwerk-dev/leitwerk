@@ -104,33 +104,21 @@ export interface CommittedLaunchReplay {
 
 /** @internal */
 export interface PreparedResolvedLaunch {
-	/** @internal */
 	processId: string;
-	/** @internal */
 	launcherId: string;
-	/** @internal */
 	launcherInput: Record<string, unknown>;
-	/** @internal */
 	modelConfig: LauncherModelConfigDefaults;
-	/** @internal */
 	launchPlan: ProcessLaunchPlan;
-	/** @internal */
 	selectedSkillIds: readonly string[];
-	/** @internal */
 	resourceSelections: readonly SkillSelection[];
-	/** @internal */
 	availability: ModelStatusCacheSnapshot;
 }
 
 /** @internal */
 export interface PrepareResolvedLaunchDeps {
-	/** @internal */
 	skills: RepositoryBundle["skills"];
-	/** @internal */
 	skillDefaults?: LaunchSkillDefaults;
-	/** @internal */
 	processModelPolicy: Pick<ServerProcessModelPolicy, "prepareLaunchPlan" | "project">;
-	/** @internal */
 	modelStatusCache: Pick<ModelStatusCache, "snapshot">;
 }
 

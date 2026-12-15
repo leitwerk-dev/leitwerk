@@ -47,31 +47,19 @@ export interface FutureExecutionExecutorDeps
 		| "handoffDedupKeys"
 		| "transaction"
 	> {
-	/** @internal */
 	skillDefaults?: LaunchSkillDefaults;
-	/** @internal */
 	turnRecords?: RepositoryBundle["turnRecords"];
-	/** @internal */
 	broadcaster: Broadcaster;
-	/** @internal */
 	commands: ProcessEngine;
-	/** @internal */
 	processOperations: ProcessOperationCoordinator;
-	/** @internal */
 	processTitles?: ProcessTitleGenerator;
-	/** @internal */
 	extensionHost?: ExtensionHost;
-	/** @internal */
 	processGraphs?: ProcessGraphRegistry;
-	/** @internal */
 	processActionRegistry?: ProcessActionRegistry;
 	/** Required for every server-owned scheduled execution. @internal */
 	processModelPolicy: ServerProcessModelPolicy;
-	/** @internal */
 	modelStatusCache: Pick<ModelStatusCache, "snapshot">;
-	/** @internal */
 	launchPipeline: LaunchPipeline;
-	/** @internal */
 	logger?: ProcessEngineLogger;
 }
 

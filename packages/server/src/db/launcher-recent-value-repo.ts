@@ -5,17 +5,11 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface LauncherRecentValue {
-	/** @internal */
 	id: string;
-	/** @internal */
 	launcherId: string;
-	/** @internal */
 	fieldId: string;
-	/** @internal */
 	value: string;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
 }
 

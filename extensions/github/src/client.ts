@@ -29,7 +29,6 @@ export class GitHubRepositoryScopeError extends Error {}
 
 /** @internal */
 export class GitHubSearchThrottle extends Error {
-	/** @internal */
 	readonly status = 429;
 	/** @internal */
 	constructor(/** @internal */ readonly retryAfterMs: number) {
@@ -42,9 +41,7 @@ export class GitHubThreadResolutionForbidden extends Error {}
 
 /** @internal */
 interface GitHubLabel {
-	/** @internal */
 	id: number;
-	/** @internal */
 	name: string;
 }
 
@@ -54,18 +51,14 @@ export interface GitHubRepository {
 	clone_url?: string;
 	/** @internal */
 	id?: number;
-	/** @public */
 	name: string;
 	/** @internal */
 	full_name: string;
-	/** @public */
 	owner: {
 		/** @public */
 		login: string;
 	};
-	/** @public */
 	ssh_url: string;
-	/** @public */
 	default_branch: string;
 	/** @internal */
 	html_url: string;
@@ -82,9 +75,7 @@ export interface GitHubGitIdentity {
 	profile: string;
 	/** @internal */
 	login: string;
-	/** @public */
 	name: string;
-	/** @public */
 	email: string;
 }
 /** @public */
@@ -95,12 +86,10 @@ export interface GitHubLabelEvent {
 	event: string;
 	/** @internal */
 	created_at?: string;
-	/** @public */
 	label?: {
 		/** @public */
 		name: string;
 	};
-	/** @public */
 	actor: {
 		/** @public */
 		login: string;
@@ -109,27 +98,18 @@ export interface GitHubLabelEvent {
 
 /** @internal */
 export interface GitHubProfile {
-	/** @internal */
 	apiBaseUrl: string;
-	/** @internal */
 	token: string;
-	/** @internal */
 	botLogin: string;
-	/** @internal */
 	allowedOrganization?: string;
-	/** @internal */
 	reviewerOnly?: boolean;
 }
 
 /** @public */
 export interface GitHubCheckSummary {
-	/** @public */
 	headSha: string;
-	/** @public */
 	status: "pending" | "success" | "failure";
-	/** @public */
 	total: number;
-	/** @public */
 	failed: Array<{
 		/** @internal */
 		name: string;
@@ -144,7 +124,6 @@ export interface GitHubCheckSummary {
 export interface GitHubRelease {
 	/** @internal */
 	id: number;
-	/** @public */
 	tag_name: string;
 	/** @internal */
 	target_commitish: string;
@@ -154,7 +133,6 @@ export interface GitHubRelease {
 	prerelease: boolean;
 	/** @internal */
 	html_url: string;
-	/** @public */
 	assets: Array<{
 		/** @public */
 		name: string;

@@ -16,9 +16,7 @@ export type ProviderJsonObject = {
 
 /** @public */
 export interface ConfiguredProviderModel {
-	/** @public */
 	readonly profileId: string;
-	/** @public */
 	readonly modelId: string;
 }
 
@@ -27,9 +25,7 @@ export type ProviderAvailability = "available" | "unavailable" | "stale";
 
 /** @public */
 export interface ProviderModelStatus {
-	/** @public */
 	readonly modelId: string;
-	/** @public */
 	readonly availability: ProviderAvailability;
 	/** Safe operator-facing reason. It must not contain credential material. @internal */
 	readonly safeReason?: string;
@@ -37,9 +33,7 @@ export interface ProviderModelStatus {
 
 /** @public */
 export interface ProviderCredentialStatus {
-	/** @public */
 	readonly available: boolean;
-	/** @public */
 	readonly revision: number | null;
 }
 
@@ -47,9 +41,7 @@ export interface ProviderCredentialStatus {
 export interface ModelProviderModelsContext<TConfig = unknown> {
 	/** @internal */
 	readonly config: TConfig;
-	/** @public */
 	readonly configuredModels: readonly ConfiguredProviderModel[];
-	/** @public */
 	readonly credentialStatus: ProviderCredentialStatus;
 }
 
@@ -71,19 +63,15 @@ export interface ProviderOptionChoicesContext<TConfig = unknown> {
 
 /** @internal */
 export interface ProviderOptionDefaultContext<TConfig = unknown> {
-	/** @internal */
 	readonly config: TConfig;
 }
 
 /** @public */
 export interface ProviderOptionField<TConfig = unknown> {
-	/** @public */
 	readonly label: string;
-	/** @public */
 	readonly required?: boolean;
 	/** @internal */
 	readonly minLength?: number;
-	/** @public */
 	readonly maxLength?: number;
 	/**
 	 * Explicit provider default. Dynamic choices are advisory and are never used
@@ -98,9 +86,7 @@ export interface ProviderOptionField<TConfig = unknown> {
 
 /** @public */
 export interface ProviderOptionsDefinition<TConfig = unknown> {
-	/** @public */
 	readonly fields: Readonly<Record<string, ProviderOptionField<TConfig>>>;
-	/** @public */
 	choices?(
 		ctx: ProviderOptionChoicesContext<TConfig>,
 	):
@@ -135,23 +121,16 @@ export function defineProviderOptions<TConfig = unknown>(
 
 /** @internal */
 export interface ProviderOptionsResolutionInput<TConfig = unknown> {
-	/** @internal */
 	readonly definition: ProviderOptionsDefinition<TConfig> | null | undefined;
-	/** @internal */
 	readonly config: TConfig;
-	/** @internal */
 	readonly explicit?: Readonly<Record<string, unknown>> | null;
-	/** @internal */
 	readonly profileDefaults?: Readonly<Record<string, unknown>> | null;
 }
 
 /** @internal */
 export interface ProviderOptionValidationIssue {
-	/** @internal */
 	readonly fieldId: string;
-	/** @internal */
 	readonly code: "unknown" | "not_string" | "too_short" | "too_long" | "required";
-	/** @internal */
 	readonly message: string;
 }
 
@@ -274,7 +253,6 @@ export interface ProviderWorkerConfigSchema<TValue extends ProviderJsonObject> {
 
 /** @public */
 export interface ProviderWorkerConfigContext<TConfig = unknown> {
-	/** @public */
 	readonly config: TConfig;
 	/** @internal */
 	readonly options: Readonly<Record<string, string>>;
@@ -285,11 +263,8 @@ export interface ProviderWorkerConfigDefinition<
 	TConfig = unknown,
 	TValue extends ProviderJsonObject = ProviderJsonObject,
 > {
-	/** @public */
 	readonly version: number;
-	/** @public */
 	readonly schema: ProviderWorkerConfigSchema<TValue>;
-	/** @public */
 	resolve(ctx: ProviderWorkerConfigContext<TConfig>): TValue;
 }
 
@@ -311,7 +286,6 @@ export interface PiWorkerReference<
 	TConfig = unknown,
 	TValue extends ProviderJsonObject = ProviderJsonObject,
 > {
-	/** @public */
 	readonly kind: "extension_pi_worker";
 	/** @internal */
 	readonly config?: ProviderWorkerConfigDefinition<TConfig, TValue>;
@@ -327,25 +301,15 @@ export interface PiServerReference {
 
 /** @public */
 export interface PiServerGenerateTextInput<TConfig = unknown> {
-	/** @public */
 	readonly providerId: string;
-	/** @public */
 	readonly modelId: string;
-	/** @public */
 	readonly thinkingLevel: string;
-	/** @public */
 	readonly prompt: string;
-	/** @public */
 	readonly systemPrompt: string;
-	/** @public */
 	readonly maxTokens: number;
-	/** @public */
 	readonly config: TConfig;
-	/** @public */
 	readonly options: Readonly<Record<string, string>>;
-	/** @public */
 	readonly secrets: Readonly<Record<string, string>>;
-	/** @public */
 	readonly request: {
 		/** @public */
 		readonly timeoutMs?: number;
@@ -358,7 +322,6 @@ export interface PiServerGenerateTextInput<TConfig = unknown> {
 
 /** Server-only provider boundary for title generation and future cheap LLM consumers. @public */
 export interface PiServerAdapter<TConfig = unknown> {
-	/** @public */
 	generateText(input: PiServerGenerateTextInput<TConfig>): Promise<string>;
 }
 
@@ -374,7 +337,6 @@ export function definePiServerAdapter<TConfig = unknown>(
 
 /** @public */
 export interface BuiltinPiProviderReference {
-	/** @public */
 	readonly kind: "builtin_pi_provider";
 	/** @internal */
 	readonly providerId: string;
@@ -382,7 +344,6 @@ export interface BuiltinPiProviderReference {
 
 /** @public */
 export interface ConfiguredPiProviderReference<TConfig = unknown> {
-	/** @public */
 	readonly kind: "configured_pi_provider";
 	/** @internal */
 	readonly providerId: string;
@@ -455,7 +416,6 @@ export type ModelProviderServer = PiServerReference | BuiltinPiProviderReference
 export interface ModelProviderSecretsContext<TConfig = unknown, TCredential = unknown> {
 	/** @internal */
 	readonly config: TConfig;
-	/** @public */
 	readonly credential: TCredential | null;
 	/** @internal */
 	readonly options: Readonly<Record<string, string>>;
@@ -481,13 +441,9 @@ export interface ModelProviderDefinition<
 	TCredential = unknown,
 	TWorkerConfig extends ProviderJsonObject = ProviderJsonObject,
 > {
-	/** @public */
 	readonly id: string;
-	/** @public */
 	parseConfig(raw: unknown): ParsedModelProviderConfig<TConfig, TCredential>;
-	/** @public */
 	readonly worker: ModelProviderWorker<TConfig, TWorkerConfig>;
-	/** @public */
 	readonly server?: ModelProviderServer;
 	/** Stable catalog metadata only. Must not probe availability or credentials; omitted support is unknown. @public */
 	capabilities?(input: {
@@ -496,15 +452,11 @@ export interface ModelProviderDefinition<
 		/** @public */
 		modelId: string;
 	}): Readonly<Record<string, boolean | "unknown">>;
-	/** @public */
 	models(
 		ctx: ModelProviderModelsContext<TConfig>,
 	): readonly ProviderModelStatus[] | Promise<readonly ProviderModelStatus[]>;
-	/** @public */
 	readonly options?: ProviderOptionsDefinition<TConfig>;
-	/** @public */
 	secrets(ctx: ModelProviderSecretsContext<TConfig, TCredential>): Readonly<Record<string, string>>;
-	/** @public */
 	readonly credential?: ModelProviderCredentialDefinition<TCredential>;
 }
 
@@ -528,7 +480,6 @@ export type ErasedModelProviderDefinition = ModelProviderDefinition<any, any, an
 
 /** @public */
 export interface ModelProviderSetEntry {
-	/** @public */
 	readonly definition: ErasedModelProviderDefinition;
 	/** Owner-scoped fragment passed to this provider's parseConfig(). @public */
 	readonly rawConfig: unknown;
@@ -544,30 +495,22 @@ export function defineModelProviders(resolve: ModelProviderSet): ModelProviderSe
 
 /** @public */
 export interface PiWorkerSecretBag {
-	/** @public */
 	get(key: string): string | undefined;
-	/** @public */
 	require(key: string): string;
-	/** @public */
 	keys(): readonly string[];
 }
 
 /** @public */
 export interface PiWorkerContributionContext {
-	/** @public */
 	readonly model: {
 		/** @public */
 		readonly providerId: string;
 		/** @public */
 		readonly modelId: string;
 	};
-	/** @public */
 	readonly options: Readonly<Record<string, string>>;
-	/** @public */
 	readonly workerConfig: ProviderJsonObject | null;
-	/** @public */
 	readonly secrets: PiWorkerSecretBag;
-	/** @public */
 	report(event: Readonly<Record<string, ProviderJsonValue>>): void;
 }
 

@@ -6,9 +6,7 @@ export type ForgejoClientLike = Pick<ForgejoClient, keyof ForgejoClient>;
 
 /** @public */
 export interface ForgejoIntegration {
-	/** @public */
 	profiles(): readonly string[];
-	/** @public */
 	client(profile: string): ForgejoClientLike;
 }
 

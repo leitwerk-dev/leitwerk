@@ -46,11 +46,8 @@ interface LiveTurnProjectionState {
 
 /** @internal */
 export interface LiveTurnProjectionEvent {
-	/** @internal */
 	eventType: string;
-	/** @internal */
 	data: WsEventPayloadRecord;
-	/** @internal */
 	fallbackTimestamp: string;
 }
 
@@ -76,13 +73,9 @@ export interface LiveTurnProjection extends TurnTraceProjection {
 
 /** @internal */
 export interface AppliedLiveTurnProjectionEvent {
-	/** @internal */
 	canonicalData: WsEventPayloadRecord;
-	/** @internal */
 	timestamp: string;
-	/** @internal */
 	toolCallId: string | null;
-	/** @internal */
 	toolName: string | null;
 	/** Aggregate usage without copying the full activity history. @internal */
 	usage: UsageSnapshot | null;

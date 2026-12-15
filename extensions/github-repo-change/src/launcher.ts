@@ -58,11 +58,8 @@ export function githubRepoChangeLaunchConfig(
 
 /** @public */
 export interface LauncherDependencies {
-	/** @public */
 	github: GitHubIntegration;
-	/** @public */
 	gitSsh: GitSshIntegration;
-	/** @public */
 	profileBindings?: ProfileBindings;
 }
 

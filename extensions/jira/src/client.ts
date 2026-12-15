@@ -102,21 +102,15 @@ export interface JiraTransition {
 
 /** @internal */
 export interface JiraCreateField {
-	/** @internal */
 	name: string;
-	/** @internal */
 	required: boolean;
-	/** @internal */
 	hasDefaultValue?: boolean;
-	/** @internal */
 	schema?: Record<string, unknown>;
-	/** @internal */
 	allowedValues?: unknown[];
 }
 
 /** @internal */
 export interface JiraCreateProject extends JiraProject {
-	/** @internal */
 	issuetypes: Array<{
 		/** @internal */
 		id: string;
@@ -135,7 +129,6 @@ export interface JiraClientLike extends Pick<JiraClient, keyof JiraClient> {}
 /** @internal */
 export interface JiraCreateMetadata {
 	/** @internal */ epicLinkField: string | null;
-	/** @internal */
 	issueTypes: {
 		/** @internal */
 		id: string;
@@ -158,7 +151,6 @@ export interface JiraCreateMetadata {
 
 /** @internal */
 export class JiraRequestError extends Error {
-	/** @internal */
 	readonly status: number;
 	/** @internal */
 	constructor(status: number) {

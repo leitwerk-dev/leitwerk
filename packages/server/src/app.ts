@@ -158,7 +158,6 @@ export interface AppOptions {
 		/** @internal */
 		timeoutMs?: number;
 	};
-	/** @public */
 	config?: LeitwerkConfig;
 	/** @internal */
 	db?: LeitwerkDb;
@@ -168,7 +167,6 @@ export interface AppOptions {
 	extensionCatalog?: ExtensionCatalog | Promise<ExtensionCatalog>;
 	/** @internal */
 	resolvedExtensionEntries?: readonly DiscoveredExtensionEntry[];
-	/** @public */
 	extensionLoadingStartDir?: string;
 	/** Runtime lane override for extension UI assets. @internal */
 	extensionUiRuntimeLane?: LeitwerkRuntimeLane;
@@ -197,9 +195,7 @@ export interface AppOptions {
 
 /** @public */
 export interface ServerListenOptions {
-	/** @public */
 	host?: string;
-	/** @public */
 	port?: number;
 	/** Only for unauthenticated loopback fixtures. @public */
 	useBoundAddressAsBaseUrl?: boolean;
@@ -207,15 +203,12 @@ export interface ServerListenOptions {
 
 /** @public */
 export interface ServerListenResult {
-	/** @public */
 	address: string;
-	/** @public */
 	port: number;
 }
 
 /** @public */
 export interface AppContext {
-	/** @public */
 	app: FastifyInstance;
 	/** @internal */
 	db: LeitwerkDb;
@@ -223,7 +216,6 @@ export interface AppContext {
 	broadcaster: Broadcaster;
 	/** @internal */
 	config: LeitwerkConfig;
-	/** @public */
 	deps: RouteDeps;
 	/** @internal */
 	modelProviderRegistry: ModelProviderRegistry;
@@ -241,11 +233,8 @@ export interface AppContext {
 	projectMutations: ProjectMutationService;
 	/** @internal */
 	ipcHandler: IpcHandler;
-	/** @public */
 	supervisor: WorkerSupervisor;
-	/** @public */
 	listen(options?: ServerListenOptions): Promise<ServerListenResult>;
-	/** @public */
 	close(): Promise<void>;
 	/** @internal */
 	isReady(): boolean;

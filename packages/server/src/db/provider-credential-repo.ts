@@ -6,15 +6,10 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface ProviderCredentialRecord {
-	/** @internal */
 	providerId: string;
-	/** @internal */
 	revision: number;
-	/** @internal */
 	payload: string;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
 }
 

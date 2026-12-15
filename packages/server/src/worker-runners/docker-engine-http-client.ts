@@ -28,9 +28,7 @@ export function isDockerEngineNotFoundError(error: unknown): boolean {
 
 /** @internal */
 export interface ParsedDockerEngineSocket {
-	/** @internal */
 	socketPath?: string;
-	/** @internal */
 	baseUrl?: URL;
 }
 
@@ -56,9 +54,7 @@ export function parseDockerEngineSocket(value: string): ParsedDockerEngineSocket
 
 /** @internal */
 export interface DockerEngineHttpClientOptions {
-	/** @internal */
 	socket: string;
-	/** @internal */
 	apiVersion?: string;
 }
 

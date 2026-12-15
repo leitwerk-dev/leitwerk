@@ -7,61 +7,37 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface PendingExternalSourceFire {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	armingId: string;
-	/** @internal */
 	turnId: string;
-	/** @internal */
 	externalActionId: string;
-	/** @internal */
 	sourceKind: string;
-	/** @internal */
 	input: Record<string, unknown>;
-	/** @internal */
 	event: Record<string, unknown>;
-	/** @internal */
 	mergeKey: string | null;
-	/** @internal */
 	queuedCount: number;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
 }
 
 /** @internal */
 export interface CreatePendingExternalSourceFireInput {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	armingId: string;
-	/** @internal */
 	turnId: string;
-	/** @internal */
 	externalActionId: string;
-	/** @internal */
 	sourceKind?: string;
-	/** @internal */
 	input?: Record<string, unknown>;
-	/** @internal */
 	event?: Record<string, unknown>;
-	/** @internal */
 	mergeKey?: string | null;
-	/** @internal */
 	queuedCount?: number;
 }
 
 /** @internal */
 export interface UpdatePendingExternalSourceFireInput {
-	/** @internal */
 	input?: Record<string, unknown>;
-	/** @internal */
 	event?: Record<string, unknown>;
-	/** @internal */
 	queuedCount?: number;
 }
 

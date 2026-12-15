@@ -5,25 +5,19 @@ const BLOCK_SIZE = 512;
 
 /** @internal */
 export interface PiResourceFile {
-	/** @internal */
 	path: string;
-	/** @internal */
 	content: Uint8Array;
 }
 
 /** @internal */
 export interface PiResourceBundle {
-	/** @internal */
 	digest: string;
-	/** @internal */
 	bytes: Uint8Array;
 }
 
 /** @internal */
 export interface ExtractedPiResourceFile {
-	/** @internal */
 	path: string;
-	/** @internal */
 	content: Uint8Array;
 }
 

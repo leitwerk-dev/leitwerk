@@ -74,11 +74,8 @@ export function createExternalSourcePollReporter(
 
 /** Effects of one poll, with caller-selected scheduling and event policy. @public */
 export interface ExternalSourcePollReporter {
-	/** @public */
 	poll(kind: string, read: (armed: ExternalSourceArmingLike) => Promise<void>): Promise<void>;
-	/** @public */
 	fire(armed: Arming, event: Record<string, unknown>, mergeKey: string): Promise<boolean>;
-	/** @public */
 	observe(
 		armed: Arming,
 		input: Pick<ExternalObservationInput, "observation" | "refreshError" | "state">,

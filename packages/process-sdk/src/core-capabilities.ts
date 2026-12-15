@@ -35,29 +35,17 @@ import type { ExternalWriteLogRepoLike, PublicationStore } from "./external-writ
 
 /** @internal */
 export interface ProcessCreateInputLike {
-	/** @internal */
 	processId?: ProcessInstance["processId"];
-	/** @internal */
 	selectedTurnId?: ProcessInstance["selectedTurnId"];
-	/** @internal */
 	lifecycleStatus?: ProcessInstance["lifecycleStatus"];
-	/** @internal */
 	title?: string | null;
-	/** @internal */
 	externalId?: string | null;
-	/** @internal */
 	externalUrl?: string | null;
-	/** @internal */
 	metadata?: Record<string, unknown> | null;
-	/** @internal */
 	defaultModelProfileId?: string | null;
-	/** @internal */
 	turnConfigsJson?: string | null;
-	/** @internal */
 	selectedTurnModelProfileId?: string | null;
-	/** @internal */
 	paramsJson?: string | null;
-	/** @internal */
 	stateJson?: string | null;
 }
 
@@ -67,7 +55,6 @@ export interface ProcessRepoLike {
 	create(input: ProcessCreateInputLike): ProcessInstance;
 	/** @internal */
 	getById(id: string): ProcessInstance | null;
-	/** @public */
 	listAll(): ProcessInstance[];
 	/** Startup-only compatibility migrations may rewrite persisted process position and state. @public */
 	update(
@@ -114,7 +101,6 @@ export interface ProcessProjectRepoLike {
 	}): ProcessProject;
 	/** @internal */
 	getByInstanceAndKey(instanceId: string, key: string): ProcessProject | null;
-	/** @public */
 	update(
 		id: string,
 		input: {
@@ -138,7 +124,6 @@ export interface ProcessProjectRepoLike {
 
 /** @public */
 export interface ProcessEventRepoLike {
-	/** @public */
 	create(input: {
 		/** @public */
 		instanceId: string;
@@ -153,9 +138,7 @@ export interface ProcessEventRepoLike {
 
 /** @internal */
 export interface LauncherModelConfigServiceLike {
-	/** @internal */
 	getSchema(launcherId: string): Promise<LauncherModelConfigSchema | null>;
-	/** @internal */
 	preview(
 		launcherId: string,
 		launcherInput: Record<string, unknown>,
@@ -179,9 +162,7 @@ export type LaunchPlanPreparationIssueCode =
 
 /** Complete, presentation-safe diagnostic returned while preparing a launch. @internal */
 export interface LaunchPlanPreparationIssue {
-	/** @internal */
 	readonly code: LaunchPlanPreparationIssueCode;
-	/** @internal */
 	readonly message: string;
 }
 
@@ -210,7 +191,6 @@ export type LaunchPlanPreparationResultLike =
 
 /** @internal */
 export interface ProcessLaunchPlanServiceLike {
-	/** @internal */
 	prepare(
 		launchPlan: ProcessLaunchPlan,
 		opts?: {
@@ -226,7 +206,6 @@ export interface ProcessLaunchPlanServiceLike {
 
 /** @public */
 export interface ProcessEngineResultLike {
-	/** @public */
 	ok: boolean;
 	/** @internal */
 	code?: string;
@@ -242,13 +221,9 @@ export interface ProcessEngineResultLike {
 
 /** @internal */
 export interface ProcessActionSummaryLike {
-	/** @internal */
 	id: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	description?: string | null;
-	/** @internal */
 	form?: FormDefinition;
 }
 
@@ -304,9 +279,7 @@ export type ActionExecutionResultLike =
 
 /** @internal */
 export interface ProcessActionServiceLike {
-	/** @internal */
 	listVisibleActions(instanceId: string): readonly ProcessActionSummaryLike[];
-	/** @internal */
 	executeAction(
 		instanceId: string,
 		actionId: string,
@@ -326,13 +299,9 @@ export interface ProcessActionServiceLike {
 
 /** @public */
 export interface ExternalObservationInput {
-	/** @public */
 	instanceId: string;
-	/** @public */
 	armingId: string;
-	/** @public */
 	generation: string;
-	/** @public */
 	observation?: {
 		/** @public */
 		summary: string;
@@ -345,7 +314,6 @@ export interface ExternalObservationInput {
 		/** @public */
 		revision: string;
 	};
-	/** @public */
 	refreshError?: string;
 	/** Validated business state committed with this subscription generation, without a transition. @internal */
 	state?: unknown;
@@ -355,7 +323,6 @@ export interface ExternalObservationInput {
 export interface ExternalSourceArmingLike {
 	/** Process-local arming id. Durable arming identity is { instanceId, id }. @public */
 	id: string;
-	/** @public */
 	instanceId: string;
 	/** @internal */
 	processId: string;
@@ -365,7 +332,6 @@ export interface ExternalSourceArmingLike {
 	externalActionId: string;
 	/** @internal */
 	source: ExternalActionSource;
-	/** @public */
 	resolved: unknown;
 	/** Opaque identity of this resolved subscription. @public */
 	generation?: string;
@@ -373,25 +339,19 @@ export interface ExternalSourceArmingLike {
 
 /** @public */
 export interface ExternalSourceFireInput {
-	/** @public */
 	instanceId: string;
-	/** @public */
 	armingId: string;
 	/** Reject a superseded subscription instead of queuing its event for a later turn. @internal */
 	generation?: string;
 	/** @internal */
 	input?: Record<string, unknown>;
-	/** @public */
 	event?: Record<string, unknown>;
-	/** @public */
 	mergeKey?: string | null;
 }
 
 /** @public */
 export interface ExternalSourceServiceLike {
-	/** @public */
 	listArmed(kind: string): readonly ExternalSourceArmingLike[];
-	/** @public */
 	fire(input: ExternalSourceFireInput): Promise<ActionExecutionResultLike>;
 	/** Records facts without firing an action or changing lifecycle state. @public */
 	observe?(input: ExternalObservationInput): Promise<ActionExecutionResultLike>;
@@ -399,21 +359,15 @@ export interface ExternalSourceServiceLike {
 
 /** @internal */
 export interface LauncherRecentValuesServiceLike {
-	/** @internal */
 	list(launcherId: string): Record<string, readonly string[]>;
-	/** @internal */
 	record(launcherId: string, launcherInput: Record<string, unknown>): void;
 }
 
 /** @internal */
 export interface QueuedProcessInputLike {
-	/** @internal */
 	source: InputSource;
-	/** @internal */
 	kind: InputKind;
-	/** @internal */
 	bodyMarkdown: string;
-	/** @internal */
 	target?: ProcessInputTarget | null;
 	/** Stable principal that queued this input. Defaults to SYSTEM_ACTOR at persist time. @internal */
 	actor?: Actor;
@@ -421,7 +375,6 @@ export interface QueuedProcessInputLike {
 
 /** A prepared restart committed only while the captured waiting position is current. @public */
 export interface WaitingProcessRestart {
-	/** @public */
 	expected: {
 		/** @public */
 		turnId: TurnId;
@@ -430,7 +383,6 @@ export interface WaitingProcessRestart {
 		/** @public */
 		stateJson: string | null;
 	};
-	/** @public */
 	stateJson: string;
 	/** Optional repository base change committed with state and turn selection. @public */
 	project?: {
@@ -459,7 +411,6 @@ export interface ProcessEngineLike {
 			restart?: WaitingProcessRestart;
 		},
 	): Promise<ProcessEngineResultLike>;
-	/** @public */
 	abortProcess(
 		instanceId: string,
 		opts?: {
@@ -522,7 +473,6 @@ export interface ProcessEngineLike {
 export interface AutomaticFailedTurnRetry {
 	/** Process snapshot on which the watcher based its eligibility and budget checks. @internal */
 	expected: ProcessInstance;
-	/** @internal */
 	turnRecordId: string;
 	/** Namespaced budget entries to compare against the snapshot and commit only with a retry. @internal */
 	metadata: Record<string, unknown>;
@@ -555,19 +505,15 @@ export interface ProcessObservationUpdate {
 
 /** @internal */
 export interface ProcessObservationInterruption {
-	/** @internal */
 	turnId: string;
-	/** @internal */
 	reason: string;
 }
 
 /** @public */
 export interface RegisteredProcessWatcherLike<TConfig = unknown, TEvent = unknown> {
-	/** @public */
 	readonly processId: string;
 	/** @internal */
 	readonly processDisplayName: string;
-	/** @public */
 	readonly watcherId: string;
 	/** @internal */
 	readonly watcherLabel: string;
@@ -577,11 +523,9 @@ export interface RegisteredProcessWatcherLike<TConfig = unknown, TEvent = unknow
 	readonly sourceId: string;
 	/** @internal */
 	readonly sourceLabel: string;
-	/** @public */
 	readonly enabled: boolean;
 	/** @internal */
 	readonly configPath: string;
-	/** @public */
 	readonly config: TConfig;
 	/** @internal */
 	readonly presentation: ProcessWatcherPresentation;
@@ -611,15 +555,10 @@ export interface WatcherLaunchResultLike extends ProgrammaticLaunchResultLike {
 
 /** @internal */
 export interface ProgrammaticLaunchRequestLike {
-	/** @internal */
 	launcherId: string;
-	/** @internal */
 	launcherInput: Record<string, unknown>;
-	/** @internal */
 	title?: string | null;
-	/** @internal */
 	modelConfig?: LaunchModelConfigInput;
-	/** @internal */
 	skillIds?: readonly string[];
 	/** Trusted, non-secret process metadata merged after launcher resolution. @internal */
 	processMetadata?: Record<string, unknown>;
@@ -627,11 +566,8 @@ export interface ProgrammaticLaunchRequestLike {
 
 /** @public */
 export interface ProgrammaticLaunchResultLike {
-	/** @public */
 	launchRunId: string;
-	/** @public */
 	process: ProcessInstance | null;
-	/** @public */
 	error: string | null;
 }
 
@@ -647,7 +583,6 @@ export interface LaunchRunServiceLike {
 			actor?: Actor;
 		},
 	): Promise<ProgrammaticLaunchResultLike>;
-	/** @public */
 	startWatcher<TConfig, TEvent>(
 		watcher: RegisteredProcessWatcherLike<TConfig, TEvent>,
 		event: TEvent,
@@ -664,7 +599,6 @@ export interface LaunchRunServiceLike {
 export interface ProcessWatcherServiceLike {
 	/** @internal */
 	listAll(): readonly RegisteredProcessWatcherLike[];
-	/** @public */
 	listBySource<TConfig, TEvent>(
 		source: ProcessWatcherSource<TConfig, TEvent>,
 	): readonly RegisteredProcessWatcherLike<TConfig, TEvent>[];
@@ -698,7 +632,6 @@ export interface PollResultLike {
 
 /** @public */
 export interface PollingServiceLike {
-	/** @public */
 	create<T extends PollResultLike>(options: {
 		/** @public */
 		id: string;
@@ -718,9 +651,7 @@ export interface PollingServiceLike {
 
 /** @internal */
 export interface ProcessQuestionServiceLike {
-	/** @internal */
 	listOpen(instanceId?: string): readonly import("@leitwerk-dev/domain").ProcessQuestionRequest[];
-	/** @internal */
 	submitAnswers(
 		instanceId: string,
 		requestId: string,
@@ -774,23 +705,14 @@ export interface CoreServerSetupDeps {
 	externalWrites: ExternalWriteLogRepoLike;
 	/** Cross-process publication reservations and receipts. @internal */
 	publications: PublicationStore;
-	/** @public */
 	processes: ProcessRepoLike;
-	/** @public */
 	projects: ProcessProjectRepoLike;
-	/** @public */
 	events: ProcessEventRepoLike;
-	/** @public */
 	commands: ProcessEngineLike;
-	/** @public */
 	externalSources: ExternalSourceServiceLike;
-	/** @public */
 	processWatchers?: ProcessWatcherServiceLike;
-	/** @public */
 	watcherChecks?: WatcherCheckReporter;
-	/** @public */
 	launchRuns: LaunchRunServiceLike;
-	/** @public */
 	polling: PollingServiceLike;
 	/** Registration boundary for secret-backed repository credential extensions. @internal */
 	repositoryCredentials: RepositoryCredentialRegistrar;
@@ -798,17 +720,11 @@ export interface CoreServerSetupDeps {
 
 /** Host capabilities exposed to operator-channel extensions. @internal */
 export interface OperatorChannelDeps {
-	/** @internal */
 	processActions: ProcessActionServiceLike;
-	/** @internal */
 	launcherService: ProcessLauncherService;
-	/** @internal */
 	launcherRecentValues: LauncherRecentValuesServiceLike;
-	/** @internal */
 	launcherModelConfigs: LauncherModelConfigServiceLike;
-	/** @internal */
 	launchPlans: ProcessLaunchPlanServiceLike;
-	/** @internal */
 	processModelSelection?: ProcessModelSelectionServiceLike;
 	/** Durable active-turn questions for trusted operator-channel extensions. @internal */
 	processQuestions?: ProcessQuestionServiceLike;
@@ -836,9 +752,7 @@ export type ProcessModelSelectionPreviewResultLike =
 
 /** @internal */
 export interface ProcessModelSelectionServiceLike {
-	/** @internal */
 	listAvailableProfiles(instanceId: string): readonly ModelProfileOptionSummary[] | null;
-	/** @internal */
 	preview(
 		instanceId: string,
 		actionId: string,

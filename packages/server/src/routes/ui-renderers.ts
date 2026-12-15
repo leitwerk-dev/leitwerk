@@ -8,9 +8,7 @@ import {
 
 /** @internal */
 export interface UiRouteDeps {
-	/** @internal */
 	extensionUiCatalog: ExtensionUiCatalog;
-	/** @internal */
 	extensionUiAssetCacheControl?: string;
 }
 

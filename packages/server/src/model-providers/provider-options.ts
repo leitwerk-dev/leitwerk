@@ -14,11 +14,8 @@ const DEFAULT_MAX_CHOICE_TEXT_LENGTH = 512;
 
 /** @internal */
 export interface ResolveRegisteredProviderOptionsInput {
-	/** @internal */
 	readonly provider: RegisteredModelProvider;
-	/** @internal */
 	readonly explicit?: Readonly<Record<string, unknown>> | null;
-	/** @internal */
 	readonly profileDefaults?: Readonly<Record<string, unknown>> | null;
 }
 
@@ -75,17 +72,11 @@ export type ProviderOptionChoicesResult =
 
 /** @internal */
 export interface LoadProviderOptionChoicesInput {
-	/** @internal */
 	readonly provider: RegisteredModelProvider;
-	/** @internal */
 	readonly credentialStatus: ModelProviderCredentialStatusResolver;
-	/** @internal */
 	readonly timeoutMs?: number;
-	/** @internal */
 	readonly maxFields?: number;
-	/** @internal */
 	readonly maxChoicesPerField?: number;
-	/** @internal */
 	readonly maxTextLength?: number;
 }
 

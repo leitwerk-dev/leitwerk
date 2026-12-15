@@ -6,29 +6,19 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface CreateMappedRunInput {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnId: TurnId;
-	/** @internal */
 	status: MappedRunStatus;
-	/** @internal */
 	items: ReadonlyArray<Pick<MappedItem, "itemIndex" | "itemKey" | "label" | "itemJson">>;
 }
 
 /** @internal */
 export interface CompleteMappedItemInput {
-	/** @internal */
 	runId: string;
-	/** @internal */
 	itemIndex: number;
-	/** @internal */
 	outcome: string;
-	/** @internal */
 	resultJson: string;
-	/** @internal */
 	turnRecordId: string;
 }
 

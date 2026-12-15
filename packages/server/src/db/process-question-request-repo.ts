@@ -22,15 +22,10 @@ function map(row: typeof s.processQuestionRequests.$inferSelect): ProcessQuestio
 
 /** @internal */
 export interface CreateQuestionRequestInput {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	toolCallId: string;
-	/** @internal */
 	questions: readonly NormalizedQuestion[];
-	/** @internal */
 	askedAt?: string;
 }
 

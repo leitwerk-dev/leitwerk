@@ -34,13 +34,11 @@ export type SessionSnapshotUploadResult =
 
 /** @internal */
 export interface WorkerSessionSnapshotUploadMetadata {
-	/** @internal */
 	turnRecordId?: string | null;
 }
 
 /** @internal */
 export interface WorkerSessionSnapshotExchange {
-	/** @internal */
 	uploadSnapshot(
 		treeFile: string,
 		reason: string,

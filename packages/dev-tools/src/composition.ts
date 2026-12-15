@@ -18,9 +18,7 @@ export type ComposedPackage = WorkspacePackage;
 /** @internal */
 export interface DevelopmentComposition
 	extends Omit<WorkspaceComposition, "packages" | "declaredCoreRoot"> {
-	/** @internal */
 	leitwerkRoot: string;
-	/** @internal */
 	externalPackages: ComposedPackage[];
 }
 
@@ -94,23 +92,15 @@ export function loadActiveDevelopmentComposition(
 
 /** @internal */
 export interface WorkspaceComposition {
-	/** @internal */
 	manifestPath: string;
-	/** @internal */
 	manifestDir: string;
-	/** @internal */
 	workspaceRoot: string;
-	/** @internal */
 	runtimeConfigPath: string;
-	/** @internal */
 	extensionDirs: string[];
-	/** @internal */
 	testRoots: string[];
 	/** Sandbox composition entries by name. @internal */
 	sandboxes: Record<string, string>;
-	/** @internal */
 	packages: ComposedPackage[];
-	/** @internal */
 	declaredCoreRoot?: string;
 }
 

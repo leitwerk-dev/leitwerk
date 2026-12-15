@@ -4,13 +4,9 @@ import { preflightGitLabRepository } from "./preflight.js";
 
 /** @internal */
 export interface GitLabProfile {
-	/** @internal */
 	baseUrl: string;
-	/** @internal */
 	token: string;
-	/** @internal */
 	ignoredCommentUsers?: readonly string[];
-	/** @internal */
 	gitIdentity?: {
 		/** @internal */
 		name: string;
@@ -20,19 +16,14 @@ export interface GitLabProfile {
 }
 /** @public */
 export interface GitLabProject {
-	/** @public */
 	id: number;
-	/** @public */
 	path_with_namespace: string;
-	/** @public */
 	http_url_to_repo: string;
 	/** SSH clone URL supplied by GitLab. @public */
 	ssh_url_to_repo?: string;
-	/** @public */
 	web_url: string;
 	/** @internal */
 	default_branch: string;
-	/** @public */
 	archived?: boolean;
 	/** @internal */
 	issues_enabled?: boolean;
@@ -54,63 +45,38 @@ export interface GitLabProject {
 }
 /** @internal */
 export interface GitLabGroup {
-	/** @internal */
 	id: number;
-	/** @internal */
 	full_path: string;
 }
 /** @public */
 export interface GitLabIssue {
-	/** @public */
 	id: number;
-	/** @public */
 	iid: number;
-	/** @public */
 	project_id: number;
-	/** @public */
 	title: string;
-	/** @public */
 	description: string | null;
-	/** @public */
 	web_url: string;
-	/** @public */
 	state: string;
-	/** @public */
 	labels: string[];
 }
 /** @public */
 export interface GitLabMergeRequest {
 	/** Version of the MR title and description when supported by GitLab. @internal */
 	lock_version?: number;
-	/** @public */
 	detailed_merge_status?: string;
-	/** @public */
 	has_conflicts?: boolean;
-	/** @public */
 	merge_status?: string;
-	/** @public */
 	iid: number;
-	/** @public */
 	project_id: number;
-	/** @public */
 	source_project_id: number;
-	/** @public */
 	target_project_id: number;
-	/** @public */
 	title: string;
-	/** @public */
 	description: string | null;
-	/** @public */
 	state: string;
-	/** @public */
 	labels: string[];
-	/** @public */
 	sha: string;
-	/** @public */
 	source_branch: string;
-	/** @public */
 	target_branch: string;
-	/** @public */
 	web_url: string;
 	/** @internal */
 	merge_commit_sha?: string | null;
@@ -126,7 +92,6 @@ export interface GitLabMergeRequest {
 }
 /** @public */
 export interface GitLabCommit {
-	/** @public */
 	id: string;
 	/** @internal */
 	parent_ids: string[];
@@ -139,68 +104,49 @@ export interface GitLabCommit {
 export interface GitLabBranch {
 	/** @internal */
 	name: string;
-	/** @public */
 	can_push: boolean;
 	/** @internal */
 	protected: boolean;
-	/** @public */
 	commit: GitLabCommit;
 }
 /** @public */
 export interface GitLabPipeline {
-	/** @public */
 	id: number;
-	/** @public */
 	project_id: number;
-	/** @public */
 	sha: string;
-	/** @public */
 	ref: string;
-	/** @public */
 	status: string;
 	/** @internal */
 	source?: string;
-	/** @public */
 	web_url: string;
 }
 /** @public */
 export interface GitLabJob {
 	/** @internal */
 	id: number;
-	/** @public */
 	name: string;
 	/** @internal */
 	status: string;
-	/** @public */
 	web_url: string;
-	/** @public */
 	failure_reason?: string;
 }
 /** @public */
 export interface GitLabDiff {
-	/** @public */
 	old_path: string;
-	/** @public */
 	new_path: string;
-	/** @public */
 	diff: string;
-	/** @public */
 	new_file: boolean;
-	/** @public */
 	deleted_file: boolean;
-	/** @public */
 	renamed_file: boolean;
 }
 /** @public */
 export interface GitLabNote {
 	/** @internal */
 	id: number;
-	/** @public */
 	body: string;
 }
 /** @public */
 export interface GitLabNoteReaction {
-	/** @public */
 	id: number;
 	/** @internal */
 	name: string;
@@ -212,26 +158,17 @@ export interface GitLabNoteReaction {
 }
 /** @public */
 export interface GitLabFeedback {
-	/** @public */
 	id: number;
-	/** @public */
 	discussionId: string;
-	/** @public */
 	body: string;
-	/** @public */
 	author: string;
-	/** @public */
 	createdAt: string;
-	/** @public */
 	path?: string;
-	/** @public */
 	line?: number;
 }
 /** @internal */
 export interface GitLabDiscussion {
-	/** @internal */
 	id: string;
-	/** @internal */
 	notes: (GitLabNote & {
 		/** @internal */
 		system: boolean;
@@ -261,41 +198,27 @@ export interface GitLabDiscussion {
 }
 /** @internal */
 export interface GitLabDiscussionPosition {
-	/** @internal */
 	position_type: "text";
-	/** @internal */
 	base_sha: string;
-	/** @internal */
 	start_sha: string;
-	/** @internal */
 	head_sha: string;
-	/** @internal */
 	old_path: string;
-	/** @internal */
 	new_path: string;
-	/** @internal */
 	old_line?: number;
-	/** @internal */
 	new_line?: number;
 }
 /** @public */
 export interface GitLabIdentity {
-	/** @public */
 	name: string;
-	/** @public */
 	email: string;
-	/** @public */
 	username: string;
 }
 /** @public */
 export interface GitLabObservation {
-	/** @public */
 	mr: GitLabMergeRequest;
-	/** @public */
 	pipeline: GitLabPipeline | null;
 	/** Source head verified against pipeline/merge-result ancestry. @internal */
 	pipelineSourceHead?: string;
-	/** @public */
 	targetHead?: string;
 }
 
@@ -1078,9 +1001,7 @@ export class GitLabClient {
 export interface GitLabLabelEvent {
 	/** Monotonically increasing GitLab resource-label event identity. @public */
 	id: number;
-	/** @public */
 	action: "add" | "remove";
-	/** @public */
 	created_at: string;
 	/** Deleted labels may have no name. @public */
 	label: {

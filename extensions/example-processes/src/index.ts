@@ -15,7 +15,6 @@ import {
 
 /** @internal */
 interface ExampleProcessesConfig {
-	/** @internal */
 	file_triggers?: {
 		/** @internal */
 		poll_interval?: string;

@@ -3,21 +3,15 @@ import { parseStructuralProcessState } from "@leitwerk-dev/process-sdk";
 
 /** @internal */
 export interface ProcessAnalysisSnapshotState {
-	/** @internal */
 	sourceProcessId: string;
-	/** @internal */
 	apiUrl: string;
-	/** @internal */
 	snapshotDir: string;
-	/** @internal */
 	primaryPath?: unknown;
-	/** @internal */
 	downloadedAt: string;
 }
 
 /** @internal */
 export interface ProcessAnalysisState extends StructuralProcessState {
-	/** @internal */
 	snapshot: ProcessAnalysisSnapshotState | null;
 }
 

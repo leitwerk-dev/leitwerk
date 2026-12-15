@@ -9,9 +9,7 @@ import type {
 
 /** @internal */
 export interface WorkerUnitCleanupLogger {
-	/** @internal */
 	info?(bindings: Record<string, unknown>, message: string): void;
-	/** @internal */
 	warn?(bindings: Record<string, unknown>, message: string): void;
 }
 

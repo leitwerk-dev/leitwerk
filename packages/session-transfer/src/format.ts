@@ -199,15 +199,10 @@ export type SessionTransferHelperSpec = v.InferOutput<typeof sessionTransferHelp
 
 /** @internal */
 export interface ParsedTransferLink {
-	/** @internal */
 	origin: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	grantId: string;
-	/** @internal */
 	token: string;
-	/** @internal */
 	grantUrl: string;
 }
 
@@ -326,11 +321,8 @@ export function parseTransferLink(raw: string): ParsedTransferLink {
 
 /** @internal */
 export interface RewrittenPiSession {
-	/** @internal */
 	content: string;
-	/** @internal */
 	header: Record<string, unknown>;
-	/** @internal */
 	entryCount: number;
 }
 

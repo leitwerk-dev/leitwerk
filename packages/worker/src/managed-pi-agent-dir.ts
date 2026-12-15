@@ -57,9 +57,7 @@ async function assertNoSymlinkParents(root: string, target: string): Promise<voi
 
 /** @internal */
 export interface DeclaredCredentialFile {
-	/** @internal */
 	path: string;
-	/** @internal */
 	content: string | Uint8Array;
 }
 

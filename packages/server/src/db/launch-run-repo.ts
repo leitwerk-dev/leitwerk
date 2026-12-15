@@ -28,13 +28,9 @@ function toLaunchRun(row: typeof s.launchRuns.$inferSelect): LaunchRun {
 
 /** @internal */
 export interface CreateLaunchRunInput {
-	/** @internal */
 	launcherId: string | null;
-	/** @internal */
 	idempotencyKey?: string | null;
-	/** @internal */
 	origin: LaunchOrigin;
-	/** @internal */
 	steps: readonly LaunchChecklistStep[];
 }
 

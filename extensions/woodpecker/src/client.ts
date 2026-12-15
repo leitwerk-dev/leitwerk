@@ -4,16 +4,12 @@ import { boundedLogTail } from "./logs.js";
 
 /** @internal */
 export interface WoodpeckerProfile {
-	/** @internal */
 	baseUrl: string;
-	/** @internal */
 	token: string;
 }
 /** @public */
 export interface WoodpeckerRepository {
-	/** @public */
 	id: number;
-	/** @public */
 	full_name: string;
 }
 /** @public */
@@ -125,7 +121,6 @@ export class WoodpeckerClient extends IntegrationHttpClient {
 		return this.request(`/repos/${repoId}/pipelines/${number}`, { signal });
 	}
 
-	/** @public */
 	async getStepLogs(
 		repoId: number,
 		number: number,

@@ -22,29 +22,17 @@ const MODES = "leitwerk.dev/preparation-access-modes";
 
 /** @internal */
 export interface VolumePoolOptions {
-	/** @internal */
 	api: KubernetesResourceApi;
-	/** @internal */
 	namespace: string;
-	/** @internal */
 	count: number;
-	/** @internal */
 	storageClassName: string;
-	/** @internal */
 	size: string;
-	/** @internal */
 	accessModes: string[];
-	/** @internal */
 	image: string;
-	/** @internal */
 	imagePullPolicy?: string;
-	/** @internal */
 	imagePullSecrets?: string[];
-	/** @internal */
 	nodeSelector?: Record<string, string>;
-	/** @internal */
 	tolerations?: unknown[];
-	/** @internal */
 	onError?: (error?: unknown) => void;
 	/** Clock seam; Kubernetes creation times survive controller restarts. @internal */
 	now?: () => number;

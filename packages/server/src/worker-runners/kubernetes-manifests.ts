@@ -13,25 +13,17 @@ import {
 
 /** @internal */
 export interface KubernetesProcessVolumeSpec {
-	/** @internal */
 	storageClassName?: string;
-	/** @internal */
 	size: string;
-	/** @internal */
 	accessModes: string[];
-	/** @internal */
 	mountPath: string;
-	/** @internal */
 	namePrefix?: string;
 }
 
 /** @internal */
 export interface KubernetesProcessNamespaceManifest {
-	/** @internal */
 	apiVersion: "v1";
-	/** @internal */
 	kind: "Namespace";
-	/** @internal */
 	metadata: {
 		/** @internal */
 		name: string;
@@ -42,11 +34,8 @@ export interface KubernetesProcessNamespaceManifest {
 
 /** @internal */
 export interface KubernetesWorkerServerCaConfigMapSpec {
-	/** @internal */
 	name: string;
-	/** @internal */
 	key: string;
-	/** @internal */
 	mountPath: string;
 }
 
@@ -54,40 +43,27 @@ export interface KubernetesWorkerServerCaConfigMapSpec {
 export interface KubernetesDockerPodSpecOptions {
 	/** Docker-only keys override the global Pod selector. @internal */
 	nodeSelector?: Record<string, string>;
-	/** @internal */
 	runtimeClassName: string;
-	/** @internal */
 	hostUsers?: boolean;
-	/** @internal */
 	isolation?: "gvisor" | "virtual-machine";
-	/** @internal */
 	network?: DockerNetworkConfig;
 }
 
 /** @internal */
 export interface KubernetesPodSpecOptions {
-	/** @internal */
 	namespace: string;
-	/** @internal */
 	workerServiceAccount?: string;
-	/** @internal */
 	imagePullSecrets?: string[];
-	/** @internal */
 	imagePullPolicy?: string;
-	/** @internal */
 	nodeSelector?: Record<string, string>;
-	/** @internal */
 	annotations?: Record<string, string>;
-	/** @internal */
 	tolerations?: unknown[];
-	/** @internal */
 	hostAliases?: Array<{
 		/** @internal */
 		ip: string;
 		/** @internal */
 		hostnames: string[];
 	}>;
-	/** @internal */
 	serverCaConfigMap?: KubernetesWorkerServerCaConfigMapSpec;
 	/** Trusted operator wiring used only when the process declares runtime.docker. @internal */
 	docker?: KubernetesDockerPodSpecOptions;
@@ -95,11 +71,8 @@ export interface KubernetesPodSpecOptions {
 
 /** @internal */
 interface NamespacedManifest<Kind extends string> {
-	/** @internal */
 	apiVersion: "v1";
-	/** @internal */
 	kind: Kind;
-	/** @internal */
 	metadata: {
 		/** @internal */
 		name: string;
@@ -113,7 +86,6 @@ interface NamespacedManifest<Kind extends string> {
 /** @internal */
 export interface KubernetesPersistentVolumeClaimManifest
 	extends NamespacedManifest<"PersistentVolumeClaim"> {
-	/** @internal */
 	spec: {
 		/** @internal */
 		accessModes: string[];
@@ -132,15 +104,12 @@ export interface KubernetesPersistentVolumeClaimManifest
 
 /** @internal */
 export interface KubernetesConfigMapManifest extends NamespacedManifest<"ConfigMap"> {
-	/** @internal */
 	data: Record<string, string>;
 }
 
 /** @internal */
 export interface KubernetesDockerConfigJsonSecretManifest extends NamespacedManifest<"Secret"> {
-	/** @internal */
 	type: "kubernetes.io/dockerconfigjson";
-	/** @internal */
 	data: {
 		/** @internal */
 		".dockerconfigjson": string;
@@ -149,30 +118,20 @@ export interface KubernetesDockerConfigJsonSecretManifest extends NamespacedMani
 
 /** @internal */
 export interface KubernetesPodEventSummary {
-	/** @internal */
 	series?: {
 		/** @internal */
 		count?: number;
 		/** @internal */
 		lastObservedTime?: string;
 	};
-	/** @internal */
 	objectUid?: string;
-	/** @internal */
 	fieldPath?: string;
-	/** @internal */
 	firstTimestamp?: string;
-	/** @internal */
 	eventTime?: string;
-	/** @internal */
 	type?: string;
-	/** @internal */
 	reason?: string;
-	/** @internal */
 	message?: string;
-	/** @internal */
 	count?: number;
-	/** @internal */
 	lastTimestamp?: string;
 }
 
@@ -183,7 +142,6 @@ export interface KubernetesPodManifest extends NamespacedManifest<"Pod"> {
 		/** @internal */
 		annotations?: Record<string, string>;
 	};
-	/** @internal */
 	spec: {
 		/** @internal */
 		restartPolicy: "Never";

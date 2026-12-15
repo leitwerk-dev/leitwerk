@@ -3,9 +3,7 @@ export type RepoLocatorKind = "remote_url" | "local_path";
 
 /** @internal */
 export interface ParsedRepoLocator {
-	/** @internal */
 	kind: RepoLocatorKind;
-	/** @internal */
 	value: string;
 }
 

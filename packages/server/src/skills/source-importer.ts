@@ -21,21 +21,15 @@ const FORBIDDEN_SKILL_NAMES = new Set([".git"]);
 export interface ImportedSkill {
 	/** Explicit extension provenance and dependencies. @internal */
 	provenance?: SkillRevisionProvenance;
-	/** @internal */
 	skillId: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	description: string | null;
-	/** @internal */
 	bundle: PiResourceBundle;
-	/** @internal */
 	sourceRevision: string | null;
 }
 
 /** @internal */
 export interface ImportedRepositorySkill extends ImportedSkill {
-	/** @internal */
 	sourcePath: string;
 }
 

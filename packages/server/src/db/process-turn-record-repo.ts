@@ -16,49 +16,29 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface CreateProcessTurnRecordInput extends UpdateProcessTurnRecordInput {
-	/** @internal */
 	id?: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnId: TurnId;
-	/** @internal */
 	pathType?: ProcessTurnRecordPathType;
-	/** @internal */
 	startedAt?: string;
 }
 
 /** @internal */
 export interface UpdateProcessTurnRecordInput {
-	/** @internal */
 	turnType?: ProcessTurnType;
-	/** @internal */
 	status?: ProcessTurnRecordStatus;
-	/** @internal */
 	attemptNumber?: number;
-	/** @internal */
 	parentTurnRecordId?: string | null;
-	/** @internal */
 	turnStartRecordId?: string | null;
-	/** @internal */
 	acceptedWorkerLeaseId?: string | null;
-	/** @internal */
 	forkPiEntryId?: string | null;
-	/** @internal */
 	resultPiEntryId?: string | null;
-	/** @internal */
 	modelProfileId?: string | null;
-	/** @internal */
 	modelSelectionProvenance?: ModelSelectionProvenance | null;
-	/** @internal */
 	iteration?: MappedTurnItemRef | null;
-	/** @internal */
 	turnResultMarkdown?: string | null;
-	/** @internal */
 	errorSummary?: string | null;
-	/** @internal */
 	errorClass?: WorkerErrorClass | null;
-	/** @internal */
 	endedAt?: string | null;
 }
 

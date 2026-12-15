@@ -6,9 +6,7 @@ import type {
 
 /** @public */
 export interface LauncherCardMetadata {
-	/** @public */
 	title?: string;
-	/** @public */
 	description?: string;
 }
 
@@ -49,37 +47,25 @@ export interface LauncherReadinessIssue {
 
 /** @internal */
 export interface SkillOptionSummary {
-	/** @internal */
 	id: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	description: string | null;
 }
 
 /** @internal */
 export interface SkillSelection {
-	/** @internal */
 	skillId: string;
-	/** @internal */
 	revisionId: string;
 }
 
 /** @internal */
 export interface UiLauncherSummaryBase {
-	/** @internal */
 	id: string;
-	/** @internal */
 	processId: string;
-	/** @internal */
 	displayName: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	description: string;
-	/** @internal */
 	card: LauncherCardMetadata;
-	/** @internal */
 	launchConfigSchema: LauncherSchemaDefinition;
 	/** Local configuration readiness across available selections. @internal */
 	readiness?: LauncherReadiness;

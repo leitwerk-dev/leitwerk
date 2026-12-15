@@ -40,9 +40,7 @@ export const STARTUP_STEP_IDS = [
 
 /** @internal */
 export type LaunchStageFailure<TFailure> = {
-	/** @internal */
 	safeSummary: string;
-	/** @internal */
 	value: TFailure;
 };
 
@@ -67,11 +65,8 @@ export type LaunchResolution<TResolved, TFailure> =
 
 /** @internal */
 export interface LaunchPipelineCheck {
-	/** @internal */
 	id: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	run(input: {
 		/** @internal */
 		signal: AbortSignal;
@@ -122,13 +117,9 @@ export type LaunchCommit<TResult, TFailure> =
 
 /** @internal */
 export interface LaunchAdapter<TResolved, TPrepared, TResult, TFailure> {
-	/** @internal */
 	resolve(): Promise<LaunchResolution<TResolved, TFailure>>;
-	/** @internal */
 	preparationChecks?(resolved: TResolved): readonly LaunchPipelineCheck[];
-	/** @internal */
 	preparationCheckFailure?(error: unknown, safeSummary: string): TFailure;
-	/** @internal */
 	prepare(resolved: TResolved): Promise<
 		| {
 				/** @internal */
@@ -143,7 +134,6 @@ export interface LaunchAdapter<TResolved, TPrepared, TResult, TFailure> {
 				failure: LaunchStageFailure<TFailure>;
 		  }
 	>;
-	/** @internal */
 	commit(
 		prepared: TPrepared,
 		ctx: {
@@ -151,7 +141,6 @@ export interface LaunchAdapter<TResolved, TPrepared, TResult, TFailure> {
 			launchRunId: string;
 		},
 	): Promise<LaunchCommit<TResult, TFailure>>;
-	/** @internal */
 	unexpectedFailure?(error: unknown): LaunchStageFailure<TFailure>;
 }
 
@@ -196,7 +185,6 @@ export function presentPipelineResult<TResult, TFailure>(
 
 /** @internal */
 export interface LaunchPipeline {
-	/** @internal */
 	open(input: {
 		/** @internal */
 		launcherId: string | null;
@@ -212,9 +200,7 @@ export interface LaunchPipeline {
 		/** @internal */
 		existing: boolean;
 	};
-	/** @internal */
 	update(id: string, fn: (run: LaunchRun) => LaunchRun): LaunchRun;
-	/** @internal */
 	run<TResolved, TPrepared, TResult, TFailure>(
 		launchRunId: string,
 		adapter: LaunchAdapter<TResolved, TPrepared, TResult, TFailure>,

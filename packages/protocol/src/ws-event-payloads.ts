@@ -5,11 +5,8 @@ export interface WsEventPayloadRecord extends Record<string, unknown> {}
 
 /** @internal */
 export interface ResolveWsEventToolCallIdOptions {
-	/** @internal */
 	timestamp: string;
-	/** @internal */
 	toolName?: string;
-	/** @internal */
 	ordinal?: number;
 }
 

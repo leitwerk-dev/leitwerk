@@ -13,20 +13,15 @@ export interface GitHubIssueWatcherConfig extends RepositoryIssueWatcherConfig {
 
 /** @public */
 export interface GitHubIssueWatcherEvent {
-	/** @public */
 	authorization: {
 		/** @internal */
 		actor: string;
 		/** @internal */
 		eventId: number;
 	};
-	/** @public */
 	profile: string;
-	/** @public */
 	repository: GitHubRepository;
-	/** @public */
 	issue: GitHubIssue;
-	/** @public */
 	labels: {
 		/** @public */
 		trigger: string;

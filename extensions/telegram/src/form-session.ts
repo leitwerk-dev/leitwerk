@@ -12,23 +12,16 @@ import {
 
 /** @internal */
 export interface ActionPreviewLike {
-	/** @internal */
 	kind?: string;
-	/** @internal */
 	turnId?: string;
-	/** @internal */
 	lifecycleStatus?: string;
 }
 
 /** @internal */
 interface PendingAction {
-	/** @internal */
 	actionId: string;
-	/** @internal */
 	actionLabel: string;
-	/** @internal */
 	actionPreview?: ActionPreviewLike | null;
-	/** @internal */
 	sessionId: string;
 }
 

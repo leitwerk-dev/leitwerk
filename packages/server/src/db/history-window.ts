@@ -3,9 +3,7 @@ import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 
 /** @internal */
 export interface HistoryWindow {
-	/** @internal */
 	since?: string;
-	/** @internal */
 	until?: string;
 }
 

@@ -22,26 +22,19 @@ export interface ResolvedProviderCredential extends WorkerCredentialMaterial {}
 
 /** @internal */
 export interface ProviderCredentialUpdateResult {
-	/** @internal */
 	accepted: boolean;
-	/** @internal */
 	currentRevision: number | null;
-	/** @internal */
 	safeReason?: string;
 }
 
 /** @internal */
 export interface ModelProviderCredentialService {
-	/** @internal */
 	initialize(): void;
-	/** @internal */
 	status: ModelProviderCredentialStatusResolver;
-	/** @internal */
 	resolve(
 		providerId: string,
 		options?: Readonly<Record<string, string>>,
 	): ResolvedProviderCredential | null;
-	/** @internal */
 	compareAndSet(input: {
 		/** @internal */
 		providerId: string;

@@ -5,17 +5,11 @@ import * as s from "./schema.js";
 
 /** @internal */
 export interface TicketDestinationRecent {
-	/** @internal */
 	id: string;
-	/** @internal */
 	actorKey: string;
-	/** @internal */
 	toolName: string;
-	/** @internal */
 	destinationId: string;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
 }
 

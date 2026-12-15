@@ -18,15 +18,12 @@ import {
 
 /** @internal */
 export interface StandardProviderConfig {
-	/** @internal */
 	readonly baseUrl?: string;
-	/** @internal */
 	readonly models?: ReturnType<typeof normalizeStandardModels>;
 }
 
 /** @internal */
 export interface ApiKeyCredential {
-	/** @internal */
 	readonly apiKey: string;
 }
 
@@ -193,17 +190,11 @@ export type CustomModelDefinition = v.InferOutput<typeof customModelSchema>;
 
 /** @internal */
 export interface CustomGatewayConfig {
-	/** @internal */
 	readonly providerId: string;
-	/** @internal */
 	readonly baseUrl: string;
-	/** @internal */
 	readonly api: string;
-	/** @internal */
 	readonly keyless: boolean;
-	/** @internal */
 	readonly compat?: v.InferOutput<typeof compatibilitySchema>;
-	/** @internal */
 	readonly models: CustomModelDefinition[];
 }
 

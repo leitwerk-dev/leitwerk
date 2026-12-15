@@ -36,23 +36,16 @@ export const nodeWorkerRuntimeScheduler: WorkerRuntimeScheduler = {
 
 /** @internal */
 export interface WorkerRuntimeConfig {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	workerId: string;
-	/** @internal */
 	heartbeatIntervalMs?: number;
-	/** @internal */
 	turnMaxDurationMs?: number;
-	/** @internal */
 	turnInactivityTimeoutMs?: number;
-	/** @internal */
 	turnAbortGracePeriodMs?: number;
 }
 
 /** @internal */
 export interface ResultImageToolFactory {
-	/** @internal */
 	create(input: {
 		/** @internal */
 		workspaceRoot?: string;
@@ -65,36 +58,24 @@ export interface ResultImageToolFactory {
 
 /** @internal */
 export interface WorkerRuntimeAdapters {
-	/** @internal */
 	transport: WorkerIpc;
-	/** @internal */
 	sessionSnapshots: WorkerSessionSnapshotExchange;
-	/** @internal */
 	resultImageTools: ResultImageToolFactory;
-	/** @internal */
 	piFactory: PiTreeHandleFactory;
-	/** @internal */
 	gitOps: RunRootGitOps;
-	/** @internal */
 	developmentTools?: DevelopmentToolEnvironment;
-	/** @internal */
 	scheduler: WorkerRuntimeScheduler;
-	/** @internal */
 	exit(code: number): void;
 	/** Internal test seam; pauses before bootstrap and worker acceptance. @internal */
 	beforeTurnBootstrap?(turnId: string): Promise<void>;
-	/** @internal */
 	stderr?: NodeJS.WritableStream;
-	/** @internal */
 	extensionEvents?: EventBus;
-	/** @internal */
 	sampleCredentials?: (descriptor: CredentialRefreshDescriptor) => Promise<{
 		/** @internal */
 		values: Record<string, string>;
 		/** @internal */
 		fingerprint: string;
 	}>;
-	/** @internal */
 	resolveWorkerProcess?: (
 		processId: string,
 		opts?: {
@@ -108,8 +89,6 @@ export interface WorkerRuntimeAdapters {
 
 /** @internal */
 export interface WorkerRuntimeOptions {
-	/** @internal */
 	config: WorkerRuntimeConfig;
-	/** @internal */
 	adapters: WorkerRuntimeAdapters;
 }

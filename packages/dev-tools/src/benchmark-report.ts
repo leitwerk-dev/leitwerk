@@ -7,34 +7,21 @@ import {
 
 /** @internal */
 export interface BenchmarkSample {
-	/** @internal */
 	index: number;
-	/** @internal */
 	warmup: boolean;
-	/** @internal */
 	idempotencyKey: string;
-	/** @internal */
 	startedAt: string;
-	/** @internal */
 	endedAt?: string;
-	/** @internal */
 	outcome: "pending" | "completed" | "failed" | "timeout" | "interrupted";
-	/** @internal */
 	launchRunId?: string;
-	/** @internal */
 	instanceId?: string | null;
-	/** @internal */
 	launchRun?: LaunchRun;
-	/** @internal */
 	startup?: {
 		/** @internal */
 		workerStarts?: PhysicalWorkerStart[];
 	};
-	/** @internal */
 	turnRecords?: unknown[];
-	/** @internal */
 	launchTimings?: Record<string, StartupInterval>;
-	/** @internal */
 	error?: string;
 }
 

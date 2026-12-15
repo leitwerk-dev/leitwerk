@@ -19,15 +19,10 @@ import { isInside, packageDirectory, readJson, workspacePackages } from "./works
 
 /** @internal */
 export interface DevelopmentOptions {
-	/** @internal */
 	workspaceRoot?: string;
-	/** @internal */
 	compositionPath?: string;
-	/** @internal */
 	checkout?: string;
-	/** @internal */
 	repository?: string;
-	/** @internal */
 	revision?: string;
 }
 

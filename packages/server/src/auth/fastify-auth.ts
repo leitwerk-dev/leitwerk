@@ -4,15 +4,10 @@ import type { AuthService } from "./auth-service.js";
 
 /** @internal */
 export interface TokenAuditContext {
-	/** @internal */
 	operation: string;
-	/** @internal */
 	tokenId?: string;
-	/** @internal */
 	actor?: Actor;
-	/** @internal */
 	ownerKind?: "user" | "anonymous";
-	/** @internal */
 	count?: number;
 }
 declare module "fastify" {

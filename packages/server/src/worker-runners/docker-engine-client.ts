@@ -14,17 +14,13 @@ export interface DockerMountSpec {
 
 /** @internal */
 export interface DockerContainerSpec {
-	/** @internal */
 	name: string;
-	/** @internal */
 	image: string;
 	/** `KEY=value` env entries. @internal */
 	env: string[];
 	/** Container command override. @internal */
 	command?: string[];
-	/** @internal */
 	labels: Record<string, string>;
-	/** @internal */
 	mounts: DockerMountSpec[];
 	/** Docker network the container attaches to (user-defined bridge). @internal */
 	networkMode: string;
@@ -40,9 +36,7 @@ export interface DockerContainerSpec {
 
 /** @internal */
 export interface DockerContainerExit {
-	/** @internal */
 	statusCode: number;
-	/** @internal */
 	oomKilled?: boolean;
 	/** Termination signal name when the runtime reports one. @internal */
 	signal?: string;
@@ -52,36 +46,28 @@ export interface DockerContainerExit {
 
 /** @internal */
 export interface DockerContainerInspect {
-	/** @internal */
 	id: string;
-	/** @internal */
 	running: boolean;
-	/** @internal */
 	labels: Record<string, string>;
 }
 
 /** @internal */
 export interface DockerContainerSummary {
-	/** @internal */
 	id: string;
-	/** @internal */
 	labels: Record<string, string>;
 }
 
 /** @internal */
 export interface DockerListContainersFilter {
-	/** @internal */
 	labels: Record<string, string>;
 }
 
 /** @internal */
 export interface DockerEngineClient {
-	/** @internal */
 	createContainer(spec: DockerContainerSpec): Promise<{
 		/** @internal */
 		id: string;
 	}>;
-	/** @internal */
 	startContainer(id: string): Promise<void>;
 	/** Graceful stop, escalating to SIGKILL after `timeoutSeconds`. @internal */
 	stopContainer(
@@ -91,7 +77,6 @@ export interface DockerEngineClient {
 			timeoutSeconds: number;
 		},
 	): Promise<void>;
-	/** @internal */
 	removeContainer(
 		id: string,
 		opts: {
@@ -99,9 +84,7 @@ export interface DockerEngineClient {
 			force?: boolean;
 		},
 	): Promise<void>;
-	/** @internal */
 	inspectContainer(id: string): Promise<DockerContainerInspect>;
-	/** @internal */
 	listContainers(filter: DockerListContainersFilter): Promise<DockerContainerSummary[]>;
 	/** Resolves when the container exits. Used to drive `onExit`. @internal */
 	waitContainer(id: string): Promise<DockerContainerExit>;

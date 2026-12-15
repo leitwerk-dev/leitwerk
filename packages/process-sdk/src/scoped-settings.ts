@@ -17,7 +17,6 @@ export interface SettingDefinition<T = unknown> extends SettingMetadata {
 		/** @public */
 		parse(value: unknown): T;
 	};
-	/** @public */
 	defaultValue: T;
 	/** Label retained selections synchronously, without remote discovery. @public */
 	choiceLabel?(value: string): string;
@@ -37,7 +36,6 @@ export interface SettingDefinition<T = unknown> extends SettingMetadata {
 export interface SettingsScopeDefinition {
 	/** Namespaced; instance and repository are provided by core. @public */
 	id: string;
-	/** @public */
 	label: string;
 	/** Optional display names and label grouping for the generic scope overview. @public */
 	overview?: SettingsScopeOverview;
@@ -45,13 +43,10 @@ export interface SettingsScopeDefinition {
 
 /** Trusted server-side discovery input. @public */
 export interface SettingsSubjectInput {
-	/** @public */
 	scopeType: string;
 	/** Stable identity, independent of the display name. @public */
 	identity: string;
-	/** @public */
 	label: string;
-	/** @public */
 	context?: SettingsContext;
 	/** Normalized locators known by the provider to identify this repository. @public */
 	aliases?: readonly string[];
@@ -59,9 +54,7 @@ export interface SettingsSubjectInput {
 
 /** Extension-owned purpose; separate from the internal title-generation model purpose. @public */
 export interface ExecutionPurposeDefinition {
-	/** @public */
 	id: string;
-	/** @public */
 	label: string;
 	/** A nullable model-profile setting. Null delegates to YAML/catalog defaults. @public */
 	modelSettingKey?: string;
@@ -71,11 +64,8 @@ export interface ExecutionPurposeDefinition {
 
 /** @public */
 export interface ScopedSettingsDeclaration {
-	/** @public */
 	scopes?: readonly SettingsScopeDefinition[];
-	/** @public */
 	settings: readonly SettingDefinition[];
-	/** @public */
 	purposes?: readonly ExecutionPurposeDefinition[];
 }
 

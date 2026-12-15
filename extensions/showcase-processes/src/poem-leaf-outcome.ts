@@ -6,25 +6,17 @@ export type PoemLeafOutcomeReviewOutcome = "no_issues" | "leave_feedback";
 
 /** @internal */
 export interface PoemLeafOutcomeReview extends Record<string, unknown> {
-	/** @internal */
 	outcome: PoemLeafOutcomeReviewOutcome;
-	/** @internal */
 	summary: string | null;
-	/** @internal */
 	feedback: string | null;
 }
 
 /** @internal */
 export interface PoemLeafOutcomePayload extends Record<string, unknown> {
-	/** @internal */
 	prompt: string;
-	/** @internal */
 	markdown: string;
-	/** @internal */
 	title: string | null;
-	/** @internal */
 	stanzas: string[][];
-	/** @internal */
 	review?: PoemLeafOutcomeReview | null;
 }
 

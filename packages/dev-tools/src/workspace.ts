@@ -39,27 +39,18 @@ export function listWorkspacePackageDirs(
 export interface WorkspacePackage extends PackageManifest, Record<string, unknown> {
 	/** @internal */
 	name: string;
-	/** @internal */
 	dir: string;
 }
 
 /** @internal */
 export interface PackageManifest {
-	/** @internal */
 	name?: string;
-	/** @internal */
 	version?: string;
-	/** @internal */
 	workspaces?: unknown;
-	/** @internal */
 	bin?: string | Record<string, string>;
-	/** @internal */
 	scripts?: Record<string, string>;
-	/** @internal */
 	dependencies?: Record<string, string>;
-	/** @internal */
 	devDependencies?: Record<string, string>;
-	/** @internal */
 	optionalDependencies?: Record<string, string>;
 }
 

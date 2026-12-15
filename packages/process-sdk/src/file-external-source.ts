@@ -7,11 +7,8 @@ import { emptyPollResult } from "./poll-schedule.js";
 
 /** @internal */
 export interface FileExternalInput {
-	/** @internal */
 	path: string;
-	/** @internal */
 	pollInterval: string;
-	/** @internal */
 	consume: "delete" | "keep";
 }
 

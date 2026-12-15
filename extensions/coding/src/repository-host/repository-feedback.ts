@@ -2,19 +2,12 @@ import { asUnknownRecord } from "@leitwerk-dev/domain";
 
 /** @public */
 export interface RepositoryFeedbackItem {
-	/** @public */
 	kind: "conversation" | "review" | "inline";
-	/** @public */
 	id: number;
-	/** @public */
 	body: string;
-	/** @public */
 	createdAt: string;
-	/** @public */
 	author: string;
-	/** @public */
 	path?: string;
-	/** @public */
 	line?: number | null;
 }
 
@@ -96,7 +89,6 @@ export interface RepositoryFeedbackBatchConfig extends RepositoryFeedbackCursors
 }
 /** @public */
 export interface RepositoryFeedbackBatch {
-	/** @public */
 	event: {
 		/** @public */
 		feedbackIds: {
@@ -108,6 +100,5 @@ export interface RepositoryFeedbackBatch {
 		/** @public */
 		cursors: RepositoryFeedbackCursors;
 	};
-	/** @public */
 	mergeKey: string;
 }

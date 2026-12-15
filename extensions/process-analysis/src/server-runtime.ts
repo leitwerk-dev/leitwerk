@@ -2,11 +2,8 @@ import path from "node:path";
 
 /** @internal */
 export interface ProcessAnalysisRuntime {
-	/** @internal */
 	analysisCwd: string;
-	/** @internal */
 	serverBaseUrl: string;
-	/** @internal */
 	processWorkspacesDir: string | null;
 }
 

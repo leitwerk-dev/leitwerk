@@ -10,11 +10,8 @@ import { assertSandboxPath, processIdentity, resetSandbox, sandboxDirectory } fr
 
 /** @public */
 interface SandboxLauncherOptions {
-	/** @public */
 	publicRoot?: string;
-	/** @public */
 	workspaceRoot: string;
-	/** @public */
 	compositionEntry: string;
 	/** @internal */
 	args?: string[];

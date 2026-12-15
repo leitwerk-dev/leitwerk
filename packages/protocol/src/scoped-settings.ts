@@ -17,27 +17,20 @@ export { settingSelectionValues } from "@leitwerk-dev/domain";
 
 /** @internal */
 export interface SettingFieldView extends SettingMetadata {
-	/** @internal */
 	owner: string;
-	/** @internal */
 	choices: readonly SettingChoice[];
 	/** Dynamic options load separately from effective values. @internal */
 	choicesDeferred?: boolean;
-	/** @internal */
 	effective: ResolvedSetting | null;
-	/** @internal */
 	inherited: ResolvedSetting | null;
 	/** Includes reset revisions. @internal */
 	override: SettingsOverride | null;
-	/** @internal */
 	error: string | null;
 }
 
 /** @internal */
 export interface SettingsPreview {
-	/** @internal */
 	subject: SettingsSubject;
-	/** @internal */
 	fields: SettingFieldView[];
 	/** Overrides remain visible while their extension or field is unavailable. @internal */
 	inactive: SettingsOverride[];
@@ -45,7 +38,6 @@ export interface SettingsPreview {
 
 /** @internal */
 export interface SettingsScopesResponse {
-	/** @internal */
 	scopes: Array<{
 		/** @internal */
 		id: string;
@@ -54,7 +46,6 @@ export interface SettingsScopesResponse {
 		/** @internal */
 		overview?: SettingsScopeOverview;
 	}>;
-	/** @internal */
 	subjects: Array<
 		SettingsSubject & {
 			/** @internal */
@@ -67,7 +58,6 @@ export interface SettingsScopesResponse {
 
 /** Compact, locally resolved summaries; remote choice discovery is never needed. @internal */
 export interface SettingsOverviewResponse {
-	/** @internal */
 	items: Array<{
 		/** @internal */ subjectId: string;
 		/** Active overrides, excluding resets. @internal */ customized: string[];

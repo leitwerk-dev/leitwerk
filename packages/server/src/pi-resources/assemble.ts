@@ -44,25 +44,16 @@ export interface AssemblePiResourceSnapshotInput {
 	readonly resourceLayers?: readonly PiResourceLayer[];
 	/** Catalog dependency order is preserved in generated numeric extension paths. @internal */
 	readonly piContributions: readonly CatalogPiContribution[];
-	/** @internal */
 	readonly model: PiResourceSnapshotModel;
-	/** @internal */
 	readonly providerOptions: Readonly<Record<string, string>>;
-	/** @internal */
 	readonly providerWorkerConfig: PiResourceSnapshotWorkerConfig | null;
-	/** @internal */
 	readonly piSettings: JsonObject;
 	/** Non-secret Pi model definitions and overrides. Defaults to an empty provider map. @internal */
 	readonly piModels?: JsonObject;
-	/** @internal */
 	readonly declaredCredentialPaths: readonly string[];
-	/** @internal */
 	readonly compatibility: PiResourceSnapshotCompatibility;
-	/** @internal */
 	readonly systemPrompt?: string | null;
-	/** @internal */
 	readonly appendSystemPrompt?: string | null;
-	/** @internal */
 	readonly limits?: PiResourceAssemblyLimits;
 }
 
@@ -71,11 +62,8 @@ export type PiResourceGeneratedMetadata = PiResourceManifest;
 
 /** @internal */
 export interface AssembledPiResourceSnapshot {
-	/** @internal */
 	readonly bundle: PiResourceBundle;
-	/** @internal */
 	readonly generated: PiResourceGeneratedMetadata;
-	/** @internal */
 	readonly files: readonly {
 		/** @internal */
 		readonly path: string;

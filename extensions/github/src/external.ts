@@ -15,15 +15,11 @@ export const GITHUB_PR_STATE_KIND = "@leitwerk-private/github.pr_state";
 /** @public */
 export interface GitHubPullRequestSourceConfig
 	extends Omit<GitHubPullRequestTerminalSourceConfig, "terminalOutcome" | "disabled"> {
-	/** @public */
 	headSha: string;
-	/** @public */
 	feedbackCursor: number;
-	/** @public */
 	lastConflictKey?: string | null;
 	/** @internal */
 	disabled?: boolean;
-	/** @public */
 	eventKinds?: Array<"checks" | "feedback" | "merged" | "closed" | "merge_conflict">;
 	/** @internal */
 	checkStatuses?: Array<"pending" | "success" | "failure">;
@@ -34,17 +30,11 @@ export const GITHUB_RELEASE_KIND = "@leitwerk-private/github.release";
 
 /** @internal */
 export interface GitHubReleaseSourceConfig {
-	/** @internal */
 	profile: string;
-	/** @internal */
 	owner: string;
-	/** @internal */
 	repo: string;
-	/** @internal */
 	mergeSha: string;
-	/** @internal */
 	pollInterval?: string;
-	/** @internal */
 	disabled?: boolean;
 }
 

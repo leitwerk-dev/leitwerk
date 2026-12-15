@@ -29,17 +29,13 @@ import {
 
 /** @internal */
 interface PromptProcessParams {
-	/** @internal */
 	prompt: string;
 }
 
 /** @internal */
 interface PoemCreatorState extends StructuralProcessState {
-	/** @internal */
 	latestReviewMarkdown: string | null;
-	/** @internal */
 	latestReviewSummary: string | null;
-	/** @internal */
 	latestReviewOutcome: "no_issues" | "leave_feedback" | null;
 }
 

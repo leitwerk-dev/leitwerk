@@ -30,65 +30,43 @@ import * as s from "./schema.js";
 
 /** @internal */
 interface FutureExecutionWritableFields {
-	/** @internal */
 	scheduleKind: FutureExecutionScheduleKind;
-	/** @internal */
 	processId: string;
-	/** @internal */
 	instanceId?: string | null;
-	/** @internal */
 	launcherId?: string | null;
-	/** @internal */
 	actionId?: string | null;
-	/** @internal */
 	payloadJson: string;
-	/** @internal */
 	cronExpression?: string | null;
-	/** @internal */
 	nextRunAt: string;
-	/** @internal */
 	modelSelection?: DurableModelSelection | null;
-	/** @internal */
 	blockedReason?: FutureExecutionBlockReason | null;
 }
 
 /** @internal */
 export interface CreateFutureExecutionInput extends FutureExecutionWritableFields {
-	/** @internal */
 	id?: string;
-	/** @internal */
 	kind: FutureExecutionKind;
 }
 
 /** @internal */
 export interface FutureExecutionOverviewQuery {
-	/** @internal */
 	query?: string;
-	/** @internal */
 	processType?: string;
-	/** @internal */
 	status?: "all" | "running" | "scheduled" | "needs_attention" | "completed" | "aborted";
-	/** @internal */
 	matchingLauncherIdsByTerm?: readonly (readonly string[])[];
 }
 
 /** @internal */
 export interface FutureExecutionOverviewPageQuery extends FutureExecutionOverviewQuery {
-	/** @internal */
 	limit: number;
-	/** @internal */
 	offset: number;
 }
 
 /** @internal */
 export interface FutureExecutionOverviewWindowQuery extends FutureExecutionOverviewQuery {
-	/** @internal */
 	limit: number;
-	/** @internal */
 	sortKey: "status" | "title" | "timeline";
-	/** @internal */
 	sortDirection: "asc" | "desc";
-	/** @internal */
 	launcherFallbackTitles: Readonly<Record<string, string>>;
 }
 

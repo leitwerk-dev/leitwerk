@@ -4,7 +4,6 @@ import { copiedUnknownRecordSchema, isUnknownRecord } from "./unknown-record.js"
 
 /** @internal */
 export interface InstanceTurnConfigInput {
-	/** @internal */
 	modelProfileId?: string | null;
 }
 
@@ -21,9 +20,7 @@ export interface LaunchModelConfigInput {
 
 /** @internal */
 export interface SparseModelConfigPatch {
-	/** @internal */
 	defaultModelProfileId?: string | null;
-	/** @internal */
 	turnConfigs?: Record<
 		string,
 		{
@@ -35,13 +32,9 @@ export interface SparseModelConfigPatch {
 
 /** @internal */
 export interface InstanceTurnConfigsJsonError {
-	/** @internal */
 	code: "invalid_turn_configs_json";
-	/** @internal */
 	processId: string;
-	/** @internal */
 	reason: "invalid_json" | "not_object" | "turn_config_not_object";
-	/** @internal */
 	turnId?: string;
 }
 

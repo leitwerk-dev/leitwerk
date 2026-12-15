@@ -3,23 +3,14 @@ import type { ExternalActionSource } from "@leitwerk-dev/process-sdk";
 export const WOODPECKER_PIPELINE_KIND = "@leitwerk-private/woodpecker.pipeline";
 /** @internal */
 export interface WoodpeckerPipelineSourceConfig {
-	/** @internal */
 	profile: string;
-	/** @internal */
 	owner: string;
-	/** @internal */
 	repo: string;
-	/** @internal */
 	branch: string;
-	/** @internal */
 	headSha: string;
-	/** @internal */
 	afterPipelineNumber?: number;
-	/** @internal */
 	disabled?: boolean;
-	/** @internal */
 	pollInterval?: string;
-	/** @internal */
 	statuses?: string[];
 }
 /** @internal */

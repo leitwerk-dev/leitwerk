@@ -8,11 +8,8 @@ import type {
 
 /** A structural error relative to the submitted tool arguments. @public */
 export interface OutcomeSchemaIssue {
-	/** @public */
 	path: string;
-	/** @public */
 	code: string;
-	/** @public */
 	message: string;
 }
 

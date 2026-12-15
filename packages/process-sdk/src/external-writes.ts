@@ -2,21 +2,16 @@ import type { ExternalWriteType } from "@leitwerk-dev/domain";
 
 /** @public */
 export interface WriteIdentity {
-	/** @public */
 	writeType: ExternalWriteType;
-	/** @public */
 	dedupKey: string;
 }
 
 /** @public */
 export interface WriteOperation<T extends NonNullable<unknown> = NonNullable<unknown>> {
-	/** @public */
 	execute(): Promise<T>;
-	/** @public */
 	reconcile(
 		phase: "before_execute" | "after_execute_error" | "already_recorded",
 	): Promise<T | null>;
-	/** @public */
 	toMetadata(value: T): Record<string, unknown>;
 }
 
@@ -33,39 +28,26 @@ export interface ExternalWrites {
 
 /** Durable cross-process publication identity and retained binding. @internal */
 export interface PublicationReceipt {
-	/** @internal */
 	triggered?: boolean;
-	/** @internal */
 	key: string;
-	/** @internal */
 	topicId: string;
-	/** @internal */
 	binding: Record<string, unknown>;
-	/** @internal */
 	externalId: string | null;
-	/** @internal */
 	url: string | null;
 }
 
 /** @internal */
 export interface PublicationStore {
-	/** @internal */
 	publication(key: string): PublicationReceipt | null;
-	/** @internal */
 	publicationByExternalId(externalId: string): PublicationReceipt | null;
-	/** @internal */
 	reservePublication(input: PublicationReceipt): boolean;
-	/** @internal */
 	finishPublication(key: string, externalId: string, url: string): void;
-	/** @internal */
 	releaseRejectedPublication(key: string): void;
-	/** @internal */
 	markPublicationTriggered(key: string): void;
 }
 
 /** @internal */
 export class ExternalWriteMissingRemoteError extends Error {
-	/** @internal */
 	readonly identity: WriteIdentity;
 	/** @internal */
 	constructor(identity: WriteIdentity) {
@@ -91,9 +73,7 @@ export interface ExternalWriteLogRecordInput {
 
 /** @public */
 export interface ExternalWriteLogRepoLike {
-	/** @public */
 	hasDedupKey(dedupKey: string): boolean;
-	/** @public */
 	record(input: ExternalWriteLogRecordInput): unknown;
 }
 

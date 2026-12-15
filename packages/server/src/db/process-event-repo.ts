@@ -9,11 +9,8 @@ import { createTurnSummaryRepo } from "./turn-summary-repo.js";
 
 /** @internal */
 export interface CreateProcessEventInput {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	eventType: string;
-	/** @internal */
 	data?: Record<string, unknown>;
 }
 

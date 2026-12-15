@@ -13,18 +13,14 @@ import { createGitLabIssueDiscovery, gitlabPollTickMs } from "./issue-watcher.js
 
 /** @public */
 export interface GitLabDeliveryObservation extends GitLabObservation {
-	/** @public */
 	projectKey?: string;
 	/** Target ancestry suppresses stale conflict/rebase reports after publication. @public */
 	targetIntegrated?: boolean;
 
-	/** @public */
 	observationKey?: string;
 
-	/** @public */
 	feedback?: GitLabFeedback[];
 
-	/** @public */
 	conflict?: ConflictEvidence;
 }
 
@@ -35,22 +31,16 @@ export const GITLAB_ISSUE_CANCELLED_KIND = "@leitwerk-dev/gitlab.issue-cancelled
 export interface GitLabIssueCancelledConfig {
 	/** Pinned provider installation. @public */
 	origin?: string;
-	/** @public */
 	profile: string;
 
-	/** @public */
 	projectId: number;
 
-	/** @public */
 	issueIid: number;
 
-	/** @public */
 	iid: number;
 
-	/** @public */
 	triggerLabel: string;
 
-	/** @public */
 	pollInterval?: string;
 }
 
@@ -61,26 +51,20 @@ export const GITLAB_MR_KIND = "@leitwerk-dev/gitlab.merge-request";
 export interface GitLabSourceConfig {
 	/** Pinned provider installation. @public */
 	origin?: string;
-	/** @public */
 	profile: string;
 
-	/** @public */
 	projectId: number;
 
-	/** @public */
 	iid: number;
 
-	/** @public */
 	pollInterval?: string;
 
-	/** @public */
 	afterKey?: string;
 	/** Optional timer also wakes retry work when GitLab facts have not changed. */
 
 	/** @public */
 	wakeAt?: number;
 
-	/** @public */
 	delivery?: {
 		/** @public */
 		headSha: string;
@@ -100,7 +84,6 @@ export interface GitLabSourceConfig {
 		/** @public */
 		lastConflictKey?: string | null;
 	};
-	/** @public */
 	feedback?: {
 		/** @public */
 		afterId: number;

@@ -17,13 +17,9 @@ const manifest = {
 
 /** @public */
 interface GitSshAuthorizationPreflightInput {
-	/** @public */
 	credentialRef: string;
-	/** @public */
 	repoLocator: string;
-	/** @public */
 	baseBranch: string;
-	/** @public */
 	requireWrite: boolean;
 }
 
@@ -44,11 +40,9 @@ type GitSshAuthorizationPreflightResult =
 
 /** @public */
 export interface GitSshIntegration {
-	/** @public */
 	profiles(): readonly string[];
 	/** @internal */
 	isReadOnly?(profile: string): boolean;
-	/** @public */
 	preflight(input: GitSshAuthorizationPreflightInput): Promise<GitSshAuthorizationPreflightResult>;
 }
 

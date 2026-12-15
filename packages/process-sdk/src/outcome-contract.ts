@@ -14,13 +14,9 @@ import type { OutcomeToolSpec, TurnResultMarkdownBehavior } from "./types.js";
 
 /** Serializable contract owned by a prepared turn start. @internal */
 export interface ResolvedOutcomeContract {
-	/** @internal */
 	version: 1;
-	/** @internal */
 	outcomes: Record<string, OutcomeToolSpec>;
-	/** @internal */
 	turnResultMarkdown: TurnResultMarkdownBehavior | null;
-	/** @internal */
 	publishedProduct: string | null;
 }
 

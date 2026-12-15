@@ -8,23 +8,14 @@ import type { RepositoryPullRequest } from "../repository-host/index.js";
 
 /** @public */
 export interface ConflictEvidence {
-	/** @public */
 	reason?: "behind";
-	/** @public */
 	owner: string;
-	/** @public */
 	repo: string;
-	/** @public */
 	prNumber: number;
-	/** @public */
 	headBranch: string;
-	/** @public */
 	baseBranch: string;
-	/** @public */
 	headSha: string;
-	/** @public */
 	baseSha: string;
-	/** @public */
 	url: string;
 }
 /** @public */

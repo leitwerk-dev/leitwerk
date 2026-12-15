@@ -3,7 +3,6 @@ import { parseStructuralProcessState } from "@leitwerk-dev/process-sdk";
 
 /** @public */
 export interface RepositoryChangeFinalizationState {
-	/** @public */
 	generatedCommitMessage: string | null;
 	/** Messages keyed by process project key. @public */
 	commitMessages?: Record<string, string>;
@@ -19,7 +18,6 @@ export interface RepositoryChangeFinalizationState {
 
 /** @public */
 export interface RepositoryChangeState extends StructuralProcessState {
-	/** @public */
 	finalization: RepositoryChangeFinalizationState;
 	/** Completed routing decisions survive recovery. @public */
 	routing?: {

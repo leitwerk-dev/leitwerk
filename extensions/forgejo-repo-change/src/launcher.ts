@@ -68,13 +68,9 @@ export function forgejoRepoChangeLaunchConfig(
 
 /** @internal */
 export interface LauncherDependencies {
-	/** @internal */
 	forgejo: ForgejoIntegration;
-	/** @internal */
 	gitSsh: GitSshIntegration;
-	/** @internal */
 	woodpecker: WoodpeckerIntegration;
-	/** @internal */
 	profileBindings?: ProfileBindings;
 }
 

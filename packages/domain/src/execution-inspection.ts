@@ -17,13 +17,9 @@ export type InspectionEvidence<T> =
 
 /** Immutable version supplied to a worker, not a declaration of possible consumption. @internal */
 export interface InspectionProduct {
-	/** @internal */
 	name: string;
-	/** @internal */
 	producerTurnRecordId: string;
-	/** @internal */
 	entryId: string;
-	/** @internal */
 	content: InspectionEvidence<string>;
 }
 
@@ -31,21 +27,15 @@ export interface InspectionProduct {
 export interface InspectionMessage {
 	/** Exact session identity when the conversion is unambiguous. @internal */
 	entryId: string | null;
-	/** @internal */
 	role: string;
-	/** @internal */
 	toolCallId?: string;
-	/** @internal */
 	content: InspectionEvidence<unknown>;
 }
 
 /** Captured at the Pi stream function after context conversion and tool assembly. @internal */
 export interface InspectionModelInput {
-	/** @internal */
 	kind: "model_input";
-	/** @internal */
 	boundaryEntryId: string | null;
-	/** @internal */
 	model: {
 		/** @internal */
 		provider: string;
@@ -54,11 +44,8 @@ export interface InspectionModelInput {
 		/** @internal */
 		thinkingLevel: string | null;
 	};
-	/** @internal */
 	systemPrompt: InspectionEvidence<string>;
-	/** @internal */
 	appendedInstructions: InspectionEvidence<string[]>;
-	/** @internal */
 	contextFiles: InspectionEvidence<
 		Array<{
 			/** @internal */
@@ -67,7 +54,6 @@ export interface InspectionModelInput {
 			content: string;
 		}>
 	>;
-	/** @internal */
 	tools: InspectionEvidence<
 		Array<{
 			/** @internal */
@@ -90,11 +76,8 @@ export interface InspectionModelInput {
 export interface ExecutionInspectionCapture {
 	/** Idempotency identity for this observation. @internal */
 	id: string;
-	/** @internal */
 	version: 1;
-	/** @internal */
 	timestamp: string;
-	/** @internal */
 	fact:
 		| InspectionModelInput
 		| {
@@ -127,11 +110,8 @@ export interface ExecutionInspectionCapture {
 
 /** Compact lineage evidence excludes retained content. @internal */
 export interface InspectionContextObservation {
-	/** @internal */
 	id: string;
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	fact:
 		| Exclude<
 				ExecutionInspectionCapture["fact"],
@@ -149,13 +129,9 @@ export interface InspectionContextObservation {
 
 /** Server-owned persisted observation. @internal */
 export interface ExecutionInspectionRecord extends ExecutionInspectionCapture {
-	/** @internal */
 	sequence: number;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	startRecordId: string;
 	/** Physical reporter, which can differ from the original accepting lease. @internal */
 	workerLeaseId: string;

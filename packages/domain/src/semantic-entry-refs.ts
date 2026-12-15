@@ -14,9 +14,7 @@ export type ProcessSemanticEntryRefKey = (typeof PROCESS_SEMANTIC_ENTRY_REF_KEYS
 
 /** @internal */
 export interface SemanticEntryRef {
-	/** @internal */
 	entryId: string;
-	/** @internal */
 	turnRecordId: string | null;
 }
 

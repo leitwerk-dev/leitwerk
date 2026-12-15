@@ -4,23 +4,17 @@ import type { ProcessVolume } from "./types.js";
 
 /** @internal */
 export interface ProcessVolumeRetentionPolicy {
-	/** @internal */
 	completedProcessRetention: string;
 	/** Defaults to error retention for callers retaining non-volume artifacts. @internal */
 	abortedProcessRetention?: string;
-	/** @internal */
 	errorProcessRetention: string;
 }
 
 /** @internal */
 export interface PlanProcessVolumeRetentionCleanupInput {
-	/** @internal */
 	processes: readonly ProcessInstance[];
-	/** @internal */
 	now: Date;
-	/** @internal */
 	policy: ProcessVolumeRetentionPolicy;
-	/** @internal */
 	alreadyReleased?: ReadonlySet<string>;
 }
 

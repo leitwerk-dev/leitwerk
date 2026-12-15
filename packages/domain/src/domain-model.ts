@@ -42,7 +42,6 @@ export interface Actor {
 	 */
 	/** @public */
 	id: string;
-	/** @public */
 	kind: ActorKind;
 	/** Origin that vouched for this actor. `null` for system/admin/local. @public */
 	provider: string | null;
@@ -66,49 +65,33 @@ export type QuestionSelectionMode = "single" | "multiple";
 
 /** @internal */
 export interface NormalizedQuestionOption {
-	/** @internal */
 	id: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	details: string | null;
 }
 
 /** @internal */
 export interface NormalizedQuestion {
-	/** @internal */
 	id: string;
-	/** @internal */
 	question: string;
-	/** @internal */
 	selection: QuestionSelectionMode;
-	/** @internal */
 	options: readonly NormalizedQuestionOption[];
 }
 
 /** @internal */
 export interface QuestionAnswerDraft {
-	/** @internal */
 	selectedOptionIds: readonly string[];
-	/** @internal */
 	freeText: string;
-	/** @internal */
 	comment: string;
 }
 
 /** @internal */
 export interface ProcessRelation {
-	/** @internal */
 	parentInstanceId: string;
-	/** @internal */
 	childInstanceId: string;
-	/** @internal */
 	kind: "derived";
-	/** @internal */
 	purpose: string;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	createdBy: Actor;
 }
 
@@ -117,67 +100,40 @@ export type ToolApprovalStatus = "open" | "accepted" | "feedback" | "declined" |
 
 /** @internal */
 export interface ProcessToolApprovalDestination {
-	/** @internal */
 	id: string;
-	/** @internal */
 	displayName: string;
-	/** @internal */
 	group?: string;
-	/** @internal */
 	description?: string;
 }
 
 /** @internal */
 export interface ProcessToolApprovalRequest {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	toolCallId: string;
-	/** @internal */
 	toolName: string;
-	/** @internal */
 	arguments: Record<string, unknown>;
-	/** @internal */
 	destination: ProcessToolApprovalDestination | null;
-	/** @internal */
 	status: ToolApprovalStatus;
-	/** @internal */
 	requestedAt: string;
-	/** @internal */
 	resolvedAt: string | null;
-	/** @internal */
 	resolvedBy: Actor | null;
-	/** @internal */
 	feedback: string | null;
 }
 
 /** @internal */
 export interface ProcessQuestionRequest {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	toolCallId: string;
-	/** @internal */
 	questions: readonly NormalizedQuestion[];
-	/** @internal */
 	status: "open" | "answered" | "cancelled";
-	/** @internal */
 	answers: readonly string[] | null;
-	/** @internal */
 	askedAt: string;
-	/** @internal */
 	answeredAt: string | null;
-	/** @internal */
 	answeredBy: Actor | null;
-	/** @internal */
 	cancelledAt: string | null;
 }
 
@@ -358,59 +314,34 @@ export type ProcessTurnType = (typeof PROCESS_TURN_TYPES)[number];
 
 /** @internal */
 export interface TurnOutcomePayload {
-	/** @internal */
 	resultSummary?: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	turnId: TurnId;
-	/** @internal */
 	turnType: ProcessTurnType;
-	/** @internal */
 	outcome: string;
-	/** @internal */
 	params: Record<string, unknown>;
-	/** @internal */
 	pathType?: ProcessTurnRecordPathType;
-	/** @internal */
 	forkPiEntryId?: string | null;
-	/** @internal */
 	resultPiEntryId?: string | null;
-	/** @internal */
 	turnResultMarkdown?: string | null;
-	/** @internal */
 	rootEntryId?: string | null;
-	/** @internal */
 	state?: unknown;
 }
 
 /** @internal */
 export interface TurnFailedPayload {
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	turnId: TurnId;
-	/** @internal */
 	turnType: ProcessTurnType;
-	/** @internal */
 	pathType: ProcessTurnRecordPathType;
-	/** @internal */
 	forkPiEntryId?: string | null;
-	/** @internal */
 	resultPiEntryId?: string | null;
-	/** @internal */
 	errorSummary: string;
-	/** @internal */
 	errorClass?: WorkerErrorClass;
-	/** @internal */
 	failureCode?: TurnFailureCode | null;
-	/** @internal */
 	failureDetails?: Record<string, unknown> | null;
-	/** @internal */
 	recoveryContext?: FailedTurnRecoveryContext | null;
 }
 
@@ -477,17 +408,13 @@ export type ModelSelectionSource = ProcessSelectedTurnModelSource;
 
 /** Durable intent and resolution path for one effective model selection. @internal */
 export interface ModelSelectionProvenance {
-	/** @internal */
 	kind: ModelSelectionKind;
-	/** @internal */
 	source: ModelSelectionSource;
 }
 
 /** @internal */
 export interface DurableModelSelection {
-	/** @internal */
 	modelProfileId: string;
-	/** @internal */
 	provenance: ModelSelectionProvenance;
 }
 
@@ -503,13 +430,9 @@ export type ModelPolicyFailureCode =
 
 /** @internal */
 export interface FutureExecutionBlockReason {
-	/** @internal */
 	code: ModelPolicyFailureCode;
-	/** @internal */
 	selection: DurableModelSelection | null;
-	/** @internal */
 	summary: string;
-	/** @internal */
 	detectedAt: string;
 	/** Present when the block depends on a runtime availability snapshot. @internal */
 	availabilityRevision?: number;
@@ -576,11 +499,8 @@ export type TurnStartKind = "selected_turn" | "retry" | "continue" | "startup_re
 
 /** @internal */
 export interface TurnStartContinuation {
-	/** @internal */
 	continueFromPiEntryId: string;
-	/** @internal */
 	continuePrompt: string;
-	/** @internal */
 	savedPrimaryLeafEntryId: string | null;
 }
 
@@ -616,15 +536,10 @@ export interface StartupRetryState {
 
 /** Safe recovery information shared by automation and the process inspector. @public */
 export interface AutomaticStartupRecoverySummary {
-	/** @public */
 	status: "blocked" | "waiting" | "ready" | "waiting_for_model" | "exhausted" | "retried";
-	/** @public */
 	reason: string;
-	/** @public */
 	starts: number;
-	/** @public */
 	maxStarts: number;
-	/** @public */
 	nextRetryAt: string | null;
 }
 
@@ -687,37 +602,25 @@ export type TurnStartRecordState = {
 
 /** Durable preparation for a single worker-owned selected turn, not an attempt. @internal */
 export interface TurnStartRecord {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnId: TurnId;
-	/** @internal */
 	turnType: Extract<ProcessTurnType, "llm" | "automatic">;
 	/** Reserved id used when, and only when, this start is accepted. @internal */
 	proposedTurnRecordId: string;
-	/** @internal */
 	startKind: TurnStartKind;
-	/** @internal */
 	recoveryTurnRecordId: string | null;
-	/** @internal */
 	continuation: TurnStartContinuation | null;
-	/** @internal */
 	state: TurnStartRecordState;
 	/** Mapped-turn item this start executes; null for ordinary turns. @internal */
 	iteration?: MappedTurnItemRef | null;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
 }
 
 /** Identity of one frozen item in a mapped LLM run. @internal */
 export interface MappedTurnItemRef {
-	/** @internal */
 	runId: string;
-	/** @internal */
 	itemKey: string;
 	/** Zero-based position in the frozen order. @internal */
 	itemIndex: number;
@@ -728,21 +631,14 @@ export type MappedRunStatus = "active" | "completed" | "aborted";
 
 /** Durable bookkeeping for one sequential pass of a mapped LLM turn. @internal */
 export interface MappedRun {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	turnId: TurnId;
-	/** @internal */
 	status: MappedRunStatus;
-	/** @internal */
 	itemCount: number;
 	/** Index of the item currently executing, or itemCount when all results exist. @internal */
 	nextIndex: number;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
 }
 
@@ -751,39 +647,28 @@ export type MappedItemStatus = "pending" | "completed";
 
 /** One frozen item of a mapped run and its validated result. @internal */
 export interface MappedItem {
-	/** @internal */
 	runId: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	itemIndex: number;
-	/** @internal */
 	itemKey: string;
-	/** @internal */
 	label: string;
 	/** Codec-serialized item value. @internal */
 	itemJson: string;
-	/** @internal */
 	status: MappedItemStatus;
-	/** @internal */
 	outcome: string | null;
 	/** Codec-serialized result, set once when the item completes. @internal */
 	resultJson: string | null;
 	/** Turn record whose outcome produced the result. @internal */
 	turnRecordId: string | null;
-	/** @internal */
 	completedAt: string | null;
 }
 
 /** Tree positioning selected during bootstrap, before a turn is accepted. @internal */
 export interface PreparedTurnStart {
-	/** @internal */
 	pathType: ProcessTurnRecordPathType;
 	/** Durable authored context mode used to reconcile pre-prompt positioning and compaction. @internal */
 	contextMode: LlmContextMode;
-	/** @internal */
 	startTarget: ProcessTurnStartTarget;
-	/** @internal */
 	forkPiEntryId: string | null;
 }
 
@@ -957,25 +842,16 @@ export interface ProcessProject {
 
 /** @internal */
 export interface ProcessInput {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	sequence: number;
-	/** @internal */
 	source: InputSource;
-	/** @internal */
 	kind: InputKind;
-	/** @internal */
 	target: ProcessInputTarget | null;
-	/** @internal */
 	bodyMarkdown: string;
 	/** Stable principal that queued this input. Defaults to `SYSTEM_ACTOR`. @internal */
 	actor: Actor;
-	/** @internal */
 	receivedAt: string;
-	/** @internal */
 	consumedAt: string | null;
 }
 
@@ -999,41 +875,25 @@ export type LaunchChecklistStepStatus =
 
 /** Presentation-safe durable progress for one process launch attempt. @internal */
 export interface LaunchChecklistStep {
-	/** @internal */
 	id: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	status: LaunchChecklistStepStatus;
-	/** @internal */
 	safeSummary?: string;
-	/** @internal */
 	startedAt?: string;
-	/** @internal */
 	completedAt?: string;
 }
 
 /** Durable launch attempt. Secrets and runner identifiers never belong here. @internal */
 export interface LaunchRun {
-	/** @internal */
 	id: string;
-	/** @internal */
 	launcherId: string | null;
-	/** @internal */
 	origin: LaunchOrigin;
-	/** @internal */
 	instanceId: string | null;
-	/** @internal */
 	status: LaunchRunStatus;
-	/** @internal */
 	steps: LaunchChecklistStep[];
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
-	/** @internal */
 	completedAt: string | null;
-	/** @internal */
 	revision: number;
 }
 
@@ -1044,33 +904,24 @@ export type FutureExecutionScheduleKind = "once" | "cron";
 
 /** @internal */
 export interface FutureExecution {
-	/** @internal */
 	id: string;
-	/** @internal */
 	kind: FutureExecutionKind;
-	/** @internal */
 	scheduleKind: FutureExecutionScheduleKind;
 	/** Canonical target process identifier. @internal */
 	processId: string;
 	/** Populated only for scheduled actions on an existing process instance. @internal */
 	instanceId: string | null;
-	/** @internal */
 	launcherId: string | null;
-	/** @internal */
 	actionId: string | null;
 	/** JSON-serialized kind-specific payload. @internal */
 	payloadJson: string;
-	/** @internal */
 	cronExpression: string | null;
-	/** @internal */
 	nextRunAt: string;
 	/** Immediate LLM selection caused by this execution, if known. @internal */
 	modelSelection?: DurableModelSelection | null;
 	/** Structured model-policy block. Blocked rows remain durable. @internal */
 	blockedReason?: FutureExecutionBlockReason | null;
-	/** @internal */
 	createdAt: string;
-	/** @internal */
 	updatedAt: string;
 }
 
@@ -1078,15 +929,10 @@ export interface FutureExecution {
 export interface ProcessEvent {
 	/** Persisted ingestion order. Absent only on legacy in-memory fixtures. @internal */
 	eventSequence?: number;
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	eventType: string;
-	/** @internal */
 	data: Record<string, unknown>;
-	/** @internal */
 	createdAt: string;
 }
 
@@ -1095,31 +941,18 @@ export type ProcessLeafOutcomeSnapshotStatus = "ready" | "capture_error";
 
 /** @internal */
 export interface ProcessLeafOutcomeSnapshot {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	leafEntryId: string;
-	/** @internal */
 	turnRecordId: string | null;
-	/** @internal */
 	rendererId: string | null;
-	/** @internal */
 	schemaVersion: number | null;
-	/** @internal */
 	props: Record<string, unknown> | null;
-	/** @internal */
 	fallbackMarkdown: string | null;
-	/** @internal */
 	status: ProcessLeafOutcomeSnapshotStatus;
-	/** @internal */
 	warningCode: string | null;
-	/** @internal */
 	warningMessage: string | null;
-	/** @internal */
 	anchoredAt: string;
-	/** @internal */
 	createdAt: string;
 }
 
@@ -1131,37 +964,27 @@ export type TurnProgressStepStatus = "incomplete" | "in_progress" | "completed" 
 
 /** @public */
 export interface TurnProgressStep {
-	/** @public */
 	id: string;
-	/** @public */
 	label: string;
-	/** @public */
 	status: TurnProgressStepStatus;
-	/** @public */
 	detail?: string | null;
 }
 
 /** @public */
 export interface TurnProgressLink {
-	/** @public */
 	id: string;
-	/** @public */
 	label: string;
-	/** @public */
 	url: string;
-	/** @public */
 	kind?: "pull_request" | "merge_request" | "commit" | "pipeline" | "other";
 }
 
 /** A complete operator-facing snapshot. Reporters replace, rather than patch, this value. @public */
 export interface TurnProgressReport {
-	/** @public */
 	title: string;
 	/** Attempt-specific progress or waiting explanation; not an operation receipt. @public */
 	summary?: string;
 	/** Optional checklist; may be empty when summary supplies the activity text. @public */
 	steps: TurnProgressStep[];
-	/** @public */
 	links?: TurnProgressLink[];
 }
 
@@ -1183,7 +1006,6 @@ export interface ProcessTurnRecord {
 	id: string;
 	/** @internal */
 	instanceId: string;
-	/** @public */
 	turnId: TurnId;
 	/** @internal */
 	turnType: ProcessTurnType;
@@ -1211,7 +1033,6 @@ export interface ProcessTurnRecord {
 	iteration?: MappedTurnItemRef | null;
 	/** @internal */
 	turnResultMarkdown: string | null;
-	/** @public */
 	errorSummary: string | null;
 	/** @internal */
 	errorClass: WorkerErrorClass | null;
@@ -1223,11 +1044,8 @@ export interface ProcessTurnRecord {
 
 /** @internal */
 export interface WorkerLease {
-	/** @internal */
 	id: string;
-	/** @internal */
 	instanceId: string;
-	/** @internal */
 	workerId: string;
 	/** Worker start this physical lease was created to execute. @internal */
 	turnStartRecordId?: string | null;
@@ -1245,7 +1063,6 @@ export interface WorkerLease {
 	bootstrapReceipt?: WorkerBootstrapReceipt | null;
 	/** Updated from heartbeats for liveness/recovery diagnostics. @internal */
 	lastHeartbeatAt: string | null;
-	/** @internal */
 	startedAt: string;
 	/** First valid server-observed worker handshake. @internal */
 	connectedAt?: string | null;
@@ -1287,7 +1104,6 @@ export interface ExternalWriteLog {
 	id: string;
 	/** @internal */
 	instanceId: string;
-	/** @public */
 	writeType: ExternalWriteType;
 	/** @internal */
 	dedupKey: string;

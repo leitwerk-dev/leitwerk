@@ -4,7 +4,6 @@ import type { PiResourceBundleCache } from "./bundle-cache.js";
 
 /** @internal */
 export interface PiResourceBundlePinReconciler {
-	/** @internal */
 	reconcile(process: ProcessInstance): {
 		/** @internal */
 		missingDigest: string | null;

@@ -12,13 +12,9 @@ export type PromptGuardTimer = ReturnType<typeof setTimeout>;
 
 /** @internal */
 export interface PromptGuardScheduler {
-	/** @internal */
 	setTimeout(handler: () => void, delayMs: number): PromptGuardTimer;
-	/** @internal */
 	clearTimeout(timer: PromptGuardTimer): void;
-	/** @internal */
 	sleep(delayMs: number): Promise<void>;
-	/** @internal */
 	now(): Date;
 }
 

@@ -12,11 +12,8 @@ import {
 
 /** @internal */
 export interface WsClientLike {
-	/** @internal */
 	readyState: number;
-	/** @internal */
 	send(data: string): void;
-	/** @internal */
 	on(event: string, handler: () => void): void;
 }
 

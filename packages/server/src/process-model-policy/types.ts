@@ -64,15 +64,10 @@ export type PersistedModelRelationalIssue =
 
 /** @internal */
 export type PersistedModelSelectionIssue = {
-	/** @internal */
 	readonly code: "contradictory_provenance";
-	/** @internal */
 	readonly turnId: string;
-	/** @internal */
 	readonly modelProfileId: string;
-	/** @internal */
 	readonly kind: ModelSelectionKind;
-	/** @internal */
 	readonly source: ProcessSelectedTurnModelSource;
 };
 
@@ -122,15 +117,10 @@ export type ModelOverride =
 
 /** @internal */
 type ProcessModelPolicyFailureBase = {
-	/** @internal */
 	readonly ranking?: ModelRankingEvidence;
-	/** @internal */
 	readonly skippedPreferences?: readonly SkippedModelPreference[];
-	/** @internal */
 	readonly ok: false;
-	/** @internal */
 	readonly selection: DurableModelSelection | null;
-	/** @internal */
 	readonly availabilityRevision?: number;
 };
 
@@ -185,15 +175,10 @@ export type ProcessModelPolicyFailure = ProcessModelPolicyFailureBase &
 	);
 /** @internal */
 export interface ProcessModelPolicyResolution {
-	/** @internal */
 	readonly ranking?: ModelRankingEvidence;
-	/** @internal */
 	readonly skippedPreferences?: readonly SkippedModelPreference[];
-	/** @internal */
 	readonly ok: true;
-	/** @internal */
 	readonly selection: DurableModelSelection | null;
-	/** @internal */
 	readonly availabilityRevision?: number;
 }
 /** @internal */
@@ -201,15 +186,10 @@ export type ProcessModelPolicyEvaluation = ProcessModelPolicyResolution | Proces
 
 /** @internal */
 export interface ProcessModelPolicyProjectionByKind {
-	/** @internal */
 	readonly profile_options: readonly ModelProfileOptionSummary[];
-	/** @internal */
 	readonly compatible_profiles: readonly string[];
-	/** @internal */
 	readonly launcher_schema: LauncherModelConfigSchema;
-	/** @internal */
 	readonly launcher_preview: LauncherModelConfigPreview;
-	/** @internal */
 	readonly process_configuration: ProcessModelConfigurationView;
 }
 
@@ -345,38 +325,28 @@ export type ProcessModelPolicyProjectionSubjectFor<K extends ProcessModelPolicyP
 
 /** @internal */
 export interface ProcessModelPolicyFingerprintSubject {
-	/** @internal */
 	readonly process: ProcessInstance;
-	/** @internal */
 	readonly currentStart: TurnStartRecord;
 }
 
 /** @internal */
 export interface PrepareLaunchPlanOptions {
-	/** @internal */
 	readonly modelConfig?: LaunchModelConfigInput;
-	/** @internal */
 	readonly replaceModelConfig?: boolean;
-	/** @internal */
 	readonly invalidModelConfig?: "reject" | "retain";
 }
 
 /** @internal */
 export interface ServerProcessModelPolicy {
-	/** @internal */
 	prepareLaunchPlan(
 		launchPlan: ProcessLaunchPlan,
 		opts?: PrepareLaunchPlanOptions,
 	): LaunchPlanPreparationResultLike;
-	/** @internal */
 	inspectPersistedState(process: ProcessInstance): PersistedModelIntegrity;
-	/** @internal */
 	evaluate(request: ProcessModelPolicyEvaluationSubject): ProcessModelPolicyEvaluation;
-	/** @internal */
 	project<K extends ProcessModelPolicyProjectionKind>(
 		request: ProcessModelPolicyProjectionSubjectFor<K>,
 	): ProcessModelPolicyProjectionByKind[K];
-	/** @internal */
 	fingerprint(request: ProcessModelPolicyFingerprintSubject): string;
 }
 /** @internal */
@@ -393,18 +363,14 @@ export type ModelPolicyTarget =
 	  };
 /** @internal */
 export interface ModelRankingEvidence {
-	/** @internal */
 	readonly kind: "marked_defaults" | "cost_id";
 	/** Equal-specificity marked defaults; ordered by the actual cost/ID tie-break. @internal */
 	readonly tiedProfileIds: readonly string[];
 }
 /** @internal */
 export interface SkippedModelPreference {
-	/** @internal */
 	readonly profileId: string;
-	/** @internal */
 	readonly source: ProcessSelectedTurnModelSource;
-	/** @internal */
 	readonly rejections: readonly ModelRequirementRejection[];
 }
 /** @internal */
@@ -425,9 +391,7 @@ export interface PolicyProfile {
 }
 /** @internal */
 export interface PolicyRequirementLayer {
-	/** @internal */
 	readonly origin: string;
-	/** @internal */
 	readonly requirements: import("@leitwerk-dev/protocol").ModelRequirements;
 }
 export interface PolicyProcess {

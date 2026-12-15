@@ -27,39 +27,26 @@ import { pendingTurnWait } from "./process-engine/turn-wait-state.js";
 
 /** @internal */
 export interface ProcessContextData {
-	/** @internal */
 	params: unknown;
-	/** @internal */
 	state: unknown;
 }
 
 /** @internal */
 export interface ResolvedUiHumanTurnAction {
-	/** @internal */
 	kind: "ui_human_action";
-	/** @internal */
 	turnId: string;
-	/** @internal */
 	turnType: "human";
-	/** @internal */
 	semanticEntryRefKey: ProcessSemanticEntryRefKey | null;
-	/** @internal */
 	acceptanceState: TurnAcceptanceState;
 }
 
 /** @internal */
 export interface ResolvedExternalHumanTriggerAction {
-	/** @internal */
 	kind: "external_human_trigger";
-	/** @internal */
 	turnId: string;
-	/** @internal */
 	turnType: "external";
-	/** @internal */
 	semanticEntryRefKey: ProcessSemanticEntryRefKey | null;
-	/** @internal */
 	acceptanceState: TurnAcceptanceState;
-	/** @internal */
 	externalTrigger: {
 		/** @internal */
 		id: string;
@@ -79,11 +66,8 @@ export type ResolvedTurnScopedAction =
 
 /** @internal */
 interface ResolvedAction<Definition> {
-	/** @internal */
 	definition: Definition;
-	/** @internal */
 	candidateSelectedTurnId: string | null;
-	/** @internal */
 	lifecycleStatus: ProcessTurnTerminalLifecycleStatus | null;
 }
 
@@ -94,60 +78,44 @@ export type ResolvedActionScheduling = ResolvedAction<ProcessActionSchedulingDef
 
 /** @internal */
 export interface VisibleProcessActionSummary {
-	/** @internal */
 	id: string;
-	/** @internal */
 	label: string;
-	/** @internal */
 	description: string | null;
-	/** @internal */
 	form?: ProcessActionDefinition["form"];
-	/** @internal */
 	destructive?: boolean;
-	/** @internal */
 	preview: ResolvedActionPreview | null;
 }
 
 /** @internal */
 export interface ProcessActionRegistry {
-	/** @internal */
 	getAction(processId: string, actionId: string): ProcessActionDefinition | undefined;
-	/** @internal */
 	isTurnScopedAction(processId: string, actionId: string): boolean;
-	/** @internal */
 	listVisibleActions(processId: string, process: ProcessInstance): VisibleProcessActionSummary[];
-	/** @internal */
 	getSelectedTurnSummary(
 		processId: string,
 		process: ProcessInstance,
 		projects?: readonly ProcessProject[],
 	): ProcessSelectedTurnSummary | null;
-	/** @internal */
 	getTurnDefinition(
 		processId: string,
 		turnId: string,
 	): TurnDefinition<unknown, unknown> | undefined;
-	/** @internal */
 	getProcessGraph(processId: string): CompiledProcess | undefined;
-	/** @internal */
 	resolveContextData(
 		processId: string,
 		process: Pick<ProcessInstance, "paramsJson" | "stateJson">,
 	): ProcessContextData;
-	/** @internal */
 	resolveTurnScopedAction(
 		processId: string,
 		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
 		actionId: string,
 		source: ProcessActionExecutionSource,
 	): ResolvedTurnScopedAction | null;
-	/** @internal */
 	resolveActionPreview(
 		processId: string,
 		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
 		actionId: string,
 	): ResolvedActionPreview | null;
-	/** @internal */
 	resolveActionScheduling(
 		processId: string,
 		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,

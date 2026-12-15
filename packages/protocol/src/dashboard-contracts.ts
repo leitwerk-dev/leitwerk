@@ -1,14 +1,9 @@
 /** A safe, actionable model-readiness finding. @internal */
 export interface DashboardConfigurationIssue {
-	/** @internal */
 	id: string;
-	/** @internal */
 	code: string;
-	/** @internal */
 	severity: "error" | "warning";
-	/** @internal */
 	message: string;
-	/** @internal */
 	sources: Array<{
 		/** @internal */
 		label: string;
@@ -19,9 +14,7 @@ export interface DashboardConfigurationIssue {
 
 /** Server-owned overview of the retained installation. @internal */
 export interface DashboardResponseBody {
-	/** @internal */
 	generatedAt: string;
-	/** @internal */
 	definitions: {
 		/** @internal */
 		total: number;
@@ -33,7 +26,6 @@ export interface DashboardResponseBody {
 			name: string;
 		}>;
 	};
-	/** @internal */
 	watchers: {
 		/** @internal */
 		total: number;
@@ -49,7 +41,6 @@ export interface DashboardResponseBody {
 			enabled: boolean;
 		}>;
 	};
-	/** @internal */
 	skills: {
 		/** @internal */
 		total: number;
@@ -58,7 +49,6 @@ export interface DashboardResponseBody {
 		/** Automatically available bundled skills. @internal */
 		bundled: number;
 	};
-	/** @internal */
 	processes: {
 		/** @internal */
 		total: number;
@@ -79,7 +69,6 @@ export interface DashboardResponseBody {
 			count: number;
 		}>;
 	};
-	/** @internal */
 	costs: {
 		/** Null when turns exist but no cost has been recorded. @internal */
 		totalUsd: number | null;
@@ -103,7 +92,6 @@ export interface DashboardResponseBody {
 			turnCount: number;
 		}>;
 	};
-	/** @internal */
 	configuration: {
 		/** @internal */
 		issues: DashboardConfigurationIssue[];

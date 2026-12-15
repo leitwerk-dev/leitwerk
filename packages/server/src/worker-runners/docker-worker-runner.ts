@@ -41,7 +41,6 @@ export type DockerProcessVolumeMode = "bind" | "named_volume";
 
 /** @internal */
 export interface DockerProcessVolumeOptions {
-	/** @internal */
 	mode: DockerProcessVolumeMode;
 	/** Host root for per-process bind mounts (bind mode). @internal */
 	hostRoot: string;
@@ -53,9 +52,7 @@ export interface DockerProcessVolumeOptions {
 
 /** @internal */
 export interface DockerWorkerRunnerOptions {
-	/** @internal */
 	engine: DockerEngineClient;
-	/** @internal */
 	volume: DockerProcessVolumeOptions;
 	/** Shared private network attached to every worker container. @internal */
 	defaultNetwork: string;

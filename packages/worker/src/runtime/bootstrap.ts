@@ -77,34 +77,21 @@ export interface AcceptedStartActivationResult {
 
 /** @internal */
 export interface BootstrapWorkerRuntimeResult {
-	/** @internal */
 	startPayload: WorkerStartPayload;
-	/** @internal */
 	managedAgentDir: string | null;
-	/** @internal */
 	managedModelProfileId: string | null;
-	/** @internal */
 	workspaceRoot: string;
-	/** @internal */
 	sessionCwd: string;
-	/** @internal */
 	processSnapshot: ProcessInstance;
-	/** @internal */
 	resolvedPiConfig: ResolvedProcessPiConfig;
-	/** @internal */
 	resolvedWorkerProcess?: ResolvedWorkerProcess;
-	/** @internal */
 	projectSnapshots: ProcessProject[];
-	/** @internal */
 	diagnostics: string[];
-	/** @internal */
 	readyPayload: WorkerReadyPayload & {
 		/** @internal */
 		rootEntryId: string | null;
 	};
-	/** @internal */
 	pendingInputs: InputItem[];
-	/** @internal */
 	credentialRefresh?: {
 		/** @internal */
 		agentDir: string;

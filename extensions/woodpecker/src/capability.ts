@@ -5,7 +5,6 @@ export type WoodpeckerClientLike = Pick<WoodpeckerClient, keyof WoodpeckerClient
 
 /** @public */
 export interface WoodpeckerIntegration {
-	/** @public */
 	client(profile: string): WoodpeckerClientLike;
 }
 /** @internal */

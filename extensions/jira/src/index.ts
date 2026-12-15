@@ -144,9 +144,7 @@ export function createJiraWatcherProjectLookup(api: Pick<ServerExtensionAPI, "on
 
 /** @internal */
 interface JiraWatcherScopePresentation {
-	/** @internal */
 	summary: string;
-	/** @internal */
 	value: string;
 }
 

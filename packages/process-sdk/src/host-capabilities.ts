@@ -2,9 +2,7 @@ import type { CapabilityToken } from "./capabilities.js";
 
 /** @internal */
 export interface ProvidedCapability<T = unknown> {
-	/** @internal */
 	token: CapabilityToken<T>;
-	/** @internal */
 	value: T;
 }
 

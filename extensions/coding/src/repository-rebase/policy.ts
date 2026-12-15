@@ -2,21 +2,13 @@ import type { ConflictEvidence } from "./index.js";
 
 /** Durable preparation evidence; optional identity fields support older records. @internal */
 export interface RebaseRecord {
-	/** @internal */
 	key: string;
-	/** @internal */
 	branch: string;
-	/** @internal */
 	originalHead: string;
-	/** @internal */
 	baseSha: string;
-	/** @internal */
 	status: "prepared" | "rebasing" | "clean";
-	/** @internal */
 	originUrl?: string;
-	/** @internal */
 	originPushUrl?: string;
-	/** @internal */
 	baseBranch?: string;
 }
 

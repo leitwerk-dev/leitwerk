@@ -315,7 +315,6 @@ export class TelegramBridge {
 		{ pathType: ProcessTurnRecordPathType; turnId: string }
 	>();
 
-	/** @internal */
 	constructor(
 		private readonly input: {
 			/** @internal */
@@ -338,7 +337,6 @@ export class TelegramBridge {
 		input.client.onForumTopicClosed((update) => this.handleForumTopicClosed(update));
 	}
 
-	/** @internal */
 	async start(): Promise<void> {
 		for (const instanceId of this.store.rebuildFromEvents()) {
 			this.threadEligibleInstanceIds.add(instanceId);
@@ -373,12 +371,10 @@ export class TelegramBridge {
 		}
 	}
 
-	/** @internal */
 	async stop(): Promise<void> {
 		await this.input.client.stop();
 	}
 
-	/** @internal */
 	register(events: {
 		/** @internal */
 		on<K extends keyof ServerExtensionEventMap & string>(

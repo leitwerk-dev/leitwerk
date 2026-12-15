@@ -15,11 +15,9 @@ export { parseLabelNames };
 export interface ForgejoRepository {
 	/** @internal */
 	clone_url?: string;
-	/** @public */
 	id: number;
 	/** @internal */
 	name: string;
-	/** @public */
 	full_name: string;
 	/** @internal */
 	ssh_url: string;
@@ -52,7 +50,6 @@ export interface ForgejoFeedbackItem extends RepositoryFeedbackItem {
 
 /** @public */
 export interface ForgejoLabel {
-	/** @public */
 	id: number;
 	/** @internal */
 	name: string;
@@ -62,41 +59,29 @@ export interface ForgejoLabel {
 
 /** @internal */
 export interface ForgejoProfile {
-	/** @internal */
 	baseUrl: string;
-	/** @internal */
 	token: string;
-	/** @internal */
 	botLogin: string;
 }
 
 /** @internal */
 export interface ForgejoAuthenticatedUser {
-	/** @internal */
 	login: string;
-	/** @internal */
 	full_name?: string;
 }
 
 /** @internal */
 export interface ForgejoGitIdentity {
-	/** @internal */
 	name: string;
-	/** @internal */
 	email: string;
-	/** @internal */
 	provider: "forgejo";
-	/** @internal */
 	profile: string;
-	/** @internal */
 	login: string;
 }
 
 /** @public */
 export interface ForgejoTicketCreationConfig {
-	/** @public */
 	enabled?: boolean;
-	/** @public */
 	defaultLabels: readonly string[];
 }
 
@@ -182,7 +167,6 @@ export class ForgejoClient extends RepositoryHttpClient<Record<string, unknown>>
 		return { name, email, provider: "forgejo", profile, login };
 	}
 
-	/** @public */
 	listRepositories(): Promise<ForgejoRepository[]> {
 		return this.pages("/user/repos?sort=updated");
 	}
@@ -192,7 +176,6 @@ export class ForgejoClient extends RepositoryHttpClient<Record<string, unknown>>
 		return this.request(`/repositories/${id}`, { signal });
 	}
 
-	/** @public */
 	listIssues(
 		owner: string,
 		repo: string,
@@ -205,7 +188,6 @@ export class ForgejoClient extends RepositoryHttpClient<Record<string, unknown>>
 		);
 	}
 
-	/** @public */
 	listOpenIssues(owner: string, repo: string): Promise<ForgejoIssue[]> {
 		return this.listIssues(owner, repo, "open");
 	}
@@ -240,7 +222,6 @@ export class ForgejoClient extends RepositoryHttpClient<Record<string, unknown>>
 		return this.pages(`${repositoryPath(owner, repo)}/labels`, signal);
 	}
 
-	/** @public */
 	createLabel(
 		owner: string,
 		repo: string,
@@ -251,7 +232,6 @@ export class ForgejoClient extends RepositoryHttpClient<Record<string, unknown>>
 		return this.writeJson(`${repositoryPath(owner, repo)}/labels`, "POST", { name, color }, signal);
 	}
 
-	/** @public */
 	createIssue(
 		owner: string,
 		repo: string,

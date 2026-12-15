@@ -1,26 +1,17 @@
 /** @internal */
 export interface PiSessionMessageLike {
-	/** @internal */
 	role?: unknown;
-	/** @internal */
 	content?: unknown;
-	/** @internal */
 	details?: unknown;
-	/** @internal */
 	toolCallId?: unknown;
-	/** @internal */
 	toolName?: unknown;
-	/** @internal */
 	isError?: unknown;
-	/** @internal */
 	usage?: unknown;
 }
 
 /** @internal */
 export interface PiSessionMessageEntryLike {
-	/** @internal */
 	type?: unknown;
-	/** @internal */
 	message?: unknown;
 }
 

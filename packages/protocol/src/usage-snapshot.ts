@@ -3,37 +3,26 @@ import * as v from "valibot";
 
 /** @internal */
 export interface UsageCostSnapshot {
-	/** @internal */
 	input: number;
-	/** @internal */
 	output: number;
-	/** @internal */
 	cacheRead: number;
-	/** @internal */
 	cacheWrite: number;
-	/** @internal */
 	total: number;
 }
 
 /** @internal */
 export interface UsageTokenCounts {
-	/** @internal */
 	input: number;
-	/** @internal */
 	output: number;
 	/** Provider-reported reasoning/thinking tokens. This is a subset of output tokens. @internal */
 	reasoning?: number;
-	/** @internal */
 	cacheRead: number;
-	/** @internal */
 	cacheWrite: number;
-	/** @internal */
 	totalTokens: number;
 }
 
 /** @internal */
 export interface UsageSnapshot extends UsageTokenCounts {
-	/** @internal */
 	cost: UsageCostSnapshot | null;
 	/** Number of model requests represented by this aggregate, when known. @internal */
 	requestCount?: number;

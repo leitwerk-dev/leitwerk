@@ -40,13 +40,9 @@ export interface WorkerStartPayloadBuilderDeps
 	> {
 	/** Required for processes that declare mapped LLM turns. @internal */
 	mappedRuns?: Pick<RepositoryBundle["mappedRuns"], "getById" | "getItem">;
-	/** @internal */
 	config: LeitwerkConfig;
-	/** @internal */
 	processGraphs: ProcessGraphRegistry;
-	/** @internal */
 	processActionRegistry: Pick<ProcessActionRegistry, "getTurnDefinition" | "resolveContextData">;
-	/** @internal */
 	storageLayout?: WorkerStorageLayout;
 	/**
 	 * The sole server-side resource-bundle seam. The resulting canonical bytes are
@@ -55,19 +51,16 @@ export interface WorkerStartPayloadBuilderDeps
 	 */
 	/** @internal */
 	resolveResourceBundle?(digest: string): PiResourceBundle | null;
-	/** @internal */
 	resolveRepositoryCredentials?(input: {
 		/** @internal */
 		process: ProcessInstance;
 		/** @internal */
 		projects: ReturnType<RepositoryBundle["projects"]["listByInstance"]>;
 	}): import("@leitwerk-dev/worker-protocol").WorkerRepositoryCredential[];
-	/** @internal */
 	resolveCredential?(
 		providerId: string,
 		options: Readonly<Record<string, string>>,
 	): Pick<ResolvedProviderCredential, "revision" | "values"> | null;
-	/** @internal */
 	integrationTools?: {
 		/** @internal */
 		declarations(

@@ -78,27 +78,16 @@ export interface SupervisorDeps
 		RepositoryBundle,
 		"leases" | "processes" | "projects" | "inputs" | "turnRecords" | "turnStarts" | "events"
 	> {
-	/** @internal */
 	startupObservations?: RepositoryBundle["startupObservations"];
-	/** @internal */
 	executionInspections?: RepositoryBundle["executionInspections"];
-	/** @internal */
 	mappedRuns?: RepositoryBundle["mappedRuns"];
-	/** @internal */
 	config: LeitwerkConfig;
-	/** @internal */
 	getLaunchCoordinator?: () => LaunchCoordinator | undefined;
-	/** @internal */
 	processGraphs: ProcessGraphRegistry;
-	/** @internal */
 	processActionRegistry: ProcessActionRegistry;
-	/** @internal */
 	processModelPolicy: ServerProcessModelPolicy;
-	/** @internal */
 	ipcHandler: ReturnType<typeof createIpcHandler>;
-	/** @internal */
 	broadcaster: Broadcaster;
-	/** @internal */
 	runnerRuntime: {
 		/** @internal */
 		runner: WorkerRunner;
@@ -107,19 +96,12 @@ export interface SupervisorDeps
 		/** @internal */
 		webSocketIpc: WorkerWebSocketIpcManager;
 	};
-	/** @internal */
 	resolvedExtensionEntriesJson?: string;
-	/** @internal */
 	serverEpoch?: string;
-	/** @internal */
 	logger?: WorkerUnitCleanupLogger;
-	/** @internal */
 	resolveResourceBundle?: (digest: string) => PiResourceBundle | null;
-	/** @internal */
 	resolveRepositoryCredentials?: WorkerStartPayloadBuilderDeps["resolveRepositoryCredentials"];
-	/** @internal */
 	integrationTools?: WorkerStartPayloadBuilderDeps["integrationTools"];
-	/** @internal */
 	resolveCredential?: WorkerStartPayloadBuilderDeps["resolveCredential"];
 }
 
@@ -172,7 +154,6 @@ export interface WorkerSupervisor {
 		workerId: string,
 		payload: WorkerQuestionResponsePayload,
 	): void;
-	/** @public */
 	getWorker(instanceId: string): WorkerHandle | undefined;
 	/** @internal */
 	isAdoptionPending(instanceId: string): boolean;
@@ -180,7 +161,6 @@ export interface WorkerSupervisor {
 	adoptRegisteredWorkers(): Promise<void>;
 	/** @internal */
 	detachAll(reason: string): Promise<void>;
-	/** @public */
 	shutdownAll(reason: string): Promise<void>;
 }
 

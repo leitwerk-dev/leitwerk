@@ -103,7 +103,6 @@ type TurnToolDefinitionLike =
 
 /** @internal */
 type ProcessTurnBindingLike = {
-	/** @internal */
 	definition: TurnToolDefinitionLike;
 };
 

@@ -7,18 +7,14 @@ import {
 
 /** @public */
 export interface RepositoryIssueWatcherConfig {
-	/** @public */
 	profile: string;
-	/** @public */
 	pollInterval: string;
-	/** @public */
 	repositories: {
 		/** @public */
 		include: readonly string[];
 		/** @public */
 		exclude: readonly string[];
 	};
-	/** @public */
 	labels: {
 		/** @public */
 		trigger: string;
@@ -131,11 +127,8 @@ export function presentRepositoryIssueWatcherConfig(
 }
 /** @public */
 export interface ParsedRepositoryIssueWatcherConfig {
-	/** @public */
 	config: RepositoryIssueWatcherConfig;
-	/** @public */
 	enabled: boolean;
-	/** @public */
 	launchModelConfig: LaunchModelConfigInput & {
 		/** @public */
 		skillIds: string[];
@@ -143,11 +136,8 @@ export interface ParsedRepositoryIssueWatcherConfig {
 }
 /** @public */
 export interface RepositoryIssueWatcherPresentation {
-	/** @public */
 	targetSummary: string;
-	/** @public */
 	pollInterval: string;
-	/** @public */
 	details: {
 		/** @public */
 		label: string;

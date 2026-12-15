@@ -59,23 +59,14 @@ export interface IpcHandlerDeps
 		RepositoryBundle,
 		"processes" | "projects" | "inputs" | "events" | "leases" | "turnRecords"
 	> {
-	/** @internal */
 	startupObservations?: RepositoryBundle["startupObservations"];
-	/** @internal */
 	executionInspections?: RepositoryBundle["executionInspections"];
-	/** @internal */
 	getLaunchCoordinator?: () => LaunchCoordinator | undefined;
-	/** @internal */
 	processQuestions?: ProcessQuestionService;
-	/** @internal */
 	broadcaster: Broadcaster;
-	/** @internal */
 	commands: ProcessEngine;
-	/** @internal */
 	workerEventLogger?: (entry: WorkerEventLogEntry) => void;
-	/** @internal */
 	appendDiagnosticTrace?: (instanceId: string, text: string) => void;
-	/** @internal */
 	updateCredential?: (input: {
 		/** @internal */
 		providerId: string;
@@ -91,17 +82,14 @@ export interface IpcHandlerDeps
 		/** @internal */
 		safeReason?: string;
 	};
-	/** @internal */
 	handleIntegrationToolRequest?: (
 		instanceId: string,
 		payload: WorkerIntegrationToolRequestPayload,
 	) => Promise<WorkerIntegrationToolResultPayload>;
-	/** @internal */
 	handleIntegrationToolCancel?: (
 		instanceId: string,
 		payload: WorkerIntegrationToolCancelPayload,
 	) => void;
-	/** @internal */
 	webSocketIpc: Pick<WorkerWebSocketIpcManager, "send">;
 }
 
@@ -111,7 +99,6 @@ export interface IpcHandlerCallbacks
 		WorkerTurnIpcRecorderCallbacks,
 		"onTurnFailedRecorded" | "onTurnTerminalRecordingFailed"
 	> {
-	/** @internal */
 	onWorkerFailed?: (instanceId: string, workerId: string, error: string) => void;
 }
 
