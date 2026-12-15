@@ -95,8 +95,31 @@ export function pushToast(
 	);
 }
 
+function replacesDecision(frame: WsFrame): boolean {
+	if (frame.type === "process.updated") {
+		const { process, changedFields } = frame.payload;
+		return (
+			(process.lifecycleStatus !== undefined && process.lifecycleStatus !== "waiting") ||
+			changedFields?.includes("selectedTurnId") === true
+		);
+	}
+	return (
+		frame.type === WS_PROCESS_TYPES.FUTURE_UPDATED &&
+		frame.payload.kind === "action" &&
+		frame.payload.operation === "created"
+	);
+}
+
 export function handleToastFrame(frame: WsFrame): boolean {
 	if (frame.type !== WS_PROCESS_TYPES.TOAST) {
+		// The same decision can be resolved in another tab. Keep passing the
+		// update to the process views after retiring its notification.
+		if (frame.instanceId && replacesDecision(frame)) {
+			for (const toast of get(toastStore)) {
+				if (toast.instanceId === frame.instanceId && toast.eventType === "action_required")
+					dismissToast(toast.id);
+			}
+		}
 		return false;
 	}
 	pushToast(frame.payload);
