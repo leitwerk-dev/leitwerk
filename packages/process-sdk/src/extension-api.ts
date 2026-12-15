@@ -478,15 +478,10 @@ export function findUiLauncherById(
 
 /** @public */
 export interface ProcessTurnOutcomeEvent {
-	/** @internal */
 	turnRecordId: string;
-	/** @internal */
 	turnId: string;
-	/** @internal */
 	outcome: string;
-	/** @public */
 	params: Record<string, unknown>;
-	/** @internal */
 	turnResultMarkdown?: string | null;
 	/** Durable output produced by this turn's preparation phase. @public */
 	prepared?: unknown;
@@ -800,15 +795,12 @@ export interface ServerProcessContext<TParams = unknown, TState = unknown>
 	applyLifecycleEffects?(effects: ProcessLifecycleEffects): void;
 }
 
-/** @internal */
+/** @public */
 export interface TurnDiagnosticReport {
-	/** @internal */
 	level: "debug" | "info" | "warn" | "error";
-	/** @internal */
 	code: string;
-	/** @internal */
 	message: string;
-	/** Non-secret diagnostic metadata. @internal */
+	/** Non-secret diagnostic metadata. @public */
 	details?: Record<string, unknown>;
 }
 
@@ -823,27 +815,23 @@ export interface WorkerProcessContext<TParams = unknown, TState = unknown>
 	readonly turnResultMarkdownByProduct?: Readonly<Record<string, string>>;
 	/** Absolute workspace root for the current process instance, when available. @internal */
 	readonly workspaceRoot?: string;
-	/** Durable output produced by this LLM turn's preparation phase, when declared. @internal */
+	/** Durable output produced by this LLM turn's preparation phase, when declared. @public */
 	readonly prepared?: unknown;
 	/** Active frozen item of a mapped LLM turn. @internal */
 	readonly iteration?: MappedTurnIteration;
-	/** Invoke a server-owned integration tool authorized for this automatic turn or LLM preparation. @internal */
+	/** Invoke a server-owned integration tool authorized for this automatic turn or LLM preparation. @public */
 	callIntegrationTool?(name: string, args: Record<string, unknown>): Promise<unknown>;
-	/** Replace the durable operator-facing progress report for this turn attempt. @internal */
+	/** Replace the durable operator-facing progress report for this turn attempt. @public */
 	reportProgress?(report: TurnProgressReport): void;
-	/** Append a non-secret worker diagnostic correlated with this turn attempt. @internal */
+	/** Append a non-secret worker diagnostic correlated with this turn attempt. @public */
 	reportDiagnostic?(report: TurnDiagnosticReport): void;
 }
 
 /** @public */
 export interface WorkerCompleteInput<TOutcome extends string = string> {
-	/** @internal */
 	outcome: TOutcome;
-	/** @internal */
 	params?: Record<string, unknown>;
-	/** @internal */
 	markdown?: string | null;
-	/** @internal */
 	resultSummary?: string;
 }
 
@@ -971,7 +959,7 @@ export interface ProcessRuntimeCapabilities {
 	readonly repositoryCheckout?: "eager" | "on_demand" | "none";
 	/** Initialize pinned submodules before handing over a checkout; warn rather than fail. @public */
 	readonly repositorySubmodules?: "best_effort";
-	/** Install repository-declared development tools with mise before accepting work. @internal */
+	/** Install repository-declared development tools with mise before accepting work. @public */
 	readonly developmentTools?: boolean;
 	/** Require a Docker CLI connected to a private or explicitly acknowledged daemon. @public */
 	readonly docker?: boolean;
@@ -1021,11 +1009,8 @@ export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown>
 	 * Called before provisioning on worker starts. Must be synchronous and side-effect free;
 	 * repeated calls never resize or replace an existing volume.
 	 */
-	/** @internal */
 	resolveStorageSize?(input: {
-		/** @internal */
 		params: TParams;
-		/** @internal */
 		projects: readonly ProcessProject[];
 	}): string | undefined;
 	/** Runtime-only requirements; references are non-secret and remain in opaque params JSON. @public */

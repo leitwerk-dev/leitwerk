@@ -1,7 +1,9 @@
 import {
 	createEmptyStructuralProcessState,
-	flow,
+	defineProcess,
 	type LeitwerkExtensionModule,
+	llmTurn,
+	requiredAssistantMarkdown,
 	type StructuralProcessState,
 	structuralStateCodec,
 } from "@leitwerk-dev/process-sdk";
@@ -23,23 +25,24 @@ function ticketPrompt(params: TicketCreationParams): string {
 }
 
 /** @public */
-const ticketCreationProcess = flow
-	.process<TicketCreationParams, StructuralProcessState>("ticket_creation_process")
-	.displayName("Ticket creation")
-	.entry("create_ticket")
-	.codecs({ params: ticketCreationParamsCodec, state: structuralStateCodec })
-	.initialState(() => createEmptyStructuralProcessState())
-	.turn(
-		flow
-			.llm<TicketCreationParams, StructuralProcessState>("create_ticket")
-			.description("Draft a ticket and submit it after operator approval")
-			.resolveIntegrationTools((params) => [params.toolName])
-			.askQuestions()
-			.prompt((ctx) => ticketPrompt(ctx.params))
-			.end("completed")
-			.complete(),
-	)
-	.define();
+const ticketCreationProcess = defineProcess<TicketCreationParams, StructuralProcessState>({
+	id: "ticket_creation_process",
+	displayName: "Ticket creation",
+	entry: "create_ticket",
+	paramsCodec: ticketCreationParamsCodec,
+	stateCodec: structuralStateCodec,
+	initialState: createEmptyStructuralProcessState,
+	turns: {
+		create_ticket: llmTurn({
+			description: "Draft a ticket and submit it after operator approval",
+			resolveIntegrationTools: (params) => [params.toolName],
+			askQuestions: true,
+			prompt: ({ params }) => ticketPrompt(params),
+			turnResultMarkdown: requiredAssistantMarkdown,
+			turnEnd: { outcome: "completed", complete: true },
+		}),
+	},
+});
 
 /** @internal */
 const manifest = {

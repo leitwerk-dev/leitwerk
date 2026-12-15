@@ -15,6 +15,22 @@ export interface OutcomeSchemaIssue {
 	message: string;
 }
 
+/** A required, non-blank string in an outcome tool's arguments. @public */
+export function requiredString(description = ""): OutcomeToolParameterSpec {
+	return { type: "string", required: true, description };
+}
+
+/** Check the declared field again after dynamic parameters are resolved. @internal */
+export function outcomePublicationError(spec: OutcomeToolSpec): string | undefined {
+	if (spec.publishedProduct === undefined) return;
+	const name = spec.turnResultMarkdownParameter;
+	if (!name)
+		return `must declare turnResultMarkdownParameter to publish '${spec.publishedProduct}'`;
+	const parameter = spec.parameters[name];
+	if (parameter?.type !== "string" || !parameter.required)
+		return `parameter '${name}' must be a required string to publish '${spec.publishedProduct}'`;
+}
+
 /** Convert the parameter DSL to a native JSON Schema value declaration. @internal */
 export function outcomeParameterSchema(spec: OutcomeToolParameterSpec): OutcomeToolArrayItemSpec {
 	const {
@@ -105,8 +121,7 @@ export function assertOutcomeSchema(
 	)
 		fail("enum must contain strings on a string schema");
 	if (schema.type === "array") {
-		if (!schema.items) fail("array must declare items");
-		assertOutcomeSchema(schema.items!, strict, `${path}[]`);
+		assertOutcomeSchema(schema.items ?? fail("array must declare items"), strict, `${path}[]`);
 	} else if (schema.items !== undefined) fail("items requires an array");
 	if (schema.type === "object") {
 		const properties = schema.properties ?? {};
@@ -158,7 +173,7 @@ export function validateOutcomeValue(
 					variant.required?.includes(key) &&
 					variant.properties?.[key]?.type === "string" &&
 					variant.properties[key].enum?.length === 1
-						? variant.properties[key].enum![0]
+						? variant.properties[key].enum?.[0]
 						: undefined,
 				);
 				if (tags.some((tag) => tag === undefined) || new Set(tags).size !== tags.length) continue;

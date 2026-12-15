@@ -5,53 +5,44 @@ import type {
 	ProcessSemanticEntryRefs,
 } from "./semantic-entry-refs.js";
 
-/** @internal */
+/** @public */
 export interface ProcessTurnStartFromCurrentLeaf {
-	/** @internal */
 	kind: "current_leaf";
 }
 
-/** @internal */
+/** @public */
 export interface ProcessTurnStartFromSessionRoot {
-	/** Start with no persisted Pi entry in context. The kickoff entry has parentId null. @internal */
+	/** Start with no persisted Pi entry in context. The kickoff entry has parentId null. @public */
 	kind: "session_root";
 }
 
-/** @internal */
+/** @public */
 export interface ProcessTurnStartFromEntry {
-	/** @internal */
 	kind: "entry";
-	/** @internal */
 	entryId: string;
 }
 
-/** @internal */
+/** @public */
 export type ProcessTurnStartFallback =
 	| ProcessTurnStartFromCurrentLeaf
 	| ProcessTurnStartFromSessionRoot
 	| ProcessTurnStartFromEntry;
 
-/** @internal */
+/** @public */
 export interface ProcessTurnStartFromSemanticRef {
-	/** @internal */
 	kind: "semantic_ref";
-	/** @internal */
 	ref: ProcessSemanticEntryRefKey;
-	/** @internal */
 	fallback?: ProcessTurnStartSelection;
 }
 
-/** @internal */
+/** @public */
 export interface ProcessTurnStartFromProductRef {
-	/** @internal */
 	kind: "product_ref";
-	/** @internal */
 	productName: string;
-	/** @internal */
 	fallback?: ProcessTurnStartSelection;
 }
 
-/** @internal */
+/** @public */
 export type ProcessTurnStartSelection =
 	| ProcessTurnStartFallback
 	| ProcessTurnStartFromSemanticRef

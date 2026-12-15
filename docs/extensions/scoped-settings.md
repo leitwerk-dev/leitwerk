@@ -31,7 +31,7 @@ Core renders forms from field metadata: text, multi-line text, single select, mo
 
 ## Binding turns with `executionPurpose`
 
-Attach `.executionPurpose(purposeId)` to an LLM or mapped LLM turn to bind a declared `ExecutionPurposeDefinition`:
+Set `executionPurpose` on `llmTurn` or `mappedLlmTurn` to the `id` of a declared `ExecutionPurposeDefinition`.
 
 - Preparation resolves the model and declared settings together when creating each `TurnStartRecord` (including operator retries), capturing values, contributing scopes, schema versions, and override revisions.
 - Workers receive the immutable `ScopedSettingsSnapshot` as `ctx.scopedSettings`. Settings never inject text into system prompts automatically.

@@ -1,8 +1,11 @@
 import {
 	type Codec,
 	createEmptyStructuralProcessState,
-	flow,
+	defineProcess,
+	humanTurn,
 	type LeitwerkExtensionModule,
+	llmTurn,
+	requiredAssistantMarkdown,
 	type StructuralProcessState,
 	structuralStateCodec,
 } from "@leitwerk-dev/process-sdk";
@@ -30,61 +33,64 @@ const paramsCodec: Codec<Params> = {
 };
 
 /** @internal */
-export const firstProcess = flow
-	.process<Params, StructuralProcessState>("first_process")
-	.displayName("First Process")
-	.entry("draft")
-	.happyPath("draft", "review")
-	.codecs({ params: paramsCodec, state: structuralStateCodec })
-	.initialState(() => createEmptyStructuralProcessState())
-	.turn(
-		flow
-			.llm<Params, StructuralProcessState>("draft")
-			.description("Draft a response")
-			.freshPrimary()
-			.buildPrompt((ctx) => ctx.params.prompt)
-			.publish("draft")
-			.to("review"),
-	)
-	.turn(
-		flow
-			.human<Params, StructuralProcessState>("review")
-			.description("Review the response")
-			.reviewProduct("draft")
-			.action("accept", (action) => action.label("Accept").complete()),
-	)
-	.launcher({
-		id: "first_process.start",
-		label: "First Process",
-		description: "Draft a response and review it",
-		visibility: "ui",
-		ui: {
-			card: { title: "First Process", description: "Draft, then review" },
-			launchConfigSchema: {
-				id: "first_process_input",
-				title: "Start a draft",
-				fields: [{ id: "prompt", label: "Prompt", kind: "textarea", required: true }],
-				submitLabel: "Start",
+export const firstProcess = defineProcess<Params, StructuralProcessState>({
+	id: "first_process",
+	displayName: "First Process",
+	entry: "draft",
+	happyPath: ["draft", "review"],
+	paramsCodec,
+	stateCodec: structuralStateCodec,
+	initialState: () => createEmptyStructuralProcessState(),
+	turns: {
+		draft: llmTurn({
+			description: "Draft a response",
+			prompt: (ctx) => ctx.params.prompt,
+			turnResultMarkdown: requiredAssistantMarkdown,
+			publishedProduct: "draft",
+			turnEnd: { outcome: "draft", to: "review" },
+		}),
+		review: humanTurn({
+			description: "Review the response",
+			reviewProduct: "draft",
+			actions: {
+				accept: { label: "Accept", acceptanceState: "accepted", complete: true },
 			},
-			resolveLaunchConfig(input) {
-				if (typeof input.prompt !== "string" || input.prompt.trim() === "") {
+		}),
+	},
+	launchers: [
+		{
+			id: "first_process.start",
+			label: "First Process",
+			description: "Draft a response and review it",
+			visibility: "ui",
+			ui: {
+				card: { title: "First Process", description: "Draft, then review" },
+				launchConfigSchema: {
+					id: "first_process_input",
+					title: "Start a draft",
+					fields: [{ id: "prompt", label: "Prompt", kind: "textarea", required: true }],
+					submitLabel: "Start",
+				},
+				resolveLaunchConfig(input) {
+					if (typeof input.prompt !== "string" || input.prompt.trim() === "") {
+						return {
+							ok: false,
+							errors: [{ code: "required", fieldId: "prompt", message: "Enter a prompt" }],
+						};
+					}
 					return {
-						ok: false,
-						errors: [{ code: "required", fieldId: "prompt", message: "Enter a prompt" }],
+						ok: true,
+						launchConfig: {
+							processId: "first_process",
+							startTurnId: "draft",
+							params: paramsCodec.parse(input),
+						},
 					};
-				}
-				return {
-					ok: true,
-					launchConfig: {
-						processId: "first_process",
-						startTurnId: "draft",
-						params: paramsCodec.parse(input),
-					},
-				};
+				},
 			},
 		},
-	})
-	.define();
+	],
+});
 
 const extension: LeitwerkExtensionModule = {
 	manifest: { id: "first-process", version: "0.1.0" },

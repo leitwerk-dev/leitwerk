@@ -12,25 +12,18 @@ Every LLM turn exposes its declared tools plus the framework's `abort_turn` tool
 
 ## Workspace primitives
 
-Opt into Pi built-in workspace primitives (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) per LLM turn with `.tools(...)`:
+Set `availableTools` on each LLM turn. It defaults to `[]`. Grant only the tools the turn needs from `read`, `bash`, `edit`, `write`, `grep`, `find`, and `ls`. See the [build check](#outcome-tools) below.
 
-```ts
-flow.llm<Params, State>("implement")
-  .description("Implement the change")
-  .tools("read", "bash", "edit", "write", "grep", "find", "ls")
-  .buildPrompt((ctx) => ctx.params.prompt);
-```
+`bash` runs arbitrary commands in the worker. Local workers have no container boundary. Tool subprocesses strip worker IPC credentials, managed Git auth, and `NODE_ENV`. See [Security](../admin/security.md).
 
-Grant only required tools. `bash` executes arbitrary commands in the worker; local workers have no container boundary. Tool subprocesses strip worker IPC credentials, managed Git auth, and `NODE_ENV`. See [Security](../admin/security.md).
-
-Processes using `.runtime({ repositoryCheckout: "on_demand" })` also receive `checkout_repository({ projectKey, revision? })`. It materializes a declared project's full clone and reports local `HEAD`. An optional full 40- or 64-character commit SHA checks out detached, verifies `HEAD`, pins the checkout for recovery, and rejects dirty workspaces.
+Set `runtime: { repositoryCheckout: "on_demand" }` on the process to expose `checkout_repository({ projectKey, revision? })`. It clones a declared project and reports local `HEAD`. A full 40- or 64-character commit SHA requests a detached checkout, verifies `HEAD`, pins the revision for recovery, and rejects dirty workspaces.
 
 ## Integration tools
 
-Register server-owned tools in `setupServer`:
+Register server-owned tools with `api.tool` in `setupServer`. Import `stringArg` from `@leitwerk-dev/process-sdk` to validate the issue key.
 
 ```ts
-api.tool({
+api.tool<Record<string, unknown>>({
   name: "tracker_get_issue",
   description: "Read an external issue",
   parameters: {
@@ -38,18 +31,17 @@ api.tool({
     properties: { issueKey: { type: "string" } },
     required: ["issueKey"],
   },
-  execute: async (ctx, args) =>
-    trackerClient.getIssue(args.issueKey, { signal: ctx.signal }),
+  execute: (ctx, args) => trackerClient.getIssue(stringArg(args, "issueKey"), { signal: ctx.signal }),
 });
 ```
 
-- Authorize tools on turns via `.integrationTools(...)` or dynamically at worker start via `.resolveIntegrationTools((params, state) => names)`.
-- Names must be globally unique lowercase `snake_case` and cannot collide with Pi built-ins (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`), reserved framework tools (`abort_turn`, `ask_questions`, `markdown_result`, `upload_result_images`), or the turn's outcome tools.
-- Set `modelVisible: false` to reserve an authorized tool for `.prepare(...)` or automatic turns (`ctx.callIntegrationTool(name, args)`) without exposing it to the model.
-- Workers receive only names, descriptions, and JSON schemas; provider credentials stay on the server.
+- List authorized names in `integrationTools` on automatic and LLM turns. LLM turns can add names with `resolveIntegrationTools(params, state)` at startup.
+- Use globally unique lowercase `snake_case` names. Names must differ from [workspace primitives](#workspace-primitives), reserved tools (`abort_turn`, `ask_questions`, `markdown_result`, `upload_result_images`), and the turn’s outcome names.
+- Set `modelVisible: false` to hide the tool from the model. Authorized `prepare`, `validateOutcome`, and automatic `run` handlers can still call `ctx.callIntegrationTool(name, args)`.
+- Workers receive names, descriptions, and JSON schemas. Provider credentials stay on the server.
 - Before dispatch, the server verifies the active turn record, selected turn, project, and authorization. Reconnect replays keep the same `ctx.idempotencyKey`. Mutating tools must use [Typed external writes](external-writes-and-adapters.md#typed-external-writes).
-- Pass `ctx.signal` to cancellable I/O; turning off or stopping a turn aborts it (already-committed remote writes cannot be rolled back).
-- Topic-bound wiki tools register through the same server registry ([solution wiki reference](topic-wiki.md)); wiki text is untrusted evidence, never tool authority.
+- Pass `ctx.signal` to cancellable I/O. Stopping a turn aborts pending calls. Committed writes remain in effect.
+- [Solution wiki tools](topic-wiki.md) use the same registry. Treat wiki text as untrusted evidence.
 
 ### Tool approvals
 
@@ -57,38 +49,46 @@ Tool approvals bind to the accepted turn record. Ending a turn cancels open appr
 
 ## Interactive questions
 
-Call `.askQuestions()` or `.askQuestions(ctx => boolean)` on an LLM turn to expose `ask_questions`. The optional predicate runs after preparation on captured params, state, and `ctx.prepared` so recovery preserves availability. Calling `ask_questions` pauses the active turn durably and returns `{ answers: string[] }` when the operator answers, resuming the same context without starting a new attempt.
+Set `askQuestions: true` on an LLM turn to expose `ask_questions`. The optional `resolveAskQuestions(ctx)` runs after preparation with captured params, state, and `ctx.prepared`. Returning `false` hides the tool and its guidance.
+
+Calling `ask_questions` pauses the active turn durably. The operator’s response returns as `{ answers: string[] }` in the same attempt.
 
 ## Aborting a turn
 
-Every LLM turn exposes `abort_turn({ reason })` (non-empty `reason` required). When called, the worker halts further tool calls and records a failed turn (`llm_error`), keeping the process on the same turn with `lifecycleStatus = error` so workspace edits and the session remain available for Continue or Retry. It does not publish an outcome or abort the process, and cannot replace an already accepted outcome.
+`abort_turn({ reason })` requires a non-empty reason. It stops tool calls and records `llm_error`. The process stays on the same turn in `error`, with its workspace and session available for Continue or Retry. The tool cannot replace an accepted outcome or abort the process.
 
 ## Outcome tools
 
-An outcome tool ends the LLM turn with validated typed arguments and selects a declared route:
+Each key in `outcomes` names a tool available only during that turn. In this example a successful build completes the process. A failure requires a summary and routes to the process’s `fix_build` turn.
 
 ```ts
-flow.llm<Params, State>("verify_build")
-  .description("Verify the build")
-  .buildPrompt(() => "Check the build and report its outcome.")
-  .tools("read", "bash")
-  .outcomeTool("build_passing", (tool) =>
-    tool.description("Build and tests pass").complete(),
-  )
-  .outcomeTool("build_failing", (tool) =>
-    tool.description("Build or tests failed")
-      .requiredString("summary", "Failure summary")
-      .to("fix_build"),
-  );
+import { llmTurn, requiredOutcomeMarkdown, requiredString } from "@leitwerk-dev/process-sdk";
+
+const verifyBuild = llmTurn({
+  description: "Verify the build",
+  availableTools: ["read", "bash"],
+  prompt: "Check the build and report its outcome.",
+  turnResultMarkdown: requiredOutcomeMarkdown,
+  outcomes: {
+    build_passing: { description: "Build and tests pass", parameters: {}, complete: true },
+    build_failing: {
+      description: "Build or tests failed",
+      parameters: { summary: requiredString("Failure summary") },
+      to: "fix_build",
+    },
+  },
+});
 ```
 
-Outcome tools register only while their turn is active. When a turn publishes a product, `.outcomeTool(...)` auto-injects a required `markdown` argument unless you explicitly declare `.markdown(name, { publish: true })`. After acceptance, the worker records parameters and Markdown, issues a bounded terminal acknowledgement instruction to the agent, uploads the session snapshot, and waits for durable server confirmation.
+`requiredOutcomeMarkdown` reserves the `markdown` argument and requires it on both tools. To publish from one outcome, declare a separate required string such as `report`. Set `turnResultMarkdownParameter: "report"` and `publishedProduct` on that outcome. Its tool now takes `report` in place of `markdown`.
+
+After accepting a result, the worker records parameters and Markdown, requests a bounded acknowledgement from the model, uploads the session snapshot, and waits for durable server confirmation.
 
 ### Parameter schemas and validation
 
-- **Nested objects & arrays:** Object parameters support `properties`, `requiredProperties`, and `additionalProperties`. Nested objects/items support JSON Schema `required`, string `enum`, and `minLength`. Presence (`required: true`) is distinct from cardinality (`minItems`); `requiredArray` and `requiredStringArray` default to `minItems: 1` (override with `minItems: 0` to allow `[]`).
-- **Unions (`anyOf`):** `.union(name, variants, options)` emits recursive JSON Schema `anyOf`. Tag object variants with a required single-value string enum so validation pinpoints the chosen variant's errors.
-- **Strict provider schemas:** `.strictSchema()` opts into native provider enforcement (OpenAI Responses / Chat Completions). Every property must be required and every object must set `additionalProperties: false`, including inside `anyOf` branches; invalid schemas fail definition validation rather than being rewritten. Strict outcomes omit the auto-injected optional `resultSummary` parameter while retaining required result Markdown. Unsupported providers log a diagnostic and enforce worker/server validation; provider rejection never silently downgrades strict mode.
-- **Contextual parameters:** `.resolveParameters(ctx => specs)` overrides declared parameters synchronously from immutable decoded `params`, `state`, and mapped item context (no worker preparation or tool access). Resolved contracts are persisted at turn-start preparation and reused across replacements; explicit Retry and Continue resolve fresh contracts.
-- **Worker-side validation:** `.validateOutcome((ctx, submission) => errors)` checks business rules inside the active turn (with access to `prepared` and authorized integration tools). Return `[]` to accept or actionable error strings to reject (thrown errors become feedback). Authoritative checks still belong in server effects or mapped `yield`.
-- **Bounded rejection recovery:** Any schema or `.validateOutcome` rejection ends the current Pi model/tool loop and triggers bounded continuation with the errors, allowing at most three continuations and stopping early if two continuations repeat the same rejection. Rejected drafts remain in the session tree and are never published.
+- Use `properties`, `requiredProperties`, and `additionalProperties` on object parameters. Nested objects use JSON Schema `required`. Strings support `enum` and `minLength`. Arrays must declare `items`. Set `required: true` to require an array and `minItems: 1` to reject empty arrays.
+- Use `anyOf` for alternatives. Tag each object variant with a required single-value string enum so errors identify the chosen variant.
+- Set `strictSchema: true` on an outcome for provider enforcement on OpenAI Responses and Chat Completions. Require every property and set `additionalProperties: false` on every object, including `anyOf` branches. Invalid schemas fail validation. Strict mode omits the optional injected `resultSummary` and keeps required Markdown. Unsupported providers log a diagnostic and rely on worker and server validation. Provider rejection never downgrades strict mode.
+- An outcome’s synchronous `resolveParameters(ctx)` can add or override parameters using immutable params, state, and the current mapped item. The server captures the schema before worker preparation. Replacement workers reuse it. Retry and Continue resolve it again.
+- The turn’s `validateOutcome(ctx, submission)` can check `ctx.prepared` and call authorized integration tools. Return `[]` to accept or actionable errors to reject. Thrown errors become feedback. Enforce authoritative checks in server effects or `forEach.yields`.
+- Schema and `validateOutcome` rejections end the current Pi loop. The worker continues with feedback at most three times, stopping early if two continuations repeat the same rejection. Rejected drafts remain in the session tree and are never published.

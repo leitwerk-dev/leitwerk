@@ -1,7 +1,4 @@
 import type {
-	InputKind,
-	InputSource,
-	ProcessInputTarget,
 	ProcessInstance,
 	ProcessSemanticEntryRefKey,
 	ProcessTurnStartSelection,
@@ -21,6 +18,7 @@ import type {
 	FormDefinition,
 	ProcessActionDefinition,
 	ProcessLauncherDefinition,
+	ProcessSnapshotContext,
 	ProcessTurnBinding,
 	ProcessTurnOutcomeEvent,
 	ProcessWatcherDefinition,
@@ -49,6 +47,7 @@ import type {
 	HumanTurnExternalTrigger,
 	HumanTurnNotesField,
 	OutcomeToolParameterSpec,
+	OutcomeToolSpec,
 	PiBuiltInToolName,
 	ProcessActionPreviewDefinition,
 	ProcessActionSchedulingDefinition,
@@ -78,11 +77,8 @@ type MaybePromise<T> = T | Promise<T>;
 
 /** @public */
 type StaticRouteTarget = {
-	/** @public */
 	to?: TurnId;
-	/** @internal */
 	complete?: boolean;
-	/** @public */
 	lifecycleStatus?: ProcessTurnTerminalLifecycleStatus;
 };
 
@@ -95,10 +91,6 @@ type NormalizedActionRoute = NormalizedRouteTarget & {
 	trigger: string;
 };
 
-/** @public */
-export interface ProcessRuntimeTurnContext<TParams = unknown, TState = unknown>
-	extends WorkerProcessContext<TParams, TState> {}
-
 /** An outcome-tool submission awaiting acceptance. @public */
 export interface LlmOutcomeSubmission {
 	/** @public */
@@ -107,25 +99,16 @@ export interface LlmOutcomeSubmission {
 	params: Record<string, unknown>;
 }
 
-/** @internal */
+/** @public */
 export interface LlmTurnPreparationContext<TParams = unknown, TState = unknown>
-	extends ProcessRuntimeTurnContext<TParams, TState> {
-	/** @internal */
+	extends WorkerProcessContext<TParams, TState> {
 	callIntegrationTool(name: string, args: Record<string, unknown>): Promise<unknown>;
-	/** @internal */
 	reportProgress(report: TurnProgressReport): void;
 }
 
 /** @public */
-export interface ProcessServerRuntimeContext<TParams = unknown, TState = unknown> {
-	/** @internal */
-	readonly process: ServerProcessContext<TParams, TState>["process"];
-	/** @internal */
-	readonly projects: ServerProcessContext<TParams, TState>["projects"];
-	/** @internal */
-	readonly params: TParams;
-	/** @public */
-	readonly state: TState;
+export interface ProcessServerRuntimeContext<TParams = unknown, TState = unknown>
+	extends ProcessSnapshotContext<TParams, TState> {
 	/** @internal */
 	readSemanticTurnResultMarkdown(ref: ProcessSemanticEntryRefKey): string | null;
 	/** @internal */
@@ -177,9 +160,7 @@ export interface ProcessEffectPlan<TState = unknown> extends ProcessLifecycleEff
 
 /** @public */
 export interface ProcessActionExecution<TParams = unknown, TState = unknown> {
-	/** @public */
 	readonly ctx: ProcessServerRuntimeContext<TParams, TState>;
-	/** @public */
 	readonly input: Record<string, unknown>;
 	/** @internal */
 	readonly turnId: TurnId;
@@ -191,13 +172,9 @@ export interface ProcessActionExecution<TParams = unknown, TState = unknown> {
 
 /** @public */
 export interface ProcessOutcomeExecution<TParams = unknown, TState = unknown> {
-	/** @internal */
 	readonly ctx: ProcessServerRuntimeContext<TParams, TState>;
-	/** @internal */
 	readonly event: ProcessTurnOutcomeEvent;
-	/** @internal */
 	readonly turnId: TurnId;
-	/** @internal */
 	readonly outcome: string;
 }
 
@@ -216,14 +193,13 @@ export type ProcessOutcomeEffect<TParams = unknown, TState = unknown> = (
 	input: ProcessOutcomeExecution<TParams, TState>,
 ) => MaybePromise<ProcessEffectPlan<TState> | undefined>;
 
-/** @internal */
+/** @public */
 export type ProcessOutcomeBranchSelector<TParams = unknown, TState = unknown> = (
 	input: ProcessOutcomeExecution<TParams, TState>,
 ) => MaybePromise<string>;
 
 /** Branch route and display metadata for state-routed outcomes. @public */
 export interface ProcessOutcomeBranchSpec extends StaticRouteTarget {
-	/** @internal */
 	trigger?: string;
 	/** Display name for the branch condition in the workflow graph. @public */
 	label?: string;
@@ -241,11 +217,9 @@ export interface ProcessActionExternalTrigger {
 	description: string;
 }
 
-/** @internal */
+/** @public */
 export interface ExternalActionInputPublication {
-	/** @internal */
 	productName: string;
-	/** @internal */
 	inputField: string;
 }
 
@@ -256,55 +230,34 @@ export interface ProcessHumanTurnExternalActionSpec<
 	TEvent = unknown,
 	TInput extends Record<string, unknown> = Record<string, unknown>,
 > extends StaticRouteTarget {
-	/** @internal */
 	id: string;
-	/** @internal */
 	source: ExternalActionSource<TParams, TState, TEvent, TInput>;
 	/** Arms and exposes this action only when the current process snapshot matches. @public */
 	when?: (ctx: ExternalSourceResolveContext<TParams, TState>) => boolean;
-	/** @internal */
 	label?: string;
-	/** @internal */
 	description?: string;
-	/** @internal */
 	publishInput?: ExternalActionInputPublication;
-	/** @public */
 	effect?: ExternalSourceEffect<TParams, TState, TEvent, TInput>;
 }
 
 /** @public */
 export interface ProcessActionBranchSpec extends StaticRouteTarget {
-	/** @internal */
 	trigger?: string;
 }
 
 /** @public */
-type StaticActionRouting = StaticRouteTarget & {
-	/** @internal */
-	trigger?: string;
-};
-
-/** @public */
 type BranchingActionRouting<TParams, TState> = {
-	/** @public */
 	branches: Record<string, ProcessActionBranchSpec>;
-	/** @public */
 	choose: ProcessActionBranchSelector<TParams, TState>;
 };
 
 /** @public */
 interface BaseActionSpec<TParams, TState> {
-	/** @public */
 	label: string;
-	/** @public */
 	description?: string;
-	/** @internal */
 	form?: FormDefinition;
-	/** @public */
 	preview?: ProcessActionPreviewDefinition;
-	/** @public */
 	schedulable?: boolean;
-	/** @public */
 	effect?: ProcessActionEffect<TParams, TState>;
 }
 
@@ -317,35 +270,20 @@ export type ProcessHumanTurnActionSpec<TParams = unknown, TState = unknown> = Ba
 	acceptanceState: TurnAcceptanceState;
 	/** @internal */
 	externalTriggers?: readonly ProcessActionExternalTrigger[];
-} & (StaticActionRouting | BranchingActionRouting<TParams, TState>);
+} & (ProcessActionBranchSpec | BranchingActionRouting<TParams, TState>);
 
 /** Pure inputs for resolving a tool contract before worker preparation. @public */
 export interface OutcomeParameterContext<TParams = unknown, TState = unknown> {
-	/** @public */
 	readonly params: TParams;
-	/** @public */
 	readonly state: TState;
 }
 
 /** @public */
-interface ProcessToolOutcomeBaseSpec<TParams = unknown, TState = unknown> {
+interface ProcessToolOutcomeBaseSpec<TParams = unknown, TState = unknown> extends OutcomeToolSpec {
 	/** Resolve parameters synchronously from captured process data. @public */
 	resolveParameters?: (
 		ctx: OutcomeParameterContext<TParams, TState>,
 	) => Record<string, OutcomeToolParameterSpec>;
-	/** Opt in to provider schema enforcement. @public */
-	strictSchema?: boolean;
-	/** @internal */
-	description: string;
-	/** @internal */
-	parameters: Record<string, OutcomeToolParameterSpec>;
-	/** Product published from this outcome's turn-result markdown, when this outcome is selected. @internal */
-	publishedProduct?: string;
-	/** Outcome parameter whose markdown value is captured as the turn result. @internal */
-	turnResultMarkdownParameter?: string;
-	/** Outcome parameter containing a concise operator-facing summary. @internal */
-	resultSummaryParameter?: string;
-	/** @internal */
 	effect?: ProcessOutcomeEffect<TParams, TState>;
 }
 
@@ -357,9 +295,7 @@ export type ProcessToolOutcomeSpec<
 	(
 		| StaticRouteTarget
 		| {
-				/** @internal */
 				branches: Record<string, ProcessOutcomeBranchSpec>;
-				/** @internal */
 				choose: ProcessOutcomeBranchSelector<TParams, TState>;
 		  }
 	);
@@ -368,11 +304,9 @@ export type HumanTurnOperatorAttention = "required" | "passive";
 
 /** @public */
 export interface HumanTurnDefinition<TParams = unknown, TState = unknown> {
-	/** @public */
 	kind: "human";
-	/** @public */
 	description: string;
-	/** Named product rendered as the subject of this human review turn. @internal */
+	/** Named product rendered as the subject of this human review turn. @public */
 	reviewProduct?: string;
 	/** @internal */
 	reviewSemanticRef?: ProcessSemanticEntryRefKey;
@@ -382,9 +316,7 @@ export interface HumanTurnDefinition<TParams = unknown, TState = unknown> {
 	notesFields?: readonly HumanTurnNotesField[];
 	/** @internal */
 	commentary?: string;
-	/** @public */
 	actions: Record<string, ProcessHumanTurnActionSpec<TParams, TState>>;
-	/** @internal */
 	externalActions?: Record<string, ProcessHumanTurnExternalActionSpec<TParams, TState>>;
 }
 
@@ -394,11 +326,8 @@ export interface ProcessTurnEndSpec<
 	TState = unknown,
 	TOutcome extends string = string,
 > extends StaticRouteTarget {
-	/** @public */
 	outcome: TOutcome;
-	/** @public */
 	params?: Record<string, unknown>;
-	/** @public */
 	effect?: ProcessOutcomeEffect<TParams, TState>;
 }
 
@@ -411,9 +340,7 @@ export interface LlmTurnDefinition<
 	TParams = unknown,
 	TState = unknown,
 > {
-	/** @public */
 	kind: "llm";
-	/** @public */
 	description: string;
 	/** Server-side entry condition, evaluated before worker allocation. @public */
 	waitFor?: TurnWaitPredicate<TParams, TState>;
@@ -427,48 +354,36 @@ export interface LlmTurnDefinition<
 	executionPurpose?: string;
 	/** Built-in Pi tools active while this turn runs. @public */
 	availableTools: readonly PiBuiltInToolName[];
-	/** Server-owned integration tools proxied over authenticated worker IPC. @internal */
+	/** Server-owned integration tools proxied over authenticated worker IPC. @public */
 	integrationTools?: readonly string[];
 	/** Resolve a constrained tool set from validated durable process data at turn start. @public */
 	resolveIntegrationTools?: (params: TParams, state: TState) => readonly string[];
-	/** Opt in to the durable, operator-facing ask_questions custom tool. @internal */
+	/** Opt in to the durable, operator-facing ask_questions custom tool. @public */
 	askQuestions?: boolean;
 	/** Constrain questions using captured process data and completed preparation before prompting. @public */
-	resolveAskQuestions?: (ctx: ProcessRuntimeTurnContext<TParams, TState>) => boolean;
-	/** Deterministic worker preparation that must complete before Pi is prompted. @internal */
+	resolveAskQuestions?: (ctx: WorkerProcessContext<TParams, TState>) => boolean;
+	/** Deterministic worker preparation that must complete before Pi is prompted. @public */
 	prepare?(ctx: LlmTurnPreparationContext<TParams, TState>): MaybePromise<unknown>;
-	/** Return actionable errors before an outcome is accepted; no durable effects. @internal */
+	/** Return actionable errors before an outcome is accepted; no durable effects. @public */
 	validateOutcome?(
 		ctx: LlmTurnPreparationContext<TParams, TState>,
 		outcome: LlmOutcomeSubmission,
 	): MaybePromise<readonly string[]>;
-	/** @public */
 	completionMode?: TurnCompletionMode;
-	/** @public */
 	branchType: TurnBranchType;
-	/** @public */
 	context: TurnContextMode;
-	/** @internal */
 	startFrom?: ProcessTurnStartSelection;
-	/** @internal */
 	restorePrimaryLeafAfterTurn?: boolean;
-	/** @public */
-	prompt(ctx: ProcessRuntimeTurnContext<TParams, TState>): string | Promise<string>;
-	/** @public */
+	prompt(ctx: WorkerProcessContext<TParams, TState>): string | Promise<string>;
 	outcomes?: Partial<Record<TOutcome, ProcessToolOutcomeSpec<TParams, TState>>>;
-	/** @public */
 	turnEnd?: ProcessTurnEndSpec<TParams, TState, TOutcome>;
-	/** @public */
 	turnResultMarkdown?: TurnResultMarkdownBehavior;
 	/** @internal */
 	reviewSemanticRef?: ProcessSemanticEntryRefKey;
 	/** @internal */
 	resultSemanticRef?: ProcessSemanticEntryRefKey;
-	/** @internal */
 	publishedProduct?: string;
-	/** @internal */
 	consumedProducts?: readonly string[];
-	/** @internal */
 	optionalConsumedProducts?: readonly string[];
 	/** @internal */
 	requiredSemanticMarkdownRefs?: readonly ProcessSemanticEntryRefKey[];
@@ -484,49 +399,40 @@ export interface AutomaticTurnDefinition<
 	TParams = unknown,
 	TState = unknown,
 > {
-	/** @public */
 	kind: "automatic";
-	/** @public */
 	description: string;
 	/** Server-side entry condition, evaluated before worker allocation. @public */
 	waitFor?: TurnWaitPredicate<TParams, TState>;
-	/** Server-owned integration tools callable by this deterministic worker turn. @internal */
+	/** Server-owned integration tools callable by this deterministic worker turn. @public */
 	integrationTools?: readonly string[];
 	/** External events armed while this automatic turn is selected and waiting. @public */
 	externalActions?: Record<string, ProcessHumanTurnExternalActionSpec<TParams, TState>>;
-	/** @internal */
 	outcomes?: Partial<Record<TOutcome, ProcessToolOutcomeSpec<TParams, TState>>>;
-	/** @internal */
 	turnEnd?: ProcessTurnEndSpec<TParams, TState, TOutcome>;
 	/** @internal */
 	reviewSemanticRef?: ProcessSemanticEntryRefKey;
 	/** @public */
 	run(
-		ctx: ProcessRuntimeTurnContext<TParams, TState>,
+		ctx: WorkerProcessContext<TParams, TState>,
 	): Promise<WorkerCompleteInput<TOutcome>> | WorkerCompleteInput<TOutcome>;
 }
 
-/** @internal */
+/** @public */
 export interface ExternalSourceTransition<
 	TParams = unknown,
 	TState = unknown,
 	TEvent = unknown,
 	TInput extends Record<string, unknown> = Record<string, unknown>,
 > extends StaticRouteTarget {
-	/** @internal */
 	source: ExternalActionSource<TParams, TState, TEvent, TInput>;
-	/** @internal */
 	effect?: ExternalSourceEffect<TParams, TState, TEvent, TInput>;
 }
 
 /** @public */
 export interface ExternalTurnDefinition<TParams = unknown, TState = unknown> {
-	/** @public */
 	kind: "external";
-	/** @public */
 	description: string;
-	/** @internal */
-	transitions: readonly ExternalSourceTransition<TParams, TState>[];
+	routes: readonly ExternalSourceTransition<TParams, TState>[];
 	/** @internal */
 	reviewSemanticRef?: ProcessSemanticEntryRefKey;
 }
@@ -632,27 +538,28 @@ type CompiledOutcomeRouting<TParams, TState> = {
 	choose: ProcessOutcomeBranchSelector<TParams, TState>;
 };
 
-type BranchRouteSpec = StaticRouteTarget & { trigger?: string };
-
-function compileBranchRoutes(input: {
-	branches: Record<string, BranchRouteSpec>;
-	knownTurnIds: ReadonlySet<TurnId>;
-	context: string;
-}): Record<string, NormalizedActionRoute> {
-	const entries = Object.entries(input.branches);
-	if (entries.length === 0) throw new Error(`${input.context} must declare at least one branch`);
+function compileBranchRoutes(
+	context: string,
+	spec: { branches: Record<string, ProcessActionBranchSpec>; choose: unknown },
+	knownTurnIds: ReadonlySet<TurnId>,
+): Record<string, NormalizedActionRoute> {
+	if ("to" in spec || "complete" in spec || "lifecycleStatus" in spec)
+		throw new Error(`${context} cannot combine branches with a static target`);
+	if (typeof spec.choose !== "function") throw new Error(`${context} must declare choose`);
+	const entries = Object.entries(spec.branches);
+	if (entries.length === 0) throw new Error(`${context} must declare at least one branch`);
 	const usedTriggers = new Set<string>();
 	return Object.fromEntries(
 		compileDeclarations(entries, ([branchId, branchSpec]) => {
-			if (branchId.trim() === "") throw new Error(`${input.context} contains an empty branch id`);
+			if (branchId.trim() === "") throw new Error(`${context} contains an empty branch id`);
 			const target = normalizeStaticRouteTarget(
-				`${input.context} branch '${branchId}'`,
+				`${context} branch '${branchId}'`,
 				branchSpec,
-				input.knownTurnIds,
+				knownTurnIds,
 			);
 			const trigger = branchSpec.trigger ?? branchId;
 			if (usedTriggers.has(trigger))
-				throw new Error(`${input.context} contains duplicate branch trigger '${trigger}'`);
+				throw new Error(`${context} contains duplicate branch trigger '${trigger}'`);
 			usedTriggers.add(trigger);
 			return [branchId, { ...target, trigger }] as const;
 		}),
@@ -668,12 +575,9 @@ function resolveActionRouting<TParams, TState>(input: {
 	routing: CompiledActionRouting<TParams, TState>;
 	transitions: readonly NormalizedActionRoute[];
 } {
+	const context = `Action '${input.actionId}' on turn '${input.turnId}'`;
 	if ("branches" in input.spec) {
-		const routes = compileBranchRoutes({
-			branches: input.spec.branches,
-			knownTurnIds: input.knownTurnIds,
-			context: `Action '${input.actionId}' on turn '${input.turnId}'`,
-		});
+		const routes = compileBranchRoutes(context, input.spec, input.knownTurnIds);
 		return {
 			routing: {
 				kind: "branches",
@@ -683,11 +587,7 @@ function resolveActionRouting<TParams, TState>(input: {
 			transitions: Object.values(routes),
 		};
 	}
-	const target = normalizeStaticRouteTarget(
-		`Action '${input.actionId}' on turn '${input.turnId}'`,
-		input.spec,
-		input.knownTurnIds,
-	);
+	const target = normalizeStaticRouteTarget(context, input.spec, input.knownTurnIds);
 	const route = { ...target, trigger: input.spec.trigger ?? input.actionId };
 	return {
 		routing: {
@@ -733,7 +633,7 @@ function compileExternalSourceTransitions<TParams, TState>(input: {
 	spec: ExternalTurnDefinition<TParams, TState>;
 	knownTurnIds: ReadonlySet<TurnId>;
 }): readonly ProcessTurnTransition[] {
-	return compileDeclarations(input.spec.transitions, (transition, index) => {
+	return compileDeclarations(input.spec.routes, (transition, index) => {
 		const target = normalizeStaticRouteTarget(
 			`External turn '${input.turnId}' source '${transition.source.kind}'`,
 			transition,
@@ -946,11 +846,11 @@ function compileTurnOutcomeDefinitions<TParams, TState>(input: {
 			throw new Error(`Turn '${input.turnId}' declares an empty outcome id`);
 		}
 		if ("branches" in spec) {
-			const routes = compileBranchRoutes({
-				branches: spec.branches,
-				knownTurnIds: input.knownTurnIds,
-				context: `Turn '${input.turnId}' outcome '${outcome}'`,
-			});
+			const routes = compileBranchRoutes(
+				`Turn '${input.turnId}' outcome '${outcome}'`,
+				spec,
+				input.knownTurnIds,
+			);
 			routings.set(outcome, { routes, choose: spec.choose });
 			for (const route of Object.values(routes)) {
 				transitions.push({ ...route, outcome });
@@ -1380,14 +1280,14 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 		try {
 			const external =
 				turnSpec.kind === "external"
-					? turnSpec.transitions
+					? turnSpec.routes
 					: Object.values(turnSpec.externalActions ?? {});
 			for (const route of external) {
 				const target = route.to ? input.turns[route.to] : undefined;
 				if ((target?.kind === "llm" || target?.kind === "automatic") && !target.waitFor) {
 					validTurns = false;
 					diagnostics.add(
-						`External transition from '${turnId}' to worker turn '${route.to}' requires .waitFor(...) on the target`,
+						`External transition from '${turnId}' to worker turn '${route.to}' requires waitFor on the target`,
 						turnId,
 					);
 				}
@@ -1675,91 +1575,5 @@ function outcomeHandler<TParams, TState>(
 			}
 		}
 		await applyProcessEffectPlan(ctx, result, route);
-	};
-}
-
-/** @public */
-export function llmTurn<TParams = unknown, TState = unknown, TOutcome extends string = string>(
-	input: Omit<LlmTurnDefinition<TOutcome, TParams, TState>, "kind">,
-): LlmTurnDefinition<TOutcome, TParams, TState> {
-	return {
-		...input,
-		kind: "llm",
-	};
-}
-
-/** @internal */
-export function automaticTurn<
-	TParams = unknown,
-	TState = unknown,
-	TOutcome extends string = string,
->(
-	input: Omit<AutomaticTurnDefinition<TOutcome, TParams, TState>, "kind">,
-): AutomaticTurnDefinition<TOutcome, TParams, TState> {
-	return {
-		...input,
-		kind: "automatic",
-	};
-}
-
-/** @public */
-export function humanTurn<TParams = unknown, TState = unknown>(
-	input: Omit<HumanTurnDefinition<TParams, TState>, "kind">,
-): HumanTurnDefinition<TParams, TState> {
-	return {
-		...input,
-		kind: "human",
-	};
-}
-
-/** @internal */
-export function externalTurn<TParams = unknown, TState = unknown>(
-	input: Omit<ExternalTurnDefinition<TParams, TState>, "kind">,
-): ExternalTurnDefinition<TParams, TState> {
-	return {
-		...input,
-		kind: "external",
-	};
-}
-
-/** Queue a revision instruction after validating its form field. @internal */
-export function revisionAction<TParams = unknown, TState = unknown>(
-	spec: ProcessHumanTurnActionSpec<TParams, TState> & {
-		queueTarget?: ProcessInputTarget;
-		queueSource?: InputSource;
-		queueKind?: InputKind;
-		messageFieldId?: string;
-		missingMessageError?: string;
-	},
-): ProcessHumanTurnActionSpec<TParams, TState> {
-	const {
-		messageFieldId = "message",
-		missingMessageError,
-		queueTarget,
-		queueSource = "action_prompt",
-		queueKind = "instruction",
-		effect,
-		...action
-	} = spec;
-	return {
-		...action,
-		async effect(execution) {
-			const value = execution.input[messageFieldId];
-			const bodyMarkdown = typeof value === "string" ? value.trim() : "";
-			if (!bodyMarkdown) throw new Error(missingMessageError ?? `${messageFieldId} is required`);
-			const plan = await effect?.(execution);
-			return {
-				...plan,
-				queueInput: [
-					...(plan?.queueInput ?? []),
-					{
-						source: queueSource,
-						kind: queueKind,
-						...(queueTarget && { target: queueTarget }),
-						bodyMarkdown,
-					},
-				],
-			};
-		},
 	};
 }

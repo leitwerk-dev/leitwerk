@@ -1,5 +1,12 @@
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
-import { type Codec, flow } from "@leitwerk-dev/process-sdk";
+import {
+	type Codec,
+	defineProcess,
+	llmTurn,
+	mappedLlmTurn,
+	requiredAssistantMarkdown,
+	requiredOutcomeMarkdown,
+} from "@leitwerk-dev/process-sdk";
 import { fixtureModelProviders } from "@leitwerk-dev/test-support";
 import {
 	createPersistentIntegrationFixture,
@@ -44,77 +51,89 @@ const resultCodec: Codec<Result> = {
 	serialize: (value) => value,
 };
 
-const review = flow
-	.mappedLlm<Params, State, Item, Result>("review_item", {
-		items: ({ state }) => state.pending,
-		itemCodec,
-		resultCodec,
-		key: ({ item }) => item.id,
-		label: ({ item }) => `Item ${item.name}`,
-		stateAfterSnapshot: ({ state }) => ({ kept: state.kept }),
-	})
-	.description("Review one item")
-	.freshPrimary()
-	.prepare(({ item }) => ({ itemId: item.id }))
-	.validateOutcome(({ item, prepared }, outcome) => {
-		if ((prepared as { itemId: string }).itemId !== item.id)
-			return ["Preparation belongs to another item"];
-		return outcome.outcome === "keep" && outcome.params.reason !== "relevant"
-			? [`Explain why ${item.name} is relevant before keeping it`]
-			: [];
-	})
-	.buildPrompt(
-		(ctx) =>
-			`Review ${ctx.item.name} (${ctx.itemIndex + 1} of ${ctx.itemCount}); state ${JSON.stringify(ctx.state)}`,
-	)
-	.outcomeTool("keep", (outcome) =>
-		outcome
-			.description("Keep this item")
-			.requiredString("reason", "Why the item stays")
-			.yield(({ ctx }) => ({ id: ctx.item.id, keep: true })),
-	)
-	.outcomeTool("drop", (outcome) =>
-		outcome.description("Drop this item").yield(({ ctx }) => ({ id: ctx.item.id, keep: false })),
-	)
-	.collect(({ state }, results) => ({
-		...state,
-		kept: results.filter((result) => result.keep).map((result) => result.id),
-	}))
-	.to("summarize");
+const mappedProcess = {
+	entry: "review_item",
+	paramsCodec: { parse: (value: unknown) => value as Params, serialize: (value: Params) => value },
+	stateCodec: { parse: (value: unknown) => value as State, serialize: (value: State) => value },
+	initialState: (params: Params) => ({ pending: params.items, kept: [] }),
+};
+const mapping = {
+	items: ({ state }: { state: State }) => state.pending,
+	itemCodec,
+	resultCodec,
+	key: ({ item }: { item: Item }) => item.id,
+};
 
-const summarize = flow
-	.llm<Params, State>("summarize")
-	.description("Summarize kept items")
-	.freshPrimary()
-	.prompt((ctx) => `Summarize ${ctx.state.kept.join(", ") || "nothing"}`);
-summarize.end("summarized").complete();
-
-const processDefinition = flow
-	.process<Params, State>("mapped_test")
-	.displayName("Mapped test")
-	.entry("review_item")
-	.happyPath("review_item", "summarize")
-	.codecs({
-		params: { parse: (value) => value as Params, serialize: (value) => value },
-		state: { parse: (value) => value as State, serialize: (value) => value },
-	})
-	.initialState((params) => ({ pending: params.items, kept: [] }))
-	.turn(review)
-	.turn(summarize)
-	.leafOutcome({
-		rendererId: "mapped-test:item",
-		capture({ mappedResult }) {
-			return mappedResult
-				? {
-						rendererId: "mapped-test:item",
-						schemaVersion: 1,
-						props: mappedResult as unknown as Record<string, unknown>,
-						fallbackMarkdown: JSON.stringify(mappedResult),
-					}
-				: null;
+const processDefinition = defineProcess<Params, State>({
+	...mappedProcess,
+	id: "mapped_test",
+	displayName: "Mapped test",
+	happyPath: ["review_item", "summarize"],
+	turns: {
+		review_item: mappedLlmTurn<Params, State, Item, Result, { itemId: string }>({
+			description: "Review one item",
+			prepare: ({ item }) => ({ itemId: item.id }),
+			validateOutcome({ item, prepared }, outcome) {
+				if (prepared.itemId !== item.id) return ["Preparation belongs to another item"];
+				return outcome.outcome === "keep" && outcome.params.reason !== "relevant"
+					? [`Explain why ${item.name} is relevant before keeping it`]
+					: [];
+			},
+			prompt: ({ item, itemIndex, itemCount, state }) =>
+				`Review ${item.name} (${itemIndex + 1} of ${itemCount}); state ${JSON.stringify(state)}`,
+			turnResultMarkdown: requiredOutcomeMarkdown,
+			outcomes: {
+				keep: {
+					description: "Keep this item",
+					parameters: {
+						reason: {
+							type: "string",
+							description: "Why the item stays",
+							required: true,
+							requiredErrorCode: "reason_required",
+						},
+					},
+				},
+				drop: { description: "Drop this item", parameters: {} },
+			},
+			forEach: {
+				...mapping,
+				label: ({ item }) => `Item ${item.name}`,
+				stateAfterSnapshot: ({ state }) => ({ kept: state.kept }),
+				yields: {
+					keep: ({ ctx }) => ({ id: ctx.item.id, keep: true }),
+					drop: ({ ctx }) => ({ id: ctx.item.id, keep: false }),
+				},
+				collect: ({ state }, results) => ({
+					...state,
+					kept: results.filter((result) => result.keep).map((result) => result.id),
+				}),
+				routing: { kind: "static", to: "summarize" },
+			},
+		}),
+		summarize: llmTurn({
+			description: "Summarize kept items",
+			prompt: ({ state }) => `Summarize ${state.kept.join(", ") || "nothing"}`,
+			turnResultMarkdown: requiredAssistantMarkdown,
+			turnEnd: { outcome: "summarized", complete: true },
+		}),
+	},
+	ui: {
+		leafOutcome: {
+			rendererId: "mapped-test:item",
+			capture({ mappedResult }) {
+				return mappedResult
+					? {
+							rendererId: "mapped-test:item",
+							schemaVersion: 1,
+							props: mappedResult as unknown as Record<string, unknown>,
+							fallbackMarkdown: JSON.stringify(mappedResult),
+						}
+					: null;
+			},
 		},
-	})
-	.define();
+	},
+});
 
 async function fixture(
 	items: Item[],
@@ -361,50 +380,48 @@ it("freezes each item's resolved union on the server and retains it through rest
 		required: ["kind"],
 		additionalProperties: false,
 	});
-	const mapped = flow
-		.mappedLlm<Params, State, Item, Result>("review_item", {
-			items: ({ state }) => state.pending,
-			itemCodec,
-			resultCodec,
-			key: ({ item }) => item.id,
-		})
-		.description("Resolve item action")
-		.freshPrimary()
-		.buildPrompt(({ item }) => `Review ${item.name}`)
-		.outcomeTool("decide", (outcome) =>
-			outcome
-				.description("Decide")
-				.union("action", [choice("placeholder")], { required: true })
-				.resolveParameters(({ item }) => {
-					resolvedItems.push(item.id);
-					return {
-						action: {
-							description: "Action",
-							required: true,
-							anyOf: [choice(`${prefix}:${item.id}`)],
+	const definition = defineProcess<Params, State>({
+		...mappedProcess,
+		id: "frozen_contract_test",
+		displayName: "Frozen contract",
+		turns: {
+			review_item: mappedLlmTurn<Params, State, Item, Result>({
+				description: "Resolve item action",
+				prompt: ({ item }) => `Review ${item.name}`,
+				turnResultMarkdown: requiredOutcomeMarkdown,
+				outcomes: {
+					decide: {
+						description: "Decide",
+						parameters: {
+							action: { description: "", required: true, anyOf: [choice("placeholder")] },
 						},
-					};
-				})
-				.strictSchema()
-				.yield(({ ctx }) => ({ id: ctx.item.id, keep: true })),
-		)
-		.collect(({ state }, results) => ({ ...state, kept: results.map((result) => result.id) }))
-		.complete();
-	const definition = flow
-		.process<Params, State>("frozen_contract_test")
-		.displayName("Frozen contract")
-		.entry("review_item")
-		.codecs({
-			params: { parse: (value) => value as Params, serialize: (value) => value },
-			state: { parse: (value) => value as State, serialize: (value) => value },
-		})
-		.initialState((params) => ({ pending: params.items, kept: [] }))
-		.turn(mapped)
-		.define();
+						resolveParameters({ item }) {
+							resolvedItems.push(item.id);
+							return {
+								action: {
+									description: "Action",
+									required: true,
+									anyOf: [choice(`${prefix}:${item.id}`)],
+								},
+							};
+						},
+						strictSchema: true,
+					},
+				},
+				forEach: {
+					...mapping,
+					yields: { decide: ({ ctx }) => ({ id: ctx.item.id, keep: true }) },
+					collect: ({ state }, results) => ({ ...state, kept: results.map((result) => result.id) }),
+					routing: { kind: "static", lifecycleStatus: "completed" },
+				},
+			}),
+		},
+	});
 	const f = await fixture(
 		items.slice(0, 2),
 		(context) => {
-			const item = context.iteration!.item as Item;
+			if (!context.iteration) throw new Error("Missing mapped item");
+			const item = context.iteration.item as Item;
 			const tag = `${prefix}:${item.id}`;
 			// Change the live definition after the prepared start, before acceptance.
 			prefix = "changed";

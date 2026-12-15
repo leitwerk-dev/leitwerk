@@ -5,11 +5,17 @@ import {
 	jiraTicketWritingInstructions,
 } from "@leitwerk-dev/jira";
 import {
-	type AutomaticOutcomeBuilder,
+	automaticTurn,
 	type Codec,
-	flow,
+	defineProcess,
+	humanTurn,
+	llmTurn,
+	mappedLlmTurn,
 	type ProcessLauncherDefinition,
+	type ProcessToolOutcomeSpec,
 	type ProcessWatcherSource,
+	requiredOutcomeMarkdown,
+	requiredString,
 	wikiInstructions,
 } from "@leitwerk-dev/process-sdk";
 import {
@@ -72,14 +78,18 @@ function publicationState(state: SplitState, input: unknown): SplitState {
 	};
 }
 
-function recordPublication(outcome: AutomaticOutcomeBuilder<SplitParams, SplitState>) {
-	return outcome
-		.parameter("results", {
-			type: "array",
-			description: "Publication receipts",
-			items: { type: "object" },
-		})
-		.effect(({ ctx, event }) => ({ state: publicationState(ctx.state, event.params.results) }));
+function recordPublication(
+	description: string,
+	to: string,
+): ProcessToolOutcomeSpec<SplitParams, SplitState> {
+	return {
+		description,
+		to,
+		parameters: {
+			results: { type: "array", description: "Publication receipts", items: { type: "object" } },
+		},
+		effect: ({ ctx, event }) => ({ state: publicationState(ctx.state, event.params.results) }),
+	};
 }
 
 /** @internal */
@@ -92,31 +102,39 @@ export function createSplitProcess(
 		) => Promise<import("@leitwerk-dev/process-sdk").ProcessLaunchConfig<SplitParams>>;
 	},
 ) {
-	// Process and turn IDs are durable storage keys; the package rename does not change them.
-	return flow
-		.process<SplitParams, SplitState>("jira_epic_split_process")
-		.displayName("Jira Issue Split")
-		.entry("read_epic")
-		.runtime({ repositoryCheckout: "on_demand" })
-		.codecs({ params: splitParamsCodec, state: splitStateCodec })
-		.initialState(initialSplitState)
-		.launcher(launcher)
-		.watcher({
-			id: "epic_split",
-			label: "Jira issue splitting",
-			description:
-				"Split issues labeled leitwerk-issue-split or leitwerk-epic-split into repository tickets",
-			source: watcher.source,
-			resolveLaunchConfig: watcher.resolve,
-		})
-		.repositoryCredentials(({ params, projects }) =>
+	const inspection = {
+		availableTools: ["read", "bash"],
+		integrationTools: inspectionTools,
+		turnResultMarkdown: requiredOutcomeMarkdown,
+		askQuestions: true,
+	} as const;
+	return defineProcess<SplitParams, SplitState>({
+		// Process and turn IDs are durable storage keys and survive package renames.
+		id: "jira_epic_split_process",
+		displayName: "Jira Issue Split",
+		entry: "read_epic",
+		runtime: { repositoryCheckout: "on_demand" },
+		paramsCodec: splitParamsCodec,
+		stateCodec: splitStateCodec,
+		initialState: initialSplitState,
+		launchers: [launcher],
+		watchers: [
+			{
+				id: "epic_split",
+				label: "Jira issue splitting",
+				description:
+					"Split issues labeled leitwerk-issue-split or leitwerk-epic-split into repository tickets",
+				source: watcher.source,
+				resolveLaunchConfig: watcher.resolve,
+			},
+		],
+		repositoryCredentials: ({ params, projects }) =>
 			projects.map((project) => ({
 				projectKey: project.key,
 				kind: "git_ssh" as const,
 				credentialRef: params.sshProfile,
 			})),
-		)
-		.happyPath(
+		happyPath: [
 			"read_epic",
 			"discover_candidates",
 			"assess_repository",
@@ -124,49 +142,44 @@ export function createSplitProcess(
 			"batch_review",
 			"publish_tickets",
 			"complete_split",
-		)
-		.turn(
-			flow
-				.automatic<SplitParams, SplitState>("read_epic")
-				.description("Read source issue")
-				.integrationTools("jira_split_prepare")
-				.run(async (ctx) => ({
+		],
+		turns: {
+			read_epic: automaticTurn({
+				description: "Read source issue",
+				integrationTools: ["jira_split_prepare"],
+				run: async (ctx) => ({
 					outcome: "read",
 					params: { prepared: await ctx.callIntegrationTool("jira_split_prepare", {}) },
-				}))
-				.outcome("read", (outcome) =>
-					outcome
-						.description("Source issue captured")
-						.parameter("prepared", { type: "object", description: "Captured source issue" })
-						.effect(({ ctx, event }) => {
+				}),
+				outcomes: {
+					read: {
+						description: "Source issue captured",
+						to: "discover_candidates",
+						parameters: { prepared: { type: "object", description: "Captured source issue" } },
+						effect: ({ ctx, event }) => {
 							const prepared = event.params.prepared as PreparedBatch;
 							return {
 								state: { ...ctx.state, epic: prepared.epic, epicRevision: prepared.epicRevision },
 							};
-						})
-						.to("discover_candidates"),
-				),
-		)
-		.turn(
-			flow
-				.llm<SplitParams, SplitState>("discover_candidates")
-				.description("Discover repository candidates")
-				.freshPrimary()
-				.tools("read", "bash")
-				.integrationTools(...inspectionTools)
-				.askQuestions()
-				.buildPrompt(
-					(ctx) =>
-						`Read the source issue and identify repository candidates for its requirements. Inspect GitLab metadata/files; checkout_repository is available when needed. Every scoped repository needs a reasoned decision. Inaccessible or ambiguous repositories remain candidates for investigation; never silently exclude them. Inspection only: no code changes or pushes.\n${wikiInstructions}\nSource issue: ${JSON.stringify(ctx.state.epic)}\nRepositories: ${JSON.stringify(ctx.params.repositories)}`,
-				)
-				.outcomeTool("candidates_identified", (outcome) =>
-					outcome
-						.description("Record all discovery decisions")
-						.requiredString(
-							"decisions",
-							"JSON array: one {repositoryKey,candidate:boolean,reason} per scoped repository",
-						)
-						.effect(({ ctx, event }) => {
+						},
+					},
+				},
+			}),
+			discover_candidates: llmTurn({
+				...inspection,
+				description: "Discover repository candidates",
+				prompt: (ctx) =>
+					`Read the source issue and identify repository candidates for its requirements. Inspect GitLab metadata/files; checkout_repository is available when needed. Every scoped repository needs a reasoned decision. Inaccessible or ambiguous repositories remain candidates for investigation; never silently exclude them. Inspection only: no code changes or pushes.\n${wikiInstructions}\nSource issue: ${JSON.stringify(ctx.state.epic)}\nRepositories: ${JSON.stringify(ctx.params.repositories)}`,
+				outcomes: {
+					candidates_identified: {
+						description: "Record all discovery decisions",
+						to: "assess_repository",
+						parameters: {
+							decisions: requiredString(
+								"JSON array: one {repositoryKey,candidate:boolean,reason} per scoped repository",
+							),
+						},
+						effect: ({ ctx, event }) => {
 							const decisions = JSON.parse(String(event.params.decisions)) as {
 								repositoryKey: string;
 								candidate: boolean;
@@ -206,53 +219,48 @@ export function createSplitProcess(
 										),
 								},
 							};
-						})
-						.to("assess_repository"),
-				),
-		)
-		.turn(
-			flow
-				.mappedLlm<SplitParams, SplitState, SplitRepository, SplitDraft>("assess_repository", {
+						},
+					},
+				},
+			}),
+			assess_repository: mappedLlmTurn<SplitParams, SplitState, SplitRepository, SplitDraft>({
+				...inspection,
+				description: "Assess repository applicability",
+				prompt: (ctx) =>
+					`Determine whether this repository needs changes for the source issue's requirements. Use GitLab file reads and checkout_repository as needed. Do not change code or publish anything. Distinguish already compliant, not applicable, and unresolved; lack of access is unresolved. For an applicable repository prepare one ticket with concrete acceptance criteria, evidence and inspected commit. ${ctx.params.subtaskType ? `Use issueType Sub-task (${ctx.params.subtaskType.name}); Story and Task are not allowed.` : `Default issue type: ${ctx.params.issueType}; only Story or Task are allowed.`}\n${jiraTicketWritingInstructions}\n${wikiInstructions}\nSource issue: ${JSON.stringify(ctx.state.epic)}\nRepository: ${JSON.stringify(ctx.item)}\nReturn assessment JSON: ${draftShape}`,
+				outcomes: {
+					repository_assessed: {
+						description: "Save repository assessment and draft",
+						parameters: { assessment: requiredString(`JSON ${draftShape}`) },
+					},
+				},
+				forEach: {
 					items: ({ params, state }) =>
 						params.repositories.filter((repository) => state.candidates.includes(repository.key)),
 					itemCodec: repositoryCodec,
 					resultCodec: draftCodec,
 					key: ({ item }) => item.key,
 					label: ({ item }) => item.name,
-				})
-				.description("Assess repository applicability")
-				.freshPrimary()
-				.tools("read", "bash")
-				.integrationTools(...inspectionTools)
-				.askQuestions()
-				.buildPrompt(
-					(ctx) =>
-						`Determine whether this repository needs changes for the source issue's requirements. Use GitLab file reads and checkout_repository as needed. Do not change code or publish anything. Distinguish already compliant, not applicable, and unresolved; lack of access is unresolved. For an applicable repository prepare one ticket with concrete acceptance criteria, evidence and inspected commit. ${ctx.params.subtaskType ? `Use issueType Sub-task (${ctx.params.subtaskType.name}); Story and Task are not allowed.` : `Default issue type: ${ctx.params.issueType}; only Story or Task are allowed.`}\n${jiraTicketWritingInstructions}\n${wikiInstructions}\nSource issue: ${JSON.stringify(ctx.state.epic)}\nRepository: ${JSON.stringify(ctx.item)}\nReturn assessment JSON: ${draftShape}`,
-				)
-				.outcomeTool("repository_assessed", (outcome) =>
-					outcome
-						.description("Save repository assessment and draft")
-						.requiredString("assessment", `JSON ${draftShape}`)
-						.yield(({ ctx, event }) => {
+					yields: {
+						repository_assessed: ({ ctx, event }) => {
 							const draft = parseDraft(JSON.parse(String(event.params.assessment)), ctx.params);
 							if (draft.repositoryKey !== ctx.item.key)
 								throw new Error("Assessment repository mismatch");
 							return requireCleanDraft(draft);
-						}),
-				)
-				.collect(({ state }, results) => ({
-					...state,
-					drafts: [...state.drafts, ...results],
-					candidates: [],
-				}))
-				.to("prepare_review"),
-		)
-		.turn(
-			flow
-				.automatic<SplitParams, SplitState>("prepare_review")
-				.description("Prepare ticket batch")
-				.integrationTools("jira_split_prepare")
-				.run(async (ctx) => {
+						},
+					},
+					collect: ({ state }, results) => ({
+						...state,
+						drafts: [...state.drafts, ...results],
+						candidates: [],
+					}),
+					routing: { kind: "static", to: "prepare_review" },
+				},
+			}),
+			prepare_review: automaticTurn({
+				description: "Prepare ticket batch",
+				integrationTools: ["jira_split_prepare"],
+				run: async (ctx) => {
 					const prepared = (await ctx.callIntegrationTool(
 						"jira_split_prepare",
 						{},
@@ -264,16 +272,18 @@ export function createSplitProcess(
 							batch: batchMarkdown(ctx.params, { ...ctx.state, drafts: prepared.drafts }),
 						},
 					};
-				})
-				.outcome("ready", (outcome) =>
-					outcome
-						.description("Batch ready for review")
-						.parameter("prepared", {
-							type: "object",
-							description: "Current mappings and source issue",
-						})
-						.markdown("batch", { publish: true })
-						.effect(({ ctx, event }) => {
+				},
+				outcomes: {
+					ready: {
+						description: "Batch ready for review",
+						to: "batch_review",
+						parameters: {
+							prepared: { type: "object", description: "Current mappings and source issue" },
+							batch: requiredString(),
+						},
+						publishedProduct: "batch",
+						turnResultMarkdownParameter: "batch",
+						effect: ({ ctx, event }) => {
 							const prepared = event.params.prepared as PreparedBatch;
 							return {
 								state: {
@@ -283,19 +293,19 @@ export function createSplitProcess(
 									approved: [],
 								},
 							};
-						})
-						.to("batch_review"),
-				),
-		)
-		.turn(
-			flow
-				.human<SplitParams, SplitState>("batch_review")
-				.description("Review repository tickets")
-				.reviewProduct("batch")
-				.action("approve_batch", (action) =>
-					action
-						.label("Create approved tickets")
-						.form({
+						},
+					},
+				},
+			}),
+			batch_review: humanTurn({
+				description: "Review repository tickets",
+				reviewProduct: "batch",
+				actions: {
+					approve_batch: {
+						label: "Create approved tickets",
+						acceptanceState: "accepted",
+						to: "publish_tickets",
+						form: {
 							id: "split_approval",
 							title: "Publish repository tickets",
 							submitLabel: "Create tickets",
@@ -328,8 +338,8 @@ export function createSplitProcess(
 									kind: "boolean",
 								},
 							],
-						})
-						.effect(({ ctx, input }) => {
+						},
+						effect: ({ ctx, input }) => {
 							const keys = (value: unknown) => {
 								const names =
 									typeof value === "string" ? value.split(/[\s,]+/).filter(Boolean) : [];
@@ -383,13 +393,13 @@ export function createSplitProcess(
 										.map((draft) => draft.repositoryKey),
 								},
 							};
-						})
-						.to("publish_tickets"),
-				)
-				.action("revise_batch", (action) =>
-					action
-						.label("Revise tickets or assessments")
-						.form({
+						},
+					},
+					revise_batch: {
+						label: "Revise tickets or assessments",
+						acceptanceState: "neutral",
+						to: "revise_drafts",
+						form: {
 							id: "split_revision",
 							title: "Revise batch",
 							fields: [
@@ -401,19 +411,21 @@ export function createSplitProcess(
 									primaryPrompt: true,
 								},
 							],
-						})
-						.effect(({ ctx, input }) => ({
+						},
+						effect: ({ ctx, input }) => ({
 							state: { ...ctx.state, feedback: String(input.message ?? ""), approved: [] },
-						}))
-						.to("revise_drafts"),
-				)
-				.action("refresh_mappings", (action) =>
-					action.label("Refresh component mappings").to("prepare_review"),
-				)
-				.action("exclude_remaining", (action) =>
-					action
-						.label("Finish without remaining tickets")
-						.effect(({ ctx }) => ({
+						}),
+					},
+					refresh_mappings: {
+						label: "Refresh component mappings",
+						acceptanceState: "neutral",
+						to: "prepare_review",
+					},
+					exclude_remaining: {
+						label: "Finish without remaining tickets",
+						acceptanceState: "neutral",
+						to: "complete_split",
+						effect: ({ ctx }) => ({
 							state: {
 								...ctx.state,
 								approved: [],
@@ -421,28 +433,27 @@ export function createSplitProcess(
 									draft.receipt ? draft : { ...draft, excluded: true },
 								),
 							},
-						}))
-						.to("complete_split"),
-				),
-		)
-		.turn(
-			flow
-				.llm<SplitParams, SplitState>("revise_drafts")
-				.description("Revise the ticket batch")
-				.tools("read", "bash")
-				.integrationTools(...inspectionTools, "jira_split_prepare")
-				.prepare(
-					async (ctx) => (await ctx.callIntegrationTool("jira_split_prepare", {})) as PreparedBatch,
-				)
-				.buildPrompt(
-					(ctx) =>
-						`Revise the unpublished repository assessments and ticket drafts using the operator feedback. Reinspect when the source issue or evidence changed. Preserve published rows and repository identities. Return every unpublished row in drafts JSON. ${ctx.params.subtaskType ? "Use issueType Sub-task for every row." : "Use issueType Story or Task for every row."} Do not create issues. ${jiraTicketWritingInstructions}\n${wikiInstructions}\nSource issue: ${JSON.stringify(ctx.prepared.epic)}\nFeedback: ${ctx.state.feedback}\nRepositories: ${JSON.stringify(ctx.params.repositories)}\nCurrent drafts: ${JSON.stringify(ctx.state.drafts)}\nEach draft has shape ${draftShape}`,
-				)
-				.outcomeTool("drafts_revised", (outcome) =>
-					outcome
-						.description("Replace unpublished drafts")
-						.requiredString("drafts", "JSON array of all unpublished repository drafts")
-						.effect(({ ctx, event }) => {
+						}),
+					},
+				},
+			}),
+			revise_drafts: llmTurn<SplitParams, SplitState, string, PreparedBatch>({
+				description: "Revise the ticket batch",
+				availableTools: ["read", "bash"],
+				integrationTools: [...inspectionTools, "jira_split_prepare"],
+				prepare: async (ctx) =>
+					(await ctx.callIntegrationTool("jira_split_prepare", {})) as PreparedBatch,
+				prompt: (ctx) =>
+					`Revise the unpublished repository assessments and ticket drafts using the operator feedback. Reinspect when the source issue or evidence changed. Preserve published rows and repository identities. Return every unpublished row in drafts JSON. ${ctx.params.subtaskType ? "Use issueType Sub-task for every row." : "Use issueType Story or Task for every row."} Do not create issues. ${jiraTicketWritingInstructions}\n${wikiInstructions}\nSource issue: ${JSON.stringify(ctx.prepared.epic)}\nFeedback: ${ctx.state.feedback}\nRepositories: ${JSON.stringify(ctx.params.repositories)}\nCurrent drafts: ${JSON.stringify(ctx.state.drafts)}\nEach draft has shape ${draftShape}`,
+				turnResultMarkdown: requiredOutcomeMarkdown,
+				outcomes: {
+					drafts_revised: {
+						description: "Replace unpublished drafts",
+						to: "prepare_review",
+						parameters: {
+							drafts: requiredString("JSON array of all unpublished repository drafts"),
+						},
+						effect: ({ ctx, event }) => {
 							const value: unknown = JSON.parse(String(event.params.drafts));
 							if (!Array.isArray(value)) throw new Error("Expected draft array");
 							const drafts = value.map((draft) => requireCleanDraft(parseDraft(draft, ctx.params)));
@@ -465,16 +476,14 @@ export function createSplitProcess(
 									epicRevision: prepared.epicRevision,
 								},
 							};
-						})
-						.to("prepare_review"),
-				),
-		)
-		.turn(
-			flow
-				.automatic<SplitParams, SplitState>("publish_tickets")
-				.description("Create approved Jira tickets")
-				.integrationTools("jira_split_publish")
-				.run(async (ctx) => {
+						},
+					},
+				},
+			}),
+			publish_tickets: automaticTurn({
+				description: "Create approved Jira tickets",
+				integrationTools: ["jira_split_publish"],
+				run: async (ctx) => {
 					const results = [];
 					for (const repositoryKey of ctx.state.approved)
 						results.push({
@@ -490,32 +499,28 @@ export function createSplitProcess(
 							(draft.verdict === "applicable" || draft.verdict === "unresolved"),
 					);
 					return { outcome: pending ? "published" : "finished", params: { results } };
-				})
-				.outcome("published", (outcome) =>
-					recordPublication(outcome)
-						.description("Partial ticket publication recorded")
-						.to("prepare_review"),
-				)
-				.outcome("finished", (outcome) =>
-					recordPublication(outcome)
-						.description("All ticket dispositions recorded")
-						.to("complete_split"),
-				),
-		)
-		.turn(
-			flow
-				.automatic<SplitParams, SplitState>("complete_split")
-				.description("Issue split result")
-				.run((ctx) => ({
+				},
+				outcomes: {
+					published: recordPublication("Partial ticket publication recorded", "prepare_review"),
+					finished: recordPublication("All ticket dispositions recorded", "complete_split"),
+				},
+			}),
+			complete_split: automaticTurn({
+				description: "Issue split result",
+				run: (ctx) => ({
 					outcome: "done",
 					params: { result: batchMarkdown(ctx.params, ctx.state) },
-				}))
-				.outcome("done", (outcome) =>
-					outcome
-						.description("Ticket batch finished")
-						.markdown("result", { publish: true })
-						.complete(),
-				),
-		)
-		.define();
+				}),
+				outcomes: {
+					done: {
+						description: "Ticket batch finished",
+						complete: true,
+						publishedProduct: "result",
+						turnResultMarkdownParameter: "result",
+						parameters: { result: requiredString() },
+					},
+				},
+			}),
+		},
+	});
 }

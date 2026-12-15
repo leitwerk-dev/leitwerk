@@ -69,15 +69,6 @@ export function gitLabRepoChangeDefinition(
 		},
 	];
 	const adapter = createGitLabPublicationAdapter<GitLabRepoChangeParams>(sources);
-	const publication = createRepositoryChangePublication(adapter);
-	publication.fragment.watcher({
-		id: "use_leitwerk",
-		label: "GitLab issue discovery",
-		description: "Launch repository changes from labeled GitLab issues",
-		source: gitlabIssueWatcherSource,
-		preparationChecks: launcher.preparationChecks,
-		resolveLaunchConfig: launcher.fromIssue,
-	});
 	const { process } = createRepositoryChangeProcess<GitLabRepoChangeParams>({
 		processId: "gitlab_repo_change_process",
 		displayName: "GitLab Repo Change",
@@ -93,8 +84,18 @@ export function gitLabRepoChangeDefinition(
 					credentialRef: params.gitSshProfile,
 				};
 			}),
-		publication,
+		publication: createRepositoryChangePublication(adapter),
+		runtime: { docker },
+		watchers: [
+			{
+				id: "use_leitwerk",
+				label: "GitLab issue discovery",
+				description: "Launch repository changes from labeled GitLab issues",
+				source: gitlabIssueWatcherSource,
+				preparationChecks: launcher.preparationChecks,
+				resolveLaunchConfig: launcher.fromIssue,
+			},
+		],
 	});
-	const configured: typeof process = { ...process, runtime: { ...process.runtime, docker } };
-	return { process: configured, maintenance: adapter.maintenance };
+	return { process, maintenance: adapter.maintenance };
 }

@@ -63,26 +63,26 @@ export {
 export type { OutcomeParameterContext } from "./define-process.js";
 export {
 	type AutomaticTurnDefinition,
-	automaticTurn,
 	compileProcess,
 	type DefinedProcessInput,
 	defineProcess,
 	type ExternalSourceTransition,
+	type ExternalTurnDefinition,
 	getExternalActionArmingId,
 	getExternalActionTransitionTrigger,
 	getExternalSourceTransitionId,
 	type HumanTurnDefinition,
-	humanTurn,
 	type LlmOutcomeSubmission,
 	type LlmTurnDefinition,
 	type LlmTurnPreparationContext,
-	llmTurn,
 	type ProcessEffectPlan,
+	type ProcessHumanTurnActionSpec,
 	type ProcessHumanTurnExternalActionSpec,
 	type ProcessLifecycleEffects,
+	type ProcessOutcomeExecution,
 	type ProcessToolOutcomeSpec,
-	revisionAction,
 	type TurnDefinition,
+	type TurnDefinitionRecord,
 } from "./define-process.js";
 export { parseDurationMs } from "./duration-parse.js";
 export { createEventBus } from "./event-bus.js";
@@ -177,22 +177,6 @@ export {
 	type FileExternalInput,
 	readTriggerFile,
 } from "./file-external-source.js";
-export {
-	AutomaticOutcomeBuilder,
-	createFlowPromptContext,
-	type FlowAutomaticRunContext,
-	type FlowForEachOptions,
-	FlowFragmentBuilder,
-	type FlowLlmPreparationContext,
-	type FlowMappedPreparationContext,
-	type FlowMappedPromptContext,
-	type FlowPromptContext,
-	flow,
-	HumanFlowBuilder,
-	MappedCollectBuilder,
-	MappedLlmFlowBuilder,
-	MappedOutcomeBuilder,
-} from "./flow.js";
 export { atomicWriteUtf8, hasErrorCode, isEnoent, isPathInside } from "./fs-utils.js";
 export {
 	createCapabilityAccessor,
@@ -262,6 +246,7 @@ export {
 	type OutcomeSchemaIssue,
 	outcomeCallParameters,
 	outcomeParameterSchema,
+	requiredString,
 	validateOutcomeParameters,
 	validateOutcomeValue,
 } from "./outcome-schema.js";
@@ -342,6 +327,21 @@ export {
 	type TurnWaitNotice,
 	type TurnWaitPredicate,
 } from "./turn-wait.js";
+export {
+	automaticTurn,
+	externalTurn,
+	type FlowAutomaticRunContext,
+	type FlowPromptContext,
+	type FlowRepoContext,
+	type FlowRepoLookup,
+	humanTurn,
+	llmTurn,
+	mappedLlmTurn,
+	mergeTurns,
+	requiredAssistantMarkdown,
+	requiredOutcomeMarkdown,
+	revisionAction,
+} from "./turns.js";
 export type {
 	EventBus,
 	OutcomeToolArrayItemSpec,

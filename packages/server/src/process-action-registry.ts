@@ -206,7 +206,7 @@ function listExternalTriggers(
 	},
 ): ProcessExternalSourceSummary[] {
 	if (turnDef.kind === "external") {
-		return turnDef.transitions.map((transition, index) => ({
+		return turnDef.routes.map((transition, index) => ({
 			id: getExternalSourceTransitionId({ turnId, source: transition.source, index }),
 			kind: transition.source.kind,
 			label: transition.source.label ?? null,

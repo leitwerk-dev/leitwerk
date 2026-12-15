@@ -1,14 +1,19 @@
 import {
 	type Codec,
 	createEmptyStructuralProcessState,
+	defineProcess,
 	type FormDefinition,
-	flow,
+	humanTurn,
+	llmTurn,
 	type ProcessLeafOutcomeDefinition,
+	type ProcessToolOutcomeSpec,
 	parseStructuralProcessState,
+	requiredAssistantMarkdown,
+	requiredString,
 	type StructuralProcessState,
 } from "@leitwerk-dev/process-sdk";
 import { fileExternal } from "./file-external.js";
-import { filesystemWatcherSource } from "./filesystem-watcher.js";
+import { type FilesystemWatcherEvent, filesystemWatcherSource } from "./filesystem-watcher.js";
 import {
 	buildPoemLeafOutcomeFallbackMarkdown,
 	buildPoemLeafOutcomePayload,
@@ -190,147 +195,185 @@ const poemReviewChangesForm: FormDefinition = {
 	submitLabel: "Request review changes",
 };
 
-const poemDraftReviewSpec = flow
-	.human<PromptProcessParams, PoemCreatorState>(poemTurnIds.poemReview)
-	.description("Review")
-	.reviewProduct("poem-draft")
-	.notesFields([
+const poemDraftReviewSpec = humanTurn<PromptProcessParams, PoemCreatorState>({
+	description: "Review",
+	reviewProduct: "poem-draft",
+	notesFields: [
 		{
 			id: "message",
 			label: "Revision notes",
 			placeholder: "Ask for a different tone, tighter rhythm, or stronger imagery",
 		},
-	])
-	.commentary(
+	],
+	commentary:
 		"Review the poem on the primary branch, complete it, request another draft, or send it to automated review.",
-	)
-	.action(poemCreatorActionIds.completePoem, (action) =>
-		action
-			.label("Complete poem")
-			.description("Accept the current poem and finish the process.")
-			.acceptanceState("accepted")
-			.complete(),
-	)
-	.action(poemCreatorActionIds.requestRevision, (action) =>
-		action
-			.label("Request revision")
-			.description("Send the poem back for another primary-branch draft.")
-			.acceptanceState("requires_changes")
-			.form(poemRevisionForm)
-			.trigger("revision_requested")
-			.schedulable()
-			.to(poemTurnIds.draftPoem),
-	)
-	.action(poemCreatorActionIds.runAutoReview, (action) =>
-		action
-			.label("Run automated review")
-			.description("Send the current poem draft to the LLM reviewer.")
-			.acceptanceState("neutral")
-			.trigger("operator_re_review")
-			.schedulable()
-			.to(poemTurnIds.reviewPoemDraft)
-			.effect(({ ctx }) => ({ state: resetPoemReview(ctx.state) })),
-	)
-	.externalAction(
-		"poem_review_file",
-		fileExternal.instruction({
-			path: "/tmp/poem-review-{instanceId}",
-			pollInterval: "1s",
-			consume: "delete",
-		}),
-		(external) =>
-			external
-				.label("Configured poem review file")
-				.description("Write revision feedback to the configured poem-review file")
-				.publishInput("message", { inputField: "instruction" })
-				.to(poemTurnIds.draftPoem),
-	).definition;
+	actions: {
+		[poemCreatorActionIds.completePoem]: {
+			label: "Complete poem",
+			description: "Accept the current poem and finish the process.",
+			acceptanceState: "accepted",
+			complete: true,
+		},
+		[poemCreatorActionIds.requestRevision]: {
+			label: "Request revision",
+			description: "Send the poem back for another primary-branch draft.",
+			acceptanceState: "requires_changes",
+			form: poemRevisionForm,
+			trigger: "revision_requested",
+			schedulable: true,
+			to: poemTurnIds.draftPoem,
+		},
+		[poemCreatorActionIds.runAutoReview]: {
+			label: "Run automated review",
+			description: "Send the current poem draft to the LLM reviewer.",
+			acceptanceState: "neutral",
+			trigger: "operator_re_review",
+			schedulable: true,
+			to: poemTurnIds.reviewPoemDraft,
+			effect: ({ ctx }) => ({ state: resetPoemReview(ctx.state) }),
+		},
+	},
+	externalActions: {
+		poem_review_file: {
+			id: "poem_review_file",
+			source: fileExternal.instruction({
+				path: "/tmp/poem-review-{instanceId}",
+				pollInterval: "1s",
+				consume: "delete",
+			}),
+			label: "Configured poem review file",
+			description: "Write revision feedback to the configured poem-review file",
+			publishInput: { productName: "message", inputField: "instruction" },
+			to: poemTurnIds.draftPoem,
+		},
+	},
+});
 
-const poemReviewFeedbackSpec = flow
-	.human<PromptProcessParams, PoemCreatorState>(poemTurnIds.poemReviewFeedback)
-	.description("Review Feedback")
-	.reviewProduct("message")
-	.notesFields([
+const poemReviewFeedbackSpec = humanTurn<PromptProcessParams, PoemCreatorState>({
+	description: "Review Feedback",
+	reviewProduct: "message",
+	notesFields: [
 		{
 			id: "message",
 			label: "Review feedback notes",
 			placeholder: "Explain what the LLM reviewer should change in its review",
 		},
-	])
-	.commentary(
+	],
+	commentary:
 		"Review the review output itself. Accept it to pass the feedback to the primary branch, request changes to continue on the same review branch, or dismiss it and return to the poem decision.",
-	)
-	.action(poemCreatorActionIds.acceptReview, (action) =>
-		action
-			.label("Accept review")
-			.description(
+	actions: {
+		[poemCreatorActionIds.acceptReview]: {
+			label: "Accept review",
+			description:
 				"Accept the current review outcome and continue with the primary-branch poem flow.",
-			)
-			.acceptanceState("accepted")
-			.to(poemTurnIds.draftPoem),
-	)
-	.action(poemCreatorActionIds.requestReviewChanges, (action) =>
-		action
-			.label("Request review changes")
-			.description("Ask the LLM reviewer to revise its review on the review branch.")
-			.acceptanceState("requires_changes")
-			.form(poemReviewChangesForm)
-			.trigger("operator_re_review")
-			.schedulable()
-			.to(poemTurnIds.reviewPoemDraft),
-	)
-	.action(poemCreatorActionIds.dismissReview, (action) =>
-		action
-			.label("Dismiss review")
-			.description("Return to the poem decision without applying the review feedback.")
-			.acceptanceState("neutral")
-			.to(poemTurnIds.poemReview)
-			.effect(({ ctx }) => ({ state: resetPoemReview(ctx.state) })),
-	).definition;
+			acceptanceState: "accepted",
+			to: poemTurnIds.draftPoem,
+		},
+		[poemCreatorActionIds.requestReviewChanges]: {
+			label: "Request review changes",
+			description: "Ask the LLM reviewer to revise its review on the review branch.",
+			acceptanceState: "requires_changes",
+			form: poemReviewChangesForm,
+			trigger: "operator_re_review",
+			schedulable: true,
+			to: poemTurnIds.reviewPoemDraft,
+		},
+		[poemCreatorActionIds.dismissReview]: {
+			label: "Dismiss review",
+			description: "Return to the poem decision without applying the review feedback.",
+			acceptanceState: "neutral",
+			to: poemTurnIds.poemReview,
+			effect: ({ ctx }) => ({ state: resetPoemReview(ctx.state) }),
+		},
+	},
+});
+
+function reviewOutcome(
+	outcome: "no_issues" | "leave_feedback",
+): ProcessToolOutcomeSpec<PromptProcessParams, PoemCreatorState> {
+	const feedback = outcome === "leave_feedback";
+	const product = feedback ? "message" : "review";
+	return {
+		description: feedback
+			? "Leave concise feedback for the human reviewer"
+			: "The poem is ready to publish",
+		to: feedback ? poemTurnIds.poemReviewFeedback : poemTurnIds.poemReview,
+		resultSummaryParameter: "summary",
+		publishedProduct: product,
+		turnResultMarkdownParameter: product,
+		parameters: {
+			summary: requiredString(
+				feedback ? "Short summary of the feedback" : "Short confirmation summary",
+			),
+			[product]: requiredString(
+				feedback
+					? "Concise plain-text feedback describing what to improve"
+					: "Concise review opinion confirming the poem is ready",
+			),
+		},
+		effect: ({ ctx, event }) => ({
+			state: {
+				...ctx.state,
+				latestReviewOutcome: outcome,
+				latestReviewMarkdown: feedback
+					? typeof event.params.message === "string"
+						? event.params.message
+						: (event.turnResultMarkdown ?? null)
+					: null,
+				latestReviewSummary: typeof event.params.summary === "string" ? event.params.summary : null,
+			},
+		}),
+	};
+}
 
 /** @internal */
-export const poemCreatorProcess = flow
-	.process<PromptProcessParams, PoemCreatorState>("poem_creator_process")
-	.displayName("Poem Creator")
-	.entry(poemTurnIds.draftPoem)
-	.codecs({
-		params: promptProcessParamsCodec,
-		state: poemCreatorStateCodec,
-	})
-	.initialState(() => ({
+export const poemCreatorProcess = defineProcess<PromptProcessParams, PoemCreatorState>({
+	id: "poem_creator_process",
+	displayName: "Poem Creator",
+	entry: poemTurnIds.draftPoem,
+	paramsCodec: promptProcessParamsCodec,
+	stateCodec: poemCreatorStateCodec,
+	initialState: () => ({
 		...createEmptyStructuralProcessState(),
 		latestReviewMarkdown: null,
 		latestReviewSummary: null,
 		latestReviewOutcome: null,
-	}))
-	.turn(
-		flow
-			.llm<PromptProcessParams, PoemCreatorState>(poemTurnIds.draftPoem)
-			.description("Draft Poem")
-			.waitFor(({ params, state }) => !!params.prompt.trim() || !!state.productRefs.message)
-			.fullPrimary()
-			.continueFromPrimaryLeaf()
-			.optionalConsume("message")
-			.buildPrompt(async (ctx) => {
+	}),
+	turns: {
+		[poemTurnIds.draftPoem]: llmTurn({
+			description: "Draft Poem",
+			waitFor: ({ params, state }) => !!params.prompt.trim() || !!state.productRefs.message,
+			context: "full",
+			startFrom: {
+				kind: "semantic_ref",
+				ref: "currentPrimaryPathLeaf",
+				fallback: { kind: "current_leaf" },
+			},
+			optionalConsumedProducts: ["message"],
+			prompt: async (ctx) => {
 				const message = ctx.input.message?.trim();
 				return message
 					? buildRevisePoemInstruction(message)
 					: buildDraftPoemInstruction(ctx.params.prompt);
-			})
-			.publish("poem-draft")
-			.to(poemTurnIds.poemReview)
-			.state(({ ctx }) => resetPoemReview(ctx.state)),
-	)
-	.turn({ id: poemTurnIds.poemReview, definition: poemDraftReviewSpec })
-	.turn(
-		flow
-			.llm<PromptProcessParams, PoemCreatorState>(poemTurnIds.reviewPoemDraft)
-			.description("Assess Poem")
-			.rootBranchReview()
-			.continueFromReviewBranch()
-			.consume("poem-draft")
-			.optionalConsume("message")
-			.buildPrompt(async (ctx) => {
+			},
+			publishedProduct: "poem-draft",
+			turnResultMarkdown: requiredAssistantMarkdown,
+			turnEnd: {
+				outcome: "poem-draft",
+				to: poemTurnIds.poemReview,
+				effect: ({ ctx }) => ({ state: resetPoemReview(ctx.state) }),
+			},
+		}),
+		[poemTurnIds.poemReview]: poemDraftReviewSpec,
+		[poemTurnIds.reviewPoemDraft]: llmTurn({
+			description: "Assess Poem",
+			branchType: "root_branch",
+			context: "full",
+			restorePrimaryLeafAfterTurn: true,
+			startFrom: { kind: "semantic_ref", ref: "review", fallback: { kind: "current_leaf" } },
+			consumedProducts: ["poem-draft"],
+			optionalConsumedProducts: ["message"],
+			prompt: async (ctx) => {
 				const message = ctx.input.message?.trim();
 				const poemDraft = ctx.input["poem-draft"];
 				if (!poemDraft) {
@@ -340,96 +383,70 @@ export const poemCreatorProcess = flow
 				return message
 					? `${reviewInstruction}\n\nReviewer revision guidance:\n${message}`
 					: reviewInstruction;
-			})
-			.outcomeTool("no_issues", (tool) =>
-				tool
-					.description("The poem is ready to publish")
-					.resultSummary("summary")
-					.requiredString("summary", "Short confirmation summary")
-					.markdown("review", {
-						description: "Concise review opinion confirming the poem is ready",
-						publish: true,
-					})
-					.to(poemTurnIds.poemReview)
-					.state(({ ctx, event }) => ({
-						...ctx.state,
-						latestReviewMarkdown: null,
-						latestReviewSummary:
-							typeof event.params.summary === "string" ? event.params.summary : null,
-						latestReviewOutcome: "no_issues",
-					})),
-			)
-			.outcomeTool("leave_feedback", (tool) =>
-				tool
-					.description("Leave concise feedback for the human reviewer")
-					.resultSummary("summary")
-					.requiredString("summary", "Short summary of the feedback")
-					.markdown("message", {
-						description: "Concise plain-text feedback describing what to improve",
-						publish: true,
-					})
-					.to(poemTurnIds.poemReviewFeedback)
-					.state(({ ctx, event }) => ({
-						...ctx.state,
-						latestReviewMarkdown:
-							typeof event.params.message === "string"
-								? event.params.message
-								: (ctx.output?.content ?? null),
-						latestReviewSummary:
-							typeof event.params.summary === "string" ? event.params.summary : null,
-						latestReviewOutcome: "leave_feedback",
-					})),
-			),
-	)
-	.turn({ id: poemTurnIds.poemReviewFeedback, definition: poemReviewFeedbackSpec })
-	.leafOutcome(
-		createPoemLeafOutcome("@leitwerk-dev/showcase-processes:poem_creator_process.leaf_outcome"),
-	)
-	.launcher({
-		id: "poem_creator_process.poem_creator_ui",
-		label: "Poem Creator",
-		description:
-			"Create a poem, review it on the primary branch, and optionally send it through a human-gated llm review loop",
-		visibility: "ui",
-		ui: {
-			card: {
-				title: "Poem Creator",
-				description:
-					"A fast multi-step demo: poem drafting on the primary branch plus a human-gated llm review branch.",
 			},
-			launchConfigSchema: {
-				id: "poem_creator_form",
-				title: "Poem Creator",
-				fields: [
-					{
-						id: "prompt",
-						label: "Poem Prompt",
-						kind: "textarea",
-						required: true,
-						placeholder:
-							"Write a short poem about the weather in Berlin or the joy of shipping cloud software.",
-						description:
-							"Leave the prefilled prompt as-is to try the feature immediately, or replace it with your own poem idea.",
-					},
-				],
-				submitLabel: "Create Poem",
+			resultSemanticRef: "review",
+			outcomes: {
+				no_issues: reviewOutcome("no_issues"),
+				leave_feedback: reviewOutcome("leave_feedback"),
 			},
-			resolveDefaults: () => ({ prompt: buildDefaultPoemPrompt() }),
-			resolveLaunchConfig(input) {
-				const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
-				return {
-					ok: true,
-					launchConfig: poemLaunchConfig(prompt || buildDefaultPoemPrompt().trim()),
-				};
+		}),
+		[poemTurnIds.poemReviewFeedback]: poemReviewFeedbackSpec,
+	},
+	ui: {
+		leafOutcome: createPoemLeafOutcome(
+			"@leitwerk-dev/showcase-processes:poem_creator_process.leaf_outcome",
+		),
+	},
+	launchers: [
+		{
+			id: "poem_creator_process.poem_creator_ui",
+			label: "Poem Creator",
+			description:
+				"Create a poem, review it on the primary branch, and optionally send it through a human-gated llm review loop",
+			visibility: "ui",
+			ui: {
+				card: {
+					title: "Poem Creator",
+					description:
+						"A fast multi-step demo: poem drafting on the primary branch plus a human-gated llm review branch.",
+				},
+				launchConfigSchema: {
+					id: "poem_creator_form",
+					title: "Poem Creator",
+					fields: [
+						{
+							id: "prompt",
+							label: "Poem Prompt",
+							kind: "textarea",
+							required: true,
+							placeholder:
+								"Write a short poem about the weather in Berlin or the joy of shipping cloud software.",
+							description:
+								"Leave the prefilled prompt as-is to try the feature immediately, or replace it with your own poem idea.",
+						},
+					],
+					submitLabel: "Create Poem",
+				},
+				resolveDefaults: () => ({ prompt: buildDefaultPoemPrompt() }),
+				resolveLaunchConfig(input) {
+					const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+					return {
+						ok: true,
+						launchConfig: poemLaunchConfig(prompt || buildDefaultPoemPrompt().trim()),
+					};
+				},
 			},
 		},
-	})
-	.watcher({
-		id: "create_poem",
-		label: "Prompt file",
-		description:
-			"Launch Poem Creator whenever the configured filesystem watcher finds a prompt file",
-		source: filesystemWatcherSource,
-		resolveLaunchConfig: (event) => poemLaunchConfig(event.content.trim()),
-	})
-	.define();
+	],
+	watchers: [
+		{
+			id: "create_poem",
+			label: "Prompt file",
+			description:
+				"Launch Poem Creator whenever the configured filesystem watcher finds a prompt file",
+			source: filesystemWatcherSource,
+			resolveLaunchConfig: (event: FilesystemWatcherEvent) =>
+				poemLaunchConfig(event.content.trim()),
+		},
+	],
+});

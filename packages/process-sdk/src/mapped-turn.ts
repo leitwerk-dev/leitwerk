@@ -103,22 +103,16 @@ export type MappedCollect<TParams = unknown, TState = unknown, TResult = unknown
 	orderedResults: readonly TResult[],
 ) => MaybePromise<TState>;
 
-/** Route applied once, after collection. @internal */
+/** Route applied once, after collection. @public */
 export type MappedCollectRouting<TParams = unknown, TState = unknown> =
 	| {
-			/** @internal */
 			kind: "static";
-			/** @internal */
 			to?: TurnId;
-			/** @internal */
 			lifecycleStatus?: ProcessTurnTerminalLifecycleStatus;
 	  }
 	| {
-			/** @internal */
 			kind: "branches";
-			/** @internal */
 			branches: Readonly<Record<string, TurnId>>;
-			/** @internal */
 			choose(ctx: MappedTurnServerContext<TParams, TState>): MaybePromise<string>;
 	  };
 
@@ -136,21 +130,15 @@ export interface MappedLlmTurnSpec<
 > {
 	/** Evaluated once when the turn is entered. @public */
 	items(ctx: MappedTurnServerContext<TParams, TState>): readonly unknown[] | null | undefined;
-	/** @public */
 	itemCodec: Codec<TItem>;
-	/** @public */
 	resultCodec: Codec<TResult>;
-	/** @public */
 	key(input: MappedItemInput<TItem>): string;
 	/** Defaults to the item key. @public */
 	label?(input: MappedItemInput<TItem>): string;
 	/** Applied in the freezing transaction, before any item starts. @public */
 	stateAfterSnapshot?(input: MappedSnapshotInput<TParams, TState, TItem>): TState;
-	/** @internal */
 	yields: Readonly<Record<string, MappedItemYield<TParams, TState, TItem, TResult>>>;
-	/** @internal */
 	collect: MappedCollect<TParams, TState, TResult>;
-	/** @internal */
 	routing: MappedCollectRouting<TParams, TState>;
 }
 

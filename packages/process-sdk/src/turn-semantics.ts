@@ -12,7 +12,7 @@ import type {
 	TurnDefinition,
 } from "./define-process.js";
 import { validateMappedTurn } from "./mapped-turn.js";
-import { compileOutcomeParameters } from "./outcome-schema.js";
+import { compileOutcomeParameters, outcomePublicationError } from "./outcome-schema.js";
 import { validatePiBuiltInToolArray } from "./pi-config.js";
 import {
 	type ProcessActionPreviewDefinition,
@@ -139,21 +139,17 @@ function validateOutcomeToolParameters<TParams = unknown, TState = unknown>(
 		[string, ProcessToolOutcomeSpec<TParams, TState>]
 	>) {
 		const outcomeContext = `${turnKindLabel} turn '${turnId}' outcome '${outcome}'`;
-		if (outcomeSpec.publishedProduct) {
+		if (!outcome.trim()) errors.push(`${turnKindLabel} turn '${turnId}' has an empty outcome id`);
+		if (!outcomeSpec.description?.trim())
+			errors.push(`${outcomeContext} must declare a description`);
+		if (outcomeSpec.publishedProduct !== undefined) {
 			errors.push(...validateProcessProductName(outcomeSpec.publishedProduct));
-			const parameterName = outcomeSpec.turnResultMarkdownParameter?.trim() ?? "";
-			if (!parameterName) {
-				errors.push(
-					`${outcomeContext} publishes product '${outcomeSpec.publishedProduct}' but does not declare a turn-result markdown parameter`,
-				);
-			} else if (!Object.hasOwn(outcomeSpec.parameters, parameterName)) {
-				errors.push(
-					`${outcomeContext} publishes product '${outcomeSpec.publishedProduct}' from missing parameter '${parameterName}'`,
-				);
-			}
+			const error = outcomePublicationError(outcomeSpec);
+			if (error) errors.push(`${outcomeContext} ${error}`);
 		}
 		for (const [paramName, paramSpec] of Object.entries(outcomeSpec.parameters)) {
 			const context = `${outcomeContext} parameter '${paramName}'`;
+			if (!paramName.trim()) errors.push(`${outcomeContext} has an empty parameter name`);
 			if (paramSpec.type === "array" && !paramSpec.items) {
 				errors.push(`${context} is an array and must declare items`);
 				continue;
@@ -202,6 +198,8 @@ export function validateLlmTurnDefinition<
 	const declaredOutcomes = turnDef.outcomes;
 	const startFrom = resolveLlmTurnStartSelection(turnDef);
 
+	if (typeof turnDef.prompt !== "function")
+		errors.push(`LLM turn '${turnId}' must declare a prompt`);
 	if ((turnDef.completionMode ?? "turn_end") !== "turn_end") {
 		errors.push(`LLM turn '${turnId}' must use completionMode 'turn_end'`);
 	}
@@ -302,7 +300,7 @@ export function validateLlmTurnDefinition<
 	errors.push(...validateMappedTurn(turnId, turnDef));
 	errors.push(...validateExternalActions("LLM", turnId, turnDef.externalActions));
 	if (Object.keys(turnDef.externalActions ?? {}).length && !turnDef.waitFor)
-		errors.push(`LLM turn '${turnId}' external actions require .waitFor(...)`);
+		errors.push(`LLM turn '${turnId}' external actions require waitFor`);
 
 	return errors;
 }
@@ -314,6 +312,7 @@ export function validateAutomaticTurnDefinition<
 	TState = unknown,
 >(turnId: string, turnDef: AutomaticTurnDefinition<TOutcome, TParams, TState>): string[] {
 	return [
+		...(typeof turnDef.run === "function" ? [] : [`Automatic turn '${turnId}' must declare run`]),
 		...validateOutcomeTurnResultContract("Automatic", turnId, turnDef.outcomes, turnDef.turnEnd),
 		...validateOutcomeToolParameters("Automatic", turnId, turnDef.outcomes),
 		...validateExternalActions("Automatic", turnId, turnDef.externalActions),
@@ -359,7 +358,7 @@ export function validateHumanTurnDefinition<TParams = unknown, TState = unknown>
 	turnDef: HumanTurnDefinition<TParams, TState>,
 ): string[] {
 	const errors: string[] = [];
-	if (turnDef.reviewProduct) {
+	if (turnDef.reviewProduct !== undefined) {
 		errors.push(...validateProcessProductName(turnDef.reviewProduct));
 	}
 
@@ -368,6 +367,9 @@ export function validateHumanTurnDefinition<TParams = unknown, TState = unknown>
 		errors.push(`Human turn '${turnId}' must declare at least one action`);
 	}
 	for (const [actionId, action] of actionEntries) {
+		if (!actionId.trim()) errors.push(`Human turn '${turnId}' has an empty action id`);
+		if (!action.label?.trim())
+			errors.push(`Human turn '${turnId}' action '${actionId}' must declare a label`);
 		if (!action.acceptanceState) {
 			errors.push(`Human turn '${turnId}' is missing an acceptance state for action '${actionId}'`);
 		}
@@ -417,10 +419,10 @@ export function validateExternalTurnDefinition<TParams = unknown, TState = unkno
 	turnDef: ExternalTurnDefinition<TParams, TState>,
 ): string[] {
 	const errors: string[] = [];
-	if (turnDef.transitions.length === 0) {
+	if (turnDef.routes.length === 0) {
 		errors.push(`External turn '${turnId}' must declare at least one source transition`);
 	}
-	for (const [index, transition] of turnDef.transitions.entries()) {
+	for (const [index, transition] of turnDef.routes.entries()) {
 		if (transition.source.kind.trim() === "") {
 			errors.push(
 				`External turn '${turnId}' source transition ${index} must declare a non-empty kind`,
@@ -445,6 +447,15 @@ export function validateTurnDefinition<TParams = unknown, TState = unknown>(
 	turnDef: TurnDefinition<TParams, TState>,
 ): string[] {
 	const kind = turnDef.kind;
+	if (!turnId.trim()) return ["Turn id must be non-empty"];
+	if (!turnDef.description?.trim())
+		return [`Turn '${turnId}' must declare a non-empty description`];
+	if (
+		(kind === "llm" || kind === "automatic") &&
+		turnDef.turnEnd &&
+		!turnDef.turnEnd.outcome?.trim()
+	)
+		return [`Turn '${turnId}' has an empty turnEnd outcome id`];
 	switch (kind) {
 		case "llm":
 			return validateLlmTurnDefinition(turnId, turnDef);

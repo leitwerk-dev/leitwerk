@@ -53,25 +53,23 @@ Core keeps watcher YAML opaque until catalog load, then invokes `parseConfig`. V
 
 ## Bind to a process
 
-Attach watchers via `.watcher(...)` on the process builder:
+Set `watchers: [incomingWork]` in `defineProcess` for `work_process`. Each watcher maps a source event to launch parameters.
 
 ```ts
-.watcher({
+const incomingWork = {
   id: "incoming_work",
   label: "Incoming work",
   description: "Start work from the queue",
   source: queueSource,
-  resolveLaunchConfig: async (item) => ({
+  resolveLaunchConfig: ({ itemId, summary }: QueueEvent) => ({
     processId: "work_process",
-    params: { itemId: item.itemId, summary: item.summary },
-    externalId: item.itemId,
+    params: { itemId, summary },
+    externalId: itemId,
   }),
-})
+};
 ```
 
-Watchers support the same optional `preparationChecks` as UI launchers ([Launch preparation checks](launchers-and-readiness.md#launch-preparation-checks)).
-
-A watcher may also set `defaultModelProfileId` on the returned `launchConfig` from trusted event data. That selection overrides the configured watcher default and must pass model validation (unavailable profiles fail admission rather than falling back). Configured per-turn overrides retain precedence.
+Watchers support the same [preparation checks](launchers-and-readiness.md#launch-preparation-checks) as UI launchers.
 
 ## Configuration
 
@@ -117,9 +115,9 @@ for (const watcher of watchers) {
           if (!admission.process) continue;
           try {
             await acknowledgeSourceEvent(event);
-          } catch (error) {
+          } catch {
             check.acknowledgementFailed();
-            pass.errors.push(String(error));
+            pass.errors.push("Queue acknowledgement failed");
           }
         }
       });
@@ -137,9 +135,7 @@ Acknowledge or consume an event only once `admission.process` is present, includ
 
 Health precedence is Disabled, Checking, latest completion failed, Overdue, Pending, then Healthy. The overdue threshold is two effective intervals from the latest attempt or polling startup, whichever is later. On a shared timer the effective interval rounds up to a whole scheduler tick. After a temporary storage write failure, the server retries recording the completed check before starting the next one. Lack of telemetry is not success.
 
-A watcher may set `defaultModelProfileId` from trusted event data. This preference overrides the watcher default; per-turn overrides retain precedence. Invalid choices that can be represented are retained with diagnostics, not silently omitted. Malformed configuration still fails parsing.
-
-Watcher admission defers policy and availability blocks to the affected turn. Each LLM start uses the same [model requirements and selection](../admin/models.md#profile-resolution) as UI launches. An unavailable selected profile blocks without failover. A durably created process retains its handoff identity and source acknowledgement even when blocked.
+A watcher can set `defaultModelProfileId` in the launch config from trusted event data. It overrides the watcher default. Per-turn settings take precedence. Malformed configuration fails parsing. The server retains invalid model choices it can represent and reports diagnostics. It enforces [model policy and availability](../admin/models.md#profile-resolution) at each turn start. An unavailable profile blocks that turn without failover. A committed process keeps its handoff identity and source acknowledgement.
 
 ### Deduplication
 
@@ -147,7 +143,7 @@ Pass a stable `idempotencyKey` across retries. An uncommitted failed Launch Run 
 
 ## External action sources
 
-Define resolver-based sources for `flow.external` and `.externalAction(...)` with `defineExternalActionSource`:
+Use `defineExternalActionSource` to resolve a subscription from process state. Pass `mergedSource` as the `source` of an `externalTurn` transition or an entry in a turn’s `externalActions`.
 
 ```ts
 const changeMerged = defineExternalActionSource<{ projectKey: string; prNumber: number }>({
@@ -156,14 +152,13 @@ const changeMerged = defineExternalActionSource<{ projectKey: string; prNumber: 
   describeEvent: () => ({ summary: "Change merged" }),
 });
 
-// Used in a process definition:
 const mergedSource = changeMerged<Params, State>(({ state }) => ({
   projectKey: "app",
   prNumber: state.prNumber,
 }));
 ```
 
-`resolve({ params, state })` computes process-specific subscription config; core hashes and persists it opaquely without interpreting provider fields.
+Core hashes and stores the resolved configuration without interpreting provider fields.
 
 ### Restarting a waiting process
 

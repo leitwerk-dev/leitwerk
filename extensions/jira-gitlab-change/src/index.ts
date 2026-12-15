@@ -106,20 +106,22 @@ export function createJiraGitLabChange(options: {
 				writeKey: "delivery-labels",
 			});
 	};
-	const publication = createRepositoryChangePublication(adapter);
-	publication.fragment.watcher({
-		id: "use_leitwerk",
-		label: "Jira issue discovery",
-		description: "Coordinate changes across component-mapped GitLab repositories",
-		source: jiraIssueWatcherSource,
-		resolveLaunchConfig: launcher.resolve,
-		preparationChecks: launcher.checks,
-	});
 	const { process } = createRepositoryChangeProcess<JiraGitLabParams>({
 		processId: "jira_gitlab_change_process",
 		displayName: "Jira GitLab Change",
 		paramsCodec: jiraGitLabParamsCodec,
-		publication,
+		publication: createRepositoryChangePublication(adapter),
+		runtime: { developmentTools: true, docker: options.docker },
+		watchers: [
+			{
+				id: "use_leitwerk",
+				label: "Jira issue discovery",
+				description: "Coordinate changes across component-mapped GitLab repositories",
+				source: jiraIssueWatcherSource,
+				resolveLaunchConfig: launcher.resolve,
+				preparationChecks: launcher.checks,
+			},
+		],
 		workflow: {
 			multiRepository: true,
 			refreshTargetBeforeImplementation: true,
@@ -157,7 +159,6 @@ export function createJiraGitLabChange(options: {
 			);
 		},
 	});
-	process.runtime = { ...process.runtime, developmentTools: true, docker: options.docker };
 	const plan = process.turns.generate_plan;
 	const delivery = process.turns.deliver_change;
 	if (plan?.kind !== "llm" || delivery?.kind !== "automatic")

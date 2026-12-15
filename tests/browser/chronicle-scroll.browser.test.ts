@@ -5,9 +5,8 @@ import {
 	normalizeRepositoryChangeParamsInput,
 	type RepositoryChangeLaunchParams,
 } from "@leitwerk-dev/coding/repository-change-launch";
-import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
-import { createEmptyStructuralProcessState, flow } from "@leitwerk-dev/process-sdk";
+import { automaticTurn, createEmptyStructuralProcessState } from "@leitwerk-dev/process-sdk";
 import {
 	createDurableWsFrame,
 	createEphemeralWsFrame,
@@ -26,26 +25,21 @@ let reviewResponse: Promise<void> | undefined;
 
 const browserRepositoryChangeProcessId = "browser_repository_change_process";
 const browserPublicationTurnId = "browser_publish";
-const browserPublication = flow.fragment<RepositoryChangeLaunchParams, RepositoryChangeState>(
-	"browser-publication",
-);
-browserPublication.turn(
-	flow
-		.automatic<RepositoryChangeLaunchParams, RepositoryChangeState>(browserPublicationTurnId)
-		.description("Publish browser fixture")
-		.run(() => ({ outcome: "published" }))
-		.outcome("published", (outcome) => outcome.description("Published").complete()),
-);
-const browserRepositoryChangeProcess = createRepositoryChangeProcess({
+const browserRepositoryChangeProcess = createRepositoryChangeProcess<RepositoryChangeLaunchParams>({
 	processId: browserRepositoryChangeProcessId,
 	displayName: "Browser Repository Change",
-	paramsCodec: createRepositoryChangeParamsCodec<RepositoryChangeLaunchParams>({
+	paramsCodec: createRepositoryChangeParamsCodec({
 		normalize: (value) => normalizeRepositoryChangeParamsInput(value, "Browser Repository Change"),
 	}),
 	publication: {
 		entryTurnId: browserPublicationTurnId,
-		fragment: browserPublication,
-		happyPath: [browserPublicationTurnId],
+		turns: {
+			[browserPublicationTurnId]: automaticTurn({
+				description: "Publish browser fixture",
+				run: () => ({ outcome: "published" }),
+				outcomes: { published: { description: "Published", parameters: {}, complete: true } },
+			}),
+		},
 	},
 }).process;
 

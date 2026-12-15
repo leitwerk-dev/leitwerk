@@ -5,7 +5,11 @@ import type {
 	ProcessToolOutcomeSpec,
 } from "./define-process.js";
 import type { MappedTurnIteration } from "./mapped-turn.js";
-import { compileOutcomeParameters, outcomeCallParameters } from "./outcome-schema.js";
+import {
+	compileOutcomeParameters,
+	outcomeCallParameters,
+	outcomePublicationError,
+} from "./outcome-schema.js";
 import type { OutcomeToolSpec, TurnResultMarkdownBehavior } from "./types.js";
 
 /** Serializable contract owned by a prepared turn start. @internal */
@@ -74,6 +78,8 @@ export function resolveOutcomeContract<TParams, TState>(
 			turnResultMarkdownParameter: spec.turnResultMarkdownParameter || undefined,
 			resultSummaryParameter: spec.resultSummaryParameter || undefined,
 		};
+		const error = outcomePublicationError(contract);
+		if (error) throw new Error(`Outcome '${name}' ${error}`);
 		validateContractOutcome(contract, turn.turnResultMarkdown);
 		outcomes[name] = contract;
 	}

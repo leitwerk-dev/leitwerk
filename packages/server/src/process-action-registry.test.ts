@@ -7,7 +7,7 @@ import {
 	compileProcess,
 	type DefinedProcessInput,
 	emptyParamsCodec,
-	flow,
+	externalTurn,
 	type HumanTurnDefinition,
 	humanTurn,
 } from "@leitwerk-dev/process-sdk";
@@ -520,23 +520,26 @@ describe("ProcessActionRegistry", () => {
 	});
 
 	it("resolves selected external turns without UI actions", () => {
-		const externalCompletionTurn = flow
-			.external("await_external_prompt_completion")
-			.description("Wait for an external completion trigger");
-		externalCompletionTurn
-			.from({
-				kind: "example.file.presence",
-				label: "Prompt-complete file",
-				description: "Write to the prompt-complete trigger file.",
-				config: { path: "/tmp/complete-prompt" },
-			})
-			.complete();
+		const externalCompletionTurn = externalTurn({
+			description: "Wait for an external completion trigger",
+			routes: [
+				{
+					source: {
+						kind: "example.file.presence",
+						label: "Prompt-complete file",
+						description: "Write to the prompt-complete trigger file.",
+						config: { path: "/tmp/complete-prompt" },
+					},
+					complete: true,
+				},
+			],
+		});
 
 		const registry = buildRegistry([
 			makeProcess({
 				id: "single_prompt_external_complete_process",
 				entry: "await_external_prompt_completion",
-				turns: { await_external_prompt_completion: externalCompletionTurn.definition },
+				turns: { await_external_prompt_completion: externalCompletionTurn },
 			}),
 		]);
 		const process = makeFakeAgent({

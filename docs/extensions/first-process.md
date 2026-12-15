@@ -54,17 +54,17 @@ If **First Process** is missing, check the extension path and server startup log
 
 ## Change the prompt
 
-In `extensions/first-process/src/index.ts`, change the draft turn’s `.buildPrompt(...)` line to ask for one sentence.
+In `extensions/first-process/src/index.ts`, change the draft turn’s `prompt` field to ask for one sentence.
 
 ```ts
-.buildPrompt((ctx) => `Answer in one sentence.\n\n${ctx.params.prompt}`)
+prompt: (ctx) => `Answer in one sentence.\n\n${ctx.params.prompt}`,
 ```
 
 Wait for the development server to reload, then start a new **First Process** run with the same prompt. Compare the shorter draft with the first run before accepting it.
 
 ## Read the process definition
 
-The launcher passes the prompt into the process. `paramsCodec` validates it before the draft turn reads it with `.buildPrompt(...)`. The draft turn’s `.publish("draft")` gives the reply a name, and the review turn’s `.reviewProduct("draft")` shows that reply to the reviewer. The **Accept** action calls `.complete()`.
+The launcher passes the prompt into the process. `paramsCodec` checks the input before the draft turn reads `ctx.params.prompt`. The turn captures the assistant’s reply with `requiredAssistantMarkdown` and names it with `publishedProduct: "draft"`. The review turn displays the same product using `reviewProduct: "draft"`. The **Accept** action ends the process with `complete: true`.
 
 Leitwerk records the execution and published products using `structuralStateCodec`. The extension’s `setupCatalog` registers the process so its launcher appears in the dashboard.
 

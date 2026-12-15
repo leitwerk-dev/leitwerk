@@ -2,8 +2,10 @@ import { rm } from "node:fs/promises";
 import type { ExtensionProcessDefinition } from "@leitwerk-dev/process-sdk";
 import {
 	createEmptyStructuralProcessState,
-	flow,
+	defineProcess,
 	humanTurn,
+	llmTurn,
+	requiredAssistantMarkdown,
 	revisionAction,
 } from "@leitwerk-dev/process-sdk";
 import { followupForm, processAnalysisActionIds } from "./actions.js";
@@ -15,6 +17,7 @@ import {
 import { getProcessAnalysisRuntime } from "./server-runtime.js";
 import { resolveProcessSnapshotDirectory } from "./snapshot-downloader.js";
 import {
+	type ProcessAnalysisSnapshotState,
 	type ProcessAnalysisState,
 	parseProcessAnalysisSnapshotState,
 	processAnalysisStateCodec,
@@ -31,7 +34,7 @@ const products = { analysis: "analysis" } as const;
 
 function analysisPrompt(ctx: {
 	params: ProcessAnalysisParams;
-	prepared: NonNullable<ProcessAnalysisState["snapshot"]>;
+	prepared: ProcessAnalysisSnapshotState;
 }): string {
 	const snapshot = ctx.prepared;
 	return [
@@ -44,11 +47,16 @@ function analysisPrompt(ctx: {
 	].join("\n\n");
 }
 
-const analyzeTurn = flow
-	.llm<ProcessAnalysisParams, ProcessAnalysisState>(turnIds.analyzeProcess)
-	.description("Analyze process")
-	.integrationTools(processAnalysisDownloadSnapshotTool)
-	.prepare(async (ctx) => {
+const analyzeTurn = llmTurn<
+	ProcessAnalysisParams,
+	ProcessAnalysisState,
+	string,
+	ProcessAnalysisSnapshotState
+>({
+	description: "Analyze process",
+	integrationTools: [processAnalysisDownloadSnapshotTool],
+	availableTools: ["read", "bash"],
+	prepare: async (ctx) => {
 		ctx.reportProgress({
 			title: "Analysis preparation",
 			steps: [
@@ -65,12 +73,12 @@ const analyzeTurn = flow
 			steps: [{ id: "download_snapshot", label: "Download process snapshot", status: "completed" }],
 		});
 		return snapshot;
-	})
-	.tools("read", "bash")
-	.freshPrimary()
-	.buildPrompt(analysisPrompt)
-	.publish(products.analysis)
-	.to(turnIds.analysisDecision);
+	},
+	prompt: analysisPrompt,
+	publishedProduct: products.analysis,
+	turnResultMarkdown: requiredAssistantMarkdown,
+	turnEnd: { outcome: products.analysis, to: turnIds.analysisDecision },
+});
 
 const reviseAnalysis = (label: string) =>
 	revisionAction<ProcessAnalysisParams, ProcessAnalysisState>({
@@ -107,77 +115,80 @@ export function createProcessAnalysisProcess(): ExtensionProcessDefinition<
 	ProcessAnalysisParams,
 	ProcessAnalysisState
 > {
-	return flow
-		.process<ProcessAnalysisParams, ProcessAnalysisState>("process_analysis_process")
-		.displayName("Process Analysis")
-		.entry(turnIds.analyzeProcess)
-		.codecs({ params: processAnalysisParamsCodec, state: processAnalysisStateCodec })
-		.piConfig({ sessionCwdTemplate: "{{{analysisCwd}}}" })
-		.initialState(() => ({
-			...createEmptyStructuralProcessState(),
-			snapshot: null,
-		}))
-		.turn(analyzeTurn)
-		.turn({ id: turnIds.analysisDecision, definition: decisionTurn })
-		.onCleanup(async (ctx) => {
-			let snapshotDir = ctx.state.snapshot?.snapshotDir ?? null;
-			if (!snapshotDir) {
-				try {
-					snapshotDir = resolveProcessSnapshotDirectory({
-						analysisProcessId: ctx.process.id,
-						processRef: ctx.params.processRef,
-					}).baseDir;
-				} catch {
+	return defineProcess<ProcessAnalysisParams, ProcessAnalysisState>({
+		id: "process_analysis_process",
+		displayName: "Process Analysis",
+		entry: turnIds.analyzeProcess,
+		paramsCodec: processAnalysisParamsCodec,
+		stateCodec: processAnalysisStateCodec,
+		piConfig: { sessionCwdTemplate: "{{{analysisCwd}}}" },
+		initialState: () => ({ ...createEmptyStructuralProcessState(), snapshot: null }),
+		turns: { [turnIds.analyzeProcess]: analyzeTurn, [turnIds.analysisDecision]: decisionTurn },
+		server: {
+			cleanupHandlers: [
+				async (ctx) => {
+					let snapshotDir = ctx.state.snapshot?.snapshotDir ?? null;
+					if (!snapshotDir) {
+						try {
+							snapshotDir = resolveProcessSnapshotDirectory({
+								analysisProcessId: ctx.process.id,
+								processRef: ctx.params.processRef,
+							}).baseDir;
+						} catch {
+							return { state: { ...ctx.state, snapshot: null } };
+						}
+					}
+					await rm(snapshotDir, { recursive: true, force: true });
 					return { state: { ...ctx.state, snapshot: null } };
-				}
-			}
-			await rm(snapshotDir, { recursive: true, force: true });
-			return { state: { ...ctx.state, snapshot: null } };
-		})
-		.launcher({
-			id: "process_analysis_process.ui_launcher",
-			label: "Process Analysis",
-			description: "Download an leitwerk process snapshot and analyze it read-only.",
-			visibility: "ui",
-			ui: {
-				card: { title: "Process Analysis", description: "Analyze another process by id or URL." },
-				launchConfigSchema: {
-					id: "process_analysis_form",
-					title: "Process Analysis",
-					fields: [
-						{
-							id: "processRef",
-							label: "Process id or URL",
-							kind: "text",
-							required: true,
-							rememberRecentValues: true,
-						},
-						{ id: "instruction", label: "What to analyze", kind: "textarea", required: true },
-					],
-					submitLabel: "Start analysis",
 				},
-				resolveDefaults() {
-					return { processRef: "", instruction: "" };
-				},
-				resolveLaunchConfig(input) {
-					const validated = validateProcessAnalysisLaunchInput(input);
-					if (!validated.ok) return { ok: false, errors: validated.errors };
-					const runtime = getProcessAnalysisRuntime();
-					return {
-						ok: true,
-						launchConfig: {
-							processId: "process_analysis_process",
-							params: { ...validated.value, analysisCwd: runtime.analysisCwd },
-							startTurnId: turnIds.analyzeProcess,
-							titleSourceFields: [
-								{ label: "Analysis instruction", value: validated.value.instruction },
-							],
-						},
-					};
+			],
+		},
+		launchers: [
+			{
+				id: "process_analysis_process.ui_launcher",
+				label: "Process Analysis",
+				description: "Download an leitwerk process snapshot and analyze it read-only.",
+				visibility: "ui",
+				ui: {
+					card: { title: "Process Analysis", description: "Analyze another process by id or URL." },
+					launchConfigSchema: {
+						id: "process_analysis_form",
+						title: "Process Analysis",
+						fields: [
+							{
+								id: "processRef",
+								label: "Process id or URL",
+								kind: "text",
+								required: true,
+								rememberRecentValues: true,
+							},
+							{ id: "instruction", label: "What to analyze", kind: "textarea", required: true },
+						],
+						submitLabel: "Start analysis",
+					},
+					resolveDefaults() {
+						return { processRef: "", instruction: "" };
+					},
+					resolveLaunchConfig(input) {
+						const validated = validateProcessAnalysisLaunchInput(input);
+						if (!validated.ok) return { ok: false, errors: validated.errors };
+						const runtime = getProcessAnalysisRuntime();
+						return {
+							ok: true,
+							launchConfig: {
+								processId: "process_analysis_process",
+								params: { ...validated.value, analysisCwd: runtime.analysisCwd },
+								startTurnId: turnIds.analyzeProcess,
+								titleSourceFields: [
+									{ label: "Analysis instruction", value: validated.value.instruction },
+								],
+							},
+						};
+					},
 				},
 			},
-		})
-		.define();
+		],
+	});
 }
 
 /** @internal */
