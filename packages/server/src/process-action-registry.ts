@@ -86,8 +86,13 @@ export interface VisibleProcessActionSummary {
 	preview: ResolvedActionPreview | null;
 }
 
+/** A turn with a visible, non-passive operator choice. @internal */
+export type DecisionTurn = readonly [processId: string, turnId: string];
+
 /** @internal */
 export interface ProcessActionRegistry {
+	/** @internal */
+	readonly decisionTurns: readonly DecisionTurn[];
 	getAction(processId: string, actionId: string): ProcessActionDefinition | undefined;
 	isTurnScopedAction(processId: string, actionId: string): boolean;
 	listVisibleActions(processId: string, process: ProcessInstance): VisibleProcessActionSummary[];
@@ -282,7 +287,20 @@ function resolveActionTarget<
 export function buildProcessActionRegistry({
 	processes,
 }: Pick<ExtensionCatalog, "processes">): ProcessActionRegistry {
+	// Definitions are fixed for the lifetime of the catalog. Toasts and overview
+	// queries must agree about which turns need a human decision.
+	const decisionTurns: DecisionTurn[] = [];
+	for (const process of processes.values()) {
+		for (const [id, turn] of process.turns) {
+			if (turn.definition.kind !== "human" || turn.definition.operatorAttention === "passive")
+				continue;
+			if (turn.humanView?.actions.some(({ actionId }) => process.server.actions.has(actionId))) {
+				decisionTurns.push([process.id, id]);
+			}
+		}
+	}
 	return {
+		decisionTurns,
 		getAction(processId, actionId) {
 			return processes.get(processId)?.server.actions.get(actionId);
 		},

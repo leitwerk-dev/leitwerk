@@ -10,13 +10,14 @@ import {
 	type ProcessOverviewItem,
 	projectFutureExecutionOverview,
 } from "@leitwerk-dev/protocol";
+import type { ProcessBrowseResponseBody } from "@leitwerk-dev/protocol/http-contracts";
 import {
 	attentionGroup,
 	type OverviewProcess,
 	type ProcessOverviewStatusFilter,
 } from "./db/process-instance-repo.js";
-import type { DecisionTurn } from "./db/process-overview-attention.js";
 import {
+	buildFutureExecutionListView,
 	buildFutureExecutionSummaries,
 	type FutureExecutionPresenterDeps,
 } from "./future-execution-presenter.js";
@@ -24,24 +25,10 @@ import { getProcessDisplayName } from "./process-operator-attention.js";
 import type { RouteDeps } from "./routes/process-route-helpers.js";
 
 type OverviewDeps = FutureExecutionPresenterDeps &
-	Pick<RouteDeps, "processGraphs" | "processActionRegistry" | "projects">;
+	Pick<RouteDeps, "processActionRegistry" | "projects">;
 
 export const PROCESS_OVERVIEW_SIDEBAR_LIMIT = 100;
 export const PROCESS_BROWSE_MAX_PAGE_SIZE = 100;
-
-function operatorDecisions(deps: OverviewDeps): DecisionTurn[] {
-	const turns: DecisionTurn[] = [];
-	for (const process of deps.processGraphs.values()) {
-		for (const [id, turn] of process.turns) {
-			if (turn.definition.kind !== "human" || turn.definition.operatorAttention === "passive")
-				continue;
-			if (turn.humanView?.actions.some(({ actionId }) => process.server.actions.has(actionId))) {
-				turns.push([process.id, id]);
-			}
-		}
-	}
-	return turns;
-}
 
 function presentAttention(
 	deps: OverviewDeps,
@@ -49,13 +36,14 @@ function presentAttention(
 ): ProcessOverviewItem["attention"] {
 	const kind = process.attentionKind;
 	if (!kind) return null;
-	const turn = process.selectedTurnId
-		? deps.processGraphs.get(process.processId)?.turns.get(process.selectedTurnId)
-		: undefined;
+	const turn =
+		kind === "decision" && process.selectedTurnId
+			? deps.processActionRegistry?.getTurnDefinition(process.processId, process.selectedTurnId)
+			: undefined;
 	const label = {
 		question: "Answer question",
 		tool_approval: "Review tool request",
-		decision: turn?.definition.description?.trim() || "Review decision",
+		decision: turn?.description?.trim() || "Review decision",
 		error: "Resolve error",
 		blocked_action: "Unblock scheduled action",
 		scheduled_action: "Action scheduled",
@@ -110,7 +98,7 @@ export function buildProcessesOverview(deps: OverviewDeps) {
 	const processTotal = deps.processes.countCurrent();
 	const processes = deps.processes.listCurrent(
 		PROCESS_OVERVIEW_SIDEBAR_LIMIT,
-		operatorDecisions(deps),
+		deps.processActionRegistry?.decisionTurns ?? [],
 	);
 	const futureExecutionPage = deps.futureExecutions.listOverviewPage({
 		limit: PROCESS_OVERVIEW_SIDEBAR_LIMIT,
@@ -162,19 +150,16 @@ function launcherBrowseMetadata(deps: OverviewDeps, query: string | undefined) {
 	};
 }
 
-function lifecycleStatusRank(status: ProcessInstance["lifecycleStatus"]): number {
-	if (status === "waiting" || status === "error") return 0;
-	if (status === "discovered" || status === "active") return 1;
-	if (status === "completed") return 3;
-	return 4;
+// Match SQLite's binary text order even for accented and mixed-case titles.
+// Using localeCompare here can repeat or omit a row at a page boundary.
+function compareText(left: string, right: string) {
+	return Buffer.from(left).compare(Buffer.from(right));
 }
 
-function timestamp(value: string | null | undefined): number {
-	const parsed = Date.parse(value ?? "");
-	return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-}
-
-export function buildProcessBrowse(deps: OverviewDeps, input: ProcessBrowseQuery) {
+export function buildProcessBrowse(
+	deps: OverviewDeps,
+	input: ProcessBrowseQuery,
+): ProcessBrowseResponseBody {
 	const limit = Math.min(
 		PROCESS_BROWSE_MAX_PAGE_SIZE,
 		Math.max(1, boundedNonNegativeInteger(input.limit, PROCESS_BROWSE_MAX_PAGE_SIZE)),
@@ -184,110 +169,62 @@ export function buildProcessBrowse(deps: OverviewDeps, input: ProcessBrowseQuery
 		input.sortKey === "status" || input.sortKey === "title" ? input.sortKey : "timeline";
 	const sortDirection: ProcessBrowseSortDirection = input.sortDirection === "asc" ? "asc" : "desc";
 	const launcherMetadata = launcherBrowseMetadata(deps, input.query);
-	const decisionTurns = operatorDecisions(deps);
-	const sharedQuery = {
-		query: input.query,
-		processType: input.processType,
-		status: input.status ?? "all",
-	};
-	// The first offset + limit rows from each independently sorted source are
-	// sufficient to construct that same window from their globally sorted merge.
-	const windowLimit = offset + limit;
-	const processWindow = deps.processes.listOverviewWindow({
-		decisionTurns,
-		...sharedQuery,
-		limit: windowLimit,
-		sortKey,
-		sortDirection,
-	});
+	const { query, processType } = input;
+	const processFilter = { query, decisionTurns: deps.processActionRegistry?.decisionTurns ?? [] };
+	const processCounts = deps.processes.countOverviewByStatus({ ...processFilter, processType });
+	const status = input.status && Object.hasOwn(processCounts, input.status) ? input.status : "all";
+	const futureFilter = { query, matchingLauncherIdsByTerm: launcherMetadata.matchingIdsByTerm };
+	// The first offset + limit rows of each source suffice for the merged window.
+	const window = { processType, status, limit: offset + limit, sortKey, sortDirection };
+	const processWindow = deps.processes.listOverviewWindow({ ...processFilter, ...window });
 	const futureExecutionWindow = deps.futureExecutions.listOverviewWindow({
-		...sharedQuery,
-		matchingLauncherIdsByTerm: launcherMetadata.matchingIdsByTerm,
+		...futureFilter,
+		...window,
 		launcherFallbackTitles: launcherMetadata.fallbackTitles,
-		limit: windowLimit,
-		sortKey,
-		sortDirection,
 	});
-	const futureOverviewWindow = buildFutureExecutionOverviewItems(deps, futureExecutionWindow);
-	const unifiedWindow = [
-		...processWindow.map((process) => ({
-			kind: "process" as const,
-			value: process,
-			id: process.id,
-			title: process.title ?? process.externalId ?? process.id,
-			statusRank: lifecycleStatusRank(process.lifecycleStatus),
-			timeline: timestamp(
-				process.lifecycleStatus === "completed" || process.lifecycleStatus === "aborted"
-					? (process.closedAt ?? process.updatedAt)
-					: process.updatedAt,
-			),
-		})),
-		...futureOverviewWindow.map((execution) => ({
-			kind: "future" as const,
-			value: execution,
-			id: execution.id,
-			title: execution.title,
-			statusRank: 2,
-			timeline: timestamp(execution.nextRunAt),
-		})),
-	].sort((a, b) => {
-		let primary = 0;
-		if (sortKey === "status") primary = a.statusRank - b.statusRank;
-		if (sortKey === "title") primary = a.title.localeCompare(b.title);
-		if (sortKey === "timeline") primary = a.timeline - b.timeline;
-		if (sortDirection === "desc") primary = -primary;
-		return primary || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
-	});
-	const page = unifiedWindow.slice(offset, offset + limit);
+	const page = [...processWindow, ...futureExecutionWindow]
+		.sort((a, b) => {
+			const primary =
+				sortKey === "status" ? a.status - b.status : compareText(a[sortKey], b[sortKey]);
+			return (
+				(sortDirection === "desc" ? -primary : primary) ||
+				compareText(a.title, b.title) ||
+				compareText(a.value.id, b.value.id)
+			);
+		})
+		.slice(offset, offset + limit);
 	const processOverviewById = new Map(
 		buildOverviewItems(
 			deps,
 			page.flatMap((row) => (row.kind === "process" ? [row.value] : [])),
 		).map((item) => [item.instanceId, item]),
 	);
-	const items = page.map((row) => {
-		if (row.kind === "future") return { kind: "future" as const, item: row.value };
-		const item = processOverviewById.get(row.id);
-		if (!item) throw new Error(`Missing overview projection for process '${row.id}'`);
-		return { kind: "process" as const, item };
+	const items = page.map(({ kind, value, timeline: timelineAt }) => {
+		if (kind === "future") {
+			const summary = buildFutureExecutionListView(deps, value);
+			if (!summary) throw new Error(`Missing overview for scheduled launch '${value.id}'`);
+			return { kind, item: projectFutureExecutionOverview(summary), timelineAt };
+		}
+		const item = processOverviewById.get(value.id);
+		if (!item) throw new Error(`Missing overview projection for process '${value.id}'`);
+		return { kind, item, timelineAt };
 	});
-	const processCounts = deps.processes.countOverviewByStatus({
-		query: input.query,
-		processType: input.processType,
-		decisionTurns,
-	});
-	const processTotal = Object.hasOwn(processCounts, sharedQuery.status)
-		? processCounts[sharedQuery.status]
-		: processCounts.all;
-	const countFutureExecutions = (status: ProcessOverviewStatusFilter) =>
-		deps.futureExecutions.countOverview({
-			query: input.query,
-			processType: input.processType,
-			status,
-			matchingLauncherIdsByTerm: launcherMetadata.matchingIdsByTerm,
-		});
-	const allFutureCount = countFutureExecutions("all");
-	const blockedFutureCount = countFutureExecutions("needs_attention");
-	const scheduledCount = allFutureCount - blockedFutureCount;
-	const futureExecutionTotal =
-		new Map<ProcessOverviewStatusFilter, number>([
-			["all", allFutureCount],
-			["scheduled", scheduledCount],
-			["needs_attention", blockedFutureCount],
-		]).get(sharedQuery.status) ?? 0;
-	const total = processTotal + futureExecutionTotal;
+	const futureCount = (status: "all" | "needs_attention") =>
+		deps.futureExecutions.countOverview({ ...futureFilter, processType, status });
+	const all = futureCount("all");
+	const blocked = futureCount("needs_attention");
+	const statusCounts = {
+		...processCounts,
+		all: processCounts.all + all,
+		scheduled: processCounts.scheduled + all - blocked,
+		needs_attention: processCounts.needs_attention + blocked,
+	};
+	const total = statusCounts[status];
+	const processTotal = processCounts[status];
 	const processTypeCounts = new Map<string, number>();
 	for (const row of [
-		...deps.processes.listOverviewProcessTypes({
-			query: input.query,
-			status: sharedQuery.status,
-			decisionTurns,
-		}),
-		...deps.futureExecutions.listOverviewProcessTypes({
-			query: input.query,
-			status: sharedQuery.status,
-			matchingLauncherIdsByTerm: launcherMetadata.matchingIdsByTerm,
-		}),
+		...deps.processes.listOverviewProcessTypes({ ...processFilter, status }),
+		...deps.futureExecutions.listOverviewProcessTypes({ ...futureFilter, status }),
 	]) {
 		processTypeCounts.set(row.processId, (processTypeCounts.get(row.processId) ?? 0) + row.value);
 	}
@@ -298,16 +235,11 @@ export function buildProcessBrowse(deps: OverviewDeps, input: ProcessBrowseQuery
 			offset,
 			total,
 			processTotal,
-			futureExecutionTotal,
+			futureExecutionTotal: total - processTotal,
 			hasMore: offset + page.length < total,
 		},
 		facets: {
-			statusCounts: {
-				...processCounts,
-				all: processCounts.all + allFutureCount,
-				scheduled: processCounts.scheduled + scheduledCount,
-				needs_attention: processCounts.needs_attention + blockedFutureCount,
-			},
+			statusCounts,
 			processTypes: [...processTypeCounts.entries()].map(([value, count]) => ({
 				value,
 				label: getProcessDisplayName(deps, value) ?? value,

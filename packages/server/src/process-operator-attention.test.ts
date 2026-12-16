@@ -7,7 +7,7 @@ import {
 	llmTurn,
 } from "@leitwerk-dev/process-sdk";
 import { createTestQuestion } from "@leitwerk-dev/test-support/fixtures";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { buildProcessAttentionToast } from "./process-operator-attention.js";
 import { buildProcessBrowse, buildProcessesOverview } from "./process-overview-presenter.js";
@@ -265,6 +265,68 @@ describe("server-owned process attention", () => {
 			waiting_on_others: 1,
 			needs_attention: 0,
 		});
+	});
+
+	it("keeps decisions on distinct pages when titles use mixed case", () => {
+		const deps = browseDeps();
+		for (const title of ["Zulu", "apple"])
+			deps.processes.create({ processId: testProcess.id, title, lifecycleStatus: "error" });
+		const query = { status: "needs_attention", sortKey: "title", sortDirection: "asc" } as const;
+		const pages = [0, 1].map(
+			(offset) => buildProcessBrowse(deps, { ...query, offset, limit: 1 }).items[0].item.title,
+		);
+		expect(pages.toSorted()).toEqual(["Zulu", "apple"]);
+	});
+
+	it("orders recent requests and newly blocked schedules before limiting each source", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => vi.useRealTimers());
+		const deps = browseDeps();
+		vi.setSystemTime(new Date("2026-04-25T07:00:00Z"));
+		const processId = testProcess.id;
+		const { id: instanceId } = deps.processes.create({
+			processId,
+			selectedTurnId: "generate_plan",
+			lifecycleStatus: "active",
+		});
+		const { id: turnRecordId } = deps.turnRecords.create({
+			instanceId,
+			turnId: "generate_plan",
+			status: "running",
+		});
+		vi.setSystemTime(new Date("2026-04-25T08:00:00Z"));
+		for (let i = 0; i < 5; i++) deps.processes.create({ processId, lifecycleStatus: "error" });
+		vi.setSystemTime(new Date("2026-04-25T09:00:00Z"));
+		deps.questionRequests.createIdempotent({
+			instanceId,
+			turnRecordId,
+			toolCallId: "question",
+			questions: [createTestQuestion()],
+		});
+		for (const [id, nextRunAt, detectedAt] of [
+			["later", "2026-04-29T12:00:00.000Z", "2026-04-25T07:00:00.000Z"],
+			["recent", "2026-04-26T12:00:00.000Z", "2026-04-25T10:00:00.000Z"],
+		] as const) {
+			deps.futureExecutions.create({
+				id,
+				processId,
+				scheduleKind: "once",
+				kind: "launch",
+				launcherId: "test.ui",
+				payloadJson: "{}",
+				nextRunAt,
+				blockedReason: {
+					code: "invalid_model_configuration",
+					selection: null,
+					summary: "Unavailable",
+					detectedAt,
+				},
+			});
+		}
+		const first = (limit: number) =>
+			buildProcessBrowse(deps, { status: "needs_attention", limit }).items;
+		expect(first(1)).toMatchObject([{ kind: "future", item: { id: "recent" } }]);
+		expect(first(2)[1]).toMatchObject({ kind: "process", item: { instanceId } });
 	});
 
 	it("counts only unanswered requests on the accepted attempt and also keeps the process running", () => {

@@ -2,7 +2,7 @@
 
 ## What to do when a process pauses
 
-On the **Dashboard**, **Needs attention** lists the five most recently updated decisions and recovery tasks. Choose a row to open the process or a blocked launch. **All processes** beside the list opens every record, even if you previously filtered by type.
+On the **Dashboard**, **Needs attention** lists the five most recently updated decisions and recovery tasks. Questions and approvals use the time of the request. Blocked schedules use the time the problem was detected. Choose a row to open the process or a blocked launch. **All processes** beside the list opens every record, even if you previously filtered by type.
 
 Use **Needs attention** in the process list for unanswered questions, tool approvals, human decisions, errors and blocked schedules. A turn that has asked a question still appears under **Running**. Answering it clears that request from the list.
 

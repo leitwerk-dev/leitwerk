@@ -18,13 +18,7 @@ import {
 	writeProcessBrowserView,
 } from "../lib/process-browser.js";
 import { browseItems, browseState, loadProcessBrowse } from "../lib/processes.svelte";
-import {
-	buildFutureLaunchPath,
-	buildProcessesPath,
-	buildProcessPath,
-	followLink,
-	navigate,
-} from "../lib/router.svelte";
+import { buildProcessesPath, followLink, navigate } from "../lib/router.svelte";
 
 type StatusFilterOption = { value: ProcessBrowserStatusFilter; label: string };
 const statusFilters: StatusFilterOption[] = [
@@ -132,13 +126,6 @@ function refreshProcesses() {
 	void loadProcessBrowse(request);
 }
 
-function itemHref(item: ProcessBrowserItem): string {
-	if (item.kind === "future" && item.futureExecutionId) {
-		return buildFutureLaunchPath(item.futureExecutionId);
-	}
-	return buildProcessPath(item.instanceId ?? item.id);
-}
-
 function statusMark(item: ProcessBrowserItem): string {
 	if (item.needsRecovery) return "!";
 	switch (item.statusFilter) {
@@ -160,15 +147,12 @@ function statusMark(item: ProcessBrowserItem): string {
 }
 
 function timestampLabel(item: ProcessBrowserItem): string {
-	if (!item.sortAt) {
-		return "No timestamp";
-	}
-	const formatted = formatLocalDateTime24Hour(item.sortAt);
-	if (item.kind === "future" && item.needsRecovery) {
-		return `Scheduled for ${formatted}`;
-	}
-	if (item.kind === "future" && item.statusFilter === "scheduled") {
-		return `Runs ${formatted}`;
+	const formatted = formatLocalDateTime24Hour(item.timelineAt);
+	if (item.kind === "future") {
+		if (!item.needsRecovery) return `Runs ${formatted}`;
+		return statusFilter === "needs_attention"
+			? `Blocked ${formatted}`
+			: `Scheduled for ${formatted}`;
 	}
 	if (item.statusFilter === "completed" || item.statusFilter === "aborted") {
 		return `Closed ${formatted}`;
@@ -320,7 +304,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 			{:else}
 				<div class="process-table" data-section="process-browser-results">
 					{#each allItems as item (item.id)}
-						{@const href = itemHref(item)}
+						{@const href = item.href}
 						<article
 							class="process-browser-row"
 							data-process-browser-row=""
@@ -361,10 +345,10 @@ function handleWindowKeydown(event: KeyboardEvent) {
 								<span class="time-cell">{timestampLabel(item)}</span>
 							</a>
 
-							<div class="row-actions" data-process-actions-for={item.instanceId ?? item.id}>
-								{#if item.kind === "process" && item.instanceId}
+							<div class="row-actions" data-process-actions-for={item.id}>
+								{#if item.kind === "process"}
 									<ProcessActionsMenu
-										instanceId={item.instanceId}
+										instanceId={item.id}
 										lifecycleStatus={item.lifecycleStatus}
 										processLabel={item.title}
 										onDeleted={refreshProcesses}

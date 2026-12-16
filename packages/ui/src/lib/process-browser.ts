@@ -3,6 +3,7 @@ import type { ProcessBrowseItem, ProcessOverviewItem } from "@leitwerk-dev/proto
 import * as v from "valibot";
 import type { StorageLike } from "./browser-storage.js";
 import { formatDefinition, formatStatus, formatTurnId, requestExcerpt } from "./format.js";
+import { buildFutureLaunchPath, buildProcessPath } from "./router-logic.js";
 
 export const PROCESS_BROWSER_PAGE_SIZE = 100;
 
@@ -56,8 +57,9 @@ export const EMPTY_PROCESS_BROWSER_STATUS_COUNTS: Record<ProcessBrowserStatusFil
 export function readProcessBrowserView(storage: StorageLike | null): ProcessBrowserViewPreference {
 	try {
 		const raw = storage?.getItem(PROCESS_BROWSER_VIEW_STORAGE_KEY);
-		const result = raw && v.safeParse(processBrowserViewSchema, JSON.parse(raw));
-		return result?.success ? result.output : DEFAULT_PROCESS_BROWSER_VIEW;
+		if (!raw) return DEFAULT_PROCESS_BROWSER_VIEW;
+		const result = v.safeParse(processBrowserViewSchema, JSON.parse(raw));
+		return result.success ? result.output : DEFAULT_PROCESS_BROWSER_VIEW;
 	} catch {
 		return DEFAULT_PROCESS_BROWSER_VIEW;
 	}
@@ -84,9 +86,10 @@ export function writeProcessBrowserView(
 	}
 }
 
-interface ProcessBrowserItemBase {
+/** @internal */
+export type ProcessBrowserItem = {
 	id: string;
-	kind: "process" | "future";
+	href: string;
 	title: string;
 	processId: string;
 	processDisplayName: string;
@@ -95,26 +98,11 @@ interface ProcessBrowserItemBase {
 	attention: ProcessOverviewItem["attention"];
 	needsRecovery: boolean;
 	initialPrompt: string | null;
-	createdAt: string | null;
-	updatedAt: string | null;
-	sortAt: string | null;
-}
-
-export interface ProcessBrowserProcessItem extends ProcessBrowserItemBase {
-	kind: "process";
-	instanceId: string;
-	futureExecutionId: null;
-	lifecycleStatus: ProcessLifecycleStatus;
-}
-
-export interface ProcessBrowserFutureItem extends ProcessBrowserItemBase {
-	kind: "future";
-	instanceId: string | null;
-	futureExecutionId: string | null;
-	lifecycleStatus: null;
-}
-
-export type ProcessBrowserItem = ProcessBrowserProcessItem | ProcessBrowserFutureItem;
+	timelineAt: string;
+} & (
+	| { kind: "process"; lifecycleStatus: ProcessLifecycleStatus }
+	| { kind: "future"; lifecycleStatus: null }
+);
 
 function statusFilterForProcess(
 	item: ProcessOverviewItem,
@@ -160,14 +148,8 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 			attention: item.attention,
 			initialPrompt: repeatedTitle && prompt ? prompt.slice(item.title.length).trimStart() : prompt,
 			needsRecovery: item.lifecycleStatus === "error" || item.attention?.kind === "blocked_action",
-			createdAt: item.createdAt,
-			updatedAt: item.updatedAt,
-			sortAt:
-				item.statusCategory === "terminal"
-					? (item.closedAt ?? item.updatedAt ?? item.createdAt)
-					: (item.updatedAt ?? item.createdAt),
-			instanceId: item.instanceId,
-			futureExecutionId: null,
+			timelineAt: entry.timelineAt,
+			href: buildProcessPath(item.instanceId),
 			lifecycleStatus: item.lifecycleStatus,
 		};
 	}
@@ -194,11 +176,9 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 		attention: null,
 		needsRecovery: blocked,
 		initialPrompt: item.initialPromptPreview,
-		createdAt: null,
-		updatedAt: item.nextRunAt,
-		sortAt: item.nextRunAt,
-		instanceId: item.instanceId,
-		futureExecutionId: item.kind === "launch" ? item.id : null,
+		timelineAt: entry.timelineAt,
+		href:
+			item.kind === "launch" ? buildFutureLaunchPath(item.id) : buildProcessPath(item.instanceId),
 		lifecycleStatus: null,
 	};
 }

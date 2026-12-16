@@ -15,6 +15,7 @@ const defaultFilters: ProcessBrowserFilterState = { status: "all", query: "", pr
 function processItem(overrides: Partial<ProcessOverviewItem> = {}): ProcessBrowseItem {
 	return {
 		kind: "process",
+		timelineAt: "2026-01-01T11:00:00Z",
 		item: {
 			instanceId: "agt_1",
 			processId: "review_process",
@@ -42,6 +43,7 @@ function future(
 ): ProcessBrowseItem {
 	return {
 		kind: "future",
+		timelineAt: "2026-01-02T10:00:00Z",
 		item: {
 			id: "fut_1",
 			kind: "launch",

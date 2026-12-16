@@ -1,12 +1,11 @@
-import type { ProcessInstance } from "@leitwerk-dev/domain";
-import { createDurableWsFrame } from "@leitwerk-dev/protocol";
 import type {
+	FutureLaunchOverviewItem,
 	ProcessBrowseResponseBody,
 	ProcessOverviewItem,
 } from "@leitwerk-dev/protocol/http-contracts";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FutureExecutionSummary } from "./api.js";
+import { durableFrame, processCreatedFrame } from "../test-support/process-events.js";
 import { EMPTY_PROCESS_BROWSER_STATUS_COUNTS as EMPTY_STATUS_COUNTS } from "./process-browser.js";
 import {
 	browseItems,
@@ -26,30 +25,6 @@ type GlobalWithConfig = typeof globalThis & {
 
 let browseResponses: ProcessBrowseResponseBody[] = [];
 let fetchMock: ReturnType<typeof vi.fn>;
-
-function makeProcess(overrides: Partial<ProcessInstance> = {}): ProcessInstance {
-	return {
-		id: "agt_1",
-		processId: "review_process",
-		selectedTurnId: "review",
-		lifecycleStatus: "active",
-		currentExecution: null,
-		planRevision: 0,
-		title: "Review API",
-		externalId: null,
-		externalUrl: null,
-		metadata: null,
-		defaultModelProfileId: null,
-		turnConfigsJson: null,
-		selectedTurnModelProfileId: null,
-		paramsJson: null,
-		stateJson: null,
-		createdAt: "2026-01-01T10:00:00Z",
-		updatedAt: "2026-01-01T11:00:00Z",
-		closedAt: null,
-		...overrides,
-	};
-}
 
 function makeOverview(overrides: Partial<ProcessOverviewItem> = {}): ProcessOverviewItem {
 	return {
@@ -73,7 +48,7 @@ function makeOverview(overrides: Partial<ProcessOverviewItem> = {}): ProcessOver
 	};
 }
 
-function makeFuture(overrides: Partial<FutureExecutionSummary> = {}): FutureExecutionSummary {
+function makeFuture(): FutureLaunchOverviewItem {
 	return {
 		id: "fut_1",
 		kind: "launch",
@@ -86,8 +61,11 @@ function makeFuture(overrides: Partial<FutureExecutionSummary> = {}): FutureExec
 		launcherId: "review-ui",
 		launcherLabel: "Review",
 		initialPromptPreview: "Review the API",
-		...overrides,
 	};
+}
+
+function processEntry(item = makeOverview()) {
+	return { kind: "process" as const, item, timelineAt: item.updatedAt };
 }
 
 function makeBrowseResponse(
@@ -117,10 +95,6 @@ function browseFetches(): string[] {
 		.filter((url) => url.startsWith("/api/processes/browse"));
 }
 
-function durableFrame(input: Parameters<typeof createDurableWsFrame>[0]) {
-	return createDurableWsFrame({ ...input, sentAt: "2026-01-01T12:00:00Z" });
-}
-
 beforeEach(() => {
 	vi.useFakeTimers();
 	browseResponses = [];
@@ -148,7 +122,7 @@ afterEach(() => {
 
 describe("active process browse WebSocket refreshes", () => {
 	it("does not append to a previous filter during or after a failed replacement", async () => {
-		const previous = makeBrowseResponse({ items: [{ kind: "process", item: makeOverview() }] });
+		const previous = makeBrowseResponse({ items: [processEntry()] });
 		previous.pagination.hasMore = true;
 		browseResponses.push(previous);
 		const all = { status: "all" };
@@ -167,7 +141,7 @@ describe("active process browse WebSocket refreshes", () => {
 		expect(get(browseState).error).toContain("Filter unavailable");
 		expect(get(browseItems)).toEqual(previous.items);
 
-		const second = { kind: "process" as const, item: makeOverview({ instanceId: "agt_2" }) };
+		const second = processEntry(makeOverview({ instanceId: "agt_2" }));
 		browseResponses.push(previous, makeBrowseResponse({ items: [second] }));
 		await loadProcessBrowse(all);
 		await loadProcessBrowse(all, { append: true });
@@ -180,7 +154,7 @@ describe("active process browse WebSocket refreshes", () => {
 		browseResponses.push(
 			makeBrowseResponse(),
 			makeBrowseResponse({
-				items: [{ kind: "process", item: created }],
+				items: [processEntry(created)],
 				pagination: {
 					limit: 100,
 					offset: 0,
@@ -198,15 +172,7 @@ describe("active process browse WebSocket refreshes", () => {
 		const request = { limit: 100, query: "review", status: "running", processType: "" };
 		await loadProcessBrowse(request);
 
-		handleWsEvent(
-			durableFrame({
-				type: "process.created",
-				payload: {
-					process: makeProcess({ id: "agt_created", title: "Created review" }),
-					processId: "review_process",
-				},
-			}),
-		);
+		handleWsEvent(processCreatedFrame());
 		await vi.advanceTimersByTimeAsync(BROWSE_REFRESH_DELAY_MS);
 
 		expect(browseFetches()).toEqual([
@@ -225,7 +191,7 @@ describe("active process browse WebSocket refreshes", () => {
 	it("removes a row and recomputes facets when process.updated changes filter membership", async () => {
 		browseResponses.push(
 			makeBrowseResponse({
-				items: [{ kind: "process", item: makeOverview() }],
+				items: [processEntry()],
 				pagination: {
 					limit: 100,
 					offset: 0,
@@ -271,7 +237,7 @@ describe("active process browse WebSocket refreshes", () => {
 	it("refreshes future rows and totals for future.updated", async () => {
 		browseResponses.push(
 			makeBrowseResponse({
-				items: [{ kind: "future", item: makeFuture() }],
+				items: [{ kind: "future", timelineAt: "2026-01-02T10:00:00Z", item: makeFuture() }],
 				pagination: {
 					limit: 100,
 					offset: 0,

@@ -16,9 +16,10 @@ import type {
 } from "@leitwerk-dev/protocol/http-contracts";
 import { and, asc, count, desc, eq, inArray, notInArray, or, type SQL, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
+import type { DecisionTurn } from "../process-action-registry.js";
 import { normalizeProcessTitleInput } from "../process-launch-plan.js";
 import type { LeitwerkDb } from "./database.js";
-import { type DecisionTurn, overviewAttention } from "./process-overview-attention.js";
+import { attentionTime, overviewAttention } from "./process-overview-attention.js";
 import { generateId, now, sqliteLikePatterns } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
@@ -100,38 +101,19 @@ function isTerminalLifecycleStatus(status: ProcessLifecycleStatus | null | undef
 	return status === "completed" || status === "aborted";
 }
 
-function overviewPredicates(input: ProcessOverviewQuery): SQL[] {
+function overviewWhere(input: ProcessOverviewQuery) {
 	const predicates: SQL[] = [];
 	const processType = input.processType?.trim();
-	if (processType) {
-		predicates.push(eq(s.processInstances.processId, processType));
-	}
-	const status = input.status ?? "all";
-	switch (status) {
-		case "running":
-			predicates.push(inArray(s.processInstances.lifecycleStatus, ["discovered", "active"]));
-			break;
-		case "needs_attention":
-		case "scheduled":
-		case "waiting_on_others":
-			predicates.push(
-				inArray(
-					overviewAttention(input.decisionTurns ?? []),
-					Object.entries(attentionGroup)
-						.filter(([, group]) => group === status)
-						.map(([kind]) => kind),
-				),
-			);
-
-			break;
-		case "completed":
-			predicates.push(eq(s.processInstances.lifecycleStatus, "completed"));
-			break;
-		case "aborted":
-			predicates.push(eq(s.processInstances.lifecycleStatus, "aborted"));
-			break;
-		case "all":
-			break;
+	if (processType) predicates.push(eq(s.processInstances.processId, processType));
+	const { status } = input;
+	const lifecycle = s.processInstances.lifecycleStatus;
+	if (status === "running") predicates.push(inArray(lifecycle, ["discovered", "active"]));
+	else if (status === "completed" || status === "aborted") predicates.push(eq(lifecycle, status));
+	else if (status && status !== "all") {
+		const kinds = Object.entries(attentionGroup)
+			.filter(([, group]) => group === status)
+			.map(([kind]) => kind);
+		predicates.push(inArray(overviewAttention(input.decisionTurns), kinds));
 	}
 	for (const pattern of sqliteLikePatterns(input.query)) {
 		predicates.push(
@@ -143,12 +125,7 @@ function overviewPredicates(input: ProcessOverviewQuery): SQL[] {
 			) as SQL,
 		);
 	}
-	return predicates;
-}
-
-function overviewWhere(input: ProcessOverviewQuery): SQL | undefined {
-	const predicates = overviewPredicates(input);
-	return predicates.length ? and(...predicates) : undefined;
+	return and(...predicates);
 }
 
 function parseLaunchIntent(raw: string | null): ProcessLaunchIntent | null {
@@ -312,7 +289,7 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 		countOverviewByStatus(
 			input: Pick<ProcessOverviewQuery, "query" | "processType" | "decisionTurns">,
 		) {
-			const reason = overviewAttention(input.decisionTurns ?? []);
+			const reason = overviewAttention(input.decisionTurns);
 			const rows = db
 				.select({
 					lifecycleStatus: s.processInstances.lifecycleStatus,
@@ -353,7 +330,7 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 					value: count(),
 				})
 				.from(s.processInstances)
-				.where(overviewWhere({ ...input, status: "all" }))
+				.where(overviewWhere(input))
 				.groupBy(s.processInstances.lifecycleStatus)
 				.all();
 		},
@@ -377,14 +354,17 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listOverviewWindow(input: ProcessOverviewWindowQuery): OverviewProcess[] {
+		listOverviewWindow(input: ProcessOverviewWindowQuery) {
 			const title = sql<string>`coalesce(${s.processInstances.title}, ${s.processInstances.externalId}, ${s.processInstances.id})`;
 			const status = sql<number>`case
 				when ${s.processInstances.lifecycleStatus} in ('waiting', 'error') then 0
 				when ${s.processInstances.lifecycleStatus} in ('discovered', 'active') then 1
 				when ${s.processInstances.lifecycleStatus} = 'completed' then 3
 				else 4 end`;
-			const timeline = sql<string>`case
+			const timeline =
+				input.status === "needs_attention"
+					? attentionTime()
+					: sql<string>`case
 				when ${s.processInstances.lifecycleStatus} in ('completed', 'aborted')
 					then coalesce(${s.processInstances.closedAt}, ${s.processInstances.updatedAt})
 				else ${s.processInstances.updatedAt} end`;
@@ -393,7 +373,10 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 			return db
 				.select({
 					process: s.processInstances,
-					attentionKind: overviewAttention(input.decisionTurns ?? []),
+					title,
+					status,
+					timeline,
+					attentionKind: overviewAttention(input.decisionTurns),
 				})
 				.from(s.processInstances)
 				.where(overviewWhere(input))
@@ -404,7 +387,11 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 				)
 				.limit(input.limit)
 				.all()
-				.map(({ process, attentionKind }) => ({ ...rowToProcessInstance(process), attentionKind }));
+				.map(({ process, attentionKind, ...order }) => ({
+					...order,
+					kind: "process" as const,
+					value: { ...rowToProcessInstance(process), attentionKind },
+				}));
 		},
 
 		/** @internal */

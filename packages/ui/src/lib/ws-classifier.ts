@@ -75,7 +75,11 @@ export function classifyWsEvent(
 		);
 	}
 
-	if (type === "process.event" && instanceId && BROWSE_EVENTS.has(frame.payload.eventType)) {
+	if (
+		instanceId &&
+		((type === "process.event" && BROWSE_EVENTS.has(frame.payload.eventType)) ||
+			(type === "worker.state" && frame.payload.state === "exited"))
+	) {
 		return [
 			{ kind: "refresh_active_browse" },
 			...(instanceId === currentDetailInstanceId

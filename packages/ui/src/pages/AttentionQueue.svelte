@@ -2,13 +2,8 @@
 import type { ProcessBrowseResponseBody } from "@leitwerk-dev/protocol/http-contracts";
 import type { DashboardLoadState } from "../lib/dashboard-refresh.js";
 import { formatLocalDateTime24Hour, formatRelativeTime, formatStatus } from "../lib/format.js";
-import { buildProcessBrowserItems, type ProcessBrowserItem } from "../lib/process-browser.js";
-import {
-	buildFutureLaunchPath,
-	buildProcessesPath,
-	buildProcessPath,
-	followLink,
-} from "../lib/router.svelte.js";
+import { buildProcessBrowserItems } from "../lib/process-browser.js";
+import { buildProcessesPath, followLink } from "../lib/router.svelte.js";
 
 let {
 	snapshot,
@@ -19,12 +14,6 @@ const items = $derived(buildProcessBrowserItems(snapshot.data?.items ?? []));
 const attentionPath = buildProcessesPath("needs_attention");
 const waitingPath = buildProcessesPath("waiting_on_others");
 const allPath = buildProcessesPath("all");
-
-function destination(item: ProcessBrowserItem) {
-	return item.kind === "future" && item.futureExecutionId
-		? buildFutureLaunchPath(item.futureExecutionId)
-		: buildProcessPath(item.instanceId ?? item.id);
-}
 </script>
 
 <section class="queue" aria-labelledby="needs-attention">
@@ -44,8 +33,8 @@ function destination(item: ProcessBrowserItem) {
 	{#if items.length}
 		<ul>
 			{#each items as item (item.id)}
-				{@const href = destination(item)}
-				{@const recovery = item.kind === "future" || item.attention?.kind === "blocked_action" || item.lifecycleStatus === "error"}
+				{@const href = item.href}
+				{@const recovery = item.needsRecovery}
 				<li>
 					<a class="entry" {href} onclick={(event) => followLink(event,href)}>
 						<span class="reason" class:recovery>
@@ -65,11 +54,9 @@ function destination(item: ProcessBrowserItem) {
 							<strong>{item.title}</strong>
 							<span>{item.processDisplayName} · {item.lifecycleStatus ? formatStatus(item.lifecycleStatus) : "Blocked start"}</span>
 						</span>
-						{#if item.sortAt}
-							<time datetime={item.sortAt} title={formatLocalDateTime24Hour(item.sortAt)}>
-								{item.kind === "future" ? `Due ${formatLocalDateTime24Hour(item.sortAt)}` : formatRelativeTime(item.sortAt)}
-							</time>
-						{/if}
+						<time datetime={item.timelineAt} title={formatLocalDateTime24Hour(item.timelineAt)}>
+							{formatRelativeTime(item.timelineAt)}
+						</time>
 						<svg class="chevron" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
 							stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
 					</a>
@@ -112,7 +99,7 @@ function destination(item: ProcessBrowserItem) {
 	h2 span, nav span { margin-left: .35em; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--chronicle-text-muted); }
 	nav { flex-wrap: wrap; gap: 0 var(--space-lg); }
 	nav a, .more {
-		min-height: 38px;
+		min-height: 44px;
 		font-size: var(--type-body-sm);
 		font-weight: 600;
 		color: var(--chronicle-accent);

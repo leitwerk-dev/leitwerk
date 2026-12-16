@@ -910,19 +910,13 @@ export interface ProcessBrowseFacets {
 }
 
 /** @internal */
-export type ProcessBrowseItem =
-	| {
-			/** @internal */
-			kind: "process";
-			/** @internal */
-			item: ProcessOverviewItem;
-	  }
-	| {
-			/** @internal */
-			kind: "future";
-			/** @internal */
-			item: FutureExecutionOverviewItem;
-	  };
+export type ProcessBrowseItem = {
+	/** Time used by the server to order the selected list, including open requests and blocks. @internal */
+	timelineAt: string;
+} & (
+	| { kind: "process"; item: ProcessOverviewItem }
+	| { kind: "future"; item: FutureExecutionOverviewItem }
+);
 
 /** @internal */
 export interface ProcessBrowseResponseBody {

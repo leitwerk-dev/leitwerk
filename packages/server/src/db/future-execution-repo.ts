@@ -396,7 +396,7 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listOverviewWindow(input: FutureExecutionOverviewWindowQuery): FutureExecution[] {
+		listOverviewWindow(input: FutureExecutionOverviewWindowQuery) {
 			const { payloadJson, launcherId, processId } = s.futureExecutions;
 			const title = scheduledLaunchTitle(
 				payloadJson,
@@ -405,9 +405,13 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 				sql`case when json_valid(${payloadJson}) then ${processId}
 					else coalesce(${launcherId}, ${processId}) end`,
 			);
-			const primary = input.sortKey === "timeline" ? s.futureExecutions.nextRunAt : title;
+			const timeline =
+				input.status === "needs_attention"
+					? sql<string>`json_extract(${s.futureExecutions.blockedReasonJson}, '$.detectedAt')`
+					: s.futureExecutions.nextRunAt;
+			const primary = input.sortKey === "timeline" ? timeline : title;
 			return db
-				.select()
+				.select({ execution: s.futureExecutions, title, timeline })
 				.from(s.futureExecutions)
 				.where(overviewWhere(input))
 				.orderBy(
@@ -419,7 +423,12 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 				)
 				.limit(input.limit)
 				.all()
-				.map(rowToFutureExecution);
+				.map(({ execution, ...order }) => ({
+					...order,
+					kind: "future" as const,
+					status: 2,
+					value: rowToFutureExecution(execution),
+				}));
 		},
 
 		/** @internal */
