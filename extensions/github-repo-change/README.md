@@ -85,22 +85,26 @@ individually. Switch either control back to `report` or `off` to stop its action
 
 - `terminal` routes confirmed merges and unmerged closures to Deliver, even if
   the head changed or startup retries ran out. Deliver checks the PR again before
-  writing to the issue. If it reopened, changed head or changed merge status in
-  the meantime, delivery stops for review. Once the observed outcome is valid,
-  retry Deliver to resume from its existing write receipts without repeating the
-  repair.
+  writing to the issue. If the PR reopened, changed head or changed merge status,
+  delivery stops for review. Retrying Deliver reuses the recorded outcome and
+  write receipts. Retry only if the PR is closed at the recorded head with the
+  same merge status. If the outcome has changed, reconcile the source issue
+  manually. For example, a merge after a recorded unmerged closure requires
+  manual review.
 - `retry` covers open PRs for the first 15 minutes of the startup episode. It
   checks the issue trigger and actor for issue launches. A changed revision,
   resolved conflict, superseded check or changed review batch returns to normal
   delivery checks. A current repair can retry only when the server classifies
   the failure as temporary and its deadline has elapsed. The shared budget allows
-  three starts in total, with waits of at least 30 and 60 seconds.
+  three starts in total, with waits of at least 30 and 60 seconds. The server
+  checks the 15-minute window again under the process lock before reserving a
+  retry or returning an open PR to delivery checks.
 
 The profile, bound project, PR URL, branches and `Leitwerk process` line must
 match. Cancellation, missing authorization or unverifiable data leaves the
 process parked for review. The server checks up to ten due starts every 15
 seconds. It logs changes in disposition with the process, start, PR, start
-count and failure age. Failed reads back off with jitter up to 15 minutes.
+count and startup episode age. Failed reads back off with jitter up to 15 minutes.
 Historical open PRs and read-only terminal reports use a 15-minute interval.
 A warning at exhaustion leaves terminal checks active. An accepted repair,
 active work or an operator decision remains untouched.

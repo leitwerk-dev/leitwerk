@@ -439,7 +439,7 @@ export interface ProcessEngineLike {
 		startRecordId: string,
 		options?: {
 			/** Guard maintenance decisions against concurrent process or project edits. @internal */
-			observation?: Pick<ProcessObservationUpdate, "expected" | "projectsJson">;
+			observation?: ProcessObservationGuard;
 		},
 	): Promise<
 		Omit<ProcessEngineResultLike, "data"> & {
@@ -482,10 +482,16 @@ export interface AutomaticFailedTurnRetry {
 	metadata: Record<string, unknown>;
 }
 
-/** Server-owned compare-and-set for integration maintenance, including running turns. @internal */
-export interface ProcessObservationUpdate {
+/** Rechecked under the process lock before applying an integration's decision. @internal */
+export interface ProcessObservationGuard {
 	/** @internal */ expected: ProcessInstance;
 	/** @internal */ projectsJson?: string;
+	/** Exclusive deadline in milliseconds since the Unix epoch. @internal */
+	expiresAt?: number;
+}
+
+/** Server-owned compare-and-set for integration maintenance, including running turns. @internal */
+export interface ProcessObservationUpdate extends ProcessObservationGuard {
 	/** Update coordinates and the process URL atomically against projectsJson. @internal */
 	project?: {
 		/** @internal */
@@ -637,8 +643,8 @@ export interface PollingServiceLike {
 	create<T extends PollResultLike>(options: {
 		/** @public */
 		id: string;
-		/** @public */
-		pollOnce(): Promise<T>;
+		/** The server aborts the signal on shutdown and waits for the pass to finish. @public */
+		pollOnce(signal?: AbortSignal): Promise<T>;
 		/** @public */
 		isEnabled(): boolean;
 		/** @public */
@@ -684,7 +690,6 @@ export interface CurrentStartupFailureEvidence {
 	/** @internal */ startRecordId: string;
 	/** @internal */ turnId: TurnId;
 	/** @internal */ code: string;
-	/** @internal */ failedAt: string;
 	/** @internal */ episodeStartedAt: string;
 	/** @internal */ automaticRetry: AutomaticStartupRecoverySummary;
 }

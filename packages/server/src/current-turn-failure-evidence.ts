@@ -40,7 +40,6 @@ export function inspectCurrentStartupFailure(
 		startRecordId: start.id,
 		turnId: start.turnId,
 		code: start.state.code,
-		failedAt: start.updatedAt,
 		episodeStartedAt: original.createdAt,
 		automaticRetry: automaticStartupRecovery(start, retry),
 	};

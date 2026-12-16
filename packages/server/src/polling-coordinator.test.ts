@@ -67,7 +67,7 @@ describe("polling coordinator", () => {
 		const log = logger();
 		const pending = Promise.withResolvers<PollResult>();
 		const result = { ...emptyPollResult(), errors: ["repo#16:launch_failed"] };
-		const pollOnce = vi.fn(() => pending.promise);
+		const pollOnce = vi.fn((_signal?: AbortSignal) => pending.promise);
 		const coordinator = createPollingCoordinator(log);
 		const poller = coordinator.create({ ...registration, pollOnce });
 		try {
@@ -78,9 +78,12 @@ describe("polling coordinator", () => {
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(pollOnce).toHaveBeenCalledTimes(1);
 			expect(coordinator.hasRunning()).toBe(true);
+			const signal = pollOnce.mock.calls[0][0];
+			expect(signal?.aborted).toBe(false);
 
 			const stopped = vi.fn();
 			const stopping = coordinator.stop().then(stopped);
+			expect(signal?.aborted).toBe(true);
 			await vi.advanceTimersByTimeAsync(0);
 			expect(stopped).not.toHaveBeenCalled();
 			pending.resolve(result);

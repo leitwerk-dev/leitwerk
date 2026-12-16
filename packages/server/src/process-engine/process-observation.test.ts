@@ -121,6 +121,19 @@ it.each([
 	expect(f.deps.turnRecords.listByInstance(before.id)).toHaveLength(accepted ? 1 : 0);
 });
 
+it("keeps the original turn when a delivery interrupt arrives at its expiry", async () => {
+	const f = fixture(false);
+	const before = f.read();
+	expect(
+		await f.engine.applyProcessObservation(before.id, {
+			expected: before,
+			expiresAt: Date.now(),
+			interrupt: { turnId: "deliver", reason: "Changed revision" },
+		}),
+	).toMatchObject({ ok: false, code: "observation_superseded" });
+	expect(f.read()).toEqual(before);
+});
+
 it("rejects reads superseded by state, projects or maintenance ownership", async () => {
 	const f = fixture();
 	const before = f.read();

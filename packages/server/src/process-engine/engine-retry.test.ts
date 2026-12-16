@@ -199,6 +199,39 @@ describe("automatic accepted-turn recovery", () => {
 afterEach(() => vi.useRealTimers());
 
 describe("automatic startup recovery", () => {
+	it("does not reserve a retry when the observation expires in the process queue", async () => {
+		vi.useFakeTimers();
+		const s = setup();
+		vi.advanceTimersByTime(35_000);
+		const gate = Promise.withResolvers<void>();
+		const locked = s.processOperations.runExclusive(s.process.id, () => gate.promise);
+		const retried = s.engine.retryStartupAutomatically(s.process.id, s.start.id, {
+			observation: { expected: s.currentProcess(), expiresAt: Date.now() + 100 },
+		});
+		vi.advanceTimersByTime(100);
+		gate.resolve();
+		await locked;
+		expect(await retried).toMatchObject({ ok: false, code: "observation_superseded" });
+		expect(s.currentStart().id).toBe(s.start.id);
+		expect(s.supervisor.spawnCalls).toEqual([]);
+	});
+
+	it("blocks a malformed null provider deadline even after the normal backoff", async () => {
+		vi.useFakeTimers();
+		const s = setup();
+		const recover = () => s.engine.retryStartupAutomatically(s.process.id, s.currentStart().id);
+		vi.advanceTimersByTime(30_000);
+		expect(await recover()).toMatchObject({ data: { status: "retried" } });
+		await s.engine.recordWorkerFailure(s.process.id, {
+			errorCode: "provider_startup_transient",
+			message: "Temporarily unavailable",
+			retryAt: JSON.parse("null"),
+		});
+		vi.advanceTimersByTime(60_000);
+		expect(await recover()).toMatchObject({ data: { status: "blocked", starts: 2 } });
+		expect(s.supervisor.spawnCalls).toHaveLength(1);
+	});
+
 	it("rejects stale project and process snapshots even if the same failed start is selected", async () => {
 		vi.useFakeTimers();
 		const s = setup();

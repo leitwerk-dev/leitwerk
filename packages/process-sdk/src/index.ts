@@ -49,6 +49,7 @@ export {
 	type ProcessLaunchPlanServiceLike,
 	type ProcessModelSelectionPreviewResultLike,
 	type ProcessModelSelectionServiceLike,
+	type ProcessObservationGuard,
 	type ProcessObservationUpdate,
 	type ProcessProjectRepoLike,
 	type ProcessQuestionServiceLike,

@@ -13,6 +13,7 @@ import type {
 	ActionExecutionResultLike,
 	AutomaticFailedTurnRetry,
 	ProcessActionServiceLike,
+	ProcessObservationGuard,
 	ProcessObservationUpdate,
 	WaitingProcessRestart,
 } from "@leitwerk-dev/process-sdk";
@@ -234,7 +235,7 @@ export interface ProcessEngine {
 		startRecordId: string,
 		opts?: {
 			availabilityCause?: "availability_transition" | "startup_reconciliation";
-			observation?: Pick<ProcessObservationUpdate, "expected" | "projectsJson">;
+			observation?: ProcessObservationGuard;
 		},
 	): Promise<EngineResult<AutomaticStartupRecoverySummary>>;
 	continueFailedTurn(

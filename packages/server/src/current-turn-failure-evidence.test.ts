@@ -38,7 +38,6 @@ it("offers recovery only for the current unaccepted bootstrap failure", () => {
 		startRecordId: start.id,
 		turnId: "repair",
 		code: "provider_startup_transient",
-		failedAt: start.updatedAt,
 		episodeStartedAt: start.createdAt,
 		automaticRetry: expect.objectContaining({ starts: 1, maxStarts: 3, status: "waiting" }),
 	});

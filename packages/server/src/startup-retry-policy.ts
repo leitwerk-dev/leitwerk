@@ -123,8 +123,10 @@ export function automaticStartupRecovery(
 	if (!Number.isFinite(failureAt))
 		return summary("blocked", "Startup failure timing is unavailable. Retry manually.");
 	const retryAt =
-		start.state.kind === "bootstrap_failed" && code === "provider_startup_transient"
-			? (start.state.retryAt ?? 0)
+		start.state.kind === "bootstrap_failed" &&
+		code === "provider_startup_transient" &&
+		start.state.retryAt !== undefined
+			? start.state.retryAt
 			: 0;
 	if (
 		!Number.isSafeInteger(retryAt) ||

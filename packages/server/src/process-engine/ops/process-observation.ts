@@ -16,6 +16,8 @@ export function observationSuperseded(
 	const projects =
 		input.projectsJson === undefined ? null : deps.projects.listByInstance(process.id);
 	return (
+		(input.expiresAt !== undefined &&
+			(!Number.isSafeInteger(input.expiresAt) || Date.now() >= input.expiresAt)) ||
 		expected.id !== process.id ||
 		expected.processId !== process.processId ||
 		expected.planRevision !== process.planRevision ||
@@ -39,7 +41,7 @@ export const ApplyProcessObservation: OperationSpec<
 	kind: "process_observation",
 	decide({ process, deps }, input) {
 		if (observationSuperseded({ process, deps }, input))
-			return reject("observation_superseded", "The process changed during the integration read");
+			return reject("observation_superseded", "The observation expired or the process changed");
 		const definition = deps.processGraphs.get(process.processId);
 		if (!definition) return reject("process_not_found", "Process definition is unavailable");
 		const mutation = new Mutation(process);

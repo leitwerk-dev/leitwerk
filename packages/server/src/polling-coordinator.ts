@@ -30,15 +30,18 @@ export function createPollingCoordinator(logger: PollingLogger): PollingCoordina
 			const defaultMs = registration.defaultIntervalMs ?? 60_000;
 			let timer: ReturnType<typeof setInterval> | undefined;
 			let running: ReturnType<typeof registration.pollOnce> | undefined;
+			let controller: AbortController | undefined;
 
 			async function poll() {
 				if (running) return running;
 				pending++;
 				try {
-					running = registration.pollOnce();
+					controller = new AbortController();
+					running = registration.pollOnce(controller.signal);
 					return await running;
 				} finally {
 					running = undefined;
+					controller = undefined;
 					pending--;
 				}
 			}
@@ -67,6 +70,7 @@ export function createPollingCoordinator(logger: PollingLogger): PollingCoordina
 				async stop() {
 					clearInterval(timer);
 					timer = undefined;
+					controller?.abort();
 					await running;
 				},
 			});

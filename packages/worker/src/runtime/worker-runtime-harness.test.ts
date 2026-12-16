@@ -862,6 +862,31 @@ describe("worker runtime harness", () => {
 		expect(harness.exitCodes).toEqual([1]);
 	});
 
+	it("keeps a second shutdown request waiting for the bootstrap failure to flush", async () => {
+		const closed = deferred();
+		const harness = createWorkerRuntimeHarness({
+			transportClosed: closed.promise,
+			adapters: {
+				piFactory: new StubPiTreeHandleFactory(),
+				gitOps: new FakeGitOps(new Map()),
+				resolveWorkerProcess: () => {
+					throw new Error("process catalog unavailable");
+				},
+			},
+		});
+		await harness.start(automaticStart());
+		await harness.waitForMessage("worker.failed");
+		const stopped = vi.fn();
+		const stop = harness.stop("SIGTERM").then(stopped);
+		await harness.flush();
+		expect(stopped).not.toHaveBeenCalled();
+		expect(harness.exitCodes).toEqual([]);
+		closed.resolve();
+		await stop;
+		expect(harness.transportStopCount).toBe(1);
+		expect(harness.exitCodes).toEqual([1]);
+	});
+
 	it("attempts the best-effort bootstrap snapshot before publishing worker.failed", async () => {
 		const snapshot = deferred();
 		let snapshotStarted = false;

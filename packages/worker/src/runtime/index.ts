@@ -465,7 +465,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			dispatch({ kind: "runtime_started" });
 		},
 		async stop(reason: string) {
-			if (state.phase.kind === "exited") return;
+			if (state.phase.kind === "exited") return closed;
 			questionBridge.cancelAll(`Question request cancelled: ${reason}`);
 			integrationToolBridge.cancelAll(`Integration tool request cancelled: ${reason}`);
 			dispatch({ kind: "stop_requested", reason, exitAfterCleanup: false });

@@ -69,6 +69,7 @@ export function parseStartupRecovery(raw: unknown): Policy {
 }
 
 interface Tracking {
+	signal?: AbortSignal;
 	process: Process;
 	projectsJson: string;
 	params: GitHubRepoChangeParams;
@@ -78,7 +79,12 @@ interface Tracking {
 	client: GitHubClientLike;
 }
 
-function tracked(deps: CoreServerSetupDeps, github: GitHubIntegration, process: Process): Tracking {
+function tracked(
+	deps: CoreServerSetupDeps,
+	github: GitHubIntegration,
+	process: Process,
+	signal?: AbortSignal,
+): Tracking {
 	const params = githubRepoChangeParamsCodec.parse(JSON.parse(process.paramsJson ?? "{}"));
 	const state: RepositoryChangeState = JSON.parse(process.stateJson ?? "{}");
 	const current = readPublicationState(state, namespace);
@@ -116,6 +122,7 @@ function tracked(deps: CoreServerSetupDeps, github: GitHubIntegration, process: 
 	)
 		throw new Error("GitHub project is outside the configured profile");
 	return {
+		signal,
 		process,
 		projectsJson: JSON.stringify(projects),
 		params,
@@ -128,7 +135,11 @@ function tracked(deps: CoreServerSetupDeps, github: GitHubIntegration, process: 
 
 async function readPullRequest(t: Tracking) {
 	const { params, client, current, prNumber, process } = t;
-	const pr = await client.getPullRequest(params.owner, params.repo, prNumber);
+	t.signal?.throwIfAborted();
+	// Supplying a signal replaces the GitHub client's default request timeout.
+	const signal = t.signal && AbortSignal.any([t.signal, AbortSignal.timeout(30_000)]);
+	const pr = await client.getPullRequest(params.owner, params.repo, prNumber, signal);
+	t.signal?.throwIfAborted();
 	verifyRecoveryPullRequest(pr, params, process.id, current);
 	return pr;
 }
@@ -273,6 +284,7 @@ async function observeOpen(
 		return { action: "review" };
 	const { owner, repo } = params;
 	const need = await repairStillNeeded(t, pr);
+	t.signal?.throwIfAborted();
 	if (isIssueOrigin(params)) {
 		const source = await client.authorizedTrigger(
 			owner,
@@ -371,7 +383,13 @@ async function apply(
 	decision: Decision,
 ) {
 	const { process, projectsJson } = t;
-	const observation = { expected: process, projectsJson };
+	const observation = {
+		expected: process,
+		projectsJson,
+		...(decision.action === "retry" || decision.action === "rearm"
+			? { expiresAt: Date.parse(start.episodeStartedAt) + freshForMs }
+			: {}),
+	};
 	const result =
 		decision.action === "retry"
 			? await deps.commands.retryStartupAutomatically(process.id, start.startRecordId, {
@@ -408,7 +426,7 @@ export function createStartupRecovery(
 		id: "github-repo-change-startup-recovery",
 		isEnabled: () => policy.terminal !== "off" || policy.retry !== "off",
 		pollInterval: () => "15s",
-		async pollOnce() {
+		async pollOnce(signal) {
 			const errors: string[] = [];
 			const due: Array<{ instanceId: string; watch: Watch }> = [];
 			const active = new Set<string>();
@@ -431,6 +449,7 @@ export function createStartupRecovery(
 			// Limit work per tick and prefer the longest overdue observations.
 			due.sort((a, b) => a.watch.nextPoll - b.watch.nextPoll);
 			for (const { instanceId, watch } of due.slice(0, 10)) {
+				if (signal?.aborted) break;
 				watch.nextPoll = Date.now() + 30_000;
 				const context = { instanceId, startRecordId: watch.startId };
 				try {
@@ -445,8 +464,9 @@ export function createStartupRecovery(
 						start.turnId !== process.selectedTurnId
 					)
 						continue;
-					const t = tracked(deps, github, process);
+					const t = tracked(deps, github, process, signal);
 					const decision = await observe(t, start, policy);
+					if (signal?.aborted) break;
 					const mode = modeFor(policy, start, decision);
 					const action = mode === "apply" ? await apply(deps, t, start, decision) : decision.action;
 					watch.failures = 0;
@@ -458,8 +478,8 @@ export function createStartupRecovery(
 					)
 						watch.nextPoll = Date.now() + 15 * 60_000;
 					const deadline = Date.parse(start.automaticRetry.nextRetryAt ?? "");
-					if (action === "waiting" && deadline > Date.now())
-						watch.nextPoll = Math.min(watch.nextPoll, deadline);
+					if (action === "waiting" && Number.isFinite(deadline))
+						watch.nextPoll = Math.min(watch.nextPoll, Math.max(Date.now(), deadline));
 					if (watch.lastAction === action || mode === "off") continue;
 					watch.lastAction = action;
 					const fields = {
@@ -468,12 +488,13 @@ export function createStartupRecovery(
 						action,
 						mode,
 						starts: start.automaticRetry.starts,
-						ageMs: Date.now() - Date.parse(start.failedAt),
+						episodeAgeMs: Date.now() - Date.parse(start.episodeStartedAt),
 					};
 					if (action === "exhausted" || action === "review" || action === "blocked")
 						logger?.warn?.(fields, "GitHub startup recovery needs attention");
 					else logger?.info?.(fields, "GitHub startup recovery");
 				} catch (error) {
+					if (signal?.aborted) break;
 					const status = publicationObject(error).status;
 					const reason =
 						typeof status === "number" && Number.isInteger(status)
