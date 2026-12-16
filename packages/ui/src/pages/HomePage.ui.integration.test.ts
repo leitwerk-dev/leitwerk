@@ -309,13 +309,7 @@ describe("HomePage", () => {
 			(await waitForSelector(target, "#launcher-a-form-repoPath")) as HTMLInputElement,
 			"/work/repo",
 		);
-		const scheduleModeInputs = target.querySelectorAll<HTMLInputElement>(
-			'input[name="launcher-a-form-schedule-mode"]',
-		);
-		const laterRadio = scheduleModeInputs[1];
-		expect(laterRadio).toBeInstanceOf(HTMLInputElement);
-		laterRadio.checked = true;
-		laterRadio.dispatchEvent(new Event("change", { bubbles: true }));
+		(await waitForSelector(target, 'input[type="radio"][value="once"]')).click();
 		await flush();
 		setInputValue(
 			(await waitForSelector(target, "#launcher-a-form-schedule-date")) as HTMLInputElement,
@@ -340,6 +334,33 @@ describe("HomePage", () => {
 		expect(navigate).toHaveBeenCalledWith("/future-launches/fut_scheduled_1");
 	});
 
+	it("retires an unchanged draft in the gallery when its submission finishes after navigation", async () => {
+		const pending = Promise.withResolvers<Awaited<ReturnType<typeof launchLauncher>>>();
+		vi.mocked(launchLauncher).mockReturnValueOnce(pending.promise);
+		const { target } = mountTest(HomePage, {});
+		const card = '[data-process-card-id="launcher-a"]';
+		(await waitForSelector(target, card)).click();
+		const title = (await waitForSelector(
+			target,
+			"#launcher-a-form-process-title",
+		)) as HTMLInputElement;
+		setInputValue(title, "Review deployment");
+		title.dispatchEvent(new Event("blur"));
+		await flush();
+		(await waitForSelector(target, 'button[type="submit"]:enabled')).click();
+		expect(launchLauncher).toHaveBeenCalledOnce();
+		(await waitForSelector(target, ".page-header-button")).click();
+		(await waitForSelector(target, card)).click();
+		expect(
+			((await waitForSelector(target, "#launcher-a-form-process-title")) as HTMLInputElement).value,
+		).toBe("Review deployment");
+		(await waitForSelector(target, ".page-header-button")).click();
+		expect((await waitForSelector(target, card)).textContent).toContain("Resume draft");
+		pending.resolve({ kind: "launch_started", launchRunId: "accepted" });
+		await flush();
+		expect((await waitForSelector(target, card)).textContent).not.toContain("Resume draft");
+	});
+
 	it("resumes a separate draft for each launcher and clears only an accepted draft", async () => {
 		const { target } = mountTest(HomePage, {});
 		const click = async (selector: string) => {
@@ -360,7 +381,7 @@ describe("HomePage", () => {
 			)) as HTMLSelectElement,
 			"local_qwen",
 		);
-		await click(".schedule-choice:last-child input");
+		await click('input[type="radio"][value="cron"]');
 		setInputValue(await input("schedule-cron"), "0 6 * * 2");
 		await click(".page-header-button");
 		await click('[data-process-card-id="launcher-b"]');
@@ -382,7 +403,7 @@ describe("HomePage", () => {
 			"Resume draft",
 		);
 		await click('[data-process-card-id="launcher-a"]');
-		await click(".schedule-choice:first-child input");
+		await click('input[type="radio"][value="now"]');
 		vi.mocked(launchLauncher).mockResolvedValueOnce({
 			kind: "launch_started",
 			launchRunId: "launch-accepted",
@@ -528,7 +549,7 @@ describe("HomePage", () => {
 				target,
 				'[data-section="launcher-model-config-turn-list"]',
 			);
-			expect(turnList.dataset.open).toBe("true");
+			expect(turnList.querySelector('[aria-label="Draft plan model"]')).not.toBeNull();
 			expect(turnList.dataset.overrideCount).toBe("1");
 		} else expect(summaryCard.dataset.customizationMode).toBe("default_only");
 	});

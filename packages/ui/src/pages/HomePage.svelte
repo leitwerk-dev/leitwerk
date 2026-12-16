@@ -5,7 +5,7 @@ import type {
 	UiLauncherSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
 import GenericLauncher from "../components/GenericLauncher.svelte";
-import type { LauncherDrafts } from "../components/launcher-drafts.js";
+import { createLauncherDrafts, type LauncherDrafts } from "../components/launcher-drafts.js";
 import PageHeader from "../components/PageHeader.svelte";
 import { fetchLaunchers } from "../lib/api.js";
 import { isInteractiveTarget, isPlainShortcut, isTextEntryTarget } from "../lib/keyboard.js";
@@ -28,7 +28,7 @@ interface Props {
 	launcherDrafts?: LauncherDrafts;
 }
 
-let { launcherId = undefined, launcherDrafts = new Map() }: Props = $props();
+let { launcherId = undefined, launcherDrafts = createLauncherDrafts() }: Props = $props();
 
 let launchers = $state<UiLauncherSummary[]>([]);
 let launchersLoading = $state(false);

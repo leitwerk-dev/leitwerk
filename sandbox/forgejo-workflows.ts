@@ -6,7 +6,13 @@ import type { AppContext } from "@leitwerk-dev/server";
 import { localPath, readLocalJson, writeLocalJson } from "@leitwerk-dev/test-support/local-git";
 import type { StubToolCallScriptResolver } from "@leitwerk-dev/test-support/worker-testing";
 
-import { notebookReview, quotedNote, reviewerNote, scriptedTools } from "./scripted-turns.js";
+import {
+	customPrompt,
+	notebookReview,
+	quotedNote,
+	reviewerNote,
+	scriptedTools,
+} from "./scripted-turns.js";
 
 const weeklyPrompt = "Document the weekly garden review in notes.txt.";
 
@@ -70,11 +76,7 @@ export function forgejoScripts(
 		const remote = state.extensionState?.forgejoRepoChange ?? {};
 		const turn = process.selectedTurnId;
 		const intent = context().deps.processes.getLaunchIntent(process.id);
-		const prompt = intent?.launcherInput.prompt;
-		const custom =
-			typeof prompt === "string" && prompt.trim() && prompt.trim() !== weeklyPrompt
-				? prompt.trim()
-				: null;
+		const custom = customPrompt(intent?.launcherInput.prompt, weeklyPrompt);
 		const subject = custom ? "requested garden note" : "weekly garden review";
 		const revision = reviewerNote(context(), process.id);
 		const entry = custom

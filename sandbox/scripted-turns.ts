@@ -1,3 +1,4 @@
+import { trimToNull } from "@leitwerk-dev/domain";
 import type { AppContext } from "@leitwerk-dev/server";
 import type { StubToolCallScriptResolver } from "@leitwerk-dev/test-support/worker-testing";
 
@@ -9,6 +10,12 @@ export function scriptedTools(input: Parameters<StubToolCallScriptResolver>[0]) 
 			throw new Error(`Scripted tool '${toolName}' is unavailable in this turn`);
 		return { toolName, args };
 	};
+}
+
+/** The built-in example runs its named script. Other requests become literal notes. @internal */
+export function customPrompt(value: unknown, example: string) {
+	const prompt = trimToNull(value);
+	return prompt === example ? null : prompt;
 }
 
 /** Include the latest requested revision in both the scripted plan and the notebook. @internal */

@@ -67,6 +67,8 @@ If your installation has ticket creation enabled, use **Create issue** on a comp
 
 The main button submits your choices immediately. You can return to **Process types** and choose **Resume draft** to continue an unfinished launch. Drafts are separate for each process type and stay in memory in this tab. The draft clears when the server accepts the launch or schedule, when you choose **Discard draft**, or when you reload or sign out. A retry or schedule edit uses its own initial values and leaves a new launch draft alone.
 
+If you edit a draft while an earlier submission is pending, the new edits stay in the draft when the server accepts that submission. For grouped selections, resuming a draft preserves the items you added or excluded manually, even if you later change groups.
+
 For a walkthrough of an immediate run, see [Run your first process](index.md#run-your-first-process).
 
 ### Manage scheduled launches

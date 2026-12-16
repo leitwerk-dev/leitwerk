@@ -3,7 +3,7 @@ import type { Actor } from "@leitwerk-dev/domain";
 import { tick } from "svelte";
 import BrowserUiExtensionIndicatorHost from "../components/BrowserUiExtensionIndicatorHost.svelte";
 import KeyboardShortcutsModal from "../components/KeyboardShortcutsModal.svelte";
-import type { LauncherDrafts } from "../components/launcher-drafts.js";
+import { createLauncherDrafts } from "../components/launcher-drafts.js";
 import { isPlainShortcut, isTextEntryTarget, trapTabFocus } from "../lib/keyboard.js";
 import {
 	closeKeyboardShortcutHelp,
@@ -53,7 +53,7 @@ const processShortcutItems: readonly KeyboardShortcutItem[] = [
 ];
 
 let { route, authEnabled, actor, userInformationAvailable = false }: Props = $props();
-const launcherDrafts: LauncherDrafts = new Map();
+const launcherDrafts = createLauncherDrafts();
 
 const mobileSidebarQuery = "(max-width: 960px)";
 const homePath = buildHomePath();

@@ -105,17 +105,11 @@ describe("launcher model config helpers", () => {
 		});
 
 		it("classifies turns from their effective source instead of matching profile ids", () => {
-			const defaultLine = describeDefaultModelDisplayLine({
-				source: "instance_default",
-				profile: customProfile,
-			});
-
 			expect(
 				describeTurnModelDisplayLine({
 					turnId: "draft_plan",
 					description: "Draft plan",
 					effective: { source: "process_config_default", profile: customProfile },
-					defaultLine,
 				}),
 			).toMatchObject({ state: "use_process_default", source: "process_config_default" });
 
@@ -124,7 +118,6 @@ describe("launcher model config helpers", () => {
 					turnId: "review_plan",
 					description: "Review plan",
 					effective: { source: "process_config_turn", profile: customProfile },
-					defaultLine,
 				}),
 			).toMatchObject({
 				state: "recommended",
@@ -137,7 +130,6 @@ describe("launcher model config helpers", () => {
 					turnId: "implement",
 					description: "Implement change",
 					effective: { source: "instance_turn_config", profile: customProfile },
-					defaultLine,
 				}),
 			).toMatchObject({ state: "custom", source: "instance_turn_config" });
 		});

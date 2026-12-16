@@ -29,6 +29,7 @@ When OIDC claims are retained, the account menu exposes **User information** (`G
 
 ## Launcher readiness and admission
 
+- The shell keeps edited launch values in a per-launcher map in memory. An accepted launch, explicit discard or shell teardown clears the corresponding draft. Relaunch and schedule editing bypass that map. Hidden step overrides stay in the draft and are omitted from validation and submission.
 - Process gallery cards stay openable when blocked or partially ready so operators can inspect remediation.
 - `GenericLauncher` evaluates readiness and form validation via server endpoints (`readiness`, `validate`) without running external connectivity probes or mutating drafts on failure. Text and number inputs debounce 300ms after typing; blur and select changes validate immediately, and background validation never moves focus.
 - Scheduled launches and actions keep local date, hour, and minute together. Switching modes preserves partial edits. Creating, canceling, or replacing a schedule discards the previous draft, including changes made in another tab. Editing other fields preserves the exact saved instant, even during a repeated hour. Convert a complete local time to UTC only if it maps back to the same date and time, including on daylight-saving transition days. Only the current cron expression can update its preview.

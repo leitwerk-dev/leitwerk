@@ -27,20 +27,6 @@ export interface LauncherModelCustomizationState {
 	totalCustomizedChoices: number;
 }
 
-type LauncherModelLineSource =
-	| LauncherDefaultModelPreview["source"]
-	| LauncherTurnModelConfigPreview["effective"]["source"];
-
-export interface LauncherModelDisplayLine {
-	kind: "default" | "turn";
-	label: string;
-	turnId: string | null;
-	state: LauncherModelDisplayState;
-	source: LauncherModelLineSource;
-	profile: ModelProfileOptionSummary | null;
-	modelName: string | null;
-}
-
 export interface LauncherModelSummaryTurn {
 	turnId: string;
 	label: string;
@@ -48,6 +34,8 @@ export interface LauncherModelSummaryTurn {
 	profile: ModelProfileOptionSummary | null;
 	modelName: string | null;
 	isAdjusted: boolean;
+	state: LauncherModelDisplayState;
+	explanation?: string;
 }
 
 export interface LauncherModelSummaryView {
@@ -105,12 +93,6 @@ export function getLauncherModelCustomizationState(input: {
 	};
 }
 
-function isAdjustedTurnSource(
-	source: LauncherTurnModelConfigPreview["effective"]["source"],
-): boolean {
-	return source === "instance_turn_config";
-}
-
 export function getDefaultModelBlankOptionLabel(
 	recommendedProfile: ModelProfileOptionSummary | null | undefined,
 ): string {
@@ -119,99 +101,52 @@ export function getDefaultModelBlankOptionLabel(
 }
 
 function getModelDisplayName(profile: ModelProfileOptionSummary | null | undefined): string | null {
-	if (!profile) {
-		return null;
-	}
-	const preferredValue = profile.id.trim();
-	if (preferredValue !== "") {
-		return preferredValue;
-	}
-	const fallbackValue = profile.label.trim();
-	return fallbackValue !== "" ? fallbackValue : null;
+	return profile?.id.trim() || profile?.label.trim() || null;
 }
 
-function isTurnUsingProcessDefault(source: LauncherModelLineSource): boolean {
-	return source === "instance_default" || source === "process_config_default";
-}
-
-function isRecommendedTurnSource(source: LauncherModelLineSource): boolean {
-	return (
-		source === "process_config_turn" ||
-		source === "catalog_default" ||
-		source === "scoped_purpose_default" ||
-		source === "marked_default" ||
-		source === "automatic" ||
-		source === "fixed_purpose"
-	);
-}
-
-export function describeDefaultModelDisplayLine(
-	preview: LauncherDefaultModelPreview | null,
-): LauncherModelDisplayLine {
+export function describeDefaultModelDisplayLine(preview: LauncherDefaultModelPreview | null) {
 	const source = preview?.source ?? "none";
 	const profile = preview?.profile ?? null;
-	if (!profile) {
-		return {
-			kind: "default",
-			label: "Default model",
-			turnId: null,
-			state: "missing",
-			source,
-			profile: null,
-			modelName: null,
-		};
-	}
-	const state = source === "instance_default" ? "custom" : "recommended";
-	return {
-		kind: "default",
-		label: "Default model",
-		turnId: null,
-		state,
-		source,
-		profile,
-		modelName: getModelDisplayName(profile),
-	};
+	const state = !profile ? "missing" : source === "instance_default" ? "custom" : "recommended";
+	return { source, profile, state, modelName: getModelDisplayName(profile) };
 }
 
-export function describeTurnModelDisplayLine(input: {
-	turnId: string;
-	description: string;
-	effective: LauncherTurnModelConfigPreview["effective"] | null;
-	defaultLine: LauncherModelDisplayLine;
-}): LauncherModelDisplayLine {
-	const source = input.effective?.source ?? "none";
-	const profile = input.effective?.profile ?? null;
-	if (!profile) {
-		return {
-			kind: "turn",
-			label: input.description,
-			turnId: input.turnId,
-			state: "missing",
-			source,
-			profile: null,
-			modelName: null,
-		};
+function turnModelState({
+	source,
+	profile,
+}: LauncherTurnModelConfigPreview["effective"]): LauncherModelDisplayState {
+	if (!profile) return "missing";
+	switch (source) {
+		case "instance_turn_config":
+			return "custom";
+		case "instance_default":
+		case "process_config_default":
+			return "use_process_default";
+		case "process_config_turn":
+		case "catalog_default":
+		case "scoped_purpose_default":
+		case "marked_default":
+		case "automatic":
+		case "fixed_purpose":
+			return "recommended";
+		default:
+			return "missing";
 	}
+}
 
-	let state: LauncherModelDisplayState;
-	if (source === "instance_turn_config") {
-		state = "custom";
-	} else if (isTurnUsingProcessDefault(source)) {
-		state = "use_process_default";
-	} else if (isRecommendedTurnSource(source)) {
-		state = "recommended";
-	} else {
-		state = "missing";
-	}
-
+export function describeTurnModelDisplayLine(
+	turn: LauncherTurnModelConfigPreview,
+): LauncherModelSummaryTurn {
+	const { source, profile, explanation } = turn.effective;
 	return {
-		kind: "turn",
-		label: input.description,
-		turnId: input.turnId,
-		state,
+		turnId: turn.turnId,
+		label: turn.description,
 		source,
 		profile,
+		explanation,
+		state: turnModelState(turn.effective),
 		modelName: getModelDisplayName(profile),
+		isAdjusted: source === "instance_turn_config",
 	};
 }
 
@@ -222,13 +157,6 @@ export function buildLauncherModelSummaryView(input: {
 	const mode: LauncherModelSummaryMode = input.hasCustomizations ? "adjusted" : "recommended";
 	return {
 		mode,
-		turns: (input.preview?.turns ?? []).map((turn) => ({
-			turnId: turn.turnId,
-			label: turn.description,
-			source: turn.effective.source,
-			profile: turn.effective.profile,
-			modelName: getModelDisplayName(turn.effective.profile),
-			isAdjusted: isAdjustedTurnSource(turn.effective.source),
-		})),
+		turns: (input.preview?.turns ?? []).map(describeTurnModelDisplayLine),
 	};
 }

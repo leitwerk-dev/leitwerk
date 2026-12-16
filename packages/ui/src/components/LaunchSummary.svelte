@@ -41,7 +41,8 @@ let { items, onEdit }: Props = $props();
 	button {
 		display: inline-flex;
 		align-items: center;
-		min-height: 26px;
+		min-width: 44px;
+		min-height: 44px;
 		gap: 6px;
 		padding: 0;
 		text-align: left;
@@ -63,5 +64,5 @@ let { items, onEdit }: Props = $props();
 		overflow-wrap: anywhere;
 	}
 	.attention dd { color: var(--chronicle-attention); font-weight: 600; }
-	summary { cursor: pointer; font-size: var(--type-body-sm); color: var(--chronicle-accent); }
+	summary { min-height: 44px; line-height: 44px; cursor: pointer; font-size: var(--type-body-sm); color: var(--chronicle-accent); }
 </style>

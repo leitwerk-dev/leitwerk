@@ -6,7 +6,7 @@ import type { AppContext } from "@leitwerk-dev/server";
 import type { LocalGit } from "@leitwerk-dev/test-support/local-git";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
 
-import { quotedNote, reviewerNote, scriptedTools } from "./scripted-turns.js";
+import { customPrompt, quotedNote, reviewerNote, scriptedTools } from "./scripted-turns.js";
 
 const deliveryExample = "Clarify the delivery-window contract";
 
@@ -27,13 +27,12 @@ export function jiraGitLabScripts(
 			)
 				throw new Error(`Unsupported scripted process '${process.processId}'`);
 			const projects = context().deps.projects.listByInstance(process.id);
-			const prompt =
-				process.processId === "gitlab_repo_change_process"
-					? context().deps.processes.getLaunchIntent(process.id)?.launcherInput.prompt
-					: undefined;
 			const custom =
-				typeof prompt === "string" && prompt.trim() && prompt.trim() !== deliveryExample
-					? prompt.trim()
+				process.processId === "gitlab_repo_change_process"
+					? customPrompt(
+							context().deps.processes.getLaunchIntent(process.id)?.launcherInput.prompt,
+							deliveryExample,
+						)
 					: null;
 			const revision = reviewerNote(context(), process.id);
 			const note = custom ? `${custom}${revision}\n` : null;

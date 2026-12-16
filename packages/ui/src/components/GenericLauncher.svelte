@@ -3,7 +3,6 @@ import type {
 	FutureLaunchSummary,
 	LauncherModelConfigDefaults,
 	LauncherModelConfigPreview,
-	LauncherTurnModelConfigPreview,
 	ProcessRetryConfig,
 	ScheduleConfigInput,
 	UiLauncherSummary,
@@ -14,6 +13,7 @@ import type {
 	LauncherReadiness,
 	LauncherValidationError,
 } from "@leitwerk-dev/protocol/launcher-contract";
+import { onDestroy } from "svelte";
 import ModelPolicyDetails from "../chronicle/components/ModelPolicyDetails.svelte";
 import ModelProfileOptions from "../chronicle/components/ModelProfileOptions.svelte";
 import {
@@ -49,8 +49,8 @@ import {
 } from "./launcher-form-copy.js";
 import {
 	buildLauncherModelSummaryView,
+	countTurnModelOverrides,
 	describeDefaultModelDisplayLine,
-	describeTurnModelDisplayLine,
 	getDefaultModelBlankOptionLabel,
 	getLauncherModelCustomizationState,
 	summarizeLauncherModels,
@@ -105,7 +105,7 @@ let selectedSkillIds = $state<string[]>([]);
 let fieldInputValues = $state<Record<string, LauncherFieldInputValue>>({});
 let fieldOptionsById = $state<Record<string, readonly LauncherFieldOptionDefinition[]>>({});
 let knownFieldOptionsById = $state<Record<string, readonly LauncherFieldOptionDefinition[]>>({});
-let launcherSelections: LauncherSelections = {};
+let launcherSelections = $state.raw<LauncherSelections>({});
 let recentFieldValuesById = $state<Record<string, readonly string[]>>({});
 let defaultModelProfileId = $state("");
 let turnModelProfileIds = $state<Record<string, string>>({});
@@ -145,9 +145,9 @@ $effect(() => {
 	);
 });
 
-let submitBusy = $state(false);
+const submission = new LatestRequest("We couldn't start this process");
+onDestroy(() => submission.invalidate());
 let activeLaunchRunId = $state<string | null>(null);
-let submitError = $state<string | null>(null);
 let submitSuccess = $state<string | null>(null);
 let formErrors = $state<string[]>([]);
 let fieldErrors = $state<Record<string, string[]>>({});
@@ -168,6 +168,7 @@ const cronPreview = new LatestRequest("Couldn't preview this cron");
 const draft = $derived({
 	title: titleInputValue,
 	fields: { ...fieldInputValues },
+	selections: launcherSelections,
 	skillIds: [...selectedSkillIds],
 	defaultModelProfileId,
 	turnModelProfileIds: { ...turnModelProfileIds },
@@ -175,24 +176,19 @@ const draft = $derived({
 	scheduledAt: { ...scheduledAt },
 	cronExpression,
 });
-let initialDraftKey = $state<string | null>(null);
-let hasDraft = $state(false);
+let initialDraft = $state.raw<{ key: string; saved?: typeof draft } | null>(null);
+const hasDraft = $derived(drafts?.has(launcher.id));
 
 $effect(() => {
-	if (!drafts || initialDraftKey === null) return;
-	hasDraft = JSON.stringify(draft) !== initialDraftKey;
-	if (hasDraft) drafts.set(launcher.id, draft);
+	if (!drafts || !initialDraft) return;
+	// Reopening an unchanged draft keeps the submitted revision until the first edit.
+	const next = JSON.stringify(draft) === initialDraft.key ? initialDraft.saved : draft;
+	if (next) drafts.set(launcher.id, next);
 	else drafts.delete(launcher.id);
 });
 
-function clearDraft() {
-	initialDraftKey = null;
-	hasDraft = false;
-	drafts?.delete(launcher.id);
-}
-
 function discardDraft() {
-	clearDraft();
+	drafts?.delete(launcher.id);
 	void loadDefaults();
 }
 
@@ -212,24 +208,29 @@ const recentValueFields = $derived(
 		(field) => field.kind === "text" && field.rememberRecentValues === true,
 	),
 );
+// The same transformation maps a stored skip flag to its checkbox and back.
+function fieldValue(field: LauncherFieldDefinition, value: string | number | boolean) {
+	if (field.kind !== "boolean") return String(value ?? "");
+	return field.checkbox?.checkedValue === false ? !value : value === true;
+}
+
 const fields = $derived(
 	launcher.launchConfigSchema.fields.map((field) => {
+		const value = fieldValue(field, fieldInputValues[field.id]);
 		const presentation = field.kind === "boolean" && field.checkbox;
-		if (!presentation) return field;
-		const checked = getBooleanValue(field.id) === presentation.checkedValue;
+		if (!presentation) return { ...field, value };
 		return {
 			...field,
+			value,
 			label: presentation.label,
-			description: checked ? presentation.checkedDescription : presentation.uncheckedDescription,
+			description: value ? presentation.checkedDescription : presentation.uncheckedDescription,
 		};
 	}),
 );
 const inactiveSteps = $derived(
 	new Set(
 		fields.flatMap((field) =>
-			field.checkbox && field.checkbox.checkedValue !== getBooleanValue(field.id)
-				? (field.checkbox.turnsWhenChecked ?? [])
-				: [],
+			field.kind === "boolean" && !field.value ? (field.checkbox?.turnsWhenChecked ?? []) : [],
 		),
 	),
 );
@@ -313,7 +314,7 @@ const validationPending = $derived(
 		validationCheck.key !== validationKey,
 );
 const submitDisabled = $derived(
-	submitBusy ||
+	submission.loading ||
 		readinessPending ||
 		readinessError ||
 		(Boolean(launcher.readiness) && readiness?.status !== "ready") ||
@@ -355,7 +356,7 @@ const summaryItems = $derived.by(() => {
 	for (const field of fields) {
 		const { id: fieldId, label } = field;
 		if (field.kind === "boolean") {
-			const checked = getBooleanValue(fieldId) === (field.checkbox?.checkedValue ?? true);
+			const checked = field.value;
 			entries.push({
 				fieldId,
 				label,
@@ -518,10 +519,13 @@ function createDefaultModelProfileId(modelConfig: LauncherModelConfigDefaults): 
 
 function createTurnModelProfileIds(
 	modelConfig: LauncherModelConfigDefaults,
+	saved?: Record<string, string>,
 ): Record<string, string> {
 	const nextValues: Record<string, string> = {};
 	for (const turn of launcher.modelConfigSchema?.llmTurns ?? []) {
-		const configuredValue = modelConfig.turnConfigs?.[turn.turnId]?.modelProfileId;
+		const configuredValue = saved
+			? saved[turn.turnId]
+			: modelConfig.turnConfigs?.[turn.turnId]?.modelProfileId;
 		nextValues[turn.turnId] = typeof configuredValue === "string" ? configuredValue : "";
 	}
 	return nextValues;
@@ -641,55 +645,23 @@ function buildSubmittedTitle(): string | null {
 	return titleInputValue.trim() === "" ? null : titleInputValue;
 }
 
-function buildLaunchModelConfigFromValues(input: {
-	defaultModelProfileId: string;
-	turnModelProfileIds: Record<string, string>;
-}): LauncherModelConfigDefaults {
+function buildLaunchModelConfig(): LauncherModelConfigDefaults {
 	const turnConfigs = Object.fromEntries(
-		Object.entries(input.turnModelProfileIds)
+		Object.entries(activeOverrides)
 			.filter(([, value]) => value.trim() !== "")
 			.map(([turnId, modelProfileId]) => [turnId, { modelProfileId }]),
 	);
 	return {
-		...(input.defaultModelProfileId.trim() !== ""
-			? { defaultModelProfileId: input.defaultModelProfileId.trim() }
+		...(defaultModelProfileId.trim()
+			? { defaultModelProfileId: defaultModelProfileId.trim() }
 			: {}),
 		...(Object.keys(turnConfigs).length > 0 ? { turnConfigs } : {}),
 	};
 }
 
-function buildLaunchModelConfig(): LauncherModelConfigDefaults {
-	return buildLaunchModelConfigFromValues({
-		defaultModelProfileId,
-		turnModelProfileIds: activeOverrides,
-	});
-}
-
-function shouldAutoOpenAdvancedModelConfig(modelConfig: LauncherModelConfigDefaults): boolean {
-	return (
-		getLauncherModelCustomizationState({
-			defaultModelProfileId: createDefaultModelProfileId(modelConfig),
-			turnModelProfileIds: createTurnModelProfileIds(modelConfig),
-		}).turnOverrideCount > 0
-	);
-}
-
 function clearSubmissionState() {
-	submitError = null;
+	submission.error = null;
 	submitSuccess = null;
-}
-
-function getTurnModelPreview(turnId: string): LauncherTurnModelConfigPreview["effective"] | null {
-	return modelConfigPreview?.turns.find((turn) => turn.turnId === turnId)?.effective ?? null;
-}
-
-function getTurnModelDisplayLine(turnId: string, description: string) {
-	return describeTurnModelDisplayLine({
-		turnId,
-		description,
-		effective: getTurnModelPreview(turnId),
-		defaultLine: defaultModelDisplayLine,
-	});
 }
 
 function getRememberedRecentValues(field: LauncherFieldDefinition): readonly string[] {
@@ -774,8 +746,7 @@ function scheduleDependentLauncherRefresh(
 }
 
 async function loadDefaults() {
-	initialDraftKey = null;
-	hasDraft = false;
+	initialDraft = null;
 	clearDeferredDependentRefresh();
 	optionsRequest.loading = false;
 	validationCheck.key = null;
@@ -817,39 +788,34 @@ async function loadDefaults() {
 		const draftTitle = relaunchDraft ? relaunchDraft.title : initialTitle;
 		const mergedTitle =
 			saved?.title ?? (draftTitle !== undefined ? (draftTitle ?? "") : (title ?? ""));
-		const mergedModelConfig = saved
-			? buildLaunchModelConfigFromValues(saved)
-			: (relaunchDraft?.modelConfig ?? initialModelConfig ?? modelConfig);
+		const mergedModelConfig = relaunchDraft?.modelConfig ?? initialModelConfig ?? modelConfig;
 		defaultsWarnings = warnings ?? [];
 		const nextValues = createFieldInputValues(mergedDefaults);
-		launcherSelections = initializeLauncherSelections(
-			launcher.launchConfigSchema.fields,
-			draftValues ?? defaults,
-		);
+		launcherSelections =
+			saved?.selections ??
+			initializeLauncherSelections(launcher.launchConfigSchema.fields, draftValues ?? defaults);
 		titleInputValue = mergedTitle;
 		selectedSkillIds = [...(saved?.skillIds ?? relaunchDraft?.skillIds ?? initialSkillIds ?? [])];
 		fieldInputValues = nextValues;
 		recentFieldValuesById = await loadRecentFieldValues();
 		if (!isCurrent()) return;
-		defaultModelProfileId = createDefaultModelProfileId(mergedModelConfig);
-		turnModelProfileIds = createTurnModelProfileIds(mergedModelConfig);
-		advancedModelConfigOpen = !saved && shouldAutoOpenAdvancedModelConfig(mergedModelConfig);
-		turnModelProfileIdsBeforeEditing = advancedModelConfigOpen
-			? createTurnModelProfileIds(mergedModelConfig)
-			: null;
-		scheduleMode = initialSchedule?.mode ?? "now";
-		if (initialSchedule?.mode === "once" && initialSchedule.runAt) {
-			scheduledAt = localScheduleDateTime(initialSchedule.runAt);
-		}
-		if (initialSchedule?.mode === "cron") cronExpression = initialSchedule.cronExpression ?? "";
-		if (saved) {
-			scheduleMode = saved.scheduleMode;
-			scheduledAt = { ...saved.scheduledAt };
-			cronExpression = saved.cronExpression;
-		}
+		defaultModelProfileId =
+			saved?.defaultModelProfileId ?? createDefaultModelProfileId(mergedModelConfig);
+		turnModelProfileIds = createTurnModelProfileIds(mergedModelConfig, saved?.turnModelProfileIds);
+		if (!saved && countTurnModelOverrides(turnModelProfileIds)) openModelConfigEditor();
+		scheduleMode = saved?.scheduleMode ?? initialSchedule?.mode ?? "now";
+		scheduledAt =
+			saved?.scheduledAt ??
+			localScheduleDateTime(
+				initialSchedule?.mode === "once" ? (initialSchedule.runAt ?? undefined) : undefined,
+			);
+		cronExpression =
+			saved?.cronExpression ??
+			(initialSchedule?.mode === "cron" ? (initialSchedule.cronExpression ?? "") : "");
 		void loadModelConfigPreview(nextValues, buildLaunchModelConfig());
 		await loadOptions(nextValues);
-		if (isCurrent() && drafts) initialDraftKey = saved ? "" : JSON.stringify(draft);
+		if (isCurrent() && drafts)
+			initialDraft = { key: JSON.stringify(draft), saved: drafts.get(launcher.id) };
 	});
 }
 
@@ -874,10 +840,6 @@ $effect(() => {
 function getStringValue(fieldId: string): string {
 	const value = fieldInputValues[fieldId];
 	return typeof value === "string" ? value : "";
-}
-
-function getBooleanValue(fieldId: string): boolean {
-	return fieldInputValues[fieldId] === true;
 }
 
 function getFieldErrors(fieldId: string): string[] {
@@ -970,7 +932,7 @@ function setFieldValue(
 		field.id,
 		field.kind === "text" || field.kind === "textarea" || field.kind === "number" ? 300 : 0,
 	);
-	submitError = null;
+	submission.error = null;
 	scheduleDependentLauncherRefresh(
 		nextValues,
 		options.dependentRefresh ?? getFieldDependentRefreshMode(field),
@@ -979,7 +941,7 @@ function setFieldValue(
 
 function refreshEditedModelConfig() {
 	touchField("model-config");
-	submitError = null;
+	submission.error = null;
 	clearDeferredDependentRefresh();
 	void loadModelConfigPreview(fieldInputValues, buildLaunchModelConfig());
 }
@@ -1098,14 +1060,9 @@ function getFieldDescribedBy(field: LauncherFieldDefinition): string | undefined
 }
 
 function submitButtonLabel(): string {
-	if (submitBusy) {
-		return editingFutureLaunch
-			? scheduleMode === "now"
-				? "Running now…"
-				: "Saving schedule…"
-			: scheduleMode === "now"
-				? "Starting process…"
-				: "Saving schedule…";
+	if (submission.loading) {
+		if (scheduleMode !== "now") return "Saving schedule…";
+		return editingFutureLaunch ? "Running now…" : "Starting process…";
 	}
 	if (editingFutureLaunch) {
 		return scheduleMode === "now" ? "Run now" : "Save schedule";
@@ -1127,54 +1084,47 @@ async function handleSubmit(event: SubmitEvent) {
 		return;
 	}
 	clearDeferredDependentRefresh();
-	clearSubmissionState();
-	submitBusy = true;
-
-	try {
+	submitSuccess = null;
+	return submission.run(async (isCurrent) => {
+		const id = launcher.id;
+		const store = drafts;
+		const submitted = store?.get(id);
 		const { title, launcherInput, modelConfig, schedule, skillIds } = validationRequest;
 		const submit = editingFutureLaunch ? updateScheduledLaunch : launchLauncher;
 		const result = await submit(
-			editingFutureLaunch?.id ?? launcher.id,
+			editingFutureLaunch?.id ?? id,
 			title,
 			launcherInput,
 			modelConfig,
 			schedule,
 			skillIds,
 		);
-		switch (result.kind) {
-			case "launch_started":
-				clearDraft();
-				activeLaunchRunId = result.launchRunId;
-				return;
-			case "success":
-				clearDraft();
-				rememberSuccessfulLauncherFieldValues(launcherInput);
-				onLaunched(result.process.id);
-				return;
-			case "scheduled":
-				clearDraft();
-				rememberSuccessfulLauncherFieldValues(launcherInput);
-				if (onScheduled) {
-					onScheduled(result.futureExecution);
-					return;
-				}
-				submitSuccess =
-					result.futureExecution.scheduleKind === "cron"
-						? `Saved cron schedule. Next run: ${formatLocalDateTime24Hour(result.futureExecution.nextRunAt)}.`
-						: `Scheduled for ${formatLocalDateTime24Hour(result.futureExecution.nextRunAt)}.`;
-				return;
-			case "validation_error":
-				applyValidationErrors(result.errors, true);
-				return;
-			case "failure":
-				submitError = result.error;
-				return;
+		if (result.kind === "failure") {
+			if (isCurrent()) submission.error = result.error;
+			return;
 		}
-	} catch (error) {
-		submitError = error instanceof Error ? error.message : "We couldn't start this process";
-	} finally {
-		submitBusy = false;
-	}
+		if (result.kind === "validation_error") {
+			if (isCurrent()) applyValidationErrors(result.errors, true);
+			return;
+		}
+		// The operator may have left this form and edited a new draft while we waited.
+		if (submitted && store?.get(id) === submitted) store.delete(id);
+		if (!isCurrent()) return;
+		if (result.kind === "launch_started") {
+			activeLaunchRunId = result.launchRunId;
+			return;
+		}
+		rememberSuccessfulLauncherFieldValues(launcherInput);
+		if (result.kind === "success") onLaunched(result.process.id);
+		else if (onScheduled) onScheduled(result.futureExecution);
+		else {
+			const nextRun = formatLocalDateTime24Hour(result.futureExecution.nextRunAt);
+			submitSuccess =
+				result.futureExecution.scheduleKind === "cron"
+					? `Saved cron schedule. Next run: ${nextRun}.`
+					: `Scheduled for ${nextRun}.`;
+		}
+	});
 }
 </script>
 
@@ -1186,7 +1136,7 @@ async function handleSubmit(event: SubmitEvent) {
 	{/if}
 {/snippet}
 
-<div class="launcher-form" data-launcher-id={launcher.id} aria-busy={submitBusy || defaultsRequest.loading}>
+<div class="launcher-form" data-launcher-id={launcher.id} aria-busy={submission.loading || defaultsRequest.loading}>
 	{#if launcher.readiness}
 		{#if readinessError}
 			<div role="status">
@@ -1253,7 +1203,7 @@ async function handleSubmit(event: SubmitEvent) {
 			</div>
 		{/if}
 
-		{#if submitError || formErrors.length > 0 || (revealAllErrors && fieldErrorCount > 0)}
+		{#if submission.error || formErrors.length > 0 || (revealAllErrors && fieldErrorCount > 0)}
 			<div
 				class="form-error-banner"
 				data-section="launcher-form-error-banner"
@@ -1267,8 +1217,8 @@ async function handleSubmit(event: SubmitEvent) {
 				{#if fieldErrorCount > 0}
 					<p>Review the highlighted details before continuing.</p>
 				{/if}
-				{#if submitError}
-					<p>{submitError}</p>
+				{#if submission.error}
+					<p>{submission.error}</p>
 				{/if}
 				{#if formErrors.length > 0}
 					<ul>
@@ -1290,12 +1240,12 @@ async function handleSubmit(event: SubmitEvent) {
 		{/if}
 
 		<form class="launcher-fields" novalidate onsubmit={handleSubmit}>
-			<div class="launcher-editor">
+			<div class="launcher-editor" hidden={activeLaunchRunId !== null}>
 				{#if drafts}
 					<div class="draft-controls">
 						<span>{hasDraft ? "Draft saved in this tab" : "Edits stay in this tab until you reload or sign out."}</span>
 						{#if hasDraft}
-							<button type="button" class="field-link" disabled={submitBusy} onclick={discardDraft}>Discard draft</button>
+							<button type="button" class="field-link" disabled={submission.loading} onclick={discardDraft}>Discard draft</button>
 						{/if}
 					</div>
 				{/if}
@@ -1303,7 +1253,7 @@ async function handleSubmit(event: SubmitEvent) {
 					<FormFieldRenderer
 						{field}
 						id={buildFieldDomId(field.id)}
-						value={field.kind === "boolean" ? getBooleanValue(field.id) === (field.checkbox?.checkedValue ?? true) : getStringValue(field.id)}
+						value={field.value}
 						errors={getFieldErrors(field.id)}
 						descriptionId={fieldDescriptionDomId(field.id)}
 						errorId={fieldErrorsDomId(field.id)}
@@ -1316,8 +1266,7 @@ async function handleSubmit(event: SubmitEvent) {
 						selectedOptionDescriptionId={fieldOptionDescriptionDomId(field.id)}
 						recentValues={getRememberedRecentValues(field)}
 						layout="split"
-						onValueChange={(changedField, value) => setFieldValue(changedField,
-							field.checkbox?.checkedValue === false ? !value : value)}
+						onValueChange={(_, value) => setFieldValue(field, fieldValue(field, value))}
 						onTextBlur={() => blurField(field.id)}
 						onRecentValue={(changedField, value) =>
 							setFieldValue(changedField, value, { dependentRefresh: "immediate" })}
@@ -1434,13 +1383,7 @@ async function handleSubmit(event: SubmitEvent) {
 											data-action="toggle-model-config-editor"
 											aria-controls={buildFieldDomId("step-models")}
 											aria-expanded={advancedModelConfigOpen}
-											onclick={() => {
-												if (advancedModelConfigOpen) {
-													closeModelConfigEditor();
-													return;
-												}
-												openModelConfigEditor();
-											}}
+											onclick={advancedModelConfigOpen ? closeModelConfigEditor : openModelConfigEditor}
 										>
 											{advancedModelConfigOpen ? "Done" : "Edit step models"}
 										</button>
@@ -1466,74 +1409,52 @@ async function handleSubmit(event: SubmitEvent) {
 										{/if}
 									</div>
 								</div>
-								{#if !advancedModelConfigOpen}
-									<p class="field-description model-summary">{modelSummary}</p>
-								{/if}
-									<div
+								{#if advancedModelConfigOpen}
+									<ul
 										id={buildFieldDomId("step-models")}
-										hidden={!advancedModelConfigOpen}
-										class="model-config-turn-list-shell"
+										class="model-config-summary-turn-list"
 										data-section="launcher-model-config-turn-list"
-										data-open={advancedModelConfigOpen ? "true" : "false"}
 										data-customization-mode={modelCustomizationState.mode}
 										data-override-count={modelCustomizationState.turnOverrideCount}
 									>
-										<ul
-											class="model-config-summary-turn-list"
-											data-section="launcher-model-config-summary-turn-list"
-										>
-											{#each modelSummaryView.turns as turn, index (turn.turnId)}
-												{@const turnDisplayLine = getTurnModelDisplayLine(turn.turnId, turn.label)}
-												<li
-													class="model-config-summary-turn"
-													role="listitem"
-													data-turn-id={turn.turnId}
-													data-turn-index={index + 1}
-													data-model-state={turnDisplayLine.state}
-													data-effective-source={turn.source}
-													data-effective-profile-id={turn.profile?.id ?? ""}
-													data-model-name={turn.modelName ?? ""}
-													data-adjusted={turn.isAdjusted ? "true" : "false"}
-													data-editing={advancedModelConfigOpen ? "true" : "false"}
-												>
-													<span class="model-config-summary-turn-label">{turn.label}</span>
-													{#if advancedModelConfigOpen}
-														<div class="model-config-choice">
-														<select
-															id={`${launcher.launchConfigSchema.id}-${turn.turnId}-model-profile`}
-															class="model-config-summary-turn-select"
-															aria-label={`${turn.label} model`}
-									aria-invalid={getFieldErrors("model-config").length > 0}
-									aria-describedby={getFieldErrors("model-config").length ? fieldErrorsDomId("model-config") : undefined}
-															value={turnModelProfileIds[turn.turnId] ?? ""}
-															onchange={(event) =>
-																setTurnModelProfileValue(
-																	turn.turnId,
-																	(event.currentTarget as HTMLSelectElement).value,
-																)}
-														>
-															<option value="">Use automatic selection</option>
-													<ModelProfileOptions profiles={launcher.modelConfigSchema?.profilesByTurn?.[turn.turnId] ?? launcher.modelConfigSchema?.availableProfiles ?? []} selectedId={turnModelProfileIds[turn.turnId] ?? ""} />
-														</select>
-														<ModelPolicyDetails profiles={launcher.modelConfigSchema?.profilesByTurn?.[turn.turnId] ?? launcher.modelConfigSchema?.availableProfiles ?? []} excluded={launcher.modelConfigSchema?.excludedProfiles?.[turn.turnId]} selectedId={turnModelProfileIds[turn.turnId] ?? ""} />
-														{#if getTurnModelPreview(turn.turnId)?.explanation}
-															<p class="field-description">{getTurnModelPreview(turn.turnId)?.explanation}</p>
-														{/if}
-														</div>
-													{:else}
-														<span class="model-config-summary-turn-model">
-															{turn.modelName ?? "No model available"}
-														</span>
-													{/if}
-													<div class="model-config-summary-turn-side">
-														{#if turn.isAdjusted}
-															<span class="model-config-summary-turn-adjusted">Adjusted</span>
-														{/if}
-													</div>
-												</li>
-											{/each}
-										</ul>
-									</div>
+										{#each modelSummaryView.turns as turn (turn.turnId)}
+											{@const profiles = launcher.modelConfigSchema?.profilesByTurn?.[turn.turnId] ?? defaultModelSelectableProfiles}
+											{@const selectedId = turnModelProfileIds[turn.turnId] ?? ""}
+											{@const id = `${launcher.launchConfigSchema.id}-${turn.turnId}-model-profile`}
+											<li
+												class="model-config-summary-turn"
+												data-turn-id={turn.turnId}
+												data-model-state={turn.state}
+												data-effective-source={turn.source}
+												data-effective-profile-id={turn.profile?.id ?? ""}
+												data-adjusted={turn.isAdjusted}
+											>
+												<label class="model-config-summary-turn-label" for={id}>{turn.label}</label>
+												<div class="model-config-choice">
+													<select
+														{id}
+														class="model-config-summary-turn-select"
+														aria-label={`${turn.label} model`}
+														aria-invalid={getFieldErrors("model-config").length > 0}
+														aria-describedby={getFieldErrors("model-config").length ? fieldErrorsDomId("model-config") : undefined}
+														value={selectedId}
+														onchange={(event) => setTurnModelProfileValue(turn.turnId, event.currentTarget.value)}
+													>
+														<option value="">Use automatic selection</option>
+														<ModelProfileOptions {profiles} {selectedId} />
+													</select>
+													<ModelPolicyDetails {profiles} excluded={launcher.modelConfigSchema?.excludedProfiles?.[turn.turnId]} {selectedId} />
+													{#if turn.explanation}<p class="field-description">{turn.explanation}</p>{/if}
+												</div>
+												<div class="model-config-summary-turn-side">
+													{#if turn.isAdjusted}<span class="model-config-summary-turn-adjusted">Adjusted</span>{/if}
+												</div>
+											</li>
+										{/each}
+									</ul>
+								{:else}
+									<p id={buildFieldDomId("step-models")} class="field-description model-summary">{modelSummary}</p>
+								{/if}
 							</div>
 						</div>
 					</section>
@@ -1556,6 +1477,7 @@ async function handleSubmit(event: SubmitEvent) {
 									type="radio"
 									id={scheduleMode === option.mode ? buildFieldDomId(timingFieldId) : undefined}
 									name={`${launcher.launchConfigSchema.id}-schedule-mode`}
+									value={option.mode}
 									checked={scheduleMode === option.mode}
 									onchange={() => setScheduleMode(option.mode)}
 								/>
@@ -1649,9 +1571,8 @@ async function handleSubmit(event: SubmitEvent) {
 							onLaunched(instanceId);
 						}}
 						onTryAgain={() => {
-							initialDraftKey = "";
+							drafts?.set(launcher.id, draft);
 							activeLaunchRunId = null;
-							submitBusy = false;
 						}}
 					/>
 					</div>
@@ -1729,10 +1650,6 @@ async function handleSubmit(event: SubmitEvent) {
 		gap: 0;
 	}
 
-	.launcher-fields:has(.active-launch-checklist) > .launcher-editor {
-		display: none;
-	}
-
 	.launcher-editor, .launch-review {
 		min-width: 0;
 		container-type: inline-size;
@@ -1746,13 +1663,14 @@ async function handleSubmit(event: SubmitEvent) {
 		gap: 4px 12px;
 		font-size: var(--type-body-sm);
 		color: var(--chronicle-text-muted);
-		min-height: 36px;
+		min-height: 44px;
 		margin-bottom: 12px;
 	}
 
 	.field-link {
 		padding: 0;
-		min-height: 32px;
+		min-width: 44px;
+		min-height: 44px;
 		border: 0;
 		color: var(--chronicle-accent);
 		background: transparent;
@@ -1806,18 +1724,13 @@ async function handleSubmit(event: SubmitEvent) {
 		gap: var(--space-xs);
 	}
 	.model-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; justify-content: space-between; }
-	.model-heading a { color: var(--chronicle-accent); font-size: var(--type-body-sm); }
+	.model-heading a { display: inline-flex; min-height: 44px; align-items: center; color: var(--chronicle-accent); font-size: var(--type-body-sm); }
 
 	.schedule-group {
 		gap: var(--space-sm);
 	}
 
 	.model-config-intro,
-	.model-config-turn-list-shell {
-		display: grid;
-		gap: 8px;
-	}
-
 	.model-config-status-row {
 		display: grid;
 		gap: 8px;
@@ -1841,12 +1754,6 @@ async function handleSubmit(event: SubmitEvent) {
 		margin: 0;
 	}
 
-	.model-config-turn-list-shell {
-		display: grid;
-		gap: 0;
-	}
-
-	.model-config-turn-list-shell[hidden] { display: none; }
 	.model-summary { white-space: pre-line; overflow-wrap: anywhere; }
 
 	.model-config-summary-turn-list {
@@ -1876,11 +1783,6 @@ async function handleSubmit(event: SubmitEvent) {
 		font-weight: 620;
 	}
 
-	.model-config-summary-turn-model {
-		min-width: 0;
-		color: var(--chronicle-text-muted);
-	}
-
 	.model-config-choice {
 		display: grid;
 		gap: var(--space-xs);
@@ -1905,8 +1807,7 @@ async function handleSubmit(event: SubmitEvent) {
 		line-height: 1.4;
 	}
 
-	.model-config-summary-turn[data-adjusted="true"] .model-config-summary-turn-label,
-	.model-config-summary-turn[data-adjusted="true"] .model-config-summary-turn-model {
+	.model-config-summary-turn[data-adjusted="true"] .model-config-summary-turn-label {
 		color: color-mix(in srgb, var(--chronicle-accent) 74%, var(--chronicle-text) 26%);
 	}
 
@@ -1922,7 +1823,8 @@ async function handleSubmit(event: SubmitEvent) {
 	}
 
 	.model-config-link-button {
-		min-height: 36px;
+		min-width: 44px;
+		min-height: 44px;
 		padding: 0;
 		border: 0;
 		background: transparent;
@@ -2014,6 +1916,7 @@ async function handleSubmit(event: SubmitEvent) {
 	input:focus-visible,
 	select:focus-visible,
 	.cron-example-chip:focus-visible,
+	.field-link:focus-visible,
 	.secondary-button:focus-visible,
 	.model-config-link-button:focus-visible,
 	.submit-button:focus-visible {
@@ -2023,11 +1926,10 @@ async function handleSubmit(event: SubmitEvent) {
 
 
 	.cron-example-chip {
+		min-height: 44px;
 		border: 1px solid color-mix(in srgb, var(--chronicle-border-strong) 82%, white 18%);
 		background: color-mix(in srgb, var(--chronicle-card-surface) 95%, white 5%);
 		color: var(--chronicle-text);
-		border-radius: 999px;
-		padding: 6px 12px;
 		font: inherit;
 		cursor: pointer;
 		transition:
@@ -2236,7 +2138,6 @@ async function handleSubmit(event: SubmitEvent) {
 		.model-config-default-row, .model-config-summary-turn { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 		.model-config-summary-turn-side:empty { display: none; }
 		.model-config-group, .schedule-group { padding: 12px; }
-		.model-config-link-button { min-height: 44px; }
 		.model-config-summary-turn-side { justify-content: flex-start; }
 	}
 
