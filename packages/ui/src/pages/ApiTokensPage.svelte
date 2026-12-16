@@ -110,12 +110,15 @@ async function revoke(id?: string) {
 </script>
 
 <svelte:window onpagehide={() => dismiss(false)} />
+{#snippet sharedOwner()}
+ <p class="shared-owner" id="shared-owner">Every visitor shares the anonymous token owner. {#if data?.policy.enabled}Anyone can see token details and revoke this token. Only you see the secret, once.{:else}Anyone can see token details and revoke shared tokens.{/if}</p>
+{/snippet}
+
 <div class="tokens-page">
  <header>
  <h1>API tokens</h1>
  <p class="identity">{authEnabled ? actor.displayName ?? actor.id : "Anonymous"}</p>
  <p>Tokens grant full application HTTP API access as their owner. Save them securely and revoke tokens you no longer use. Logging out does not revoke them.</p>
- {#if !authEnabled}<p class="shared-owner">Every visitor shares the anonymous token owner and can view and revoke every anonymous token.</p>{/if}
  </header>
  {#if error}<p role="alert" class="error">{error}</p>{/if}
  {#if notice}<p role="status">{notice}</p>{/if}
@@ -134,7 +137,9 @@ async function revoke(id?: string) {
  {/if}
  <section aria-labelledby="create-token-heading">
  <h2 id="create-token-heading">Create a token</h2>
- {#if !data.policy.enabled}<p>Token issuance is disabled. You can still view and revoke existing tokens.</p>
+ {#if !data.policy.enabled}
+  <p>Token issuance is disabled. You can still view and revoke existing tokens.</p>
+  {#if !authEnabled}{@render sharedOwner()}{/if}
  {:else}
  <form onsubmit={create}>
  <label for="token-name">Name</label>
@@ -151,13 +156,16 @@ async function revoke(id?: string) {
  <input id="token-date" type="datetime-local" bind:value={date} required disabled={busy || !!secret} />
  {/if}
  <p class="hint">Dated tokens may last up to {duration(data.policy.maxTtlMs)}.</p>
- <button class="primary" type="submit" disabled={busy || !!secret || !name.trim()}>{busy ? "Working…" : "Create token"}</button>
+ {#if !authEnabled}{@render sharedOwner()}{/if}
+  <button class="primary" type="submit" aria-describedby={authEnabled ? undefined : "shared-owner"} disabled={busy || !!secret || !name.trim()}>
+   {busy ? "Working…" : authEnabled ? "Create token" : "Create shared token"}
+  </button>
  </form>
  {/if}
  </section>
  <section aria-labelledby="your-tokens-heading">
  <div class="section-heading"><h2 id="your-tokens-heading">{authEnabled ? "Your tokens" : "Shared anonymous tokens"}</h2><button type="button" disabled={busy || loading} onclick={load}>Refresh</button></div>
- {#if data.tokens.length === 0}<p>No tokens yet. Create one to connect an HTTP API client.</p>
+ {#if data.tokens.length === 0}<p>No tokens yet.{#if data.policy.enabled} Create one to connect an HTTP API client.{/if}</p>
  {:else}
  <ul class="token-list">
  {#each data.tokens as token (token.id)}
@@ -184,6 +192,7 @@ h1 { font-size: var(--type-title-lg); margin: 0 0 var(--space-xs); }
 h2 { font-size: var(--type-title-md); margin: 0 0 var(--space-md); }
 h3 { font-size: var(--type-body-lg); margin: 0; overflow-wrap: anywhere; }
 p { max-width: 72ch; color: var(--chronicle-text-muted); }
+.shared-owner { margin: 0; color: var(--chronicle-attention); background: color-mix(in srgb, currentColor 7%, transparent); border-inline-start: 3px solid; padding: var(--space-sm) var(--space-md); font-size: var(--type-body-sm); line-height: 1.5; }
 .identity { color: var(--chronicle-text); font-weight: 600; }
 section { margin-top: var(--space-xl); padding-top: var(--space-lg); border-top: 1px solid var(--chronicle-border); }
 form { display: grid; gap: var(--space-sm); max-width: 480px; }

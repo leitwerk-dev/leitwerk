@@ -44,7 +44,9 @@ In the process overview, **Deliverables and evidence** lists recorded links from
 2. If a form opens, fill in the requested details. When **Next-turn model** is available, you can choose the model for the step this action starts.
 3. Submit the form to run the action. To delay an action that offers **When to run**, choose **Run later**, set **Run at**, and click **Schedule action**. Use **Edit** or **Cancel** on the **Scheduled action** card if plans change.
 
-Actions that need no input and cannot abort the process run with one click. If an action has an options caret, such as **Options for Approve plan**, the main button runs it immediately with the default settings. Open the caret to change the model or schedule the action, when available. Choose **Run with settings** to run now, or **Cancel** to discard those changes without running the action. Actions that can abort the process open a form for confirmation.
+Before approving a plan, check the repositories and base branches shown beside the action. Remote repositories include their namespace. When two names match, the project key distinguishes them.
+
+Actions that need no input and cannot abort the process run with one click. If an action has an options caret, such as **Options for Approve plan**, the main button runs it immediately with the default settings. Open the caret to change the model or schedule the action, when available. Check which model is selected for the next turn. Choose **Run with settings** to run now, or **Cancel** to discard those changes without running the action. Actions that can abort the process open a form for confirmation.
 
 ## Review issue drafts
 
@@ -83,7 +85,7 @@ If the schedule is marked **Blocked**, read the reason on the schedule page and 
 
 ## Check why an event hasn't started a process
 
-1. Open **Watchers**, find the process, and compare the event with the trigger criteria under its watcher. **Last check** shows when the latest attempt began; hover over the time for the exact timestamp.
+1. Open **Watchers**, find the process, and compare the event with the trigger criteria under its watcher. Compare **Last check** with the expected interval when the watcher reports one. Hover over the time to see when the latest attempt began.
 2. Use the health summary to filter by status. **Healthy** means the watcher checked successfully, even if nothing matched. **Checking** means a check is in progress; **Pending** means it hasn't checked yet. **Failing** shows an error, **Overdue** means an expected check is late, and **Disabled** means the watcher was intentionally turned off. Select the active filter again to clear it.
 3. Expand the watcher to see its settings and the last three completed checks. Compare **Matched** with **Started**: a matching item might already have a run. If the last check failed, **Poll** also shows when a check last succeeded. The page updates automatically; share any error or configuration mismatch with the person who manages Leitwerk.
 
@@ -112,4 +114,4 @@ Open the failed turn in the Chronicle and read the error. If the turn was creati
 
 On a process with a saved Pi session, **More actions** also offers **Download Pi session (.jsonl)** and **Create local transfer link**. Use the transfer link to move the workspace and conversation to a local Pi session. Keep the single-use link private. It expires after one hour.
 
-Press `?` to see keyboard shortcuts for the current page.
+Press `?` outside a text field or menu to see keyboard shortcuts for the current page. For example, `/` focuses search in the process gallery, process list or skill catalog. Press `Esc` to close help.

@@ -277,6 +277,9 @@ describe("ChronicleActionSection", () => {
 		await Promise.resolve();
 		await Promise.resolve();
 
+		const helper = target.querySelector('[data-section="action-model-helper"]');
+		expect(helper?.textContent).toContain("gpt-5-mini");
+		expect(helper?.textContent).not.toContain("claude-sonnet-4");
 		expect(target.querySelector('[data-section="action-model-switch-warning"]')).toBeTruthy();
 	});
 

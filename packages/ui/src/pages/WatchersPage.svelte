@@ -141,11 +141,12 @@ onMount(() => {
 								<span class="criteria" title={watcher.targetSummary}>{watcher.targetSummary}</span>
 								{#if watcher.status === "failing" && latest?.error}
 									<span class="watcher-warning" data-status="failing" title={latest.error}>{latest.error}</span>
-								{:else if watcher.status === "overdue"}
-									<span class="watcher-warning" data-status="overdue">Missed the expected polling cadence.</span>
 								{/if}
 							</span>
-							<span class="last-check"><span class="sr-only">Last check: </span>{@render timestamp(watcher.lastCheckAt)}</span>
+							<span class="last-check">
+								<span><span class="check-label">Last check{" "}</span>{@render timestamp(watcher.lastCheckAt)}</span>
+								{#if watcher.lastCheckAt && watcher.pollInterval}<span class="interval">Every {watcher.pollInterval}</span>{/if}
+							</span>
 							<span class="health" data-status={watcher.status}>{statuses[watcher.status]}</span>
 							<svg class="chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
 						</button>
@@ -242,6 +243,11 @@ onMount(() => {
 	.criteria, .chevron { color: var(--chronicle-text-muted); }
 	.watcher-warning, dd[data-status] { color: var(--health-color); }
 	.watcher-row[aria-expanded="true"] .chevron { transform: rotate(180deg); }
+	.last-check { display: grid; gap: 2px; overflow-wrap: anywhere; }
+	.interval { color: var(--chronicle-text-muted); }
+	@media (min-width: 601px) {
+		.check-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+	}
 	.last-check, td { font-variant-numeric: tabular-nums; }
 
 	.watcher-details { padding: var(--space-sm) var(--space-md); border: 1px solid var(--chronicle-border); border-radius: 8px; background: var(--chronicle-panel-muted); }
@@ -270,8 +276,15 @@ onMount(() => {
 		.detail-columns { gap: var(--space-md); }
 	}
 	@media (max-width: 600px) {
-		.watchers-page { --watcher-columns: minmax(0, 1fr) 4.5rem 4.5rem 0.875rem; }
-		.columns { padding-inline: 6px; gap: 4px; }
+		.column-labels { display: none; }
+		.watcher-row { grid-template-columns: minmax(0, 1fr) auto 1rem; padding: 14px 6px; gap: 6px 10px; align-items: baseline; }
+		.watcher-copy { display: contents; }
+		.watcher-name { grid-column: 1; }
+		.watcher-row .health { grid-column: 2; grid-row: 1; }
+		.chevron { grid-column: 3; grid-row: 1; align-self: center; }
+		.criteria, .watcher-warning, .last-check { grid-column: 1 / -1; }
+		.last-check { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+		.interval { margin-left: auto; }
 		.health-summary { justify-content: flex-start; }
 		.detail-columns { grid-template-columns: minmax(0, 1fr); }
 		.watcher-details { padding-inline: var(--space-xs); }

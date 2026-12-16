@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { WS_PROCESS_TYPES, type WsFrame } from "@leitwerk-dev/protocol";
+import { createDurableWsFrame, WS_PROCESS_TYPES, type WsFrame } from "@leitwerk-dev/protocol";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -136,6 +136,76 @@ describe("toasts", () => {
 			instanceId: "agt_1",
 			target: { kind: "question_request", requestId: "qst_1" },
 		});
+	});
+
+	it.each([
+		createDurableWsFrame({
+			type: "process.updated",
+			instanceId: "agt_1",
+			payload: { process: { lifecycleStatus: "active" } },
+		}),
+		createDurableWsFrame({
+			type: "process.updated",
+			instanceId: "agt_1",
+			payload: { process: { selectedTurnId: "review" }, changedFields: ["selectedTurnId"] },
+		}),
+		createDurableWsFrame({
+			type: "future.updated",
+			instanceId: "agt_1",
+			payload: { futureExecutionId: "fut_1", operation: "created", kind: "action" },
+		}),
+	])("retires only the superseded decision on $type and forwards the update", (update) => {
+		for (const instanceId of ["agt_1", "agt_2"]) {
+			pushToast({
+				instanceId,
+				eventType: "action_required",
+				level: "warn",
+				message: "Review plan",
+				dedupeKey: instanceId,
+				ttlMs: 6000,
+			});
+		}
+		handleToastFrame(toastFrame("worker"));
+		handleToastFrame(
+			createDurableWsFrame({
+				type: "process.updated",
+				instanceId: "agt_1",
+				payload: { process: { title: "Greenhouse rounds" }, changedFields: ["title"] },
+			}),
+		);
+		expect(get(toastStore)).toHaveLength(3);
+		expect(handleToastFrame(update)).toBe(false);
+		expect(get(toastStore).map((toast) => toast.dedupeKey)).toEqual(["agt_2", "worker"]);
+	});
+
+	it("retires the answered question across tabs and keeps other open requests", () => {
+		for (const requestId of ["qst_1", "qst_2"]) {
+			pushToast({
+				instanceId: "agt_1",
+				level: "warn",
+				message: "Answers needed",
+				eventType: "question_requested",
+				dedupeKey: requestId,
+				ttlMs: 10000,
+				focusTarget: { kind: "question_request", requestId },
+			});
+		}
+		const answer = (instanceId: string, questionRequestId?: string) =>
+			createDurableWsFrame({
+				type: "process.event",
+				instanceId,
+				payload: {
+					eventType: "question_answered",
+					level: "info",
+					message: "Answers sent",
+					questionRequestId,
+				},
+			});
+		handleToastFrame(answer("agt_2", "qst_1"));
+		handleToastFrame(answer("agt_1"));
+		expect(get(toastStore)).toHaveLength(2);
+		expect(handleToastFrame(answer("agt_1", "qst_1"))).toBe(false);
+		expect(get(toastStore).map((toast) => toast.dedupeKey)).toEqual(["qst_2"]);
 	});
 
 	it("returns false for non-toast frames", () => {

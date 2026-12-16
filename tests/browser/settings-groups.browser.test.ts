@@ -3,7 +3,7 @@ import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
 import jira from "@leitwerk-dev/jira";
 import type { LeitwerkExtensionModule } from "@leitwerk-dev/process-sdk";
-import { expect, expectNoPageOverflow, test } from "./fixtures.js";
+import { box, expect, expectNoPageOverflow, test } from "./fixtures.js";
 
 const componentSettings: LeitwerkExtensionModule = {
 	manifest: { id: "component-settings", version: "1" },
@@ -194,6 +194,12 @@ test("scope tabs separate similar labels and retain selection, drafts and inacti
 	await expect(page.getByRole("tab", { name: "removed.component (inactive)" })).toBeFocused();
 	await components.click();
 	await expect(table.getByRole("row")).toHaveCount(3);
+	await expect(table.getByRole("columnheader")).toHaveCount(3);
+	const customer = table.getByRole("row").filter({ has: row("Customer experience") });
+	const name = await box(customer.getByRole("rowheader"));
+	const summary = await box(customer.getByRole("cell").last());
+	expect(summary.y).toBeGreaterThanOrEqual(name.y + name.height);
+	expect(summary.width).toBeGreaterThan((await box(table)).width * 0.9);
 	await expectNoPageOverflow(page);
 
 	// Discovery-only scopes stay out of navigation, while existing direct links still resolve.

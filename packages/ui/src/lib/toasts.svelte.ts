@@ -95,10 +95,43 @@ export function pushToast(
 	);
 }
 
-export function handleToastFrame(frame: WsFrame): boolean {
-	if (frame.type !== WS_PROCESS_TYPES.TOAST) {
-		return false;
+function replacesDecision(frame: WsFrame): boolean {
+	if (frame.type === "process.updated") {
+		const { process, changedFields } = frame.payload;
+		return (
+			(process.lifecycleStatus !== undefined && process.lifecycleStatus !== "waiting") ||
+			changedFields?.includes("selectedTurnId") === true
+		);
 	}
-	pushToast(frame.payload);
-	return true;
+	return (
+		frame.type === WS_PROCESS_TYPES.FUTURE_UPDATED &&
+		frame.payload.kind === "action" &&
+		frame.payload.operation === "created"
+	);
+}
+
+export function handleToastFrame(frame: WsFrame): boolean {
+	if (frame.type === WS_PROCESS_TYPES.TOAST) {
+		pushToast(frame.payload);
+		return true;
+	}
+	// Another tab can resolve one request while other questions remain open.
+	const answered =
+		frame.type === "process.event" && frame.payload.eventType === "question_answered"
+			? frame.payload.questionRequestId
+			: undefined;
+	const replaced = replacesDecision(frame);
+	if (!frame.instanceId || (!answered && !replaced)) return false;
+	for (const toast of get(toastStore)) {
+		if (toast.instanceId !== frame.instanceId) continue;
+		const target = toast.focusTarget;
+		if (
+			(replaced && toast.eventType === "action_required") ||
+			(answered && target?.kind === "question_request" && target.requestId === answered)
+		) {
+			dismissToast(toast.id);
+		}
+	}
+	// Process views still need the update.
+	return false;
 }

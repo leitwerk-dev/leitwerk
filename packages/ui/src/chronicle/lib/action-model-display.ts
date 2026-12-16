@@ -3,7 +3,7 @@ import { resolvePromptCacheSwitch } from "@leitwerk-dev/protocol";
 import type {
 	ModelProfileOptionSummary,
 	ProcessActionModelPreview,
-	ProcessActionModelResolutionPreview,
+	ProcessActionModelResolutionSource,
 } from "@leitwerk-dev/protocol/http-contracts";
 
 export interface ActionModelDisplay {
@@ -13,71 +13,33 @@ export interface ActionModelDisplay {
 	switchCostWarningText: string | null;
 }
 
-function findModelProfile(
-	availableProfiles: readonly ModelProfileOptionSummary[],
-	modelProfileId: string | null,
-): ModelProfileOptionSummary | null {
-	if (!modelProfileId) return null;
-	return availableProfiles.find((profile) => profile.id === modelProfileId) ?? null;
-}
+const sourceLabels: Record<ProcessActionModelResolutionSource, string | null> = {
+	action_override: "operator override",
+	launch_override: "launch override",
+	instance_turn_config: "launch turn override",
+	process_config_turn: "config-file turn override",
+	instance_default: "launch default",
+	scoped_purpose_default: "scoped purpose default",
+	process_config_default: "config-file default",
+	catalog_default: "catalog default",
+	marked_default: "a profile marked as default",
+	automatic: "automatic selection",
+	fixed_purpose: "a fixed system model",
+	legacy_persisted: "saved turn selection",
+	persisted_selection: "saved turn selection",
+	none: null,
+};
 
-function describeModel(profile: ModelProfileOptionSummary | null, modelProfileId: string): string {
-	const label = profile?.label?.trim() ?? "";
-	if (label !== "") {
-		const [shortLabel] = label.split(" — ");
-		if (shortLabel?.trim()) return shortLabel.trim();
-	}
-	return modelProfileId;
-}
-
-function describeModelSource(
-	source: Exclude<ProcessActionModelResolutionPreview["source"], null>,
-): string {
-	switch (source) {
-		case "instance_turn_config":
-			return "launch turn override";
-		case "process_config_turn":
-			return "config-file turn override";
-		case "instance_default":
-			return "launch default";
-		case "process_config_default":
-			return "config-file default";
-		case "action_override":
-			return "operator override";
-		case "persisted_selection":
-			return "saved turn selection";
-		case "catalog_default":
-			return "catalog default";
-		case "none":
-			return "unresolved default";
-	}
-}
-
-function emptyDisplay(input: {
-	helperText: string;
-	helperTone: "muted" | "error";
-}): ActionModelDisplay {
+function emptyDisplay(
+	helperText: string,
+	helperTone: ActionModelDisplay["helperTone"] = "error",
+): ActionModelDisplay {
 	return {
 		blankOptionLabel: "Default model",
-		helperText: input.helperText,
-		helperTone: input.helperTone,
+		helperText,
+		helperTone,
 		switchCostWarningText: null,
 	};
-}
-
-function buildUnavailableDisplay(
-	preview: Extract<ProcessActionModelPreview, { kind: "unavailable" }>,
-): ActionModelDisplay {
-	if (preview.unavailableReason === "invalid_action_input") {
-		return emptyDisplay({
-			helperText: "Fill in the action inputs to preview the resolved model.",
-			helperTone: "muted",
-		});
-	}
-	return emptyDisplay({
-		helperText: preview.unavailableMessage ?? "The server couldn't preview the next-turn model.",
-		helperTone: "error",
-	});
 }
 
 export function buildActionModelDisplay(input: {
@@ -88,26 +50,30 @@ export function buildActionModelDisplay(input: {
 }): ActionModelDisplay | null {
 	const preview = input.modelPreview;
 	if (!preview || preview.kind === "not_applicable") return null;
-	if (preview.kind === "unavailable") return buildUnavailableDisplay(preview);
+	if (preview.kind === "unavailable") {
+		return preview.unavailableReason === "invalid_action_input"
+			? emptyDisplay("Fill in the action inputs to preview the resolved model.", "muted")
+			: emptyDisplay(
+					preview.unavailableMessage ?? "The server couldn't preview the next-turn model.",
+				);
+	}
 
 	const resolvedModel = preview.resolvedModel;
-	const selectedModelOverrideValue = trimToNull(input.selectedModelOverrideValue);
 	if (!resolvedModel || resolvedModel.status === "error") {
-		return emptyDisplay({
-			helperText:
-				resolvedModel?.error ?? "The server couldn't resolve the model this action would use.",
-			helperTone: "error",
-		});
+		return emptyDisplay(
+			resolvedModel?.error ?? "The server couldn't resolve the model this action would use.",
+		);
 	}
 	if (resolvedModel.status === "none" || !resolvedModel.modelProfileId) {
-		return emptyDisplay({
-			helperText: "No model is currently resolved for this turn.",
-			helperTone: "muted",
-		});
+		return emptyDisplay("No model is currently resolved for this turn.", "muted");
 	}
 
-	const resolvedProfile = findModelProfile(input.availableProfiles, resolvedModel.modelProfileId);
-	const resolvedModelDescription = describeModel(resolvedProfile, resolvedModel.modelProfileId);
+	const selectedModelOverrideValue = trimToNull(input.selectedModelOverrideValue);
+	const source = sourceLabels[resolvedModel.source ?? "none"];
+	const profiles = new Map(input.availableProfiles.map((profile) => [profile.id, profile]));
+	const describeModel = (id: string) =>
+		profiles.get(id)?.label?.trim().split(" — ")[0]?.trim() || id;
+	const resolvedModelDescription = describeModel(resolvedModel.modelProfileId);
 	const effectiveModelProfileId = selectedModelOverrideValue ?? resolvedModel.modelProfileId;
 	const cacheSwitch = resolvePromptCacheSwitch({
 		context: preview.warmPromptCache,
@@ -120,13 +86,17 @@ export function buildActionModelDisplay(input: {
 	const recommendedProfileId = cacheSwitch.recommendedModelProfileId;
 	const switchCostWarningText = cacheSwitch.switchingModelMayBypassPromptCache
 		? recommendedProfileId
-			? `Switching models may lose prompt-cache reuse, so costs may increase. To keep using the previous model, select ${describeModel(findModelProfile(input.availableProfiles, recommendedProfileId), recommendedProfileId)}.`
+			? `Switching models may lose prompt-cache reuse, so costs may increase. To keep using the previous model, select ${describeModel(recommendedProfileId)}.`
 			: "Switching models may lose prompt-cache reuse, so costs may increase. No equivalent selectable profile is currently available."
 		: null;
 
 	return {
 		blankOptionLabel: `Default · ${resolvedModelDescription}`,
-		helperText: `Resolved model: ${resolvedModelDescription} from ${describeModelSource(resolvedModel.source as Exclude<ProcessActionModelResolutionPreview["source"], null>)}.`,
+		helperText: selectedModelOverrideValue
+			? `Selected for the next turn · ${describeModel(selectedModelOverrideValue)}`
+			: source
+				? `${resolvedModelDescription} from ${source}.`
+				: null,
 		helperTone: "muted",
 		switchCostWarningText,
 	};

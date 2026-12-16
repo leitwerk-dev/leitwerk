@@ -21,7 +21,11 @@ for (const viewport of [
 		await page.setViewportSize(viewport);
 		await page.goto("/account/api-tokens");
 		await expect(page.getByRole("heading", { name: "API tokens", exact: true })).toBeVisible();
-		await expect(page.getByText("Every visitor shares the anonymous token owner")).toBeVisible();
+		const create = page.getByRole("button", { name: "Create shared token", exact: true });
+		await expect(create).toHaveAccessibleDescription(/Every visitor shares.*revoke/);
+		await expect(
+			page.locator("form").getByText("Every visitor shares the anonymous token owner"),
+		).toBeVisible();
 		await page.getByLabel("Expiration", { exact: true }).selectOption("date");
 		const customExpiration = page.getByLabel("Expiration date and time (local time)");
 		await expect(customExpiration).toBeVisible();
@@ -33,7 +37,7 @@ for (const viewport of [
 		await expect(customExpiration).toHaveValue("2026-10-01T09:30");
 		await page.getByLabel("Name", { exact: true }).fill(`${viewport.name} canary`);
 		await page.getByLabel("Expiration", { exact: true }).selectOption("canary");
-		await page.getByRole("button", { name: "Create token", exact: true }).click();
+		await create.click();
 		await expect(page.getByRole("heading", { name: "Save your token now" })).toBeVisible();
 		await expect(page.getByRole("heading", { name: "Save your token now" })).toBeFocused();
 		await expect(page.getByRole("heading", { name: "Save your token now" })).toBeInViewport();

@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	fetchInstalledSkillDetail,
+	fetchSkillDetail,
 	fetchSkills,
 	refreshSkills,
 	registerSkill,
@@ -85,7 +86,9 @@ function catalog() {
 	};
 }
 
-function mountSubject(props: { detailKind?: string; skillId?: string } = {}) {
+function mountSubject(
+	props: { detailKind?: string; repositoryId?: string; skillId?: string } = {},
+) {
 	return mountTest(SkillsPage, props).target;
 }
 
@@ -106,6 +109,80 @@ afterEach(async () => {
 });
 
 describe("SkillsPage", () => {
+	it.each([
+		{ repositories: [], message: "No skill repositories are configured" },
+		{
+			repositories: [{ ...catalog().repositories[0], error: "Cannot read upstream" }],
+			message: "Skill repository refresh failed",
+		},
+		{
+			repositories: [{ ...catalog().repositories[0], lastRefreshedAt: null }],
+			message: "The skill catalog needs a refresh",
+		},
+		{ repositories: catalog().repositories, message: "No remote skills were discovered" },
+	])("explains an empty catalog without sending the operator to an empty view: $message", async ({
+		repositories,
+		message,
+	}) => {
+		vi.mocked(fetchSkills).mockResolvedValue({
+			repositories,
+			availableSkills: [],
+			installedSkills: [],
+		});
+		const target = mountSubject();
+		await flush();
+		expect(target.textContent).toContain(message);
+		expect(target.textContent).not.toContain("Browse available skills");
+	});
+
+	it("offers only installable candidates and clears unrelated filters on the way there", async () => {
+		vi.mocked(fetchSkills).mockResolvedValue({
+			...catalog(),
+			installedSkills: [],
+			availableSkills: [remote, { ...remote, id: "gone", label: "Retired candidate", stale: true }],
+		});
+		const target = mountSubject();
+		await flush();
+		const search = target.querySelector<HTMLInputElement>('input[type="search"]');
+		if (!search) throw new Error("Missing skill search");
+		search.value = "unrelated";
+		search.dispatchEvent(new Event("input", { bubbles: true }));
+		await flush();
+		click(
+			[...target.querySelectorAll("button")].find((item) =>
+				item.textContent?.includes("Browse available skills"),
+			) ?? null,
+		);
+		await flush();
+		expect(search.value).toBe("");
+		expect(target.textContent).toContain("Review changes");
+		expect(target.textContent).not.toContain("Retired candidate");
+	});
+
+	it("keeps conflicting skills out of the ready count and shows why they cannot be installed", async () => {
+		const conflict = { ...remote, conflict: true };
+		vi.mocked(fetchSkills).mockResolvedValue({ ...catalog(), availableSkills: [conflict] });
+		vi.mocked(fetchSkillDetail).mockResolvedValue({
+			...conflict,
+			processes: [],
+			skillMarkdown: "",
+		});
+		const target = mountSubject({
+			detailKind: "available",
+			repositoryId: "shared",
+			skillId: "review",
+		});
+		await flush();
+		expect(target.querySelector('[data-catalog-view="available"] span')?.textContent).toBe("0");
+		expect(target.querySelector("tbody")).toBeNull();
+		expect(target.querySelector("aside header")?.textContent).toContain("ID conflict");
+		expect(target.querySelector<HTMLButtonElement>(".detail-actions button")?.disabled).toBe(true);
+		choose(target.querySelectorAll("select")[1] ?? null, "all");
+		await flush();
+		expect(target.querySelector("tbody")?.textContent).toContain("ID conflict");
+		expect(target.querySelector("tbody")?.textContent).not.toContain("Available");
+	});
+
 	it("shows bundled skills and their instructions without install or remove actions", async () => {
 		const bundled = {
 			...installed,
@@ -124,7 +201,7 @@ describe("SkillsPage", () => {
 		const target = mountSubject({ detailKind: "installed", skillId: "writing" });
 		await flush();
 		expect(target.textContent).toContain("Bundled");
-		expect(target.textContent).toContain("example-skills");
+		expect(target.querySelector("tbody")?.textContent?.match(/example-skills/g)).toHaveLength(1);
 		expect(target.textContent).toContain("automatically available to every AI step");
 		expect(target.textContent).toContain("Automatic");
 		expect(target.textContent).not.toContain("Revision history");

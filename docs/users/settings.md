@@ -5,7 +5,7 @@ Use **Settings** in the sidebar to change shared defaults, such as which AI mode
 ## Edit or reset settings
 
 1. Open **Instance** to change a default for the whole installation. To customize a repository, open **Repositories**, find it by name, and select its row. Other tabs may be available for groups such as issue-tracker projects.
-2. Check the **Effective value** to see what Leitwerk uses now and where it comes from.
+2. On a small screen, look below each name and status for linked repositories or settings. Check the **Effective value** to see what Leitwerk uses now and where it comes from.
 3. Choose **Override** or **Edit override**, enter the new value, then choose **Save override**.
 4. To remove a customization, choose **Use inherited value**. A repository without its own value uses the broader setting.
 

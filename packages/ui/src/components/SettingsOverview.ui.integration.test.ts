@@ -37,7 +37,13 @@ it("filters effective mappings, searches repository labels, and keeps resolution
 			{
 				subjectId: "component-0",
 				customized: [],
-				mapping: [{ value: "catalog-repository", label: "example/catalog · primary / HTTPS" }],
+				mapping: [
+					{ value: "catalog-repository", label: "example/catalog · primary / HTTPS" },
+					{
+						value: JSON.stringify({ origin: "https://code.example.test", projectId: 48 }),
+						label: "example/shop · primary / HTTPS",
+					},
+				],
 				errors: [],
 			},
 			{ subjectId: "component-1", customized: [], mapping: [], errors: [] },
@@ -63,6 +69,12 @@ it("filters effective mappings, searches repository labels, and keeps resolution
 		},
 	});
 	await vi.waitFor(() => expect(document.body.textContent).toContain("1 of 3 components mapped"));
+	expect(document.body.textContent).toContain("example/catalog");
+	const link = document.querySelector('a[href="https://code.example.test/projects/48"]');
+	expect(link?.getAttribute("aria-label")).toBe(
+		"External project: example/shop (opens in a new tab)",
+	);
+	expect(link?.textContent).toContain("example/shop↗");
 	button("Unmapped").click();
 	await tick();
 	expect([...document.querySelectorAll("tbody tr")].map((row) => row.textContent)).toEqual([
@@ -82,6 +94,10 @@ it("filters effective mappings, searches repository labels, and keeps resolution
 	window.dispatchEvent(new Event("leitwerk:settings-changed"));
 	await vi.waitFor(() => expect(fetchSettingsOverview).toHaveBeenCalledTimes(2));
 	expect(search.value).toBe("example/catalog");
+	search.value = "all";
+	search.dispatchEvent(new Event("input", { bubbles: true }));
+	await tick();
+	expect(document.querySelector("tbody tr")).toBeNull();
 });
 it("uses default/customized filters for repository and other scopes without mapping metadata", async () => {
 	navigate("/settings?scope=component-0&view=overview&filter=defaults");

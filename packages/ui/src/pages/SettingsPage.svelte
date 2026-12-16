@@ -260,6 +260,7 @@ button:focus-visible { outline: 2px solid var(--chronicle-accent); outline-offse
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 700px) { .editor-open header, .editor-open .scope-tabs { display: none; } }
 @media (max-width: 600px) {
-	.scope-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .25rem .75rem; }
+	.scope-tabs { gap: .25rem; }
+	.scope-tabs button { flex: 1 1 auto; padding: .75rem .375rem; font-size: var(--type-body-sm); }
 }
 </style>

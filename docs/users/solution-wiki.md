@@ -2,6 +2,8 @@
 
 A solution wiki keeps reusable guidance from processes working on the same topic, such as an epic. Each entry explains where a solution applies and points to the evidence behind it.
 
+If the list is empty, choose **Browse process types**. Only processes linked to a shared topic can populate the list. For example, a process that recognizes an epic link can share a wiki across tickets in that epic.
+
 ## Find guidance for a topic
 
 1. Open **Solution wikis** in the sidebar and choose a topic. If a process is linked to a topic, you can also open **Solution wiki** from its header.

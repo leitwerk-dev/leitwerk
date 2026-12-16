@@ -513,6 +513,8 @@ export type WsPayloadByType = {
 	"process.event": {
 		/** @internal */
 		eventType: string;
+		/** Identifies the answered request for question_answered events. @internal */
+		questionRequestId?: string;
 		/** @internal */
 		level: string;
 		/** @internal */

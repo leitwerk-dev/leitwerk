@@ -4364,6 +4364,40 @@ describe("ProcessDetailPage", () => {
 		);
 	});
 
+	it("distinguishes same-name repositories beside the approval button without exposing credentials or local directories", async () => {
+		const detail = createSplitApprovalDetail();
+		const repo = {
+			repoLocatorKind: "remote_url" as const,
+			baseBranch: "main",
+			workBranch: null,
+			externalId: null,
+			externalUrl: null,
+			pipelineStatus: null,
+		};
+		detail.launchConfiguration = {
+			...emptyLaunchConfiguration(),
+			projects: [
+				{
+					...repo,
+					key: "checkout",
+					repoLocator: "https://user:example@git.example.test/store/api.git?ref=ignored",
+				},
+				{ ...repo, key: "billing", repoLocator: "git@git.example.test:billing/api.git" },
+				{ ...repo, key: "east", repoLocatorKind: "local_path", repoLocator: "/private/east/notes" },
+				{ ...repo, key: "west", repoLocatorKind: "local_path", repoLocator: "/private/west/notes" },
+			],
+		};
+
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		const scope = target.querySelector('[data-section="leaf-outcome-actions"]')?.textContent;
+		expect(scope).toContain("store/api → main");
+		expect(scope).toContain("billing/api → main");
+		expect(scope).toContain("east · notes → main");
+		expect(scope).toContain("west · notes → main");
+		expect(scope).not.toMatch(/user:example|git@|ref=ignored|\/private\//);
+	});
+
 	it("approves immediately with defaults, locks conflicting actions, and confirms after refresh", async () => {
 		const detail = createSplitApprovalDetail();
 		const pending = Promise.withResolvers<{ kind: "success"; warning: string }>();

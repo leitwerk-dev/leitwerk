@@ -8,7 +8,9 @@ A skill gives the AI instructions for a task. For example, a review skill can te
 2. Search for the skill or narrow the list by repository. Open the skill and read **Instructions** to see what it asks the AI to do.
 3. Click **Install skill**. Find the skill under **Installed**.
 
-If a published skill or update is missing, open **Repositories** and click **Refresh all** to check the configured sources.
+If nothing is installed yet, **Browse available skills** opens the remote skills you can install. If there are no repositories, ask an administrator to configure one.
+
+If a published skill or update is missing, open **Repositories** and click **Refresh all** to check the configured sources. The **Ready to install** filter excludes installed revisions, conflicting IDs and skills missing from the latest successful refresh. Choose **All states** to inspect ID conflicts or **No longer available** to find missing entries.
 
 ## Use a skill on a new run
 

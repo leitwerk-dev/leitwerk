@@ -233,11 +233,11 @@ async function useLatestRevision() {
 </script>
 
 <section class="setting-field" aria-labelledby={`${inputId}-heading`}>
-	<div class="field-heading">
-		<div><h3 id={`${inputId}-heading`}>{field.form.label}</h3>{#if field.form.description}<p class="description">{field.form.description}</p>{/if}</div>
-		{#if !editing}<button id={`${inputId}-edit`} type="button" onclick={begin} disabled={busy}>{activeOverride ? "Edit override" : "Override"}</button>{/if}
+	<h3 id={`${inputId}-heading`}>{field.form.label}</h3>{#if field.form.description}<p class="description">{field.form.description}</p>{/if}
+	<div class="effective">
+		<div class="value"><span class="source">Effective value · {sources(field.effective)}</span><p class:multiline-value={field.form.control === "textarea" || field.form.control === "named-selection-list"}>{field.effective ? (field.form.control === "multiselect" ? formatSelection(field.effective.value) : format(field.effective.value)) : "Unavailable"}</p></div>
+		{#if !editing}<button id={`${inputId}-edit`} type="button" aria-describedby={`${inputId}-heading`} onclick={begin} disabled={busy}>{activeOverride ? "Edit override" : "Override"}</button>{/if}
 	</div>
-	<div class="effective"><span class="source">Effective value · {sources(field.effective)}</span><p class:multiline-value={field.form.control === "textarea" || field.form.control === "named-selection-list"}>{field.effective ? (field.form.control === "multiselect" ? formatSelection(field.effective.value) : format(field.effective.value)) : "Unavailable"}</p></div>
 	{#if field.error}<p class="error" role="alert">{field.error}</p>{/if}
 	{#if editing}
 		<form onsubmit={(event) => { event.preventDefault(); void save(); }}>
@@ -290,12 +290,13 @@ async function useLatestRevision() {
 
 <style>
 .setting-field { padding: 1.4rem 0; border-top: 1px solid var(--chronicle-border); }
-.field-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
 h3 { margin: 0; font-size: var(--type-body-lg); }
 p { margin: .5rem 0; line-height: 1.5; overflow-wrap: anywhere; }
 .description { color: var(--chronicle-text-muted); max-width: 65ch; font-size: var(--type-body-sm); }
 .source { color: var(--chronicle-text-muted); font-size: var(--type-caption); }
-.effective { margin-top: .75rem; }
+.effective { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin-top: .75rem; }
+.value { min-width: 0; flex: 1 1 16rem; }
+.effective button { flex-shrink: 0; }
 .effective p { margin-top: .25rem; }
 .multiline-value { white-space: pre-wrap; }
 form { margin: 1rem 0; display: grid; gap: .65rem; }
@@ -318,5 +319,5 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .inherit { margin-top: .5rem; }
 .error { color: var(--chronicle-danger); }
 .notice { color: var(--chronicle-success); }
-@media (max-width: 600px) { .field-heading { flex-direction: column; gap: .5rem; } }
+@media (max-width: 600px) { .value { flex-basis: 100%; } }
 </style>

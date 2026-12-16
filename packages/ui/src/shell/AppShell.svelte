@@ -28,27 +28,51 @@ interface Props {
 	actor: Actor;
 }
 
-const homeShortcutItems: readonly KeyboardShortcutItem[] = [
-	{ keys: ["←", "↑", "↓", "→"], label: "Navigate process types" },
-	{ keys: ["Enter", "Space"], label: "Open setup / jump into the setup form" },
+const pageTitles: Record<Route["page"], string> = {
+	dashboard: "Dashboard",
+	home: "Start a process",
+	processes: "All processes",
+	"process-detail": "Process detail",
+	"future-launch-detail": "Scheduled launch",
+	settings: "Settings",
+	"api-tokens": "API tokens",
+	watchers: "Watchers",
+	skills: "Skills",
+	wiki: "Solution wikis",
+};
+
+const pageShortcuts: Partial<Record<Route["page"], readonly KeyboardShortcutItem[]>> = {
+	home: [
+		{ keys: ["/"], label: "Focus process type search" },
+		{ keys: ["←", "↑", "↓", "→"], label: "Move between process types" },
+		{ keys: ["Enter", "Space"], label: "Open the selected setup" },
+	],
+	processes: [{ keys: ["/"], label: "Focus process search" }],
+	"process-detail": [
+		{ keys: ["↑", "↓"], label: "Move between steps" },
+		{ keys: ["."], label: "Jump to latest" },
+		{ keys: ["i"], label: "Toggle process info" },
+		{ keys: ["r"], label: "Open reasoning details" },
+	],
+	settings: [
+		{ keys: ["←", "→"], label: "Move between settings tabs" },
+		{ keys: ["Home", "End"], label: "Focus the first or last tab" },
+		{ keys: ["Enter", "Space"], label: "Open the focused tab" },
+	],
+	skills: [{ keys: ["/"], label: "Focus skill search" }],
+};
+
+const setupShortcuts = [
+	{ keys: ["Enter"], label: "Focus the first setup field" },
 	{ keys: ["Esc"], label: "Back to process types" },
-	{ keys: ["?"], label: "Toggle shortcuts" },
 ];
-
-const browseShortcutItems: readonly KeyboardShortcutItem[] = [
-	{ keys: ["/"], label: "Focus process search" },
-	{ keys: ["?"], label: "Toggle shortcuts" },
+const skillDetailShortcuts = [
+	{ keys: ["←", "→"], label: "Switch tabs in skill details" },
+	{ keys: ["Esc"], label: "Close skill details or cancel removal" },
 ];
-
-const watcherShortcutItems: readonly KeyboardShortcutItem[] = [
-	{ keys: ["?"], label: "Toggle shortcuts" },
-];
-
-const processShortcutItems: readonly KeyboardShortcutItem[] = [
-	{ keys: ["↑", "↓"], label: "Move between steps" },
-	{ keys: ["."], label: "Jump to latest" },
-	{ keys: ["i"], label: "Toggle process info" },
-	{ keys: ["r"], label: "Open reasoning details" },
+const sharedShortcuts = [
+	{ keys: ["Tab"], label: "Move to the next control" },
+	{ keys: ["Shift", "Tab"], label: "Move to the previous control" },
 	{ keys: ["?"], label: "Toggle shortcuts" },
 ];
 
@@ -127,50 +151,14 @@ $effect(() => {
 	};
 });
 
-const processShortcutHelp = {
-	title: "Process detail",
-	description:
-		"Quick reference for moving through the turn rail and returning to the latest activity.",
-	items: processShortcutItems,
-};
-const shortcutHelpByPage: Partial<Record<Route["page"], typeof processShortcutHelp>> = {
-	dashboard: {
-		title: "Dashboard",
-		description: "Quick reference for reviewing work and system health.",
-		items: watcherShortcutItems,
-	},
-	settings: { ...processShortcutHelp, title: "Settings" },
-	"api-tokens": { ...processShortcutHelp, title: "API tokens", items: watcherShortcutItems },
-	home: {
-		title: "Start a process",
-		description:
-			"Quick reference for choosing a process type, opening setup, and returning to the process gallery.",
-		items: homeShortcutItems,
-	},
-	processes: {
-		title: "All processes",
-		description: "Quick reference for searching and filtering process records.",
-		items: browseShortcutItems,
-	},
-	watchers: {
-		title: "Watchers",
-		description: "Quick reference for reviewing configured watcher registrations.",
-		items: watcherShortcutItems,
-	},
-	skills: {
-		title: "Skills",
-		description: "Quick reference for browsing, registering, and maintaining skills.",
-		items: watcherShortcutItems,
-	},
-	"future-launch-detail": {
-		title: "Scheduled launch",
-		description: "Quick reference for reviewing or editing a scheduled launch.",
-		items: watcherShortcutItems,
-	},
-};
-const shortcutHelp = $derived(shortcutHelpByPage[route.page] ?? processShortcutHelp);
+const currentShortcuts = $derived.by(() => {
+	if (route.page === "home" && route.params.launcher) return setupShortcuts;
+	if (route.page === "skills" && route.params.skillId) return skillDetailShortcuts;
+	return pageShortcuts[route.page] ?? [];
+});
 const shortcutHelpItems = $derived([
-	...shortcutHelp.items,
+	...currentShortcuts,
+	...sharedShortcuts,
 	...$browserUiExtensionShortcutHelpItems,
 ]);
 
@@ -326,8 +314,8 @@ $effect(() => {
 
 <KeyboardShortcutsModal
 	open={$keyboardShortcutHelpOpen}
-	title={shortcutHelp.title}
-	description={shortcutHelp.description}
+	title={pageTitles[route.page]}
+	description="Keyboard shortcuts are available outside text fields and menus."
 	items={shortcutHelpItems}
 	onClose={closeKeyboardShortcutHelp}
 />
