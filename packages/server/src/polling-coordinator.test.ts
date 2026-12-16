@@ -49,6 +49,21 @@ describe("polling coordinator", () => {
 		}
 	});
 
+	it("treats a scheduled read cancelled by shutdown as a clean stop", async () => {
+		const log = logger();
+		const coordinator = createPollingCoordinator(log);
+		coordinator.create({
+			...registration,
+			pollOnce: (signal) =>
+				new Promise<PollResult>((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+				}),
+		});
+		coordinator.start();
+		await expect(coordinator.stop()).resolves.toBeUndefined();
+		expect(log.error).not.toHaveBeenCalled();
+	});
+
 	it("rejects duplicate and late registrations", async () => {
 		const coordinator = createPollingCoordinator(logger());
 		const poller = { ...registration, pollOnce: async () => emptyPollResult() };
@@ -67,7 +82,7 @@ describe("polling coordinator", () => {
 		const log = logger();
 		const pending = Promise.withResolvers<PollResult>();
 		const result = { ...emptyPollResult(), errors: ["repo#16:launch_failed"] };
-		const pollOnce = vi.fn(() => pending.promise);
+		const pollOnce = vi.fn((_signal?: AbortSignal) => pending.promise);
 		const coordinator = createPollingCoordinator(log);
 		const poller = coordinator.create({ ...registration, pollOnce });
 		try {
@@ -78,9 +93,12 @@ describe("polling coordinator", () => {
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(pollOnce).toHaveBeenCalledTimes(1);
 			expect(coordinator.hasRunning()).toBe(true);
+			const signal = pollOnce.mock.calls[0][0];
+			expect(signal?.aborted).toBe(false);
 
 			const stopped = vi.fn();
 			const stopping = coordinator.stop().then(stopped);
+			expect(signal?.aborted).toBe(true);
 			await vi.advanceTimersByTimeAsync(0);
 			expect(stopped).not.toHaveBeenCalled();
 			pending.resolve(result);

@@ -479,6 +479,8 @@ export interface WorkerCleanupCompletedPayload {
 export interface WorkerFailedPayload {
 	state: string;
 	errorCode: string;
+	/** Earliest permitted provider startup retry in Unix milliseconds. @internal */
+	retryAt?: number;
 	message: string;
 	errorClass: string;
 	selectedTurnId?: string | null;

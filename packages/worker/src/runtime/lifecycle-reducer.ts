@@ -144,7 +144,7 @@ export type WorkerRuntimeCommand =
 	| { kind: "cleanup" }
 	| { kind: "arm_timer"; name: WorkerTimerName; delayMs: number; correlation: string }
 	| { kind: "cancel_timer"; name: WorkerTimerName }
-	| { kind: "close_transport" }
+	| { kind: "close_transport"; waitForPeer?: boolean }
 	| { kind: "exit"; code: number };
 
 export type WorkerRuntimeOutput =
@@ -386,7 +386,7 @@ function finishFatal(
 ): { state: WorkerRuntimeStateMachine; outputs: WorkerRuntimeOutput[] } {
 	const outputs: WorkerRuntimeOutput[] = [
 		protocol("worker.failed", fatal.payload),
-		{ kind: "close_transport" },
+		{ kind: "close_transport", waitForPeer: true },
 	];
 	if (fatal.exitCode !== undefined) outputs.push({ kind: "exit", code: fatal.exitCode });
 	return {

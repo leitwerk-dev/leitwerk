@@ -59,6 +59,11 @@ tests can provide it explicitly using `LocalGitHubAdapter.reviewClient()`. The
 optional provider clock changes polling eligibility; it does not bypass event
 correlation.
 
+The optional `AbortSignal` passed to `client(profile, signal)` covers every
+request made by that client, including pagination and authorization checks.
+Use a separate client for each cancellable operation. Custom adapters should
+propagate the signal to their reads and stop fetching pages after cancellation.
+
 Check observations record pending, success, and failure independently of event firing filters. Each observation names its revision; failed checks include names and run links. Refresh failures retain the last successful observation. Delayed writes carry the captured subscription generation. Existing firing filters and deduplication remain unchanged.
 
 ## Merge conflicts and outdated bases

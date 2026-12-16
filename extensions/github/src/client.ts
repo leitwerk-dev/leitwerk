@@ -230,7 +230,10 @@ async function rateLimited(response: Response) {
 /** @public */
 export class GitHubClient extends RepositoryHttpClient {
 	/** @internal */
-	constructor(/** @internal */ readonly profile: GitHubProfile) {
+	constructor(
+		/** @internal */ readonly profile: GitHubProfile,
+		/** @internal */ private readonly operationSignal?: AbortSignal,
+	) {
 		super("GitHub", profile.apiBaseUrl, {
 			Accept: "application/vnd.github+json",
 			Authorization: `Bearer ${profile.token}`,
@@ -238,12 +241,17 @@ export class GitHubClient extends RepositoryHttpClient {
 		});
 	}
 
+	private requestSignal(signal: AbortSignal) {
+		this.operationSignal?.throwIfAborted();
+		return this.operationSignal ? AbortSignal.any([this.operationSignal, signal]) : signal;
+	}
+
 	/** @internal */
 	protected override rawResponse(path: string, init: RequestInit = {}): Promise<Response> {
 		return super.rawResponse(path, {
 			...init,
 			redirect: "error",
-			signal: init.signal ?? AbortSignal.timeout(30_000),
+			signal: this.requestSignal(init.signal ?? AbortSignal.timeout(30_000)),
 		});
 	}
 
@@ -1015,9 +1023,8 @@ export class GitHubClient extends RepositoryHttpClient {
 		job: number,
 		signal?: AbortSignal,
 	): Promise<{ text: string; truncated: boolean }> {
-		const timeout = signal
-			? AbortSignal.any([signal, AbortSignal.timeout(30000)])
-			: AbortSignal.timeout(30000);
+		const deadline = AbortSignal.timeout(30_000);
+		const timeout = this.requestSignal(signal ? AbortSignal.any([signal, deadline]) : deadline);
 		let response = await fetch(
 			`${this.profile.apiBaseUrl}${this.repositoryPath(owner, repo)}/actions/jobs/${job}/logs`,
 			{
@@ -1034,6 +1041,7 @@ export class GitHubClient extends RepositoryHttpClient {
 			if (location.protocol !== "https:" || location.username || location.password)
 				throw new Error("Invalid GitHub log download URL");
 			await response.body?.cancel();
+			timeout.throwIfAborted();
 			// Signed storage URLs must never receive the GitHub credential.
 			response = await fetch(location, { redirect: "error", signal: timeout });
 		}

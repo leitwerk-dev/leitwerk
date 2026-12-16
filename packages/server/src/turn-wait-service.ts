@@ -1,8 +1,9 @@
-import { assertRepoLocator } from "@leitwerk-dev/domain";
+import { assertRepoLocator, type ProcessInstance, type ProcessProject } from "@leitwerk-dev/domain";
 import {
 	type InitialProcessBinding,
 	RetryableWaitError,
 	type TurnWaitContext,
+	type TurnWaitPredicate,
 } from "@leitwerk-dev/process-sdk";
 import type { CommitMessageConfig } from "./config/config-types.js";
 import type { RepositoryBundle } from "./db/repositories.js";
@@ -76,6 +77,27 @@ export function createTurnWaitService(deps: TurnWaitServiceDeps) {
 		const predicate = turnWaitPredicate(deps.processGraphs, process);
 		if (!predicate) return;
 		const projects = deps.projects.listByInstance(instanceId);
+		const decision = await readCondition(process, projects, predicate, wait.initialSelection);
+		if (stopped) return;
+		await deps.commands.run(ResolveTurnWait, {
+			instanceId,
+			waitId: wait.id,
+			revision: wait.revision,
+			paramsJson: process.paramsJson,
+			stateJson: process.stateJson,
+			projectsJson: JSON.stringify(projects),
+			...decision,
+			now: now(),
+			pollIntervalMs: interval,
+		});
+	}
+
+	async function readCondition(
+		process: ProcessInstance,
+		projects: ProcessProject[],
+		predicate: TurnWaitPredicate,
+		initialSelection = false,
+	) {
 		const controller = new AbortController();
 		controllers.add(controller);
 		let state: unknown;
@@ -122,7 +144,7 @@ export function createTurnWaitService(deps: TurnWaitServiceDeps) {
 				result = value.kind;
 				message = value.message.slice(0, 2000);
 			} else if (value?.kind === "bind") {
-				if (!wait.initialSelection || projects.length || !value.binding.projects.length)
+				if (!initialSelection || projects.length || !value.binding.projects.length)
 					throw new Error(
 						"Initial repository binding requires an unstarted process without projects",
 					);
@@ -167,21 +189,7 @@ export function createTurnWaitService(deps: TurnWaitServiceDeps) {
 			if (onAbort) controller.signal.removeEventListener("abort", onAbort);
 			controllers.delete(controller);
 		}
-		if (stopped) return;
-		await deps.commands.run(ResolveTurnWait, {
-			instanceId,
-			waitId: wait.id,
-			revision: wait.revision,
-			paramsJson: process.paramsJson,
-			stateJson: process.stateJson,
-			projectsJson: JSON.stringify(projects),
-			nextStateJson,
-			initialBinding,
-			result,
-			message,
-			now: now(),
-			pollIntervalMs: interval,
-		});
+		return { result, message, nextStateJson, initialBinding };
 	}
 
 	function check(instanceId: string): Promise<void> {
@@ -198,6 +206,20 @@ export function createTurnWaitService(deps: TurnWaitServiceDeps) {
 
 	return {
 		check,
+		// An observed retry needs a positive check against the unchanged snapshot.
+		// Never queue a future wake-up or commit new state on its behalf.
+		async readyForRetry(process: ProcessInstance, projects: ProcessProject[]) {
+			const predicate = turnWaitPredicate(deps.processGraphs, process);
+			if (!predicate) return true;
+			let ready = false;
+			await schedule(async () => {
+				const decision = await readCondition(process, projects, predicate);
+				ready =
+					decision.result === "ready" &&
+					(decision.nextStateJson === undefined || decision.nextStateJson === process.stateJson);
+			});
+			return !stopped && ready;
+		},
 		hasPending: () => running.size > 0,
 		async poll() {
 			const errors: string[] = [];

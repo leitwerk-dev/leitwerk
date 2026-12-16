@@ -4,7 +4,7 @@ import type {
 	TurnStartRecord,
 	TurnStartRecordState,
 } from "@leitwerk-dev/domain";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
 import { generateId, mappedItemRef, now } from "./repo-helpers.js";
@@ -62,6 +62,27 @@ export function createTurnStartRecordRepo(db: LeitwerkDb) {
 		getById(id: string): TurnStartRecord | null {
 			const value = db.select().from(s.turnStartRecords).where(eq(s.turnStartRecords.id, id)).get();
 			return value ? map(value) : null;
+		},
+		/** @internal */
+		listCurrentBootstrapFailures(processId: string) {
+			const start = s.turnStartRecords;
+			const process = s.processInstances;
+			return db
+				.select({ instanceId: process.id, startRecordId: start.id, turnId: start.turnId })
+				.from(process)
+				.innerJoin(start, eq(process.currentWorkerStartId, start.id))
+				.where(
+					and(
+						eq(process.processId, processId),
+						eq(process.lifecycleStatus, "error"),
+						eq(process.id, start.instanceId),
+						eq(process.selectedTurnId, start.turnId),
+						isNull(start.recoveryTurnRecordId),
+						isNull(start.continuationJson),
+						sql`json_extract(${start.stateJson}, '$.kind') = 'bootstrap_failed'`,
+					),
+				)
+				.all();
 		},
 		/** @internal */
 		listCurrentPreparationFailures() {

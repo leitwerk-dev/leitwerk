@@ -1,6 +1,49 @@
 import { asUnknownRecord, isTurnFailureCode } from "@leitwerk-dev/domain";
-import type { CurrentTurnFailureEvidence } from "@leitwerk-dev/process-sdk";
+import type {
+	CurrentStartupFailureEvidence,
+	CurrentTurnFailureEvidence,
+} from "@leitwerk-dev/process-sdk";
 import type { RepositoryBundle } from "./db/repositories.js";
+import { automaticStartupRecovery, startupRetryState } from "./startup-retry-policy.js";
+
+/** Report the same budget as the engine without reserving or accepting a turn. @internal */
+export function inspectCurrentStartupFailure(
+	deps: Pick<RepositoryBundle, "processes" | "turnStarts" | "events">,
+	instanceId: string,
+): CurrentStartupFailureEvidence | null {
+	const process = deps.processes.getById(instanceId);
+	if (process?.lifecycleStatus !== "error" || process.currentExecution?.kind !== "worker_start")
+		return null;
+	const start = deps.turnStarts.getById(process.currentExecution.id);
+	if (
+		start?.state.kind !== "bootstrap_failed" ||
+		start.instanceId !== instanceId ||
+		start.turnId !== process.selectedTurnId ||
+		start.recoveryTurnRecordId ||
+		start.continuation
+	)
+		return null;
+	const retry =
+		start.state.automaticRetry ??
+		startupRetryState(
+			start,
+			deps.turnStarts.listByInstance(instanceId),
+			deps.events.listByInstanceEventTypes(instanceId, ["startup_retry_scheduled"], -1),
+		);
+	const original =
+		retry.episodeStartRecordId === start.id
+			? start
+			: deps.turnStarts.getById(retry.episodeStartRecordId);
+	if (!original || original.instanceId !== instanceId || original.turnId !== start.turnId)
+		return null;
+	return {
+		startRecordId: start.id,
+		turnId: start.turnId,
+		code: start.state.code,
+		episodeStartedAt: original.createdAt,
+		automaticRetry: automaticStartupRecovery(start, retry),
+	};
+}
 
 /** Read server-verified evidence for the currently parked accepted failed turn attempt. @internal */
 export function inspectCurrentTurnFailure(

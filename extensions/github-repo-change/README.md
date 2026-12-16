@@ -63,6 +63,58 @@ comments without closing the issue. Source cancellation aborts waiting delivery;
 terminal PR reconciliation takes precedence. UI-origin processes never need a
 source issue.
 
+## Recovery after a failed repair startup
+
+The server can check a tracked PR after a rebase, review or CI repair failed
+before the worker accepted the turn. This check runs independently of issue
+discovery. Both controls default to `off`. Start in `report` mode to see decisions
+in the server log without scheduling work or changing issues.
+
+```yaml
+extensions:
+  github-repo-change:
+    startup_recovery:
+      terminal: report
+      retry: report
+```
+
+Set `apply_from` to the rollout time as a quoted ISO timestamp with a time zone
+before switching either control to `apply`. Keep that timestamp stable across
+restarts. Earlier startup episodes remain in report mode. Review those cases
+individually. Switch either control back to `report` or `off` to stop its actions.
+
+- `terminal` routes confirmed merges and unmerged closures to Deliver, even if
+  the head changed or startup retries ran out. Deliver checks the PR again before
+  writing to the issue. If the PR reopened, changed head or changed merge status,
+  delivery stops for review. Retrying Deliver reuses the recorded outcome and
+  write receipts. Retry only if the PR is closed at the recorded head with the
+  same merge status. If the outcome has changed, review the process manually.
+  For an issue launch, also reconcile the source issue. A UI launch has no
+  source issue. For either launch type, changes on GitHub leave the outcome
+  recorded in Leitwerk unchanged.
+- `retry` covers open PRs for the first 15 minutes of the startup episode. It
+  checks the issue trigger and actor for issue launches. A changed revision,
+  resolved conflict, superseded check or changed review batch returns to normal
+  delivery checks even during a provider delay. A current repair can retry
+  only when the server classifies the failure as temporary and its deadline
+  has elapsed. Recovery checks the PR again after reading repair evidence.
+  If the model is unavailable, the original failure stays under observation
+  and a later poll checks the PR again before retrying. The shared budget
+  allows three starts in total, with waits of at least 30 and 60 seconds. The server
+  checks the 15-minute window again under the process lock before reserving a
+  retry or returning an open PR to delivery checks.
+
+The profile, bound project, PR URL, branches and `Leitwerk process` line must
+match. Cancellation, missing authorization or unverifiable data leaves the
+process parked for review. The server checks up to ten due starts every 15
+seconds. It logs changes in disposition with the process, start, PR, start
+count and startup episode age. Each observation has 30 seconds for all its
+GitHub reads. Shutdown cancels pending reads. Failed reads back off with
+jitter up to 15 minutes.
+Historical open PRs and read-only terminal reports use a 15-minute interval.
+A warning at exhaustion leaves terminal checks active. An accepted repair,
+active work or an operator decision remains untouched.
+
 ## Composition
 
 The default extension requires Docker. Trusted local compositions can use

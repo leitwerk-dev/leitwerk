@@ -820,6 +820,8 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			},
 			afterSuccessHooks,
 			isNewTurnBlocked: (instanceId) => isNewTurnBlocked(instanceId),
+			checkRetryReadiness: (process, projects): Promise<boolean> =>
+				turnWaitService.readyForRetry(process, projects),
 			prepareTurnStarts: (...args) =>
 				prepareCreatedTurnStarts(
 					{

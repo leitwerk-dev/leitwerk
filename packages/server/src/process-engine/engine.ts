@@ -16,7 +16,7 @@ import {
 	UpdateProductRefs,
 	UpdateSemanticRefs,
 } from "./ops/lifecycle-ops.js";
-import { ApplyProcessObservation } from "./ops/process-observation.js";
+import { ApplyProcessObservation, observationSuperseded } from "./ops/process-observation.js";
 import { RetryFailedTurn } from "./ops/retry-failed-turn.js";
 import { AutomaticRetryStartup, RetryStartup } from "./ops/retry-startup.js";
 import { TurnFailed } from "./ops/turn-failed.js";
@@ -24,7 +24,7 @@ import { TurnOutcome } from "./ops/turn-outcome.js";
 import { RetryTurnWait } from "./ops/turn-wait.js";
 import { WorkerFailure } from "./ops/worker-failure.js";
 import { createEngineRunner } from "./runner.js";
-import { pendingTurnWait } from "./turn-wait-state.js";
+import { pendingTurnWait, turnWaitPredicate } from "./turn-wait-state.js";
 import type { EngineResult, ProcessEngine, ProcessEngineDeps } from "./types.js";
 
 /** @internal */
@@ -148,7 +148,28 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 			return run(RetryStartup, { instanceId, startRecordId, ...opts });
 		},
 		async retryStartupAutomatically(instanceId, startRecordId, opts) {
-			const result = await run(AutomaticRetryStartup, { instanceId, startRecordId, ...opts });
+			let observation = opts?.observation;
+			if (observation && turnWaitPredicate(deps.processGraphs, observation.expected)) {
+				// Read outside the lock. The operation checks this snapshot and its
+				// deadline again under the lock before reserving the retry.
+				const process = deps.processes.getById(instanceId);
+				if (!process || observationSuperseded({ deps, process }, observation))
+					return { ok: false, code: "observation_superseded", message: "The observation is stale" };
+				const projects = deps.projects.listByInstance(instanceId);
+				observation = { ...observation, projectsJson: JSON.stringify(projects) };
+				if (!(await deps.checkRetryReadiness?.(process, projects)))
+					return {
+						ok: false,
+						code: "turn_not_ready",
+						message: "Retry readiness was not confirmed",
+					};
+			}
+			const result = await run(AutomaticRetryStartup, {
+				instanceId,
+				startRecordId,
+				...opts,
+				observation,
+			});
 			if (!result.ok || result.data.status !== "retried") return result;
 			const current = deps.processes.getById(instanceId)?.currentExecution;
 			const start = current?.kind === "worker_start" ? deps.turnStarts.getById(current.id) : null;

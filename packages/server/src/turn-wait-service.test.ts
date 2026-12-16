@@ -55,6 +55,7 @@ function setup(
 	];
 	const deps = createOwnedTestDeps({ config });
 	const supervisor = createFakeWorkerSupervisor();
+	const prepareTurnStarts = vi.fn(prepareSuccessfulLlmTurnStarts());
 	const engine = createProcessEngine({
 		...deps,
 		processModelPolicy: createServerProcessModelPolicy({
@@ -66,7 +67,9 @@ function setup(
 		processOperations: createProcessOperationCoordinator(),
 		getSupervisor: () => supervisor,
 		getProcessActionRegistry: () => registry,
-		prepareTurnStarts: prepareSuccessfulLlmTurnStarts(),
+		prepareTurnStarts,
+		checkRetryReadiness: (process, projects): Promise<boolean> =>
+			service().readyForRetry(process, projects),
 	});
 	const process = deps.processes.create({
 		processId: definition.id,
@@ -107,6 +110,7 @@ function setup(
 		service,
 		read,
 		counts,
+		prepareTurnStarts,
 		advance(ms = 100) {
 			time += ms;
 		},
@@ -451,6 +455,54 @@ describe("server-owned turn readiness", () => {
 		expect(s.read().lifecycleStatus).toBe("waiting");
 		expect(predicate).toHaveBeenCalledTimes(2);
 		expect(s.counts()).toEqual([0, 0, 0, 0]);
+	});
+
+	it("does not queue an observed retry across readiness or model restoration", async () => {
+		let ready = true;
+		const s = setup(() => ready, "llm");
+		const service = s.service();
+		const { id } = s.process;
+		await s.start();
+		await service.poll();
+		await s.engine.recordWorkerFailure(id, { errorCode: "startup_timeout", message: "Timed out" });
+		const failed = s.read();
+		const startId = failed.currentExecution?.id;
+		if (!startId) throw new Error("Missing failed start");
+		const retry = () =>
+			s.engine.retryStartupAutomatically(id, startId, {
+				observation: { expected: s.read(), expiresAt: Date.now() + 1_000 },
+			});
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			vi.advanceTimersByTime(31_000);
+			ready = false;
+			expect(await retry()).toMatchObject({ ok: false, code: "turn_not_ready" });
+			ready = true;
+			s.prepareTurnStarts.mockImplementationOnce(async (mutation) => {
+				if (!mutation.start) throw new Error("Expected an immediate retry");
+				mutation.start.state = {
+					kind: "preparation_failed",
+					code: "model_unavailable",
+					safeSummary: "Unavailable",
+					requestedModelProfileId: "fixture-profile",
+					providerOptions: {},
+				};
+				return { ok: true };
+			});
+			expect(await retry()).toMatchObject({ ok: false, code: "model_unavailable" });
+			s.prepareTurnStarts.mockImplementationOnce(async (...args) => {
+				vi.advanceTimersByTime(1_000);
+				return prepareSuccessfulLlmTurnStarts()(...args);
+			});
+			expect(await retry()).toMatchObject({ ok: false, code: "observation_superseded" });
+			await service.poll();
+			expect(s.read()).toEqual(failed);
+			expect(s.supervisor.spawnCalls).toEqual([id]);
+			expect(await retry()).toMatchObject({ ok: true, data: { status: "retried", starts: 2 } });
+			expect(s.supervisor.spawnCalls).toEqual([id, id]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it.each([

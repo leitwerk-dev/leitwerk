@@ -79,6 +79,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 	let started = false;
 	let invariantQueued = false;
 	const { promise: closed, resolve: resolveClosed } = Promise.withResolvers<void>();
+	let closing: Promise<void> | undefined;
 
 	const reporter = createWorkerIpcReporter({
 		instanceId: config.instanceId,
@@ -164,11 +165,13 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			case "close_transport":
 				for (const timer of timers.values()) adapters.scheduler.clearTimeout(timer);
 				timers.clear();
-				ipc.stop();
-				resolveClosed();
+				closing = ipc.stop({ waitForPeer: command.waitForPeer }) || undefined;
+				if (closing) void closing.then(resolveClosed, () => resolveClosed());
+				else resolveClosed();
 				return;
 			case "exit":
-				adapters.exit(command.code);
+				if (closing) void closed.then(() => adapters.exit(command.code));
+				else adapters.exit(command.code);
 				return;
 			case "bootstrap":
 				void Promise.resolve()
@@ -462,7 +465,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			dispatch({ kind: "runtime_started" });
 		},
 		async stop(reason: string) {
-			if (state.phase.kind === "exited") return;
+			if (state.phase.kind === "exited") return closed;
 			questionBridge.cancelAll(`Question request cancelled: ${reason}`);
 			integrationToolBridge.cancelAll(`Integration tool request cancelled: ${reason}`);
 			dispatch({ kind: "stop_requested", reason, exitAfterCleanup: false });

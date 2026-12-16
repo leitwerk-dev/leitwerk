@@ -7,6 +7,7 @@ import {
 	type TurnStartRecord,
 	type TurnStartRecordState,
 } from "@leitwerk-dev/domain";
+import type { ProcessObservationGuard } from "@leitwerk-dev/process-sdk";
 import { generateId } from "../../db/repo-helpers.js";
 import {
 	automaticStartupRecovery,
@@ -17,6 +18,7 @@ import {
 import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
 import { type DecisionMetadata, Mutation } from "../mutation.js";
 import type { DecideContext } from "../types.js";
+import { observationSuperseded } from "./process-observation.js";
 
 interface StartupTarget {
 	instanceId: string;
@@ -138,12 +140,17 @@ export const RetryStartup: OperationSpec<
 };
 
 export const AutomaticRetryStartup: OperationSpec<
-	StartupTarget & { availabilityCause?: "availability_transition" | "startup_reconciliation" },
+	StartupTarget & {
+		availabilityCause?: "availability_transition" | "startup_reconciliation";
+		observation?: ProcessObservationGuard;
+	},
 	AutomaticStartupRecoverySummary
 > = {
 	kind: "automatic_retry_startup",
 	admission: "new_turn",
 	decide(ctx, input) {
+		if (input.observation && observationSuperseded(ctx, input.observation))
+			return reject("observation_superseded", "The observation expired or the process changed");
 		const target = currentFailedStart(ctx, input.startRecordId);
 		if (!target.ok) return target;
 		const { failed: start } = target;
@@ -192,6 +199,7 @@ export const AutomaticRetryStartup: OperationSpec<
 			{ ...retry, starts: retry.starts + 1, nextRetryAt: null },
 			automaticRetryInput(ctx, start, retry.episodeStartRecordId),
 		);
+		mutation.observedRetry = input.observation;
 		return accept({
 			mutation,
 			data: {

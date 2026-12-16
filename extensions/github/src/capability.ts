@@ -26,13 +26,14 @@ export type GitHubReviewClient = Pick<GitHubClient, keyof GitHubClient>;
 export interface GitHubIntegration {
 	/** @public */
 	profiles?(): readonly string[];
-	client(profile: string): GitHubClientLike;
+	/** An optional signal cancels the entire operation, including paginated requests. @public */
+	client(profile: string, signal?: AbortSignal): GitHubClientLike;
 }
 
 /** @internal */
 export interface GitHubReviewIntegration extends GitHubIntegration {
 	/** @internal */
-	client(profile: string): GitHubReviewClient;
+	client(profile: string, signal?: AbortSignal): GitHubReviewClient;
 }
 
 /** @public */

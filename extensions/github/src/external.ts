@@ -4,6 +4,7 @@ import type {
 	RepositoryPullRequestSourceConfig,
 } from "@leitwerk-dev/coding/repository-host";
 import { describeConflict } from "@leitwerk-dev/coding/repository-rebase";
+import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
 	defineExternalActionSource,
 	type ExternalEventDescription,
@@ -94,6 +95,11 @@ export interface GitHubFeedbackSourceConfig
 export interface GitHubIssueCancelledSourceConfig
 	extends Omit<RepositoryIssueCancelledSourceConfig, "pollInterval">,
 		Partial<Pick<RepositoryIssueCancelledSourceConfig, "pollInterval">> {}
+
+/** Shared by check subscriptions, delivery and startup recovery. @internal */
+export function githubCheckEvidenceKey(headSha: string, failed: readonly unknown[]) {
+	return `${headSha}:${failed.map((run) => asUnknownRecord(run)?.url).join(":")}`;
+}
 
 /** @public */
 export const GITHUB_CHECKS_KIND = "@leitwerk-public/github.checks";

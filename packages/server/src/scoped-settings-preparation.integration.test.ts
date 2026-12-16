@@ -273,6 +273,24 @@ describe("scoped settings at the turn preparation boundary", () => {
 		expect(repos.processes.getById(process.id)?.selectedTurnModelProfileId).toBe("first");
 	});
 
+	it("keeps an observed bootstrap failure current until the model is ready for a fresh retry", async () => {
+		const s = await setup();
+		const { id } = s.process;
+		const failed = await s.failBootstrap();
+		await s.setFirstAvailability("unavailable");
+		const retry = () => {
+			const expected = s.repos.processes.getById(id);
+			if (!expected) throw new Error("Missing process");
+			return s.commands.retryStartupAutomatically(id, failed.id, { observation: { expected } });
+		};
+		expect(await retry()).toMatchObject({ ok: false, code: "model_unavailable" });
+		expect(s.currentStart().id).toBe(failed.id);
+		expect(s.repos.turnStarts.listCurrentPreparationFailures()).toEqual([]);
+		await s.setFirstAvailability("available");
+		expect(await retry()).toMatchObject({ ok: true, data: { status: "retried", starts: 2 } });
+		expect(preparedStart(s.currentStart())).toEqual(failed.prepared);
+	});
+
 	it("reuses a prepared start even when the edited scoped default is malformed", async () => {
 		const { process, commands, deps, write, failBootstrap, currentStart } = await setup();
 		const { id, prepared } = await failBootstrap();

@@ -6,13 +6,19 @@ import {
 	readPublicationState,
 } from "@leitwerk-dev/coding/repository-change-publication";
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
-import { githubExternal, githubIssueWatcherSource } from "@leitwerk-dev/github";
+import {
+	type GitHubPullRequest,
+	githubCheckEvidenceKey,
+	githubExternal,
+	githubIssueWatcherSource,
+} from "@leitwerk-dev/github";
 import type { createGitHubRepoChangeLauncher } from "./launcher.js";
 import {
 	type GitHubRepoChangeParams,
 	githubRepoChangeParamsCodec,
 	isIssueOrigin,
 } from "./params.js";
+import { verifyRecoveryPullRequest } from "./startup-recovery.js";
 
 const remote = (state: RepositoryChangeState) => readPublicationState(state, "githubRepoChange");
 
@@ -81,7 +87,7 @@ export function createGitHubRepoChangeProcess(
 						number: 0,
 						status: "failure",
 						...checks,
-						evidenceKey: `${checks.headSha}:${failed.map((run) => object(run).url).join(":")}`,
+						evidenceKey: githubCheckEvidenceKey(current.headSha, failed),
 					},
 				};
 			},
@@ -93,7 +99,29 @@ export function createGitHubRepoChangeProcess(
 		paramsCodec: githubRepoChangeParamsCodec,
 		launcher: launcher.launcher,
 		workflow: launcher.workflow,
-		publication: { ...sharedSources.adapter, sources },
+		publication: {
+			...sharedSources.adapter,
+			sources,
+			async reconcileTerminal(ctx, current, request) {
+				const { recoveryHeadSha } = object(request);
+				if (recoveryHeadSha !== undefined) {
+					const pr = (await ctx.callIntegrationTool("github_get_pull_request", {
+						projectKey: "repo",
+						pullRequestNumber: request.number,
+					})) as GitHubPullRequest;
+					verifyRecoveryPullRequest(pr, ctx.params, ctx.process.id, current);
+					if (
+						pr.state !== "closed" ||
+						pr.merged !== request.merged ||
+						pr.head.sha !== recoveryHeadSha
+					)
+						throw new Error(
+							"Tracked GitHub pull request changed before delivery. Retry only if it is closed at the recorded head with the same merge status. Otherwise review the process and any linked issue manually.",
+						);
+				}
+				await sharedSources.adapter.reconcileTerminal(ctx, current, request);
+			},
+		},
 		watcher: {
 			source: githubIssueWatcherSource,
 			preparationChecks: launcher.preparationChecks,

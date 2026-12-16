@@ -192,4 +192,6 @@ Repository credentials (`git_ssh`, `git_https`) and Docker registry credentials 
 
 Each newly prepared LLM start captures its required [scoped settings](../extensions/scoped-settings.md) and override revisions; operator retries capture current overrides, whereas recovery of a prepared/accepted start retains its captured snapshot.
 
-Transient unaccepted startup failures allow up to three automatic starts (with 30s and 60s delays) tracked in start-state JSON; configuration, credential, OOM, and unknown failures require operator recovery. This retry budget is shared with model-availability waits and never resets across server restarts or availability changes.
+Transient unaccepted startup failures allow three starts in total, with minimum delays of 30 and 60 seconds. A [temporary provider failure](../extensions/model-providers.md#temporary-worker-startup-failures) can extend either delay through the optional `worker.failed.retryAt` timestamp. The server retains that timestamp in the failed start's JSON. Configuration, credential, OOM and unknown failures require operator recovery. The retry budget is shared with model-availability waits and survives restarts and availability changes.
+
+After sending `worker.failed`, a connected worker waits up to one second for the WebSocket close handshake before exiting. This gives the server time to receive the specific failure ahead of the supervisor's exit notification. The handshake only confirms transport closure. The server still owns the durable state transition and handles unexpected exits.

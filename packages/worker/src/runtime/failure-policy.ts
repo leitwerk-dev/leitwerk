@@ -6,6 +6,7 @@ import type {
 	WorkerTurnFailedPayload,
 } from "@leitwerk-dev/worker-protocol";
 import type { WorkerDiagnosticPayload } from "../diagnostics.js";
+import { ProviderStartupFailure } from "../provider-startup-failure.js";
 import { transportErrorDetails } from "../transport-error.js";
 import { classifyRuntimeError, type TurnExecutionError } from "../turn-execution-error.js";
 import type { WorkerRuntimeState, WorkerSnapshotPoint } from "./lifecycle-reducer.js";
@@ -110,9 +111,15 @@ function bounded(message: string): string {
 	return message.length > 200 ? `${message.slice(0, 197)}...` : message;
 }
 
-function errorCode(error: unknown, fallback: string): string {
+function bootstrapCode(error: unknown): Pick<WorkerFailedPayload, "errorCode" | "retryAt"> {
+	if (error instanceof ProviderStartupFailure)
+		return { errorCode: error.code, retryAt: error.retryAt };
 	const code = (error as { code?: unknown })?.code;
-	return typeof code === "string" && code.trim() !== "" ? code.trim() : fallback;
+	const normalized = typeof code === "string" ? code.trim() : "";
+	return {
+		errorCode:
+			normalized && normalized !== "provider_startup_transient" ? normalized : "bootstrap_failed",
+	};
 }
 
 /** Pure normalization boundary for every failure owned by the worker runtime. */
@@ -203,7 +210,7 @@ export function normalizeWorkerFailure(failure: WorkerFailure): WorkerFailureDis
 				kind: "worker_failed",
 				payload: {
 					state: "bootstrapping",
-					errorCode: errorCode(failure.error, "bootstrap_failed"),
+					...bootstrapCode(failure.error),
 					message: bounded(summary),
 					errorClass: "infrastructure",
 					selectedTurnId: failure.payload.processSnapshot.selectedTurnId ?? null,

@@ -42,7 +42,11 @@ import {
 import { describe, expect, it } from "vitest";
 
 type Provider = "github" | "gitlab";
-async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>) => void) {
+async function fixture(
+	provider: Provider,
+	onFinished: (fn: () => Promise<void>) => void,
+	recovery?: "bootstrap_failed" | "startup_timeout",
+) {
 	const root = await mkdtemp(path.join(tmpdir(), "leitwerk-change-flow-"));
 	let harness: IntegrationHarness;
 	let github: LocalGitHubAdapter;
@@ -51,6 +55,9 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 	let pollMaintenance: (() => Promise<unknown>) | undefined;
 	let clock = Date.now();
 	let repairMode: "change" | "none" | "operator" = "change";
+	let failRepair = !!recovery;
+	let reopenBeforeDelivery = false;
+	const applyFrom = new Date(clock - 60_000).toISOString();
 	let edit = 0;
 	const git = new LocalGit(root);
 	const bare = git.seed({ owner: "team", name: "repo", files: { "README.md": "Initial\n" } }).bare;
@@ -274,9 +281,28 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 				localWorkerSpawnImpl: createInProcessWorkerSpawn({
 					extensionCatalog: catalog,
 					piFactory: pi,
+					async beforeTurnBootstrap(_instanceId, turnId) {
+						if (reopenBeforeDelivery && turnId === "deliver_change") {
+							reopenBeforeDelivery = false;
+							github.repo("team", "repo").pulls[0].state = "open";
+							github.save();
+						}
+						if (failRepair && turnId === "revise_from_pull_request_feedback") {
+							failRepair = false;
+							throw Object.assign(new Error("Provider setup failed"), { code: recovery });
+						}
+					},
 				}),
 			},
 			configOverride(config) {
+				if (recovery)
+					config.extensions["github-repo-change"] = {
+						startup_recovery: {
+							terminal: "apply",
+							retry: "apply",
+							apply_from: applyFrom,
+						},
+					};
 				config.storage.sqlite_path = path.join(root, "state.sqlite");
 				config.storage.tree_files_dir = path.join(root, "trees");
 				config.storage.process_workspaces_dir = path.join(root, "workspaces");
@@ -359,6 +385,7 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 						(p.selectedTurnId !== "deliver_change" || deliverySettled(id)),
 					"settled provider observation",
 					30000,
+					!!recovery,
 				);
 				if (process.selectedTurnId === "deliver_change" && process.lifecycleStatus === "waiting")
 					await armed(id);
@@ -386,6 +413,9 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 			return bare;
 		},
 		git,
+		reopenOnNextDelivery() {
+			reopenBeforeDelivery = true;
+		},
 		setRepair(mode: typeof repairMode) {
 			repairMode = mode;
 		},
@@ -637,9 +667,166 @@ async function fixture(provider: Provider, onFinished: (fn: () => Promise<void>)
 		},
 	};
 }
+async function failedGitHubRepair(
+	onTestFinished: (fn: () => Promise<void>) => void,
+	code: "bootstrap_failed" | "startup_timeout",
+) {
+	const f = await fixture("github", onTestFinished, code);
+	const id = await f.launch(true);
+	const { number, head } = f.repo.pulls[0];
+	const records = () =>
+		f.harness.ctx.deps.turnRecords.listByInstance(id).map((turn) => turn.turnId);
+	const prior = records();
+	const tree = f.git.run(f.bare, ["rev-parse", "main^{tree}"]);
+	const updated = f.git.run(f.bare, ["commit-tree", tree, "-p", "main", "-m", "Advance base"]);
+	f.git.run(f.bare, ["update-ref", "refs/heads/main", updated]);
+	await f.poll();
+	const failed = await f.wait(id, "revise_from_pull_request_feedback", "error", 12000);
+	expect(f.state(id).conflict?.reason).toBe("behind");
+	expect(records()).toEqual(prior);
+	if (failed.currentExecution?.kind !== "worker_start") throw new Error("Expected failed startup");
+	const startId = failed.currentExecution.id;
+	const failure = () => f.harness.ctx.deps.turnStarts.getById(startId);
+	expect(failure()?.state).toMatchObject({
+		kind: "bootstrap_failed",
+		code,
+	});
+
+	return { f, id, number, head, records, prior, failure };
+}
+
 /** @internal */
 export function repositoryChangeTests(provider: Provider) {
 	describe(`${provider} repository change`, () => {
+		if (provider === "github") {
+			it("checks for a reopened PR before delayed delivery and resumes only delivery", async ({
+				onTestFinished,
+			}) => {
+				const { f, id, records, prior } = await failedGitHubRepair(
+					onTestFinished,
+					"bootstrap_failed",
+				);
+				f.closeRequest(id);
+				f.reopenOnNextDelivery();
+				await f.restart();
+				await f.waitForProcess(
+					id,
+					(p) =>
+						p.selectedTurnId !== "revise_from_pull_request_feedback" &&
+						p.lifecycleStatus !== "active",
+					"delayed delivery",
+					12000,
+					true,
+				);
+				expect(f.repo.pulls[0].state).toBe("open");
+				const issue = f.repo.issues[0];
+				expect(issue.labels.map((l) => l.name)).toEqual(["use-leitwerk"]);
+				expect(f.repo.comments[issue.number]).toHaveLength(1);
+				await f.wait(id, "deliver_change", "error", 3000);
+				f.closeRequest(id);
+				const result = await f.harness.ctx.app.inject({
+					method: "POST",
+					url: `/api/processes/${id}/retry`,
+				});
+				expect(result.statusCode).toBe(200);
+				await f.wait(id, null, "aborted", 12000);
+				expect(f.repo.issues[0].labels).toEqual([]);
+				expect(f.repo.comments[issue.number]).toHaveLength(2);
+				expect(records()).toEqual([...prior, "deliver_change", "deliver_change"]);
+			}, 45000);
+			it.for(["still behind", "already updated", "updated during backoff"])(
+				"recovers an open PR that is %s after a failed repair start",
+				async (scenario, { onTestFinished }) => {
+					const { f, id, head, records, prior, failure } = await failedGitHubRepair(
+						onTestFinished,
+						"startup_timeout",
+					);
+					const changed = scenario !== "still behind";
+					const updated = changed ? f.git.merge(f.bare, "main", head.ref) : null;
+					// The empty base commit rebases cleanly during preparation. The
+					// scripted model only needs to verify it, without editing README.
+					f.setRepair("none");
+					// Make only this retry due. Advancing Date.now also expires live worker
+					// heartbeats, which use timestamps from the real clock.
+					if (scenario !== "updated during backoff") {
+						const start = failure();
+						if (start?.state.kind !== "bootstrap_failed" || !start.state.automaticRetry)
+							throw new Error("Missing failed repair retry state");
+						const due = f.harness.ctx.deps.turnStarts.compareAndSetState({
+							id: start.id,
+							expectedKind: "bootstrap_failed",
+							state: {
+								...start.state,
+								automaticRetry: {
+									...start.state.automaticRetry,
+									nextRetryAt: new Date().toISOString(),
+								},
+							},
+						});
+						expect(due).not.toBeNull();
+					}
+					await f.restart();
+					await f.waitForProcess(
+						id,
+						(p) => p.currentExecution?.id !== failure()?.id,
+						"recovery decision",
+						6000,
+						true,
+					);
+					await f.wait(id, "deliver_change", "waiting", 10000);
+					await f.armed(id);
+					expect(f.state(id).conflict).toBeNull();
+					if (changed) {
+						expect(f.state(id).headSha).toBe(updated);
+						expect(records()).toEqual(prior);
+					} else {
+						expect(records().slice(prior.length)).toEqual([
+							"revise_from_pull_request_feedback",
+							"deliver_change",
+						]);
+					}
+					expect(f.repo.issues[0].state).toBe("open");
+				},
+				45000,
+			);
+		}
+		if (provider === "github")
+			it.for(["merged", "closed"])(
+				"recovers a %s PR after a failed repair bootstrap and restart",
+				async (outcome, { onTestFinished }) => {
+					const { f, id, number, head, records, prior, failure } = await failedGitHubRepair(
+						onTestFinished,
+						"bootstrap_failed",
+					);
+					if (outcome === "merged") {
+						const newHead = f.git.merge(f.bare, "main", head.ref);
+						expect(newHead).not.toBe(f.state(id).headSha);
+						f.merge(id);
+						expect(f.repo.pulls.find((p) => p.number === number)?.head.sha).toBe(newHead);
+					} else f.closeRequest(id);
+					f.github.failNextResponse("comment");
+					await f.restart();
+					await f.waitForProcess(
+						id,
+						(p) => p.selectedTurnId !== "revise_from_pull_request_feedback",
+						"terminal recovery",
+						12000,
+						true,
+					);
+					await f.wait(id, null, outcome === "merged" ? "completed" : "aborted", 15000);
+					expect(records()).toEqual([...prior, "deliver_change"]);
+					expect(failure()?.state.kind).toBe("bootstrap_failed");
+					const issue = f.repo.issues[0];
+					expect(issue.state).toBe(outcome === "merged" ? "closed" : "open");
+					expect(issue.labels.map((l) => l.name)).toEqual(
+						outcome === "merged" ? ["leitwerk-done"] : [],
+					);
+					await f.restart();
+					expect(f.repo.comments[issue.number]).toHaveLength(2);
+					expect(records()).toEqual([...prior, "deliver_change"]);
+				},
+				45000,
+			);
 		if (provider === "gitlab")
 			it("addresses feedback on the current developer-updated source without dropping server changes", async ({
 				onTestFinished,

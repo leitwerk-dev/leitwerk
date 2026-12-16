@@ -24,6 +24,7 @@ import {
 	GITHUB_ISSUE_CANCELLED_KIND,
 	GITHUB_PR_FEEDBACK_KIND,
 	GITHUB_PR_TERMINAL_KIND,
+	githubCheckEvidenceKey,
 } from "./external.js";
 import {
 	type GitHubIssueWatcherConfig,
@@ -216,7 +217,7 @@ export function createGitHubIssuePolling(
 					},
 				});
 				if (checks.status !== "failure") return;
-				const evidenceKey = `${checks.headSha}:${checks.failed.map((run) => run.url).join(":")}`;
+				const evidenceKey = githubCheckEvidenceKey(checks.headSha, checks.failed);
 				if (config.afterKey === evidenceKey) return;
 				await report.fire(armed, { checks }, evidenceKey);
 			},

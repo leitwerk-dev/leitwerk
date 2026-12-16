@@ -4,6 +4,7 @@ import type {
 	ProcessInput,
 	ProcessInstance,
 	ProcessLifecycleStatus,
+	ProcessProject,
 	TurnFailedPayload,
 	TurnId,
 	TurnOutcomePayload,
@@ -13,6 +14,7 @@ import type {
 	ActionExecutionResultLike,
 	AutomaticFailedTurnRetry,
 	ProcessActionServiceLike,
+	ProcessObservationGuard,
 	ProcessObservationUpdate,
 	WaitingProcessRestart,
 } from "@leitwerk-dev/process-sdk";
@@ -92,6 +94,7 @@ export interface ProcessEngineDeps
 	afterRecord?: (process: ProcessInstance) => void | Promise<void>;
 	afterSuccessHooks?: Set<(instanceId: string) => void | Promise<void>>;
 	isNewTurnBlocked?: (instanceId: string) => boolean;
+	checkRetryReadiness?: (process: ProcessInstance, projects: ProcessProject[]) => Promise<boolean>;
 	prepareTurnStarts?: (
 		mutation: Mutation,
 		input: TurnStartPreflightInput,
@@ -234,6 +237,7 @@ export interface ProcessEngine {
 		startRecordId: string,
 		opts?: {
 			availabilityCause?: "availability_transition" | "startup_reconciliation";
+			observation?: ProcessObservationGuard;
 		},
 	): Promise<EngineResult<AutomaticStartupRecoverySummary>>;
 	continueFailedTurn(
@@ -254,6 +258,7 @@ export interface ProcessEngine {
 		instanceId: string,
 		payload: {
 			errorCode: string;
+			retryAt?: number;
 			message: string;
 			errorClass?: WorkerErrorClass;
 			workerLeaseId?: string | null;

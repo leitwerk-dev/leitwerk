@@ -89,6 +89,31 @@ describe("createWebSocketWorkerIpc", () => {
 		expect(url.pathname).toBe("/internal/workers/connect");
 	});
 
+	it.each([
+		"close",
+		"timeout",
+	])("waits for the final failure frame during shutdown until %s", async (outcome) => {
+		vi.useFakeTimers();
+		try {
+			const ipc = createIpc();
+			ipc.start();
+			const socket = FakeWebSocket.instances[0];
+			socket.open();
+			vi.spyOn(socket, "close").mockImplementation(() => {});
+			const closed = vi.fn();
+			const waiting = Promise.resolve(ipc.stop({ waitForPeer: true })).then(closed);
+			await vi.advanceTimersByTimeAsync(500);
+			expect(closed).not.toHaveBeenCalled();
+			if (outcome === "close") socket.emit("close");
+			else await vi.advanceTimersByTimeAsync(500);
+			await waiting;
+			expect(closed).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("does not report an error when stopped intentionally", () => {
 		const errors: Error[] = [];
 		const ipc = createIpc();

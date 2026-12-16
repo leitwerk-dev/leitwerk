@@ -1,6 +1,7 @@
 import {
 	type AutomaticStartupRecoverySummary,
 	type DurableModelSelection,
+	isProviderRetryAt,
 	isTransientWorkerStartupCode,
 	type ProcessEvent,
 	type StartupRetryState,
@@ -122,8 +123,17 @@ export function automaticStartupRecovery(
 	const failureAt = Date.parse(start.updatedAt);
 	if (!Number.isFinite(failureAt))
 		return summary("blocked", "Startup failure timing is unavailable. Retry manually.");
+	const retryAt =
+		start.state.kind === "bootstrap_failed" &&
+		code === "provider_startup_transient" &&
+		start.state.retryAt !== undefined
+			? start.state.retryAt
+			: 0;
+	if (!isProviderRetryAt(retryAt))
+		return summary("blocked", "Invalid provider retry time. Retry manually.");
 	const nextRetryAt =
-		retry.nextRetryAt ?? new Date(failureAt + 30_000 * 2 ** (retry.starts - 1)).toISOString();
+		retry.nextRetryAt ??
+		new Date(Math.max(failureAt + 30_000 * 2 ** (retry.starts - 1), retryAt)).toISOString();
 	return summary(
 		Date.parse(nextRetryAt) > now ? "waiting" : "ready",
 		"A transient worker startup failure is eligible for automatic recovery.",

@@ -513,9 +513,20 @@ export type TurnStartPreparationFailureCode =
 	| "provider_options_required"
 	| "provider_preflight_failed";
 
+/** Only millisecond timestamps representable by Date can set a startup deadline. @internal */
+export function isProviderRetryAt(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		Number.isSafeInteger(value) &&
+		value >= 0 &&
+		Number.isFinite(new Date(value).getTime())
+	);
+}
+
 /** @internal */
 export function isTransientWorkerStartupCode(code: unknown): boolean {
 	return [
+		"provider_startup_transient",
 		"startup_timeout",
 		"spawn_error",
 		"worker_spawn_failed",
@@ -579,6 +590,8 @@ export type TurnStartRecordState = {
 			start: ResolvedTurnStart;
 			/** @internal */
 			failedWorkerLeaseId: string | null;
+			/** Provider's earliest safe retry in Unix milliseconds. @internal */
+			retryAt?: number;
 			/** @internal */
 			code: string;
 			/** @internal */

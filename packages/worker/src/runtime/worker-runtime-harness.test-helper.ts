@@ -43,6 +43,8 @@ export interface WorkerRuntimeHarnessOptions {
 	startPayload?: WorkerStartPayload;
 	/** Model the server's durable terminal acknowledgement. Defaults to true. @internal */
 	autoAcknowledgeTerminals?: boolean;
+	/** Optional transport close handshake. @internal */
+	transportClosed?: Promise<void>;
 	/** @internal */
 	adapters: Pick<WorkerRuntimeAdapters, "piFactory" | "gitOps"> &
 		Partial<
@@ -145,6 +147,7 @@ export function createWorkerRuntimeHarness(options: WorkerRuntimeHarnessOptions)
 		},
 		stop() {
 			transportStopCount++;
+			return options.transportClosed;
 		},
 	};
 	const delegatedExtensionEvents = options.adapters.extensionEvents ?? createEventBus();

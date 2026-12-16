@@ -28,17 +28,21 @@ export function createPollingCoordinator(logger: PollingLogger): PollingCoordina
 			if (loops.has(id)) throw new Error(`Duplicate poller '${id}'`);
 
 			const defaultMs = registration.defaultIntervalMs ?? 60_000;
+			const shutdown = new DOMException("Polling stopped", "AbortError");
 			let timer: ReturnType<typeof setInterval> | undefined;
 			let running: ReturnType<typeof registration.pollOnce> | undefined;
+			let controller: AbortController | undefined;
 
 			async function poll() {
 				if (running) return running;
 				pending++;
 				try {
-					running = registration.pollOnce();
+					controller = new AbortController();
+					running = registration.pollOnce(controller.signal);
 					return await running;
 				} finally {
 					running = undefined;
+					controller = undefined;
 					pending--;
 				}
 			}
@@ -53,7 +57,9 @@ export function createPollingCoordinator(logger: PollingLogger): PollingCoordina
 							logger.warn({ ...context(), result }, "Poll completed with errors");
 						}
 					},
-					(err: unknown) => logger.error({ ...context(), err }, "Poll failed"),
+					(err: unknown) => {
+						if (err !== shutdown) logger.error({ ...context(), err }, "Poll failed");
+					},
 				);
 			}
 
@@ -67,7 +73,12 @@ export function createPollingCoordinator(logger: PollingLogger): PollingCoordina
 				async stop() {
 					clearInterval(timer);
 					timer = undefined;
-					await running;
+					controller?.abort(shutdown);
+					try {
+						await running;
+					} catch (error) {
+						if (error !== shutdown) throw error;
+					}
 				},
 			});
 			return { poll };

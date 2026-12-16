@@ -13,6 +13,7 @@ import {
 import type {
 	MappedTurnIteration,
 	ProcessLifecycleEffects,
+	ProcessObservationGuard,
 	ServerExtensionEventMap,
 	ServerExtensionEventName,
 	ServerExtensionEventPayloadInputMap,
@@ -78,6 +79,8 @@ export class Mutation {
 	mappedItem?: MappedTurnIteration;
 	mappedResultJson?: string;
 	waitForAdmission?: string;
+	/** Readiness checked before the lock. Valid only for this mutation. */
+	observedRetry?: ProcessObservationGuard;
 	preserveUpdatedAt?: boolean;
 	refreshExecution?: boolean;
 	worker?: WorkerIntent;

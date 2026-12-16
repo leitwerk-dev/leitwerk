@@ -5,6 +5,7 @@ import type {
 	AgentSession,
 	AgentSessionEvent,
 	AgentSessionServices,
+	EventBus,
 	ModelRuntime,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -44,6 +45,7 @@ import {
 	resolveExecutionAnchorEntryId,
 } from "./pi-branch-guard.js";
 import { installPiInspection } from "./pi-inspection.js";
+import { ProviderStartupFailure } from "./provider-startup-failure.js";
 import { createRepositoryBashTool } from "./repository-bash-tool.js";
 import { buildLeitwerkResourceLoaderOptions } from "./resource-loader-factory.js";
 import { installStrictOutcomeSchemas } from "./strict-outcome-schema.js";
@@ -1873,6 +1875,7 @@ function validateManagedLoadedResources(input: {
 }
 
 async function createManagedAgentSessionServices(input: {
+	eventBus?: EventBus;
 	agentDir: string;
 	sessionCwd: string;
 	workspaceRoot: string;
@@ -1894,14 +1897,13 @@ async function createManagedAgentSessionServices(input: {
 		agentDir: input.agentDir,
 		modelRuntime,
 		settingsManager,
-		resourceLoaderOptions: await buildLeitwerkResourceLoaderOptions(
-			input.workspaceRoot,
-			input.agentDir,
-			{
+		resourceLoaderOptions: {
+			eventBus: input.eventBus,
+			...(await buildLeitwerkResourceLoaderOptions(input.workspaceRoot, input.agentDir, {
 				systemPrompt: input.piConfig?.systemPrompt,
 				appendSystemPrompt: input.piConfig?.appendSystemPrompt,
-			},
-		),
+			})),
+		},
 	});
 }
 
@@ -2016,18 +2018,30 @@ export class SdkPiTreeHandleFactory implements PiTreeHandleFactory {
 	async prepareManagedBootstrap(
 		opts: PiManagedBootstrapOptions,
 	): Promise<PiManagedBootstrapResult> {
+		const { createEventBus } = await import("@earendil-works/pi-coding-agent");
+		const eventBus = createEventBus();
+		const reports: unknown[] = [];
+		const unsubscribe = eventBus.on("leitwerk:provider-startup-transient", (report) => {
+			reports.push(report);
+		});
 		const services = await createManagedAgentSessionServices({
+			eventBus,
 			agentDir: opts.agentDir,
 			sessionCwd: opts.sessionCwd,
 			workspaceRoot: opts.workspaceRoot,
 			piConfig: opts.piConfig,
-		});
+		}).finally(unsubscribe);
 		applyPiRetryOverrides(services, opts.configSnapshot);
 		const diagnostics = collectPiRuntimeDiagnostics(services);
 		const fatalDiagnostics = diagnostics.filter(
 			(diagnostic) => diagnostic.type === undefined || diagnostic.type === "error",
 		);
 		if (fatalDiagnostics.length > 0) {
+			const [extensionError] = services.resourceLoader.getExtensions().errors;
+			if (fatalDiagnostics.length === 1 && extensionError && reports.length === 1) {
+				const failure = ProviderStartupFailure.fromReport(opts, extensionError, reports[0]);
+				if (failure) throw failure;
+			}
 			throw new Error(
 				`Pi managed bootstrap failed.${formatPiRuntimeDiagnostics(fatalDiagnostics)}`,
 			);

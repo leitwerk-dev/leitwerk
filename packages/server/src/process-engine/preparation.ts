@@ -137,6 +137,15 @@ export async function prepareMutation(
 			"Model availability changed repeatedly during start preparation",
 		);
 	if (stable.value) return stable.value;
+	// Keep the original bootstrap failure visible to the integration. A later
+	// model restoration cannot authorize work against an old observation.
+	if (mutation.observedRetry) {
+		const { expiresAt } = mutation.observedRetry;
+		if (!mutation.start || (expiresAt !== undefined && Date.now() >= expiresAt))
+			return reject("observation_superseded", "The observed retry could not start in time");
+		if (mutation.start.state.kind === "preparation_failed")
+			return reject(mutation.start.state.code, mutation.start.state.safeSummary);
+	}
 
 	if (mutation.start)
 		mutation.start.state.automaticRetry = start?.state.automaticRetry ?? {

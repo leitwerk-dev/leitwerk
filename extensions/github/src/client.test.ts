@@ -135,6 +135,61 @@ describe("GitHubClient", () => {
 		await expect(client.resolveReviewThread("thread-7")).rejects.toMatchObject({ status: 429 });
 	});
 
+	it("cancels a paginated check read without starting another page or affecting other clients", async () => {
+		const controller = new AbortController();
+		const secondPage = Promise.withResolvers<void>();
+		const fetch = vi.fn(async (_url: string, init?: RequestInit): Promise<Response> => {
+			if (fetch.mock.calls.length === 1)
+				return Response.json({ check_runs: Array(100).fill({ status: "queued" }) });
+			if (fetch.mock.calls.length > 2) return Response.json({ check_runs: [] });
+			const pending = Promise.withResolvers<Response>();
+			const signal = init?.signal;
+			signal?.addEventListener("abort", () => pending.reject(signal.reason), { once: true });
+			secondPage.resolve();
+			return pending.promise;
+		});
+		vi.stubGlobal("fetch", fetch);
+		const client = new GitHubClient(testClient().profile, controller.signal);
+		const reading = client.getCheckSummary("team", "repo", "abc");
+		await secondPage.promise;
+		controller.abort();
+		expect(fetch.mock.calls[1][0]).toContain("page=2");
+		expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(true);
+		await expect(reading).rejects.toThrow();
+		await expect(client.getCheckSummary("team", "repo", "abc")).rejects.toThrow();
+		await expect(testClient().getCheckSummary("team", "repo", "abc")).resolves.toMatchObject({
+			status: "pending",
+		});
+		expect(fetch).toHaveBeenCalledTimes(3);
+	});
+
+	it("cancels a redirected Actions log download with the client operation", async () => {
+		const controller = new AbortController();
+		const download = "https://logs.github.test/signed";
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(Response.json({ state: "open", head: { ref: "work", sha: "abc" } }))
+			.mockResolvedValueOnce(Response.json({ check_runs: [] }))
+			.mockResolvedValueOnce(
+				Response.json({
+					workflow_runs: [{ id: 1, head_sha: "abc", head_branch: "work", conclusion: "failure" }],
+				}),
+			)
+			.mockResolvedValueOnce(Response.json({ jobs: [{ id: 2, conclusion: "failure" }] }))
+			.mockResolvedValueOnce(Response.redirect(download, 302))
+			.mockImplementationOnce(async (url, init) => {
+				expect(String(url)).toBe(download);
+				controller.abort();
+				init?.signal?.throwIfAborted();
+				throw new Error("Log download was not cancelled");
+			});
+		vi.stubGlobal("fetch", fetch);
+		const client = new GitHubClient(testClient().profile, controller.signal);
+		await expect(client.getCiDiagnostics("team", "repo", 7, "abc")).rejects.toMatchObject({
+			name: "AbortError",
+		});
+	});
+
 	it("cancels an in-flight label creation request with the caller's signal", async () => {
 		const controller = new AbortController();
 		const signals: Array<AbortSignal | null | undefined> = [];

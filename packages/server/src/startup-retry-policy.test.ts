@@ -62,6 +62,7 @@ describe("startup retry policy", () => {
 		});
 	});
 	it.each([
+		"bootstrap_failed",
 		"process_oom_killed",
 		"credential_missing",
 		"unsupported_runtime",

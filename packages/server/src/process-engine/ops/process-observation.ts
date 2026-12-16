@@ -3,8 +3,36 @@ import { accept, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { reserveSelectedTurnStart } from "../transitions.js";
 import { writeTurnWait } from "../turn-wait-state.js";
+import type { DecideContext } from "../types.js";
 
 import { supersedeExecution } from "./abort-process.js";
+
+/** Compare the state that authorized an integration read under the process lock. @internal */
+export function observationSuperseded(
+	{ process, deps }: Pick<DecideContext, "process" | "deps">,
+	input: ProcessObservationUpdate,
+) {
+	const expected = input.expected;
+	const projects =
+		input.projectsJson === undefined ? null : deps.projects.listByInstance(process.id);
+	return (
+		(input.expiresAt !== undefined &&
+			(!Number.isSafeInteger(input.expiresAt) || Date.now() >= input.expiresAt)) ||
+		expected.id !== process.id ||
+		expected.processId !== process.processId ||
+		expected.planRevision !== process.planRevision ||
+		expected.paramsJson !== process.paramsJson ||
+		expected.stateJson !== process.stateJson ||
+		expected.selectedTurnId !== process.selectedTurnId ||
+		expected.lifecycleStatus !== process.lifecycleStatus ||
+		JSON.stringify(expected.currentExecution) !== JSON.stringify(process.currentExecution) ||
+		Object.keys(input.metadata ?? {}).some(
+			(key) => JSON.stringify(expected.metadata?.[key]) !== JSON.stringify(process.metadata?.[key]),
+		) ||
+		(projects && input.projectsJson !== JSON.stringify(projects)) ||
+		(input.project && !projects?.some(({ id }) => id === input.project?.id))
+	);
+}
 
 /** Background reads happen outside the process lock; their writes never bypass coordination. @internal */
 export const ApplyProcessObservation: OperationSpec<
@@ -12,26 +40,8 @@ export const ApplyProcessObservation: OperationSpec<
 > = {
 	kind: "process_observation",
 	decide({ process, deps }, input) {
-		const expected = input.expected;
-		const projects =
-			input.projectsJson === undefined ? null : deps.projects.listByInstance(process.id);
-		if (
-			expected.id !== process.id ||
-			expected.processId !== process.processId ||
-			expected.planRevision !== process.planRevision ||
-			expected.paramsJson !== process.paramsJson ||
-			expected.stateJson !== process.stateJson ||
-			expected.selectedTurnId !== process.selectedTurnId ||
-			expected.lifecycleStatus !== process.lifecycleStatus ||
-			JSON.stringify(expected.currentExecution) !== JSON.stringify(process.currentExecution) ||
-			Object.keys(input.metadata ?? {}).some(
-				(key) =>
-					JSON.stringify(expected.metadata?.[key]) !== JSON.stringify(process.metadata?.[key]),
-			) ||
-			(projects && input.projectsJson !== JSON.stringify(projects)) ||
-			(input.project && !projects?.some(({ id }) => id === input.project?.id))
-		)
-			return reject("observation_superseded", "The process changed during the integration read");
+		if (observationSuperseded({ process, deps }, input))
+			return reject("observation_superseded", "The observation expired or the process changed");
 		const definition = deps.processGraphs.get(process.processId);
 		if (!definition) return reject("process_not_found", "Process definition is unavailable");
 		const mutation = new Mutation(process);

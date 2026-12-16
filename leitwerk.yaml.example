@@ -344,6 +344,10 @@ extension_loading:
 
 extensions:
   # github-repo-change:
+  #   startup_recovery:
+  #     terminal: report # off (default), report or apply
+  #     retry: report # Applies to recent, unaccepted repair starts only.
+  #     # Before using apply, set apply_from to the rollout timestamp with a time zone.
   #   profile_bindings:
   #     team:
   #       ssh_credential_ref: repository-writer
