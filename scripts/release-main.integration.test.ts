@@ -6,8 +6,8 @@ import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { parse } from "yaml";
 import {
 	assertReleaseContext,
-	assertSuccessfulMainCi,
 	type GitHubRelease,
+	missingSourceChecks,
 	prepareReleaseCommit,
 	resolveMainRelease,
 } from "./release-main.ts";
@@ -344,6 +344,36 @@ describe("main release queue (real git, local registry boundary)", () => {
 		expect(f.requireRelease().tag).toBe("v0.4.2");
 	});
 
+	it("plans checks for missing intermediate sources without skipping or reserving any tags", () => {
+		const f = fixture();
+		f.commit("fix: already reserved");
+		const initial = f.requireRelease();
+		f.publish();
+		const a = f.commit("feat: first in a push", { push: false });
+		f.commit("docs: same push, no release", { push: false });
+		const b = f.commit("refactor!: second in a push", { push: false });
+		const tip = f.commit("fix: final merge");
+		const checked = new Set<string>();
+		const status = (sha: string) => (checked.has(sha) ? "success" : "missing");
+		expect(missingSourceChecks(f.root, status)).toEqual([a, b]);
+		expect(git(f.root, "tag", "--list")).toBe("v0.4.0\nv0.4.1");
+		const release = () =>
+			f.resolve((sha) => {
+				if (sha !== tip && !checked.has(sha)) throw new Error("missing source");
+			});
+		checked.add(b);
+		expect(missingSourceChecks(f.root, status)).toEqual([a]);
+		expect(release).toThrow("missing source");
+		expect(f.creations).toHaveLength(1);
+		checked.add(a);
+		expect(missingSourceChecks(f.root, status)).toEqual([]);
+		expect(release()).toMatchObject({ source: a, tag: "v0.4.2", previousTag: initial.tag });
+		f.publish();
+		expect(release()).toMatchObject({ source: b, tag: "v0.5.0", previousTag: "v0.4.2" });
+		f.publish();
+		expect(release()).toMatchObject({ source: tip, tag: "v0.5.1", previousTag: "v0.5.0" });
+	}, 30_000);
+
 	it("requires CI for the exact source and current tooling before reserving any artifacts", () => {
 		const f = fixture();
 		const source = f.commit("fix: first");
@@ -445,22 +475,6 @@ describe("publication workflow trust boundary", () => {
 		expect(() => assertReleaseContext({ ...env, RELEASE_TAG: "v0.4.1" })).toThrow(
 			"without overrides",
 		);
-	});
-
-	it("requires a successful main push CI for the exact release revision", () => {
-		const source = "a".repeat(40);
-		const run = { head_sha: source, head_branch: "main", event: "push", conclusion: "success" };
-		expect(() => assertSuccessfulMainCi([run], source)).not.toThrow();
-		for (const other of [
-			{ ...run, head_sha: "b".repeat(40) },
-			{ ...run, head_branch: "feature" },
-			{ ...run, event: "pull_request" },
-			{ ...run, conclusion: "failure" },
-			{ ...run, conclusion: null },
-		]) {
-			expect(() => assertSuccessfulMainCi([other], source)).toThrow("Main CI has not succeeded");
-		}
-		expect(() => assertSuccessfulMainCi([], source)).toThrow("Main CI has not succeeded");
 	});
 
 	it.each([

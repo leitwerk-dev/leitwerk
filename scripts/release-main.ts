@@ -11,6 +11,7 @@ import {
 	readWorkspaceManifests,
 	validateReleaseContract,
 } from "./release-contract.ts";
+import { sourceValidation } from "./release-validation.ts";
 import { readJson } from "./workspace-packages.ts";
 
 const botName = "github-actions[bot]";
@@ -162,6 +163,13 @@ export function prepareReleaseCommit(root: string, release: MainRelease): string
 	}
 }
 
+function releaseBaseline(root: string): string {
+	const { baselineTag } = readJson<{ baselineTag?: unknown }>(path.join(root, policyPath));
+	if (typeof baselineTag !== "string" || !stableTag.test(baselineTag))
+		throw new Error("Expected a stable baselineTag");
+	return baselineTag;
+}
+
 function* releaseSequence(root: string, main: string, baselineTag: string): Generator<MainRelease> {
 	// The first main commit adding the policy is the cutover. Do not backfill old merges.
 	const activations = lines(
@@ -220,9 +228,7 @@ export function resolveMainRelease({
 }): (MainRelease & { sha: string }) | null {
 	git(root, ["fetch", "origin", "main", "--tags"]);
 	const main = git(root, ["rev-parse", "refs/remotes/origin/main"]);
-	const { baselineTag } = readJson(path.join(root, policyPath));
-	if (typeof baselineTag !== "string" || !stableTag.test(baselineTag))
-		throw new Error("Expected a stable baselineTag");
+	const baselineTag = releaseBaseline(root);
 	// Batch history and tag reads: scanning an old queue must not spawn a process per merge.
 	const tagFields = git(root, [
 		"for-each-ref",
@@ -308,22 +314,18 @@ export function assertReleaseContext(env: NodeJS.ProcessEnv) {
 	}
 }
 
-/** @internal */
-export function assertSuccessfulMainCi(
-	runs: { head_sha: string; head_branch: string; event: string; conclusion: string | null }[],
-	source: string,
-) {
-	if (
-		!runs.some(
-			(run) =>
-				run.head_sha === source &&
-				run.head_branch === "main" &&
-				run.event === "push" &&
-				run.conclusion === "success",
-		)
-	) {
-		throw new Error(`Main CI has not succeeded for ${source}`);
+/** @internal Plan only unreserved, release-producing first parents. The push
+ * tip always runs normal CI, even when GitHub has not listed its run yet. */
+export function missingSourceChecks(root: string, validation: ReturnType<typeof sourceValidation>) {
+	const tip = git(root, ["rev-parse", "HEAD"]);
+	const baselineTag = releaseBaseline(root);
+	const reserved = new Set(lines(git(root, ["tag", "--list"])));
+	const sources: string[] = [];
+	for (const { source, tag } of releaseSequence(root, tip, baselineTag)) {
+		if (reserved.has(tag) || source === tip) continue;
+		if (validation(source) === "missing") sources.push(source);
 	}
+	return sources;
 }
 
 function githubRegistry(repository: string): ReleaseRegistry {
@@ -350,41 +352,45 @@ function githubRegistry(repository: string): ReleaseRegistry {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	assertReleaseContext(process.env);
 	const { GITHUB_REPOSITORY: repository, GITHUB_OUTPUT: output } = process.env;
 	if (!repository || !/^[\w.-]+\/[\w.-]+$/u.test(repository) || !output)
 		throw new Error("GITHUB_REPOSITORY and GITHUB_OUTPUT are required");
-	const release = resolveMainRelease({
-		root: fileURLToPath(new URL("../", import.meta.url)),
-		registry: githubRegistry(repository),
-		assertValidated: (source) => {
-			const pages = JSON.parse(
-				execFileSync(
-					"gh",
-					[
-						"api",
-						"--paginate",
-						"--slurp",
-						`repos/${repository}/actions/workflows/ci.yml/runs?head_sha=${source}&event=push&per_page=100`,
-					],
-					{ encoding: "utf8" },
-				),
-			);
-			assertSuccessfulMainCi(
-				pages.flatMap((page: { workflow_runs: [] }) => page.workflow_runs),
-				source,
-			);
-		},
-	});
-	appendFileSync(
-		output,
-		release
-			? `release=true\nversion=${release.version}\ntag=${release.tag}\ngit_sha=${release.sha}\n`
-			: "release=false\n",
-	);
-	console.info(
-		release
-			? `${release.tag}: ${release.source} → ${release.sha}`
-			: "No pending release-producing merges",
-	);
+	const plan = process.argv[2] === "plan-source-checks";
+	if (plan) {
+		if (process.env.GITHUB_EVENT_NAME !== "push" || process.env.GITHUB_REF !== "refs/heads/main")
+			throw new Error("Only main pushes can plan source validation");
+	} else {
+		assertReleaseContext(process.env);
+	}
+	const root = fileURLToPath(new URL("../", import.meta.url));
+	const history = lines(git(root, ["rev-list", "--first-parent", "HEAD"]));
+	const validation = sourceValidation(repository, history);
+	if (plan) {
+		const sources = missingSourceChecks(root, validation);
+		appendFileSync(output, `sources=${JSON.stringify(sources)}\n`);
+		console.info(`Queued ${sources.length} exact source checks`);
+	} else {
+		const release = resolveMainRelease({
+			root,
+			registry: githubRegistry(repository),
+			assertValidated: (source) => {
+				if (validation(source) !== "success") {
+					throw new Error(
+						`Main CI has not succeeded for ${source}. Check CI and Validate queued release sources.`,
+					);
+				}
+			},
+		});
+		appendFileSync(
+			output,
+			release
+				? `release=true\nversion=${release.version}\ntag=${release.tag}\ngit_sha=${release.sha}\n`
+				: "release=false\n",
+		);
+		console.info(
+			release
+				? `${release.tag}: ${release.source} → ${release.sha}`
+				: "No pending release-producing merges",
+		);
+	}
 }
