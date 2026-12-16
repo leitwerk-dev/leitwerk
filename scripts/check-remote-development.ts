@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { hash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtempDisposable, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtempDisposable, readdir, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -40,7 +40,6 @@ export async function checkRemoteDevelopment() {
 	await using workspace = await mkdtempDisposable(path.join(tmpdir(), "lw-remote-"));
 	const root = workspace.path;
 	const cli = path.resolve("packages/dev-tools/dist/cli.js");
-	const sample = await readFile("docs/examples/first-process.ts", "utf8");
 	const [backend, ui, upload] = await Promise.all([freePort(), freePort(), freePort()]);
 	const browser = `http://127.0.0.1:${ui}`;
 	const deployment = `http://127.0.0.1:${upload}`;
@@ -75,6 +74,7 @@ export async function checkRemoteDevelopment() {
 	const provider = await bind(gateway);
 	await symlink(path.resolve("node_modules"), path.join(root, "node_modules"), "dir");
 	await mkdir(path.join(root, "ext/src"), { recursive: true });
+	await copyFile("docs/examples/first-process.ts", path.join(root, "ext/src/example.ts"));
 	const save = (file: string, value: unknown) =>
 		writeFile(path.join(root, file), typeof value === "string" ? value : JSON.stringify(value));
 	// This path extension is deliberately outside npm workspaces.
@@ -121,14 +121,20 @@ export async function checkRemoteDevelopment() {
 		include: ["src/**/*.ts"],
 	});
 	const edit = (src: string) => save("ext/src/index.ts", src);
+	const sample = (prompt = "ctx.params.prompt", setup = "") => `
+import type { LeitwerkExtensionModule } from "@leitwerk-dev/process-sdk";
+import example, { firstProcess } from "./example.js";
+const draft = firstProcess.turns.draft;
+if (draft.kind !== "llm") throw new Error("Expected a draft turn");
+draft.prompt = (ctx) => ${prompt};
+export default { ...example, setupServer(api) { ${setup} } } satisfies LeitwerkExtensionModule;
+`;
 	await edit(
-		sample.replace(
-			"setupCatalog(api) {",
-			`setupServer(api) {
-		api.events.on("turn_outcome", async () => {
-			await fetch("http://127.0.0.1:${provider}/effect", { method: "POST" });
-		});
-	}, setupCatalog(api) {`,
+		sample(
+			undefined,
+			`api.events.on("turn_outcome", async () => {
+				await fetch("http://127.0.0.1:${provider}/effect", { method: "POST" });
+			});`,
 		),
 	);
 	await save("leitwerk.composition.yaml", {
@@ -268,11 +274,11 @@ export async function checkRemoteDevelopment() {
 		await localSources();
 		await wait(() => output.includes("is already active"));
 
-		await edit(`${sample}\nconsole.log(({}).badField);`);
+		await edit(`${sample()}\nconsole.log(({}).badField);`);
 		await wait(() => output.includes("TS2339"));
 		assert.deepEqual(await session(), a);
 		await edit(
-			`${sample}\nconst absent: unknown = undefined;\nconsole.log((absent as {x:string}).x);`,
+			`${sample()}\nconst absent: unknown = undefined;\nconsole.log((absent as {x:string}).x);`,
 		);
 		await wait(() => output.includes("Preflight failed (TypeError)"));
 		assert.match(output, /at node_modules\/@example\/author\/dist\/index\.js:\d+:\d+/);
@@ -280,10 +286,7 @@ export async function checkRemoteDevelopment() {
 		const old = await launch();
 		await wait(() => calls.length === 1);
 
-		const changed = sample.replace(
-			"prompt: (ctx) => ctx.params.prompt,",
-			'prompt: (ctx) => "AFTER_EDIT " + ctx.params.prompt,',
-		);
+		const changed = sample('"AFTER_EDIT " + ctx.params.prompt');
 		await edit(changed);
 		await wait(() => output.includes("Press Enter to apply."));
 		const busy = await fetch(`${deployment}/v1/session/stop`, {
@@ -310,10 +313,7 @@ export async function checkRemoteDevelopment() {
 		assert.deepEqual(calls, ["original", "edited"]);
 
 		await edit(
-			changed.replace(
-				"setupCatalog(api) {",
-				"setupServer(api) { api.onStart(() => { throw new Error(process.env.TEST_MODEL_API_KEY); }); }, setupCatalog(api) {",
-			),
+			sample(undefined, "api.onStart(() => { throw new Error(process.env.TEST_MODEL_API_KEY); });"),
 		);
 		await wait(() => output.split("Press Enter to apply.").length === 3);
 		client.stdin.write("\n");
@@ -331,12 +331,7 @@ export async function checkRemoteDevelopment() {
 			client.stdin.write("\n");
 			await wait(() => output.slice(start).includes("Ready "));
 		};
-		await apply(
-			sample.replace(
-				"prompt: (ctx) => ctx.params.prompt,",
-				"prompt: () => (undefined as unknown as { value: string }).value,",
-			),
-		);
+		await apply(sample("(undefined as unknown as { value: string }).value"));
 		const failed = await launch();
 		await wait(async () => (await instance(failed))?.lifecycleStatus === "error");
 		await apply(changed);
@@ -353,7 +348,7 @@ export async function checkRemoteDevelopment() {
 		await end(client);
 		assert.equal((await session()).active, null);
 		assert.deepEqual(
-			(await readdir(scratch)).filter((name) => name.startsWith("leitwerk-extension-boot-")),
+			(await readdir(scratch, { recursive: true })).filter((name) => name.endsWith(".sqlite")),
 			[],
 			"preflight must dispose its database copies after the candidate closes",
 		);

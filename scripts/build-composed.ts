@@ -29,10 +29,7 @@ run(process.execPath, [
 if (mode === "build") {
 	run("npm", ["run", "--silent", "stage:licenses"]);
 }
-const packages = orderedPackages(composition?.externalPackages ?? [], (entry) =>
-	Object.keys({ ...entry.dependencies, ...entry.devDependencies, ...entry.optionalDependencies }),
-);
-for (const packageInfo of packages) {
+for (const packageInfo of orderedPackages(composition?.externalPackages ?? [])) {
 	if (typeof packageInfo.scripts?.[mode] !== "string") continue;
 	console.info(`[composition] ${mode} ${packageInfo.name}`);
 	run("npm", ["run", mode, "--prefix", packageInfo.dir]);

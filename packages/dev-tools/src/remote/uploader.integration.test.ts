@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import path from "node:path";
 import { text } from "node:stream/consumers";
@@ -37,6 +37,7 @@ async function fixture(expiresAt = new Date(Date.now() + 60_000).toISOString()) 
 	const state: RuntimeState = {
 		generation: randomUUID(),
 		profile: "test",
+		changing: false,
 		active: null,
 		previous: null,
 	};
@@ -77,6 +78,7 @@ async function fixture(expiresAt = new Date(Date.now() + 60_000).toISOString()) 
 		});
 	return {
 		root,
+		state,
 		api,
 		url,
 		token,
@@ -124,6 +126,22 @@ it("resumes verified files, rejects unknown or corrupt bytes and keeps the previ
 		readFile(path.join(root, "revisions", digest, "node_modules/example/dist/old.js"), "utf8");
 	expect(await asset(first.revision)).toBe("old");
 	await expect(asset(revision)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each([
+	"manifest.json",
+	"node_modules/example/dist/index.js",
+])("recovers after rejecting a corrupt staged %s", async (file) => {
+	const { client, root } = await fixture();
+	const candidate = build("expected");
+	const staged = await client.push(candidate);
+	if (!staged) throw new Error("Missing upload");
+	const target = path.join(root, "revisions", staged.revision, file);
+	const original = await readFile(target, "utf8");
+	await writeFile(target, "modified");
+	await expect(client.push(candidate)).rejects.toThrow(/corrupt/i);
+	expect((await client.push(candidate))?.phase).toBe("checked");
+	expect(await readFile(target, "utf8")).toBe(original);
 });
 
 it("keeps completed files and discards a partial request across a disconnect", async () => {
@@ -215,15 +233,28 @@ it.each([
 	expect(await watcher.reconcileActivation()).toBe(replaced ? undefined : first.generation);
 });
 
-it("keeps a busy candidate retryable and prevents an older check from taking over", async () => {
-	const { client, markBusy } = await fixture();
+it("preserves the starting revision if the uploader restarts during a launch", async () => {
+	const { client, state, root } = await fixture();
+	const starting = await client.push(build("starting"));
+	if (!starting) throw new Error("Missing upload");
+	// The separate launcher is still starting its child. The new uploader has no lock.
+	state.changing = true;
+	await expect(client.push(build("next"))).rejects.toMatchObject({ status: 409 });
+	expect(await readdir(path.join(root, "revisions"))).toEqual([starting.revision]);
+});
+
+it("rebuilds a checked candidate on demand and supersedes competing checks after activation", async () => {
+	const { api, client, markBusy, root } = await fixture();
 	const first = await client.push(build("one"));
 	const next = await client.push(build("two"));
 	if (!first || !next) throw new Error("Missing upload");
+	expect(await readdir(path.join(root, "revisions"))).toEqual([next.revision]);
 	markBusy(true);
-	await expect(client.activate(next)).rejects.toMatchObject({ status: 423 });
+	await expect(client.activate(first)).rejects.toMatchObject({ status: 423 });
 	markBusy(false);
-	await client.activate(next);
-	await expect(client.activate(first)).rejects.toMatchObject({ status: 409 });
-	expect((await client.session()).active).toBe(next.revision);
+	await client.activate(first);
+	expect(await (await api(`uploads/${next.id}`)).json()).toMatchObject({ phase: "superseded" });
+	await expect(client.activate(next)).rejects.toMatchObject({ status: 409 });
+	expect((await client.session()).active).toBe(first.revision);
+	expect(await readdir(path.join(root, "revisions"))).toEqual([first.revision]);
 });

@@ -10,12 +10,12 @@ afterEach(() => {
 	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-it("orders caller-supplied dependencies and rejects cycles", () => {
-	const a = { name: "a", dir: "a", requires: ["b"] };
-	const b = { name: "b", dir: "b", requires: [] as string[] };
-	expect(orderedPackages([a, b], (entry) => entry.requires)).toEqual([b, a]);
-	b.requires.push("a");
-	expect(() => orderedPackages([a, b], (entry) => entry.requires)).toThrow("Circular");
+it("orders workspace dependencies and rejects cycles", () => {
+	const a = { name: "a", dir: "a", dependencies: { b: "*" } };
+	const b = { name: "b", dir: "b", devDependencies: {} as Record<string, string> };
+	expect(orderedPackages([a, b])).toEqual([b, a]);
+	b.devDependencies.a = "*";
+	expect(() => orderedPackages([a, b])).toThrow("Circular");
 });
 
 describe("workspace discovery", () => {

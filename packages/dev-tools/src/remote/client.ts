@@ -135,10 +135,9 @@ Press Enter to apply a checked revision. Ctrl+C drains a session started here.
 		timer = setTimeout(queue.run, 200);
 	});
 	input.on("line", () => {
-		if (pending && !queue.isRunning()) {
-			apply = true;
-			queue.run();
-		} else if (!queue.isRunning()) queue.run();
+		if (queue.isRunning()) return;
+		apply = pending !== undefined;
+		queue.run();
 	});
 	const stop = async () => {
 		if (stopping) return;

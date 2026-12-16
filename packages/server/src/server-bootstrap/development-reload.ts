@@ -1,5 +1,6 @@
 import { isPromise } from "node:util/types";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { RepositoryBundle } from "../db/repositories.js";
 import { PendingWork } from "../pending-work.js";
 import type { PollingCoordinator } from "../polling-coordinator.js";
 
@@ -7,6 +8,20 @@ function isMutation({ method, routeOptions }: FastifyRequest) {
 	// The login callback consumes its one-time flow before awaiting the provider.
 	if (routeOptions.url === "/auth/callback") return true;
 	return method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+}
+
+/** Leave parked processes alone and avoid loading their prompts and state. @internal */
+export function hasUnfinishedWork(repos: RepositoryBundle) {
+	return (
+		repos.launchRuns.listIncomplete().length > 0 ||
+		repos.processes
+			.countOverviewByLifecycle({})
+			.some(
+				({ lifecycleStatus }) => lifecycleStatus === "active" || lifecycleStatus === "discovered",
+			) ||
+		repos.leases.listActive().some((lease) => lease.state !== "idle") ||
+		repos.sessionTransfers.listActive().length > 0
+	);
 }
 
 /** Installed before route registration, only in a development session. @internal */

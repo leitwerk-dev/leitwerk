@@ -17,6 +17,7 @@ export {
 	RUNTIME_EXTENSION_ALLOWED_ROOTS_ENV,
 	RUNTIME_EXTENSION_ENTRIES_ENV,
 	resolveExtensionEntries,
+	resolveExtensionSource,
 	resolvePiResourceDirectories,
 	resolveSkillPackPath,
 	serializeResolvedExtensionEntries,

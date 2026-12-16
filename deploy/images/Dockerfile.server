@@ -36,39 +36,9 @@ COPY turbo.json tsconfig.json biome.json ./
 RUN npm run build
 RUN npm run build:ext-ui
 
-# Opt-in image for the dedicated upload and runtime containers.
-FROM node:26-bookworm-slim@sha256:367679cf9792759492a486e4aa4b421764d71a9546a6dae8aab81a99eb797b3e AS development
+FROM node:26-bookworm-slim@sha256:367679cf9792759492a486e4aa4b421764d71a9546a6dae8aab81a99eb797b3e AS server-base
 WORKDIR /app
 ENV NODE_ENV=production
-# Workers can clone a scratch project over HTTPS. Uploads require no Git or SSH access.
-RUN apt-get update \
-	&& apt-get install -y --no-install-recommends git ca-certificates \
-	&& rm -rf /var/lib/apt/lists/*
-COPY --link --from=dependencies /app/node_modules ./node_modules
-COPY --link --from=build --parents \
-	/app/./package.json \
-	/app/./LICENSE \
-	/app/./packages/*/package.json \
-	/app/./extensions/*/package.json \
-	./
-COPY --link --from=build --parents \
-	/app/./packages/*/dist \
-	/app/./extensions/*/dist \
-	/app/./extensions/*/skills \
-	/app/./packages/server/migrations \
-	./
-USER node
-ENTRYPOINT ["node", "/app/packages/dev-tools/dist/cli.js"]
-CMD ["--help"]
-
-FROM node:26-bookworm-slim@sha256:367679cf9792759492a486e4aa4b421764d71a9546a6dae8aab81a99eb797b3e AS runtime
-WORKDIR /app
-ENV NODE_ENV=production
-
-RUN apt-get update \
-	&& apt-get install -y --no-install-recommends git openssh-client ca-certificates \
-	&& rm -rf /var/lib/apt/lists/*
-
 # Application compilation must not influence the dependency-layer cache key.
 COPY --link --from=dependencies /app/node_modules ./node_modules
 # Copy stable dependencies and manifests before frequently changing application code.
@@ -79,12 +49,32 @@ COPY --link --from=build --parents \
 	/app/./extensions/*/package.json \
 	/app/./extensions/*/README.md \
 	./
+
+FROM scratch AS compiled
+WORKDIR /app
 COPY --link --from=build --parents \
 	/app/./packages/*/dist \
 	/app/./extensions/*/dist \
 	/app/./extensions/*/skills \
 	/app/./packages/server/migrations \
 	./
+
+# Opt-in image for the dedicated upload and runtime containers.
+FROM server-base AS development
+# Workers can clone a scratch project over HTTPS. Uploads require no Git or SSH access.
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends git ca-certificates \
+	&& rm -rf /var/lib/apt/lists/*
+COPY --link --from=compiled /app ./
+USER node
+ENTRYPOINT ["node", "/app/packages/dev-tools/dist/cli.js"]
+CMD ["--help"]
+
+FROM server-base AS runtime
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends git openssh-client ca-certificates \
+	&& rm -rf /var/lib/apt/lists/*
+COPY --link --from=compiled /app ./
 
 LABEL org.opencontainers.image.title="leitwerk-server" \
 	org.opencontainers.image.description="leitwerk server" \

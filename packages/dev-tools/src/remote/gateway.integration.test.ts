@@ -6,16 +6,20 @@ import { createGatewayGuard } from "./gateway.js";
 import { listen } from "./http.js";
 import { pauseChild } from "./launcher.js";
 
-it("reports a failed pause even when the child exits before cancellation can be sent", async () => {
+it.each([
+	"error",
+	"exit",
+])("reports a failed pause when the child emits %s before replying", async (event) => {
 	const child = Object.assign(new EventEmitter(), {
 		connected: true,
-		send(_message: unknown, callback?: (error: Error) => void) {
-			const error = new Error("broken pipe");
-			if (callback) callback(error);
-			else child.emit("error", error);
+		send() {
+			child.emit(event, event === "exit" ? 1 : new Error("broken pipe"));
 		},
 	}) as unknown as ChildProcess;
-	await expect(pauseChild(child)).rejects.toMatchObject({ status: 422 });
+	await expect(pauseChild(child)).rejects.toMatchObject({
+		status: 422,
+		message: "Pause failed (child exited)",
+	});
 });
 
 it("cancels a timed-out pause and ignores its late success when the next pause is busy", async () => {

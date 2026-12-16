@@ -1,20 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import {
-	resolvePiResourceDirectories,
-	resolveSkillPackPath,
-} from "@leitwerk-dev/extension-runtime";
+import { resolveExtensionSource } from "@leitwerk-dev/extension-runtime";
 import { parse } from "yaml";
 import type { WorkspaceComposition } from "../composition.js";
+import { declaredResources, resolveSourcePackage } from "../extension-package.js";
 import {
 	isInside,
 	isInstalledPackage,
 	packageDirectory,
 	readJson,
-	readSourcePackage,
 	readWorkspacePackage,
-	resolveSourcePath,
 	runtimeDependencies,
 	selectedFiles,
 	visitPackage,
@@ -55,7 +51,7 @@ function extensionSources(input: WorkspaceComposition) {
 	if (!Array.isArray(sources) || sources.some((s) => typeof s !== "string"))
 		throw new Error("Expected extension_loading.sources to be a list of package names or paths");
 	const dir = path.dirname(input.runtimeConfigPath);
-	return [...sources.map((s) => resolveSourcePath(dir, s)), ...input.extensionDirs];
+	return [...sources.map((s) => resolveExtensionSource(dir, s)), ...input.extensionDirs];
 }
 
 const metadataKeys = [
@@ -79,7 +75,8 @@ export async function exportRevision(
 	const files = new Map<string, RuntimeFile>();
 	const blobs = new Map<string, Buffer>();
 	const workspace = new Map(input.packages.map((p) => [p.name, p]));
-	const visited = new Map<string, string>();
+	const visited = new Map<string, WorkspacePackage>();
+	const platform: WorkspacePackage[] = [];
 	const sources = new Set<string>();
 	let total = 0;
 	function checkSize(size: number) {
@@ -134,25 +131,13 @@ export async function exportRevision(
 		}
 		await include(path.join(pkg.dir, "dist"));
 		if (pkg.name === "@leitwerk-dev/server") await include(path.join(pkg.dir, "migrations"));
-		const lw = pkg.leitwerk as
-			| {
-					pi?: { resources?: unknown };
-					skills?: unknown;
-					extension?: { import?: string; source?: string };
-			  }
-			| undefined;
-		const resources = resolvePiResourceDirectories(pkg.dir, pkg.name, lw?.pi?.resources);
-		for (const entry of [...resources.promptDirectories, ...resources.skillDirectories])
-			await includePath(entry);
-		const skills = resolveSkillPackPath(pkg.dir, lw?.skills);
-		if (skills) await includePath(skills);
-		if (lw?.extension) {
-			const source = lw.extension.source;
+		for (const resource of declaredResources(pkg)) await includePath(resource);
+		if (pkg.leitwerk?.extension) {
+			const { source, import: entry } = pkg.leitwerk.extension;
 			if (source && !isInstalledPackage(pkg) && !existsSync(path.resolve(pkg.dir, source)))
 				throw new Error(
 					`${pkg.name} is missing its declared extension source ${source}. Check the entry and rebuild.`,
 				);
-			const entry = lw.extension.import;
 			if (!entry || !files.has(prefix + path.normalize(entry)))
 				throw new Error(`${pkg.name} needs a built extension entry under dist/`);
 		}
@@ -164,14 +149,15 @@ export async function exportRevision(
 		await pack(pkg, portable && !core);
 		// All core packages come from the selected checkout or image. The image
 		// also supplies Pi and core's platform-specific dependencies.
-		const dependencies = runtimeDependencies(pkg, workspace, (name) => {
+		const dependencies = runtimeDependencies(pkg, (name) => {
 			if (isCore(name)) return checkout;
-			if (core || name.startsWith("@earendil-works/")) return undefined;
+			if (name.startsWith("@earendil-works/")) return undefined;
 			return pkg.dir;
 		});
 		for (const [name, dep] of dependencies) {
 			if (dep.name !== name) throw new Error(`Unsupported package alias ${name}`);
-			await visit(dep, workspace.get(name)?.dir !== dep.dir);
+			if (core && !isCore(name)) platform.push(dep);
+			else await visit(dep, workspace.get(name)?.dir !== dep.dir);
 		}
 	}
 	for (const source of extensionSources(input)) {
@@ -181,10 +167,7 @@ export async function exportRevision(
 			if (checkout) await visit(readWorkspacePackage(packageDirectory(source, checkout)));
 			continue;
 		}
-		const entry = path.isAbsolute(source)
-			? readSourcePackage(source)
-			: (workspace.get(source) ??
-				readWorkspacePackage(packageDirectory(source, input.workspaceRoot)));
+		const entry = resolveSourcePackage(source, workspace, input.workspaceRoot);
 		sources.add(entry.name);
 		if (!isCore(entry.name)) {
 			await visit(entry);
@@ -201,6 +184,12 @@ export async function exportRevision(
 		for (const name of ["@leitwerk-dev/server", "@leitwerk-dev/worker", "@leitwerk-dev/ui"]) {
 			await visit(readWorkspacePackage(packageDirectory(name, checkout)));
 		}
+	}
+	// A portable package would shadow the dependency supplied by the image.
+	for (const { name, version } of platform) {
+		const uploaded = visited.get(name);
+		if (uploaded && uploaded.version !== version)
+			throw new Error(`Conflicting installed versions of ${name} in local core and the upload`);
 	}
 	if (!files.size)
 		throw new Error(

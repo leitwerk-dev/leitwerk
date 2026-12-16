@@ -163,6 +163,7 @@ export const diagnosticSchema = v.strictObject({
 
 /** @internal */
 export interface RuntimeState {
+	changing: boolean;
 	generation: string;
 	active: string | null;
 	previous: string | null;

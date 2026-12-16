@@ -108,7 +108,10 @@ import type { RouteDeps } from "./routes/processes.js";
 import { createScopedSettingsService } from "./scoped-settings-service.js";
 import { collectCleanupErrors, createAppLifecycle } from "./server-bootstrap/app-lifecycle.js";
 import { buildHostCapabilities } from "./server-bootstrap/build-host-capabilities.js";
-import { createDevelopmentReload } from "./server-bootstrap/development-reload.js";
+import {
+	createDevelopmentReload,
+	hasUnfinishedWork,
+} from "./server-bootstrap/development-reload.js";
 import { loadServerExtensionCatalog } from "./server-bootstrap/load-extension-catalog.js";
 import { registerHttp } from "./server-bootstrap/register-http.js";
 import { registerWebsocket } from "./server-bootstrap/register-websocket.js";
@@ -1504,12 +1507,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 						modelRefreshWork.size > 0 ||
 						turnWaitService.hasPending() ||
 						integrationToolRequests.hasPending() ||
-						repos.launchRuns.listIncomplete().length > 0 ||
-						repos.processes
-							.listAll()
-							.some((p) => p.lifecycleStatus === "active" || p.lifecycleStatus === "discovered") ||
-						repos.leases.listActive().some((lease) => lease.state !== "idle") ||
-						repos.sessionTransfers.listActive().length > 0,
+						hasUnfinishedWork(repos),
 					signal,
 				);
 			},

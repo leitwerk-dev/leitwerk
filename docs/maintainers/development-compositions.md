@@ -66,7 +66,7 @@ The client freezes built files in memory. Released mode uses the image's `@leitw
 
 List editable packages in the composition so the client builds and watches them. The client builds present optional dependencies before their consumers and type-checks standalone TypeScript projects outside the core checkout, including projects with transpile-only builds. For `extension_loading.sources`, use a package name, package directory, `package.json` or the declared extension entry. Paths can be relative to the runtime configuration, absolute, `~/` paths or `file:` URLs. An upload selects a package by name, so it cannot substitute a different entry file.
 
-A workspace package contributes runtime metadata, `dist/` and declared Pi resources and skills. The bundle and remote exporters resolve dependencies from the package that declares them, including required peers and installed optional dependencies. A missing required dependency fails the export. Deduplicate conflicting installations before packaging. The Pod never installs dependencies.
+A workspace package contributes runtime metadata, `dist/` and declared Pi resources and skills. The bundle and remote exporters resolve dependencies from the package that declares them, including required peers and installed optional dependencies. A missing required dependency fails the export. Deduplicate conflicting installations before packaging. In local mode, a portable dependency must match the installed version used by core if both resolve the same package. The Pod never installs dependencies.
 
 Portable dependencies use the files selected by npm with lifecycle scripts disabled, including runtime JavaScript and JSON published under `src/`. The exporter omits dotfiles, TypeScript, source maps and local configuration. Keep secrets out of build output and declared resources.
 
@@ -88,7 +88,7 @@ Send the session grant in `Authorization: Bearer …` over HTTPS. Only loopback 
 
 Check and activate return HTTP 202. Poll the upload until `checking` or `activating` finishes. A busy activation returns to `checked` with an error so it can be retried. After a lost response, read status before retrying. An upload becomes `superseded` if another activation replaces its generation, even when a later watcher deploys identical bytes. Only stop a generation your watcher activated or recovered.
 
-When the connection returns, the watcher looks up its original upload ID before sending another revision or stopping the server. Abandoned uploads expire after 30 minutes. If the record is gone, the watcher leaves the server running. The cache keeps active and previous revisions. A renamed file can reuse cached bytes. Omitting a path removes it from the next tree.
+When the connection returns, the watcher looks up its original upload ID before sending another revision or stopping the server. Abandoned uploads expire after 30 minutes. If the record is gone, the watcher leaves the server running. The cache keeps the active and previous trees and builds one candidate at a time. Checked uploads share verified file contents until expiry or a generation change. A renamed file can reuse cached bytes. Omitting a path removes it from the next tree.
 
 ### Reload and recovery
 

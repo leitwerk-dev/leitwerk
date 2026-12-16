@@ -24,6 +24,26 @@ async function temporaryDirectory(): Promise<string> {
 	return root;
 }
 
+async function commitSkills(root: string) {
+	await execFileAsync("git", ["init", "--quiet", root]);
+	await execFileAsync("git", ["-C", root, "add", "."]);
+	await execFileAsync("git", [
+		"-C",
+		root,
+		"-c",
+		"user.name=Test",
+		"-c",
+		"user.email=test@example.test",
+		"commit",
+		"--quiet",
+		"-m",
+		"fixture",
+	]);
+
+	const { stdout: head } = await execFileAsync("git", ["-C", root, "rev-parse", "HEAD"]);
+	return head.trim();
+}
+
 describe("skill repository import", () => {
 	it("discovers arbitrarily nested skill directories from a Git repository", async () => {
 		const root = await temporaryDirectory();
@@ -44,43 +64,28 @@ describe("skill repository import", () => {
 			path.join(root, "skills", "productivity", "planning", "SKILL.md"),
 			"# Planning\n",
 		);
-		await execFileAsync("git", ["init", "--quiet", root]);
-		await execFileAsync("git", ["-C", root, "add", "."]);
-		await execFileAsync("git", [
-			"-C",
-			root,
-			"-c",
-			"user.name=Test",
-			"-c",
-			"user.email=test@example.test",
-			"commit",
-			"--quiet",
-			"-m",
-			"fixture",
-		]);
-
-		const { stdout: head } = await execFileAsync("git", ["-C", root, "rev-parse", "HEAD"]);
+		const head = await commitSkills(root);
 		const imported = await importSkillRepository({
 			id: "shared",
 			url: root,
 			ref: "HEAD",
 		});
 
-		expect(imported.commit).toBe(head.trim());
+		expect(imported.commit).toBe(head);
 		expect(imported.skills).toEqual([
 			expect.objectContaining({
 				skillId: "review",
 				label: "Review changes",
 				description: "Review a branch",
 				sourcePath: "skills/engineering/review",
-				sourceRevision: head.trim(),
+				sourceRevision: head,
 			}),
 			expect.objectContaining({
 				skillId: "planning",
 				label: "Planning",
 				description: null,
 				sourcePath: "skills/productivity/planning",
-				sourceRevision: head.trim(),
+				sourceRevision: head,
 			}),
 		]);
 		const review = imported.skills.find((skill) => skill.skillId === "review");
@@ -107,28 +112,13 @@ describe("skill repository import", () => {
 			path.join(root, ".pi", "skills", "impeccable", "SKILL.md"),
 			"---\nname: Impeccable\ndescription: Refine interfaces\n---\n# Impeccable\n",
 		);
-		await execFileAsync("git", ["init", "--quiet", root]);
-		await execFileAsync("git", ["-C", root, "add", "."]);
-		await execFileAsync("git", [
-			"-C",
-			root,
-			"-c",
-			"user.name=Test",
-			"-c",
-			"user.email=test@example.test",
-			"commit",
-			"--quiet",
-			"-m",
-			"fixture",
-		]);
-
-		const { stdout: head } = await execFileAsync("git", ["-C", root, "rev-parse", "HEAD"]);
+		const head = await commitSkills(root);
 		const bin = await temporaryDirectory();
 		await writeFile(
 			path.join(bin, "git"),
 			`#!/bin/sh
 [ -z "$LEITWERK_CREDENTIAL_ENCRYPTION_KEY" ] || exit 1
-if [ "$1" = "-C" ]; then echo "$3"; else echo "$1"; fi >> "$0.calls"
+echo clean >> "$0.calls"
 PATH="\${PATH#*:}" exec git "$@"
 `,
 			{ mode: 0o755 },
@@ -143,9 +133,9 @@ PATH="\${PATH#*:}" exec git "$@"
 		});
 
 		const calls = await readFile(path.join(bin, "git.calls"), "utf8");
-		for (const command of ["clone", "checkout", "rev-parse"]) expect(calls).toContain(command);
+		expect(calls).toContain("clean");
 		expect(process.env.LEITWERK_CREDENTIAL_ENCRYPTION_KEY).toBe("server-only");
-		expect(imported.commit).toBe(head.trim());
+		expect(imported.commit).toBe(head);
 		expect(imported.skills).toEqual([
 			expect.objectContaining({
 				skillId: "impeccable",

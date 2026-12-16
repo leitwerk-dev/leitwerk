@@ -1,5 +1,6 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { on } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,65 +29,44 @@ type Request =
 	| { stage: "Preflight" | "Startup"; manifest: Manifest }
 	| { stage: "Pause"; pauseBefore: number };
 
-function reply(child: ChildProcess, request: Request): Promise<string> {
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			// The child may have paused even though its reply was delayed.
-			// It can disconnect between the connected check and this send.
-			if (request.stage === "Pause" && child.connected)
-				child.send({ cancelPause: request.pauseBefore }, () => {});
-			failed("timeout");
-		}, 30_000);
-		function cleanup() {
-			clearTimeout(timer);
-			child.off("message", message);
-			child.off("exit", exited);
-			child.off("error", exited);
-		}
-		function failed(reason: string, source = "") {
-			cleanup();
-			reject(new DeploymentError(422, `${request.stage} failed (${reason})${source}`));
-		}
-		function exited() {
-			failed("child exited");
-		}
-		function message(value: unknown) {
+async function reply(child: ChildProcess, request: Request): Promise<string> {
+	const timeout = new AbortController();
+	const timer = setTimeout(() => timeout.abort(), 30_000);
+	const failed = (reason: string, source = "") =>
+		new DeploymentError(422, `${request.stage} failed (${reason})${source}`);
+	try {
+		for await (const [value] of on(child, "message", { close: ["exit"], signal: timeout.signal })) {
 			if (request.stage === "Pause") {
-				if (
-					!value ||
-					typeof value !== "object" ||
-					!("pauseBefore" in value) ||
-					value.pauseBefore !== request.pauseBefore ||
-					!("paused" in value) ||
-					typeof value.paused !== "boolean"
-				)
-					return;
-				cleanup();
-				resolve(value.paused ? "paused" : "busy");
-				return;
+				const pause = v.strictObject({
+					pauseBefore: v.literal(request.pauseBefore),
+					paused: v.boolean(),
+				});
+				if (v.is(pause, value)) return value.paused ? "paused" : "busy";
+				continue;
 			}
+			if (value === "checked" || value === "ready") return value;
 			if (value === "pinned-source")
-				return failed(
+				throw failed(
 					"An operator path pins this extension. Use a package name to allow an override",
 				);
-			if (typeof value !== "string") {
-				const diagnostic = v.safeParse(diagnosticSchema, value);
-				if (!diagnostic.success) return;
-				const { kind, location } = diagnostic.output;
-				const file = location && request.manifest.files[location.index];
-				return failed(
-					kind,
-					file && location ? ` at ${file.path}:${location.line}:${location.column}` : "",
-				);
-			}
-			if (!["checked", "ready"].includes(value)) return;
-			cleanup();
-			resolve(value);
+			const diagnostic = v.safeParse(diagnosticSchema, value);
+			if (!diagnostic.success) continue;
+			const { kind, location } = diagnostic.output;
+			const file = location && request.manifest.files[location.index];
+			throw failed(
+				kind,
+				file && location ? ` at ${file.path}:${location.line}:${location.column}` : "",
+			);
 		}
-		child.on("message", message);
-		child.once("exit", exited);
-		child.once("error", exited);
-	});
+	} catch (error) {
+		if (error instanceof DeploymentError) throw error;
+		// The child may have paused but lost its reply, or disconnected mid-send.
+		if (timeout.signal.aborted && request.stage === "Pause" && child.connected)
+			child.send({ cancelPause: request.pauseBefore }, () => {});
+	} finally {
+		clearTimeout(timer);
+	}
+	throw failed(timeout.signal.aborted ? "timeout" : "child exited");
 }
 
 /** A late reply must neither leave the UI fenced nor authorize a later shutdown. @internal */
@@ -116,6 +96,7 @@ export class Launcher implements Controller {
 
 	async status(): Promise<RuntimeState> {
 		return {
+			changing: this.changing || this.closed,
 			active: this.active?.revision ?? null,
 			generation: this.generation,
 			previous: this.previous,
@@ -133,10 +114,10 @@ export class Launcher implements Controller {
 		this.changing = true;
 		try {
 			await work();
-			return this.status();
 		} finally {
 			this.changing = false;
 		}
+		return this.status();
 	}
 
 	private async boot(revision: string, check: boolean) {

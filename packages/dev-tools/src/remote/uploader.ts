@@ -60,7 +60,8 @@ export async function uploadService(options: Settings, runtime: Controller) {
 		// A later watcher can serve identical bytes. Only this activation (or
 		// the recovery it triggered) can confer ownership of a serving process.
 		const superseded =
-			(u.activationGeneration !== undefined && u.activationGeneration !== state.generation) ||
+			(u.phase !== "activating" &&
+				(u.activationGeneration ?? u.expectedGeneration) !== state.generation) ||
 			(u.phase === "active" && state.active !== u.revision);
 		return {
 			...state,
@@ -78,19 +79,19 @@ export async function uploadService(options: Settings, runtime: Controller) {
 	let changing = false;
 	const maintain = async () => {
 		const state = await runtime.status();
-		const retained = new Set<string>();
-		if (state.active) retained.add(state.active);
-		if (state.previous) retained.add(state.previous);
+		// A restarted uploader has no local lock while the launcher finishes a swap.
+		if (state.changing) return;
+		const pending: Manifest[] = [];
 		for (const [id, u] of uploads) {
 			if (Date.now() - u.updated > 30 * 60_000 || Date.now() >= Date.parse(expiresAt))
 				uploads.delete(id);
-			else if (u.phase === "checked" && u.expectedGeneration === state.generation)
-				retained.add(u.revision);
+			else if (
+				u.expectedGeneration === state.generation &&
+				(u.phase === "uploading" || u.phase === "checked")
+			)
+				pending.push(u.manifest);
 		}
-		await store.prune(
-			retained,
-			[...uploads.values()].filter((u) => u.phase === "uploading").map((u) => u.manifest),
-		);
+		await store.prune([state.active, state.previous], pending);
 	};
 
 	const server = service(async (req, res) => {
@@ -167,6 +168,7 @@ export async function uploadService(options: Settings, runtime: Controller) {
 			changing = true;
 			try {
 				const state = await runtime.status();
+				if (state.changing) throw new DeploymentError(409, "Deployment in progress");
 				if (state.generation !== u.expectedGeneration)
 					throw new DeploymentError(409, "Stale activation generation. Push again");
 				u.phase = checking ? "checking" : "activating";
@@ -174,8 +176,8 @@ export async function uploadService(options: Settings, runtime: Controller) {
 				// Keep an observable status even if the submitting client or its gateway disconnects.
 				respond(res, 202, status(u, state));
 				try {
+					await store.assemble(u.revision, u.manifest, state);
 					if (checking) {
-						await store.assemble(u.revision, u.manifest);
 						await runtime.check(u.revision);
 						u.phase = "checked";
 					} else {

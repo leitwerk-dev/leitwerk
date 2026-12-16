@@ -1,14 +1,11 @@
 import { createHash, type Hash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import * as extensionRuntime from "@leitwerk-dev/extension-runtime";
+import { resolveExtensionSource } from "@leitwerk-dev/extension-runtime";
 import { loadConfig } from "@leitwerk-dev/server";
 import { loadWorkspaceComposition } from "./composition.js";
+import { declaredResources, resolveSourcePackage } from "./extension-package.js";
 import {
-	packageDirectory,
-	readSourcePackage,
-	readWorkspacePackage,
-	resolveSourcePath,
 	runtimeDependencies,
 	selectedFiles,
 	visitPackage,
@@ -29,17 +26,13 @@ export interface ExtensionBundleManifest {
 	sources: BundleSource[];
 }
 
-type PackageRecord = WorkspacePackage & {
-	leitwerk?: { pi?: { resources?: unknown }; skills?: unknown };
-};
-
 function hostPackage(name: string): boolean {
 	return name.startsWith("@leitwerk-dev/") || name.startsWith("@earendil-works/");
 }
 
 async function copyPackage(
 	destination: string,
-	manifest: PackageRecord,
+	manifest: WorkspacePackage,
 	hash: Hash,
 ): Promise<void> {
 	for (const relative of await selectedFiles(manifest.dir)) {
@@ -52,15 +45,7 @@ async function copyPackage(
 		await chmod(to, mode);
 		hash.update(`${manifest.name}/${relative}\0${mode}\0`).update(contents);
 	}
-	const { skillDirectories, promptDirectories } = extensionRuntime.resolvePiResourceDirectories(
-		destination,
-		manifest.name,
-		manifest.leitwerk?.pi?.resources,
-	);
-	const skillPack = extensionRuntime.resolveSkillPackPath(destination, manifest.leitwerk?.skills);
-	const resources = [...skillDirectories, ...promptDirectories];
-	if (skillPack) resources.push(skillPack);
-	for (const target of resources) {
+	for (const target of declaredResources(manifest, destination)) {
 		if (!(await stat(target).catch(() => null)))
 			throw new Error(
 				`Extension package '${manifest.name}' declares missing resource '${path.relative(destination, target)}'`,
@@ -80,30 +65,23 @@ export async function buildExtensionBundle(
 	const sourceList = [...loaded.config.extension_loading.sources, ...composition.extensionDirs];
 	const sourceRecords: BundleSource[] = [];
 	const workspace = new Map(composition.packages.map((entry) => [entry.name, entry]));
-	const roots: PackageRecord[] = [];
+	const roots: WorkspacePackage[] = [];
 	for (const source of sourceList) {
-		const resolved = resolveSourcePath(configDir, source);
-		if (!path.isAbsolute(resolved)) {
-			const manifest =
-				workspace.get(source) ??
-				readWorkspacePackage(packageDirectory(source, composition.workspaceRoot));
-			roots.push(manifest);
-			sourceRecords.push({ source, packageName: manifest.name, path: source });
-			continue;
-		}
-		const manifest = readSourcePackage(resolved);
+		const resolved = resolveExtensionSource(configDir, source);
+		const manifest = resolveSourcePackage(resolved, workspace, composition.workspaceRoot);
 		roots.push(manifest);
-		const relative = path.relative(composition.manifestDir, resolved).split(path.sep).join("/");
+		const relative = path.isAbsolute(resolved)
+			? path.relative(composition.manifestDir, resolved).split(path.sep).join("/")
+			: source;
 		sourceRecords.push({
 			source: source.startsWith(".") ? source : relative,
 			packageName: manifest.name,
 			path: relative,
 		});
 	}
-	const packages = new Map<string, PackageRecord>();
+	const packages = new Map<string, WorkspacePackage>();
 	const hosts = new Map<string, string | undefined>();
-	const visited = new Map<string, string>();
-	const visit = (entry: PackageRecord) => {
+	const visit = (entry: WorkspacePackage) => {
 		if (hostPackage(entry.name)) {
 			// A host dependency contributes a version requirement, not files.
 			if (hosts.has(entry.name) && hosts.get(entry.name) !== entry.version)
@@ -113,10 +91,9 @@ export async function buildExtensionBundle(
 			hosts.set(entry.name, entry.version);
 			return;
 		}
-		if (!visitPackage(visited, entry)) return;
-		packages.set(entry.name, entry);
+		if (!visitPackage(packages, entry)) return;
 		// npm aliases occupy the directory named by the dependency key.
-		for (const [name, dep] of runtimeDependencies(entry, workspace)) visit({ ...dep, name });
+		for (const [name, dep] of runtimeDependencies(entry)) visit({ ...dep, name });
 	};
 	roots.forEach(visit);
 	await mkdir(path.dirname(path.resolve(output)), { recursive: true });

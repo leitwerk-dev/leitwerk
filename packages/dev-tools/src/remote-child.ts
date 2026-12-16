@@ -2,14 +2,14 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveExtensionEntries } from "@leitwerk-dev/extension-runtime";
+import { resolveExtensionEntries, resolveExtensionSource } from "@leitwerk-dev/extension-runtime";
 import type { AppContext } from "@leitwerk-dev/server";
 import { type PreviewServer, preview } from "vite";
 import { createGatewayGuard } from "./remote/gateway.js";
 import { port } from "./remote/http.js";
 import type { OperatorConfig } from "./remote/launcher.js";
 import type { Manifest } from "./remote/protocol.js";
-import { isPackageName, packageDirectory, readJson, resolveSourcePath } from "./workspace.js";
+import { isPackageName, packageDirectory, readJson } from "./workspace.js";
 
 const root = process.argv[2];
 const manifest = readJson<Manifest>(path.join(root, "manifest.json"));
@@ -42,7 +42,7 @@ async function run() {
 	config.server.base_url = uiUrl.origin;
 	const startDir = path.dirname(loaded.filePath);
 	const configured = config.extension_loading.sources.map((name) =>
-		resolveSourcePath(startDir, name),
+		resolveExtensionSource(startDir, name),
 	);
 	const pinned = await resolveExtensionEntries({
 		startDir,
