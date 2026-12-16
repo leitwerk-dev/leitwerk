@@ -5,10 +5,11 @@ import { pathToFileURL } from "node:url";
 import { resolveExtensionEntries } from "@leitwerk-dev/extension-runtime";
 import type { AppContext } from "@leitwerk-dev/server";
 import { type PreviewServer, preview } from "vite";
+import { createGatewayGuard } from "./remote/gateway.js";
 import { port } from "./remote/http.js";
 import type { OperatorConfig } from "./remote/launcher.js";
 import type { Manifest } from "./remote/protocol.js";
-import { isPackageName, packageDirectory, readJson } from "./workspace.js";
+import { isPackageName, packageDirectory, readJson, resolveSourcePath } from "./workspace.js";
 
 const root = process.argv[2];
 const manifest = readJson<Manifest>(path.join(root, "manifest.json"));
@@ -39,9 +40,13 @@ async function run() {
 	const backend = `http://127.0.0.1:${config.server.port}`;
 	// Auth callbacks, secure cookies and origin checks use the browser's external URL.
 	config.server.base_url = uiUrl.origin;
+	const startDir = path.dirname(loaded.filePath);
+	const configured = config.extension_loading.sources.map((name) =>
+		resolveSourcePath(startDir, name),
+	);
 	const pinned = await resolveExtensionEntries({
-		startDir: path.dirname(loaded.filePath),
-		sources: config.extension_loading.sources.filter((source) => !isPackageName(source)),
+		startDir,
+		sources: configured.filter((source) => !isPackageName(source)),
 	});
 	// A path pin and an uploaded package can resolve to two distinct entries
 	// with the same extension ID. Detect the collision before importing either.
@@ -55,10 +60,8 @@ async function run() {
 		process.send?.("pinned-source", () => process.exit(1));
 		return;
 	}
-	const sources = [...config.extension_loading.sources, ...manifest.sources].map((name) =>
-		isPackageName(name)
-			? packageDirectory(name, root)
-			: path.resolve(path.dirname(loaded.filePath), name),
+	const sources = [...configured, ...manifest.sources].map((name) =>
+		isPackageName(name) ? packageDirectory(name, root) : name,
 	);
 	config.extension_loading.sources = [...new Set(sources)];
 	const options = { extensionLoadingStartDir: root };
@@ -70,13 +73,9 @@ async function run() {
 
 	let gateway: PreviewServer | undefined;
 	let context: AppContext | undefined;
-	let closing = false;
-	let fenced = false;
+	const close = () => (gateway ? gateway.close() : context?.close());
 	const shutdown = async () => {
-		if (closing) return;
-		closing = true;
-		await gateway?.close();
-		await context?.close();
+		await close();
 		process.exit(0);
 	};
 	process.once("disconnect", () => void shutdown());
@@ -91,6 +90,7 @@ async function run() {
 		const app = context;
 		if (!app.pauseForDevelopmentReload)
 			throw new Error("The runtime lacks support for safe development reloads");
+		const guard = createGatewayGuard(app.pauseForDevelopmentReload.bind(app));
 		await app.listen({ host: "127.0.0.1", port: config.server.port });
 		const ready = await fetch(`${backend}/api/ready`, { signal: AbortSignal.timeout(2000) });
 		if (!ready.ok) throw new Error("Server failed readiness check");
@@ -115,46 +115,29 @@ async function run() {
 				{
 					name: "development-gateway",
 					configurePreviewServer(server) {
-						server.middlewares.use((req, res, next) => {
-							if (fenced || req.url?.startsWith("/internal/")) {
-								res.statusCode = fenced ? 503 : 404;
-								res.end();
-								return;
-							}
-							next();
-						});
+						server.middlewares.use(guard.forward);
+						// Vite's own SIGTERM listener calls server.close() before exiting.
+						// Share the drain with signal, IPC and disconnect shutdowns.
+						const closeProxy = server.close.bind(server);
+						let closing: Promise<void> | undefined;
+						server.close = () =>
+							(closing ??= guard
+								.drain()
+								.then(closeProxy)
+								.finally(() => app.close()));
 					},
 				},
 			],
 		});
 		process.on("message", async (message) => {
 			if (message === "shutdown") return shutdown();
-			if (
-				typeof message !== "object" ||
-				!message ||
-				!("pauseBefore" in message) ||
-				typeof message.pauseBefore !== "number" ||
-				Date.now() >= message.pauseBefore ||
-				closing ||
-				fenced
-			)
-				return;
-			fenced = true;
-			try {
-				if (await app.pauseForDevelopmentReload?.()) {
-					process.send?.("paused");
-					return;
-				}
-			} catch {
-				// An uncertain pause must never interrupt the session.
-			}
-			fenced = false;
-			process.send?.("busy");
+			const reply = await guard.handle(message);
+			// The disconnect handler owns cleanup if the launcher disappears mid-send.
+			if (reply && process.connected) process.send?.(reply, () => {});
 		});
-		process.send?.("ready");
+		process.send?.("ready", () => {});
 	} catch (error) {
-		await gateway?.close();
-		await context?.close();
+		await close();
 		throw error;
 	}
 }

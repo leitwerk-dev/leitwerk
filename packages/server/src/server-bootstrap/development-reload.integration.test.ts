@@ -1,14 +1,125 @@
 import { request } from "node:http";
+import cookie from "@fastify/cookie";
+import websocket from "@fastify/websocket";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
+import { emptyPollResult } from "@leitwerk-dev/process-sdk";
 import { createPersistentIntegrationFixture } from "@leitwerk-dev/test-support/integration";
 import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
+import { createAuthService } from "../auth/auth-service.js";
+import { createTestOidcClient, testAuthConfig } from "../auth/auth-test-helpers.js";
+import { registerAuthRoutes } from "../auth/routes.js";
+import { createAllRepos } from "../db/repositories.js";
 import { createPollingCoordinator } from "../polling-coordinator.js";
+import { createOwnedInMemoryDatabase } from "../test-helpers/owned-test-deps.js";
 import {
 	createFixtureAutomaticTurn,
 	createFixtureProcess,
 } from "../test-helpers/process-fixtures.js";
 import { createDevelopmentReload } from "./development-reload.js";
+
+it("keeps the worker WebSocket handler intact when tracking HTTP mutations", async () => {
+	const app = Fastify();
+	const reload = createDevelopmentReload(app);
+	await app.register(websocket);
+	let connected = false;
+	app.get("/worker", { websocket: true }, (socket, request) => {
+		connected = request.url === "/worker" && socket.readyState === socket.OPEN;
+	});
+	await app.ready();
+	const client = await app.injectWS("/worker");
+	try {
+		expect(connected).toBe(true);
+		expect(reload.pending.busy).toBe(false);
+	} finally {
+		client.terminate();
+		await app.close();
+	}
+});
+
+it.each([
+	"while stopping pollers",
+	"after pausing",
+])("resumes polling and accepts writes when a reload is cancelled %s", async (stage) => {
+	const app = Fastify();
+	const reload = createDevelopmentReload(app);
+	app.post("/write", async () => ({ ok: true }));
+	const write = () => app.inject({ method: "POST", url: "/write" });
+	const polling = createPollingCoordinator(app.log);
+	const pollOnce = vi.fn(async () => emptyPollResult());
+	const poller = polling.create({
+		id: "work",
+		isEnabled: () => true,
+		pollInterval: () => "1m",
+		pollOnce,
+	});
+	const controller = new AbortController();
+	try {
+		polling.start();
+		await poller.poll();
+		const pausing = reload.pause(polling, () => false, controller.signal);
+		if (stage === "while stopping pollers") {
+			controller.abort();
+			expect(await pausing).toBe(false);
+		} else {
+			expect(await pausing).toBe(true);
+			controller.abort();
+		}
+		expect((await write()).statusCode).toBe(200);
+		expect(pollOnce).toHaveBeenCalledTimes(2);
+		await vi.waitFor(async () => expect(await reload.pause(polling, () => false)).toBe(true));
+		expect((await write()).statusCode).toBe(503);
+	} finally {
+		await polling.stop();
+		await app.close();
+	}
+});
+
+it("waits for a one-time login callback to issue its session before pausing", async () => {
+	const app = Fastify();
+	const reload = createDevelopmentReload(app);
+	const polling = createPollingCoordinator(app.log);
+	const pause = () => reload.pause(polling, () => false);
+	const started = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	const oidc = createTestOidcClient({
+		idTokenClaims: { sub: "subject-alice", preferred_username: "alice" },
+	});
+	const auth = createAuthService({
+		config: testAuthConfig(),
+		repos: createAllRepos(createOwnedInMemoryDatabase()),
+		oidcClient: {
+			...oidc,
+			async exchangeCallback(input) {
+				started.resolve();
+				await finish.promise;
+				return oidc.exchangeCallback(input);
+			},
+		},
+	});
+	await app.register(cookie);
+	registerAuthRoutes(app, auth);
+	const flow = await auth.startLogin();
+	const url = "/auth/callback?code=example&state=state";
+	const callback = app.inject({
+		url,
+		cookies: { [auth.config.loginFlowCookieName]: flow.cookieValue },
+	});
+	try {
+		await started.promise;
+		expect(await pause()).toBe(false);
+		finish.resolve();
+		const response = await callback;
+		expect(response.statusCode).toBe(302);
+		const session = response.cookies.find((c) => c.name === auth.config.sessionCookieName);
+		expect(await auth.resolveSession(session?.value)).toMatchObject({ id: "identity:alice" });
+		await vi.waitFor(async () => expect(await pause()).toBe(true));
+		expect((await app.inject(url)).statusCode).toBe(503);
+	} finally {
+		finish.resolve();
+		await app.close();
+	}
+});
 
 it("waits for the first readiness check even after the process is parked and the lock released", async () => {
 	const fixture = createPersistentIntegrationFixture("development-reload-");
@@ -46,8 +157,16 @@ it("waits for the first readiness check even after the process is parked and the
 		expect(result.ok).toBe(true);
 		await started.promise;
 		expect(ctx.deps.processes.getById(instance.id)?.lifecycleStatus).toBe("waiting");
-		expect(await ctx.pauseForDevelopmentReload?.()).toBe(false);
+		const refused = new AbortController();
+		expect(await ctx.pauseForDevelopmentReload?.(refused.signal)).toBe(false);
 		ready.resolve(false);
+		const accepted = new AbortController();
+		await vi.waitFor(async () =>
+			expect(await ctx.pauseForDevelopmentReload?.(accepted.signal)).toBe(true),
+		);
+		refused.abort();
+		expect(await ctx.pauseForDevelopmentReload?.()).toBe(false);
+		accepted.abort();
 		await vi.waitFor(async () => expect(await ctx.pauseForDevelopmentReload?.()).toBe(true));
 	} finally {
 		ready.resolve(false);

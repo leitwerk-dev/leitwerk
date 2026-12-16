@@ -11,7 +11,12 @@ import {
 	localComposition,
 	workspaceRoot,
 } from "../selection.js";
-import { isInstalledPackage, packageDirectory } from "../workspace.js";
+import {
+	findPackageDirectory,
+	isInside,
+	isInstalledPackage,
+	packageDirectory,
+} from "../workspace.js";
 import { dependencyBase, exportRevision } from "./export.js";
 
 /** @internal */
@@ -71,14 +76,20 @@ export function remoteWorkspace(options: DevelopmentOptions) {
 			} else {
 				await buildPackages(packages);
 			}
-			if (checkout !== input.workspaceRoot) {
-				const projects = packages.map((p) => p.dir);
-				if (!projects.length) projects.push(input.workspaceRoot);
-				for (const dir of projects) {
-					if (!existsSync(path.join(dir, "tsconfig.json"))) continue;
-					const tsc = path.join(packageDirectory("typescript", dir), "bin/tsc");
-					await run(process.execPath, [tsc, "--noEmit", "-p", dir], { cwd: dir });
-				}
+			const projects = packages.map((p) => p.dir);
+			if (!projects.length) projects.push(input.workspaceRoot);
+			for (const dir of projects) {
+				if (checkout && isInside(checkout, dir)) continue;
+				if (!existsSync(path.join(dir, "tsconfig.json"))) continue;
+				// Standalone extensions can share the checkout's compiler and use
+				// noCheck for their build. The upload still requires a semantic check.
+				const compiler =
+					findPackageDirectory("typescript", dir) ??
+					packageDirectory("typescript", input.workspaceRoot);
+				const tsc = path.join(compiler, "bin/tsc");
+				await run(process.execPath, [tsc, "--noEmit", "--noCheck", "false", "-p", dir], {
+					cwd: dir,
+				});
 			}
 			return exportRevision(input, this.base, checkout);
 		},

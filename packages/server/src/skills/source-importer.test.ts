@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { verifyCanonicalPiResourceBundle } from "@leitwerk-dev/worker-protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { importSkillRepository } from "./source-importer.js";
 
 const execFileAsync = promisify(execFile);
@@ -12,6 +12,7 @@ const execFileAsync = promisify(execFile);
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	await Promise.all(
 		temporaryDirectories.splice(0).map((root) => rm(root, { recursive: true, force: true })),
 	);
@@ -99,7 +100,7 @@ describe("skill repository import", () => {
 		]);
 	});
 
-	it("imports a repository path that points directly to one skill", async () => {
+	it("imports a single skill without exposing the server encryption key to Git", async () => {
 		const root = await temporaryDirectory();
 		await mkdir(path.join(root, ".pi", "skills", "impeccable"), { recursive: true });
 		await writeFile(
@@ -122,6 +123,18 @@ describe("skill repository import", () => {
 		]);
 
 		const { stdout: head } = await execFileAsync("git", ["-C", root, "rev-parse", "HEAD"]);
+		const bin = await temporaryDirectory();
+		await writeFile(
+			path.join(bin, "git"),
+			`#!/bin/sh
+[ -z "$LEITWERK_CREDENTIAL_ENCRYPTION_KEY" ] || exit 1
+if [ "$1" = "-C" ]; then echo "$3"; else echo "$1"; fi >> "$0.calls"
+PATH="\${PATH#*:}" exec git "$@"
+`,
+			{ mode: 0o755 },
+		);
+		vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+		vi.stubEnv("LEITWERK_CREDENTIAL_ENCRYPTION_KEY", "server-only");
 		const imported = await importSkillRepository({
 			id: "impeccable",
 			url: root,
@@ -129,6 +142,9 @@ describe("skill repository import", () => {
 			path: ".pi/skills/impeccable",
 		});
 
+		const calls = await readFile(path.join(bin, "git.calls"), "utf8");
+		for (const command of ["clone", "checkout", "rev-parse"]) expect(calls).toContain(command);
+		expect(process.env.LEITWERK_CREDENTIAL_ENCRYPTION_KEY).toBe("server-only");
 		expect(imported.commit).toBe(head.trim());
 		expect(imported.skills).toEqual([
 			expect.objectContaining({

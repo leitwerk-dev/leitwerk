@@ -12,8 +12,12 @@ import {
 	isInstalledPackage,
 	packageDirectory,
 	readJson,
+	readSourcePackage,
 	readWorkspacePackage,
+	resolveSourcePath,
+	runtimeDependencies,
 	selectedFiles,
+	visitPackage,
 	type WorkspacePackage,
 } from "../workspace.js";
 import {
@@ -51,10 +55,7 @@ function extensionSources(input: WorkspaceComposition) {
 	if (!Array.isArray(sources) || sources.some((s) => typeof s !== "string"))
 		throw new Error("Expected extension_loading.sources to be a list of package names or paths");
 	const dir = path.dirname(input.runtimeConfigPath);
-	return [
-		...sources.map((s) => (path.isAbsolute(s) || s.startsWith(".") ? path.resolve(dir, s) : s)),
-		...input.extensionDirs,
-	];
+	return [...sources.map((s) => resolveSourcePath(dir, s)), ...input.extensionDirs];
 }
 
 const metadataKeys = [
@@ -156,48 +157,32 @@ export async function exportRevision(
 				throw new Error(`${pkg.name} needs a built extension entry under dist/`);
 		}
 	}
-	// A sibling composition can have its own, older npm installation. All core
-	// sources and transitive dependencies must come from the checkout we built.
-	function resolvePackage(name: string, from: string) {
-		if (checkout && isCore(name)) return readWorkspacePackage(packageDirectory(name, checkout));
-		return workspace.get(name) ?? readWorkspacePackage(packageDirectory(name, from));
-	}
 	async function visit(pkg: WorkspacePackage, portable = false): Promise<void> {
 		const core = isCore(pkg.name);
 		if ((core && !checkout) || pkg.name.startsWith("@earendil-works/")) return;
-		const prior = visited.get(pkg.name);
-		if (prior) {
-			if (prior !== pkg.dir)
-				throw new Error(
-					`Conflicting installed versions of ${pkg.name}. Deduplicate before uploading.`,
-				);
-			return;
-		}
-		visited.set(pkg.name, pkg.dir);
+		if (!visitPackage(visited, pkg)) return;
 		await pack(pkg, portable && !core);
-		for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
-			// Core's platform dependencies come from the prepared image.
-			if ((core && !isCore(name)) || name.startsWith("@earendil-works/")) continue;
-			let dep: WorkspacePackage;
-			try {
-				dep = resolvePackage(name, pkg.dir);
-			} catch (error) {
-				if (Object.hasOwn(pkg.optionalDependencies ?? {}, name)) continue;
-				throw error;
-			}
+		// All core packages come from the selected checkout or image. The image
+		// also supplies Pi and core's platform-specific dependencies.
+		const dependencies = runtimeDependencies(pkg, workspace, (name) => {
+			if (isCore(name)) return checkout;
+			if (core || name.startsWith("@earendil-works/")) return undefined;
+			return pkg.dir;
+		});
+		for (const [name, dep] of dependencies) {
 			if (dep.name !== name) throw new Error(`Unsupported package alias ${name}`);
-			await visit(dep, !workspace.has(name));
+			await visit(dep, workspace.get(name)?.dir !== dep.dir);
 		}
 	}
 	for (const source of extensionSources(input)) {
 		if (isCore(source) && !workspace.has(source)) {
 			// A named host source comes from the prepared image or the selected checkout.
 			sources.add(source);
-			if (checkout) await visit(resolvePackage(source, checkout));
+			if (checkout) await visit(readWorkspacePackage(packageDirectory(source, checkout)));
 			continue;
 		}
 		const entry = path.isAbsolute(source)
-			? readWorkspacePackage(source)
+			? readSourcePackage(source)
 			: (workspace.get(source) ??
 				readWorkspacePackage(packageDirectory(source, input.workspaceRoot)));
 		sources.add(entry.name);
@@ -205,7 +190,7 @@ export async function exportRevision(
 			await visit(entry);
 			continue;
 		}
-		const selected = checkout && resolvePackage(entry.name, checkout);
+		const selected = checkout && readWorkspacePackage(packageDirectory(entry.name, checkout));
 		if (!isInstalledPackage(entry) && (!selected || entry.dir !== selected.dir))
 			throw new Error(
 				`To patch ${entry.name}, run core:use-local and edit it in the selected checkout`,
@@ -214,7 +199,7 @@ export async function exportRevision(
 	}
 	if (checkout) {
 		for (const name of ["@leitwerk-dev/server", "@leitwerk-dev/worker", "@leitwerk-dev/ui"]) {
-			await visit(resolvePackage(name, checkout));
+			await visit(readWorkspacePackage(packageDirectory(name, checkout)));
 		}
 	}
 	if (!files.size)

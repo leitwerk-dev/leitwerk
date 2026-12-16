@@ -24,9 +24,19 @@ export interface OperatorConfig {
 	filePath: string;
 }
 
-function reply(child: ChildProcess, stage: string, manifest?: Manifest): Promise<string> {
+type Request =
+	| { stage: "Preflight" | "Startup"; manifest: Manifest }
+	| { stage: "Pause"; pauseBefore: number };
+
+function reply(child: ChildProcess, request: Request): Promise<string> {
 	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => failed("timeout"), 30_000);
+		const timer = setTimeout(() => {
+			// The child may have paused even though its reply was delayed.
+			// It can disconnect between the connected check and this send.
+			if (request.stage === "Pause" && child.connected)
+				child.send({ cancelPause: request.pauseBefore }, () => {});
+			failed("timeout");
+		}, 30_000);
 		function cleanup() {
 			clearTimeout(timer);
 			child.off("message", message);
@@ -35,12 +45,26 @@ function reply(child: ChildProcess, stage: string, manifest?: Manifest): Promise
 		}
 		function failed(reason: string, source = "") {
 			cleanup();
-			reject(new DeploymentError(422, `${stage} failed (${reason})${source}`));
+			reject(new DeploymentError(422, `${request.stage} failed (${reason})${source}`));
 		}
 		function exited() {
 			failed("child exited");
 		}
 		function message(value: unknown) {
+			if (request.stage === "Pause") {
+				if (
+					!value ||
+					typeof value !== "object" ||
+					!("pauseBefore" in value) ||
+					value.pauseBefore !== request.pauseBefore ||
+					!("paused" in value) ||
+					typeof value.paused !== "boolean"
+				)
+					return;
+				cleanup();
+				resolve(value.paused ? "paused" : "busy");
+				return;
+			}
 			if (value === "pinned-source")
 				return failed(
 					"An operator path pins this extension. Use a package name to allow an override",
@@ -49,13 +73,13 @@ function reply(child: ChildProcess, stage: string, manifest?: Manifest): Promise
 				const diagnostic = v.safeParse(diagnosticSchema, value);
 				if (!diagnostic.success) return;
 				const { kind, location } = diagnostic.output;
-				const file = location && manifest?.files[location.index];
+				const file = location && request.manifest.files[location.index];
 				return failed(
 					kind,
 					file && location ? ` at ${file.path}:${location.line}:${location.column}` : "",
 				);
 			}
-			if (!["checked", "ready", "busy", "paused"].includes(value)) return;
+			if (!["checked", "ready"].includes(value)) return;
 			cleanup();
 			resolve(value);
 		}
@@ -63,6 +87,15 @@ function reply(child: ChildProcess, stage: string, manifest?: Manifest): Promise
 		child.once("exit", exited);
 		child.once("error", exited);
 	});
+}
+
+/** A late reply must neither leave the UI fenced nor authorize a later shutdown. @internal */
+export async function pauseChild(child: ChildProcess) {
+	const pauseBefore = Date.now() + 25_000;
+	const paused = reply(child, { stage: "Pause", pauseBefore });
+	child.send({ pauseBefore });
+	if ((await paused) !== "paused")
+		throw new DeploymentError(423, "Session is busy. Finish active work before applying");
 }
 
 /** Own exactly one serving child. No upload request can choose a command, config path or environment. @internal */
@@ -144,7 +177,7 @@ export class Launcher implements Controller {
 		try {
 			// A Secret volume can rotate between checking, starting and recovering.
 			// Every child must use the exact configuration approved at launcher startup.
-			const response = reply(child, check ? "Preflight" : "Startup", manifest);
+			const response = reply(child, { stage: check ? "Preflight" : "Startup", manifest });
 			child.send(this.operator);
 			const result = await response;
 			if (result !== (check ? "checked" : "ready") || this.closed)
@@ -160,10 +193,7 @@ export class Launcher implements Controller {
 		const serving = this.active;
 		if (!serving) return;
 		const child = serving.process;
-		const paused = reply(child, "Pause");
-		child.send({ pauseBefore: Date.now() + 25_000 });
-		if ((await paused) !== "paused")
-			throw new DeploymentError(423, "Session is busy. Finish active work before applying");
+		await pauseChild(child);
 		this.previous = serving.revision;
 		this.active = undefined;
 		const ended = waitForSuccess(child, AbortSignal.timeout(30_000));

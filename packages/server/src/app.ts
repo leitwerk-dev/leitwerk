@@ -241,8 +241,8 @@ export interface AppContext {
 	close(): Promise<void>;
 	/** @internal */
 	isReady(): boolean;
-	/** Fence mutations and pause pollers for an immediate development shutdown. @internal */
-	pauseForDevelopmentReload?(): Promise<boolean>;
+	/** Fence mutations and pause pollers until shutdown or cancellation. @internal */
+	pauseForDevelopmentReload?(signal?: AbortSignal): Promise<boolean>;
 }
 
 function createConfiguredDatabase(config: LeitwerkConfig): LeitwerkDb {
@@ -1494,7 +1494,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			listen: lifecycle.listen,
 			close: lifecycle.close,
 			isReady: lifecycle.isReady,
-			async pauseForDevelopmentReload() {
+			async pauseForDevelopmentReload(signal) {
 				if (!reload) return false;
 				return reload.pause(
 					polling,
@@ -1510,6 +1510,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 							.some((p) => p.lifecycleStatus === "active" || p.lifecycleStatus === "discovered") ||
 						repos.leases.listActive().some((lease) => lease.state !== "idle") ||
 						repos.sessionTransfers.listActive().length > 0,
+					signal,
 				);
 			},
 		};

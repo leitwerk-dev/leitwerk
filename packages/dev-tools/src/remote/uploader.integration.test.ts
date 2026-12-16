@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { testWorkspace } from "../../test-workspace.js";
 import { type Controller, listen } from "./http.js";
@@ -171,6 +172,47 @@ it("does not attribute a later activation of identical bytes to a stale watcher"
 	const status = async (id: string) => (await api(`uploads/${id}`)).json();
 	expect(await status(first.id)).toMatchObject({ phase: "superseded" });
 	expect(await status(latest.id)).toMatchObject({ phase: "active", generation: latest.generation });
+});
+
+it.each([
+	false,
+	true,
+])("recovers ownership after losing all activation responses only for the original generation (replaced: %s)", async (replaced) => {
+	const { client, api, token } = await fixture();
+	const candidate = build("one");
+	const upload = await client.push(candidate);
+	if (!upload) throw new Error("Missing upload");
+	let interrupted = true;
+	await using proxy = createServer(async (req, res) => {
+		const route = (req.url ?? "").slice("/v1/".length);
+		// The first activation reaches the uploader, but even polling
+		// through this gateway fails until the developer reconnects.
+		if (interrupted && req.method === "GET") {
+			res.writeHead(503).end("{}");
+			return;
+		}
+		const result = await api(route, req.method, req.method === "GET" ? undefined : await text(req));
+		const body = await result.text();
+		if (interrupted) res.writeHead(504).end("{}");
+		else res.writeHead(result.status).end(body);
+	});
+	await listen(proxy, { host: "127.0.0.1", port: 0 });
+	const address = proxy.address();
+	if (!address || typeof address === "string") throw new Error("Missing port");
+	const watcher = new DeploymentClient(`http://127.0.0.1:${address.port}`, token);
+	await expect(watcher.activate(upload)).rejects.toMatchObject({ status: 503 });
+	const first = await client.session();
+	expect(first.active).toBe(upload.revision);
+	if (replaced) {
+		for (const change of [build("two"), candidate]) {
+			const next = await client.push(change);
+			if (!next) throw new Error("Missing upload");
+			await client.activate(next);
+		}
+	}
+	interrupted = false;
+	expect((await watcher.push(candidate))?.active).toBe(upload.revision);
+	expect(await watcher.reconcileActivation()).toBe(replaced ? undefined : first.generation);
 });
 
 it("keeps a busy candidate retryable and prevents an older check from taking over", async () => {

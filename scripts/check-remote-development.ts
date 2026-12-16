@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 
 async function bind(server: ReturnType<typeof createServer>) {
 	server.listen(0, "127.0.0.1");
@@ -139,7 +140,9 @@ export async function checkRemoteDevelopment() {
 		save("local.yaml", { extension_loading: { sources: ["@leitwerk-dev/models", ...extra] } });
 	await localSources();
 	await save("test.yaml", {
-		extension_loading: { sources: [author.name, "./host/pinned"] },
+		extension_loading: {
+			sources: [author.name, pathToFileURL(path.join(root, "host/pinned/package.json")).href],
+		},
 		server: { host: "127.0.0.1", port: backend, base_url: `http://127.0.0.1:${backend}` },
 		workers: { runner: "local" },
 		storage: {

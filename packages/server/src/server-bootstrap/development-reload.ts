@@ -1,9 +1,11 @@
 import { isPromise } from "node:util/types";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { PendingWork } from "../pending-work.js";
 import type { PollingCoordinator } from "../polling-coordinator.js";
 
-function isMutation(method: string) {
+function isMutation({ method, routeOptions }: FastifyRequest) {
+	// The login callback consumes its one-time flow before awaiting the provider.
+	if (routeOptions.url === "/auth/callback") return true;
 	return method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
 }
 
@@ -11,18 +13,24 @@ function isMutation(method: string) {
 export function createDevelopmentReload(app: FastifyInstance) {
 	const pending = new PendingWork();
 	let paused = false;
+	let closing = false;
 
+	app.addHook("preClose", async () => {
+		closing = true;
+	});
 	app.addHook("onRequest", async (request, reply) => {
-		if (!isMutation(request.method)) return;
+		if (!isMutation(request)) return;
 		if (paused) return reply.code(503).send({ error: "Reloading" });
 		if (reply.raw.destroyed) return;
 		// A disconnected client may never reach Fastify's onResponse hook.
 		reply.raw.once("close", pending.begin()[Symbol.dispose]);
 	});
 	app.addHook("onRoute", (route) => {
+		// WebSocket handlers receive (socket, request) and have no HTTP reply.
+		if (route.websocket) return;
 		const handler = route.handler;
 		route.handler = function (request, reply) {
-			if (!isMutation(request.method)) return handler.call(this, request, reply);
+			if (!isMutation(request)) return handler.call(this, request, reply);
 			if (paused) return reply.code(503).send({ error: "Reloading" });
 			const result = handler.call(this, request, reply);
 			// A write can outlive its HTTP connection. Preserve synchronous handlers'
@@ -36,20 +44,25 @@ export function createDevelopmentReload(app: FastifyInstance) {
 		get paused() {
 			return paused;
 		},
-		async pause(polling: PollingCoordinator, busy: () => boolean) {
-			const working = () => pending.busy || polling.hasRunning() || busy();
-			if (paused || working()) return false;
+		async pause(polling: PollingCoordinator, busy: () => boolean, signal?: AbortSignal) {
+			const canPause = () =>
+				!closing && !signal?.aborted && !pending.busy && !polling.hasRunning() && !busy();
+			if (paused || !canPause()) return false;
+			const resume = () => {
+				if (closing) return;
+				paused = false;
+				polling.start();
+			};
 			paused = true;
 			let stopped = false;
 			try {
 				await polling.stop();
-				stopped = !working();
-				return stopped;
+				if (!canPause()) return false;
+				signal?.addEventListener("abort", resume, { once: true });
+				stopped = true;
+				return true;
 			} finally {
-				if (!stopped) {
-					paused = false;
-					polling.start();
-				}
+				if (!stopped) resume();
 			}
 		},
 	};

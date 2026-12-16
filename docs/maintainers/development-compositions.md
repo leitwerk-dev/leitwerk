@@ -64,7 +64,11 @@ Run `npm run dev:test` in this checkout to build local core with the extension s
 
 The client freezes built files in memory. Released mode uses the image's `@leitwerk-dev` packages. Local mode takes the compiled server, migrations, worker, UI, selected built-ins and reachable core packages from the checkout it built, even when the extension workspace has its own installation. The launcher passes its validated configuration to each child over private IPC. Package names resolve from the revision first. See [testing an installed extension fix](../extensions/development-setup.md#test-a-fix-for-an-installed-extension).
 
-A workspace package contributes runtime metadata, `dist/` and declared Pi resources and skills. Portable dependencies use the files selected by npm with lifecycle scripts disabled, including runtime JavaScript and JSON published under `src/`. The exporter omits dotfiles, TypeScript, source maps and local configuration. Keep secrets out of build output and declared resources. Bundle or deduplicate dependencies with incompatible layouts or multiple versions. The Pod never installs dependencies.
+List editable packages in the composition so the client builds and watches them. The client builds present optional dependencies before their consumers and type-checks standalone TypeScript projects outside the core checkout, including projects with transpile-only builds. For `extension_loading.sources`, use a package name, package directory, `package.json` or the declared extension entry. Paths can be relative to the runtime configuration, absolute, `~/` paths or `file:` URLs. An upload selects a package by name, so it cannot substitute a different entry file.
+
+A workspace package contributes runtime metadata, `dist/` and declared Pi resources and skills. The bundle and remote exporters resolve dependencies from the package that declares them, including required peers and installed optional dependencies. A missing required dependency fails the export. Deduplicate conflicting installations before packaging. The Pod never installs dependencies.
+
+Portable dependencies use the files selected by npm with lifecycle scripts disabled, including runtime JavaScript and JSON published under `src/`. The exporter omits dotfiles, TypeScript, source maps and local configuration. Keep secrets out of build output and declared resources.
 
 The version 1 manifest contains `base`, `mode`, ordered `sources` and a list of `files`. Each file declares a relative `node_modules/<package>/…` path, byte size, mode (0644 or 0755) and lowercase SHA-256 digest. The revision is the SHA-256 of the validated JSON with files sorted by path. Source order matters. Limits are 2 MiB of metadata, 8,192 files, 64 MiB per file and 256 MiB total. Files with conflicting paths, traversal, links or unsupported modes fail validation.
 
@@ -84,13 +88,13 @@ Send the session grant in `Authorization: Bearer …` over HTTPS. Only loopback 
 
 Check and activate return HTTP 202. Poll the upload until `checking` or `activating` finishes. A busy activation returns to `checked` with an error so it can be retried. After a lost response, read status before retrying. An upload becomes `superseded` if another activation replaces its generation, even when a later watcher deploys identical bytes. Only stop a generation your watcher activated or recovered.
 
-Abandoned uploads expire after 30 minutes. The cache keeps active and previous revisions. A renamed file can reuse cached bytes. Omitting a path removes it from the next tree.
+When the connection returns, the watcher looks up its original upload ID before sending another revision or stopping the server. Abandoned uploads expire after 30 minutes. If the record is gone, the watcher leaves the server running. The cache keeps active and previous revisions. A renamed file can reuse cached bytes. Omitting a path removes it from the next tree.
 
 ### Reload and recovery
 
 Only disposable children import a revision. The check boots the candidate on temporary storage, using an SQLite backup when a database exists. It verifies HTTP health with background services stopped. A failed import, registration or schema check leaves the previous server and its worker files untouched.
 
-At activation the serving child briefly blocks new browser requests and checks pending mutations, pollers, launches, processes, leases and session transfers. It waits for HTTP writes even if the client disconnected. It also tracks post-commit handlers and integration tools independently of the process lock. The watcher retries while busy.
+At activation the serving child briefly blocks new browser requests and checks pending mutations, pollers, launches, processes, leases and session transfers. It waits for login callbacks and HTTP writes even if the client disconnected. It also tracks post-commit handlers and integration tools independently of the process lock. The watcher retries while busy. If a pause times out, the launcher cancels that pause. The serving child resumes polling and accepts requests again. A late reply cannot authorize a subsequent restart.
 
 When idle, the launcher stops the old process, starts the checked revision on the same storage and waits for `/api/ready` and the UI listener. This causes a short interruption. A startup failure triggers a fresh compatibility check of the previous revision against the current database before recovery. No database or external write is rolled back. If recovery fails, the launcher leaves the session stopped.
 

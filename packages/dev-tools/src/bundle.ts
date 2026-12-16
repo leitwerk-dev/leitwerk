@@ -6,9 +6,12 @@ import { loadConfig } from "@leitwerk-dev/server";
 import { loadWorkspaceComposition } from "./composition.js";
 import {
 	packageDirectory,
-	readJson,
+	readSourcePackage,
 	readWorkspacePackage,
+	resolveSourcePath,
+	runtimeDependencies,
 	selectedFiles,
+	visitPackage,
 	type WorkspacePackage,
 } from "./workspace.js";
 
@@ -32,12 +35,6 @@ type PackageRecord = WorkspacePackage & {
 
 function hostPackage(name: string): boolean {
 	return name.startsWith("@leitwerk-dev/") || name.startsWith("@earendil-works/");
-}
-
-function packagePath(root: string, name: string, workspace: Map<string, WorkspacePackage>): string {
-	const local = workspace.get(name);
-	if (local) return local.dir;
-	return packageDirectory(name, root);
 }
 
 async function copyPackage(
@@ -85,47 +82,41 @@ export async function buildExtensionBundle(
 	const workspace = new Map(composition.packages.map((entry) => [entry.name, entry]));
 	const roots: PackageRecord[] = [];
 	for (const source of sourceList) {
-		const resolved =
-			path.isAbsolute(source) || source.startsWith(".") ? path.resolve(configDir, source) : null;
-		if (!resolved) {
-			const manifest = readWorkspacePackage(
-				packagePath(composition.workspaceRoot, source, workspace),
-			);
+		const resolved = resolveSourcePath(configDir, source);
+		if (!path.isAbsolute(resolved)) {
+			const manifest =
+				workspace.get(source) ??
+				readWorkspacePackage(packageDirectory(source, composition.workspaceRoot));
 			roots.push(manifest);
 			sourceRecords.push({ source, packageName: manifest.name, path: source });
 			continue;
 		}
-		const manifest = readWorkspacePackage(resolved);
+		const manifest = readSourcePackage(resolved);
 		roots.push(manifest);
 		const relative = path.relative(composition.manifestDir, resolved).split(path.sep).join("/");
 		sourceRecords.push({
-			source: path.isAbsolute(source) ? relative : source,
+			source: source.startsWith(".") ? source : relative,
 			packageName: manifest.name,
 			path: relative,
 		});
 	}
 	const packages = new Map<string, PackageRecord>();
-	const hosts = new Set<string>();
+	const hosts = new Map<string, string | undefined>();
+	const visited = new Map<string, string>();
 	const visit = (entry: PackageRecord) => {
 		if (hostPackage(entry.name)) {
-			hosts.add(entry.name);
+			// A host dependency contributes a version requirement, not files.
+			if (hosts.has(entry.name) && hosts.get(entry.name) !== entry.version)
+				throw new Error(
+					`Conflicting host versions for ${entry.name}. Align the installed versions.`,
+				);
+			hosts.set(entry.name, entry.version);
 			return;
 		}
-		if (packages.has(entry.name)) return;
+		if (!visitPackage(visited, entry)) return;
 		packages.set(entry.name, entry);
-		for (const dependency of Object.keys({
-			...entry.dependencies,
-			...entry.optionalDependencies,
-		})) {
-			if (hostPackage(dependency)) {
-				hosts.add(dependency);
-				continue;
-			}
-			if (packages.has(dependency)) continue;
-			const dir = packagePath(composition.workspaceRoot, dependency, workspace);
-			const manifest = readJson<PackageRecord>(path.join(dir, "package.json"));
-			visit({ ...manifest, name: dependency, dir });
-		}
+		// npm aliases occupy the directory named by the dependency key.
+		for (const [name, dep] of runtimeDependencies(entry, workspace)) visit({ ...dep, name });
 	};
 	roots.forEach(visit);
 	await mkdir(path.dirname(path.resolve(output)), { recursive: true });
@@ -142,12 +133,7 @@ export async function buildExtensionBundle(
 			formatVersion: 1,
 			digest: hash.digest("hex"),
 			packages: packed,
-			hostPackages: [...hosts].sort().map((name) => ({
-				name,
-				version: readJson(
-					path.join(packagePath(composition.workspaceRoot, name, workspace), "package.json"),
-				).version,
-			})),
+			hostPackages: [...hosts.keys()].sort().map((name) => ({ name, version: hosts.get(name) })),
 			sources: sourceRecords,
 		};
 		await writeFile(path.join(staging, "bundle.json"), `${JSON.stringify(manifest, null, 2)}\n`);

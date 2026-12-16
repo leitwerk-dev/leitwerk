@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 /** Ask npm which files a package distributes without running its lifecycle scripts. @internal */
@@ -72,6 +73,8 @@ export interface PackageManifest {
 	dependencies?: Record<string, string>;
 	devDependencies?: Record<string, string>;
 	optionalDependencies?: Record<string, string>;
+	peerDependencies?: Record<string, string>;
+	peerDependenciesMeta?: Record<string, { optional?: boolean }>;
 }
 
 /** @internal */
@@ -91,8 +94,44 @@ export function isPackageName(name: unknown): name is string {
 	);
 }
 
-/** Resolve package metadata even when package.json is not exported. @internal */
-export function packageDirectory(name: string, from: string): string {
+/** Resolve filesystem sources relative to the runtime config. Leave package names intact. @internal */
+export function resolveSourcePath(startDir: string, source: string): string {
+	if (source.startsWith("file:")) return fileURLToPath(source);
+	if (source.startsWith("~/"))
+		return path.resolve(process.env.HOME ?? process.env.USERPROFILE ?? "", source.slice(2));
+	return path.isAbsolute(source) || source.startsWith(".")
+		? path.resolve(startDir, source)
+		: source;
+}
+
+/** Package-based exports can only select the package's declared extension entry. @internal */
+export function readSourcePackage(source: string): WorkspacePackage {
+	if (path.basename(source) === "package.json") return readWorkspacePackage(path.dirname(source));
+	if (statSync(source).isDirectory()) return readWorkspacePackage(source);
+	const file = realpathSync(source);
+	let dir = path.dirname(file);
+	while (!existsSync(path.join(dir, "package.json"))) {
+		if (dir === path.dirname(dir))
+			throw new Error(`No package.json for extension source ${source}`);
+		dir = path.dirname(dir);
+	}
+	const pkg = readWorkspacePackage(dir);
+	const { extension } = (pkg.leitwerk ?? {}) as {
+		extension?: { source?: string; import?: string };
+	};
+	if (
+		![extension?.source, extension?.import].some(
+			(entry) => entry && path.resolve(dir, entry) === file,
+		)
+	)
+		throw new Error(
+			`Cannot package ${source}. Use the declared extension source or import entry of ${pkg.name}.`,
+		);
+	return pkg;
+}
+
+/** Locate an installed package without requiring it to export package.json. @internal */
+export function findPackageDirectory(name: string, from: string): string | undefined {
 	if (!isPackageName(name)) {
 		throw new Error(`Invalid package name: ${name}`);
 	}
@@ -101,7 +140,51 @@ export function packageDirectory(name: string, from: string): string {
 		const candidate = path.join(parent, name);
 		if (existsSync(path.join(candidate, "package.json"))) return realpathSync(candidate);
 	}
-	throw new Error(`${name} is not installed in ${from}. Run npm ci.`);
+}
+
+/** @internal */
+export function packageDirectory(name: string, from: string): string {
+	const dir = findPackageDirectory(name, from);
+	if (!dir) throw new Error(`${name} is not installed in ${from}. Run npm ci.`);
+	return dir;
+}
+
+/** Resolve each edge from its owner before flattening packages into a single installation. @internal */
+export function* runtimeDependencies(
+	owner: WorkspacePackage,
+	workspace: ReadonlyMap<string, WorkspacePackage>,
+	resolveFrom: (name: string) => string | undefined = () => owner.dir,
+): Generator<[string, WorkspacePackage]> {
+	for (const name of Object.keys({
+		...owner.dependencies,
+		...owner.optionalDependencies,
+		...owner.peerDependencies,
+	})) {
+		const from = resolveFrom(name);
+		if (!from) continue;
+		// An unrelated workspace cannot supply a peer or activate an optional
+		// dependency that the owner cannot resolve in its own Node environment.
+		const optional = Object.hasOwn(owner.optionalDependencies ?? {}, name);
+		const direct = !optional && Object.hasOwn(owner.dependencies ?? {}, name);
+		const dir =
+			findPackageDirectory(name, from) ??
+			(direct && from === owner.dir ? workspace.get(name)?.dir : undefined);
+		if (!dir) {
+			if (optional || (!direct && owner.peerDependenciesMeta?.[name]?.optional)) continue;
+			throw new Error(`${name} is not installed in ${from}. Run npm ci.`);
+		}
+		yield [name, readWorkspacePackage(dir)];
+	}
+}
+
+/** A flat bundle cannot represent two different installations under one name. @internal */
+export function visitPackage(visited: Map<string, string>, pkg: WorkspacePackage): boolean {
+	const prior = visited.get(pkg.name);
+	if (prior && prior !== pkg.dir)
+		throw new Error(`Conflicting installed versions of ${pkg.name}. Deduplicate before packaging.`);
+	if (prior) return false;
+	visited.set(pkg.name, pkg.dir);
+	return true;
 }
 
 /** @internal */

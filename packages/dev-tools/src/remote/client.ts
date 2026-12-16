@@ -6,7 +6,7 @@ import chokidar from "chokidar";
 import { createCoalescedRunner } from "../coalesced-runner.js";
 import { remoteWorkspace } from "./build.js";
 import { DeploymentError, type Upload } from "./protocol.js";
-import { DeploymentClient, RejectedUpload } from "./transport.js";
+import { DeploymentClient } from "./transport.js";
 
 function isBusy(error: unknown) {
 	return error instanceof DeploymentError && error.status === 423;
@@ -58,7 +58,6 @@ Press Enter to apply a checked revision. Ctrl+C drains a session started here.
 	);
 	let stopping = false;
 	let edit = 0;
-	let owned: string | undefined;
 	let pending: Upload | undefined;
 	let apply = false;
 	let watcher: ReturnType<typeof chokidar.watch> | undefined;
@@ -67,20 +66,10 @@ Press Enter to apply a checked revision. Ctrl+C drains a session started here.
 		let waiting = false;
 		while (!stopping && sequence === edit) {
 			try {
-				const result = await client.activate(u);
-				owned = result.generation;
+				await client.activate(u);
 				console.info(`Ready ${u.revision.slice(0, 12)} · ${session.uiUrl}`);
 				return;
 			} catch (error) {
-				// A compatible rollback restarted our own revision with a new generation.
-				if (
-					error instanceof RejectedUpload &&
-					error.status.phase === "rejected" &&
-					owned === u.expectedGeneration &&
-					error.status.active === u.active &&
-					u.active
-				)
-					owned = error.status.generation;
 				if (!isBusy(error) || values.once) throw error;
 				if (!waiting)
 					console.info("Waiting for active work to finish. A new edit cancels this request.");
@@ -158,6 +147,7 @@ Press Enter to apply a checked revision. Ctrl+C drains a session started here.
 		input.close();
 		await watcher?.close();
 		while (queue.isRunning()) await delay(100);
+		const owned = await client.reconcileActivation();
 		if (!owned) return;
 		console.info("Stopping after active work finishes. Session storage is retained.");
 		while (true) {

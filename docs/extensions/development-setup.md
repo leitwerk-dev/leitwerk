@@ -123,7 +123,7 @@ If your installed `leitwerk-dev` predates this command, use a matching Leitwerk 
 
 A compile error stops the push. A bad import, such as reading a property on `undefined` during setup, fails the remote check and leaves the running revision in place. Correct the code and save again. An error that only happens inside a turn appears in the Chronicle. After fixing and applying the code, use **Retry** to run that turn again. Reloading never replays it automatically.
 
-If the connection drops, press **Enter** again to retry. The session reuses files it has already verified. If your grant has expired, obtain a fresh one and restart the command. An expired grant leaves the running server in place.
+If the connection drops, press **Enter** again to retry. The watcher checks whether its last activation succeeded and reuses files the session has already verified. **Ctrl+C** only stops a server the watcher can still identify as its own. If your grant has expired, obtain a fresh one and restart the command. An expired grant leaves the running server in place.
 
 ### Test a fix for an installed extension
 

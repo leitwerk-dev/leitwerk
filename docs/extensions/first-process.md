@@ -60,7 +60,9 @@ In `extensions/first-process/src/index.ts`, change the draft turn’s `prompt` f
 prompt: (ctx) => `Answer in one sentence.\n\n${ctx.params.prompt}`,
 ```
 
-Wait for the development server to reload, then start a new **First Process** run with the same prompt. Compare the shorter draft with the first run before accepting it.
+Save your changes. For a private test session, wait for `Checked` in the `npm run dev:test` terminal, press **Enter**, then refresh the UI when you see `Ready`. For local development, wait for the server to reload automatically.
+
+Start a new **First Process** run with the same prompt. Compare the shorter draft with the first run before accepting it.
 
 ## Read the process definition
 

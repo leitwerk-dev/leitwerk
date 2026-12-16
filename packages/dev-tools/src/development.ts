@@ -35,7 +35,10 @@ export function build(root: string): Promise<void> {
 
 /** @internal */
 export async function buildPackages(packages: WorkspacePackage[]): Promise<void> {
-	for (const entry of orderedPackages(packages)) {
+	const ordered = orderedPackages(packages, (entry) =>
+		Object.keys({ ...entry.dependencies, ...entry.devDependencies, ...entry.optionalDependencies }),
+	);
+	for (const entry of ordered) {
 		for (const script of ["build", "build:ext-ui"]) {
 			if (entry.scripts?.[script]) await run("npm", ["run", script], { cwd: entry.dir });
 		}

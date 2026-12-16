@@ -1,6 +1,7 @@
 import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { pathToFileURL } from "node:url";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { testWorkspace } from "../../test-workspace.js";
 import { loadWorkspaceComposition } from "../composition.js";
 import { exportRevision } from "./export.js";
@@ -154,6 +155,86 @@ describe("remote development manifests", () => {
 		json("extension/dist/index.js", "other");
 		const composition = loadWorkspaceComposition(path.join(root, "manifest.yaml"));
 		await expect(exportRevision(composition, "base")).rejects.toThrow("core:use-local");
+	});
+
+	it("resolves package paths and declared entry files relative to the runtime config", async () => {
+		const { root, json } = testWorkspace();
+		vi.stubEnv("HOME", root);
+		onTestFinished(() => vi.unstubAllEnvs());
+		json("package.json", {});
+		json("manifest.yaml", {
+			version: 1,
+			runtime_config: "settings/config.yaml",
+			extensions: ["./third"],
+		});
+		// The composition's path takes precedence over a same-name installed source.
+		json("node_modules/three/package.json", { name: "three" });
+		const configure = (...sources: string[]) =>
+			json("settings/config.yaml", { extension_loading: { sources } });
+		for (const [dir, name] of [
+			["first path", "one"],
+			["second", "two"],
+			["third", "three"],
+		]) {
+			json(`${dir}/package.json`, { name, leitwerk: { extension: { import: "./dist/index.js" } } });
+			json(`${dir}/dist/index.js`, "code");
+		}
+		configure(
+			pathToFileURL(path.join(root, "first path")).href,
+			"~/second/package.json",
+			"three",
+			"../third/dist/index.js",
+		);
+		const input = loadWorkspaceComposition(path.join(root, "manifest.yaml"));
+		const { manifest } = await exportRevision(input, "base");
+		expect(manifest.sources).toEqual(["one", "two", "three"]);
+		json("third/dist/other.js", "different entry");
+		configure("../third/dist/other.js");
+		await expect(exportRevision(input, "base")).rejects.toThrow("declared extension");
+	});
+
+	it("ships installed peers from their owner and skips absent optional peers and image packages", async () => {
+		const { root, json } = testWorkspace();
+		json("package.json", { workspaces: ["local", "unrelated"] });
+		// This workspace package is not resolvable from the extension.
+		json("unrelated/package.json", { name: "absent", version: "1.0.0" });
+		json("unrelated/dist/index.js", "unrelated");
+		json("manifest.yaml", {
+			version: 1,
+			runtime_config: "config.yaml",
+			extensions: ["./extension"],
+		});
+		json("config.yaml", {});
+		json("extension/package.json", {
+			name: "example",
+			peerDependencies: {
+				helper: "^2",
+				feature: "*",
+				absent: "*",
+				"@leitwerk-dev/process-sdk": "*",
+				"@earendil-works/pi-ai": "*",
+			},
+			peerDependenciesMeta: { absent: { optional: true }, feature: { optional: true } },
+		});
+		json("extension/dist/index.js", "code");
+		json("local/package.json", { name: "helper", version: "1.0.0" });
+		json("local/dist/index.js", "old");
+		json("extension/node_modules/helper/package.json", { name: "helper", version: "2.0.0" });
+		json("extension/node_modules/helper/index.js", "new");
+		json("node_modules/feature/package.json", { name: "feature", version: "1.0.0" });
+		json("node_modules/feature/index.js", "optional");
+		const input = loadWorkspaceComposition(path.join(root, "manifest.yaml"));
+		const { manifest } = await exportRevision(input, "base");
+		expect(manifest.files.map((file) => file.path)).toEqual([
+			"node_modules/example/dist/index.js",
+			"node_modules/example/package.json",
+			"node_modules/feature/index.js",
+			"node_modules/feature/package.json",
+			"node_modules/helper/index.js",
+			"node_modules/helper/package.json",
+		]);
+		json("extension/package.json", { name: "example", peerDependencies: { absent: "*" } });
+		await expect(exportRevision(input, "base")).rejects.toThrow("absent is not installed");
 	});
 
 	it("packs a published dependency's JavaScript entry in src without the TypeScript or maps", async () => {

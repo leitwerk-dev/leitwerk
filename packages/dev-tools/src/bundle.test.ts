@@ -1,5 +1,6 @@
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { loadConfig } from "@leitwerk-dev/server";
 import { describe, expect, it } from "vitest";
 import { testWorkspace } from "../test-workspace.js";
@@ -44,6 +45,77 @@ export default { manifest: { id: 'x', version: '1' }, modelProviders: fixtureMod
 }
 
 describe("extension bundles", () => {
+	it("allows separate installations of the same host version but rejects mismatched versions", async () => {
+		const { root, json } = testWorkspace();
+		json("package.json", {});
+		json("manifest.yaml", {
+			version: 1,
+			runtime_config: "settings.yaml",
+			extensions: ["./one", "./two"],
+		});
+		json("settings.yaml", {
+			pi: {
+				default_model_profile: "test",
+				model_profiles: [{ id: "test", provider: "test", model_id: "test" }],
+			},
+		});
+		const host = "@leitwerk-dev/process-sdk";
+		const install = (dir: string, version: string) =>
+			json(`${dir}/node_modules/${host}/package.json`, { name: host, version });
+		for (const name of ["one", "two"]) {
+			json(`${name}/package.json`, { name, version: "1.0.0", dependencies: { [host]: "*" } });
+			install(name, "0.4.0");
+		}
+		const build = () =>
+			buildExtensionBundle(path.join(root, "manifest.yaml"), path.join(root, "bundle"));
+		expect((await build()).hostPackages).toEqual([{ name: host, version: "0.4.0" }]);
+		install("two", "0.5.0");
+		await expect(build()).rejects.toThrow("Conflicting host versions");
+	});
+
+	it("resolves nested dependencies of a named source and refuses incompatible flat installs", async () => {
+		const { root, json } = testWorkspace();
+		json("package.json", {});
+		json("manifest.yaml", { version: 1, runtime_config: "settings/config.yaml" });
+		const configure = (...sources: string[]) =>
+			json("settings/config.yaml", {
+				pi: {
+					default_model_profile: "test",
+					model_profiles: [{ id: "test", provider: "test", model_id: "test" }],
+				},
+				extension_loading: { sources: ["plugin", ...sources] },
+			});
+		const plugin = {
+			name: "plugin",
+			version: "1.0.0",
+			dependencies: { helper: "^2" },
+			optionalDependencies: { "missing-platform-helper": "*" },
+		};
+		json("node_modules/plugin/package.json", plugin);
+		json("node_modules/plugin/node_modules/helper/package.json", {
+			name: "helper",
+			version: "2.0.0",
+		});
+		json("node_modules/helper/package.json", { name: "helper", version: "1.0.0" });
+		json("other/package.json", { name: "other", version: "1.0.0", dependencies: { helper: "^1" } });
+		const build = () =>
+			buildExtensionBundle(path.join(root, "manifest.yaml"), path.join(root, "bundle"));
+		configure(pathToFileURL(path.join(root, "node_modules/plugin/package.json")).href);
+		const bundle = await build();
+		expect(bundle.packages).toEqual([
+			{ name: "helper", version: "2.0.0", path: "node_modules/helper" },
+			{ name: "plugin", version: "1.0.0", path: "node_modules/plugin" },
+		]);
+		expect(JSON.stringify(bundle.sources)).not.toContain(root);
+		configure("../other/package.json");
+		await expect(build()).rejects.toThrow("Conflicting installed versions of helper");
+		json("node_modules/plugin/package.json", {
+			...plugin,
+			dependencies: { "missing-library": "*" },
+		});
+		await expect(build()).rejects.toThrow("missing-library is not installed");
+	});
+
 	it("keeps installed host sources in configuration order and checks their versions", async () => {
 		const input = await fixture();
 		const output = path.join(input.root, "bundle");
