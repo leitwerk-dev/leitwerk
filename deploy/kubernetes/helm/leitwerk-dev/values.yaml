@@ -1,0 +1,31 @@
+# Build the development target of deploy/images/Dockerfile.server.
+image: ""
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+# Both hosts must be private. The UI needs Leitwerk auth or an authenticated gateway.
+uiHost: ""
+uploadHost: ""
+target: ""
+authenticatedGateway: false
+# Set only for a custom platform dependency set. Must match the client's LEITWERK_DEV_BASE.
+base: ""
+grant:
+  sha256: ""
+  expiresAt: ""
+# configSecret contains leitwerk.yaml. runtimeSecret supplies the encryption key
+# and reference values used by the config. Neither is mounted in the uploader.
+configSecret: ""
+runtimeSecret: ""
+storage:
+  existingClaim: ""
+  size: 5Gi
+  storageClassName: ""
+ingress:
+  enabled: false
+  className: ""
+  tlsSecret: ""
+  uiAnnotations: {}
+  uploadAnnotations: {}
+resources:
+  uploader: {}
+  runtime: {}

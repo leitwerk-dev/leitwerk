@@ -21,6 +21,7 @@ import type {
 } from "@leitwerk-dev/worker-protocol";
 import * as v from "valibot";
 import type { RepositoryBundle } from "./db/repositories.js";
+import type { PendingWork } from "./pending-work.js";
 import {
 	type ProcessActionRegistry,
 	resolveTurnIntegrationToolNames,
@@ -250,7 +251,10 @@ function withTicketDestinationParameter(
 }
 
 export class IntegrationToolRegistry {
-	constructor(private readonly writes: ExternalWriteLogRepoLike) {}
+	constructor(
+		private readonly writes: ExternalWriteLogRepoLike,
+		private readonly pending?: PendingWork,
+	) {}
 	private readonly tools = new Map<string, RegisteredIntegrationTool>();
 	private readonly executions = new Map<string, PendingIntegrationToolExecution>();
 
@@ -383,7 +387,7 @@ export class IntegrationToolRegistry {
 	}
 
 	/** Only trusted server extensions use this path; approval-gated ticket tools require worker IPC. */
-	executeServer(
+	async executeServer(
 		name: string,
 		args: unknown,
 		ctx: IntegrationToolExecutionInput,
@@ -393,7 +397,8 @@ export class IntegrationToolRegistry {
 		if (!definition || definition.capability)
 			throw new Error(`Tool '${name}' is unavailable to server maintenance`);
 		signal.throwIfAborted();
-		return definition.execute(
+		using _work = this.pending?.begin();
+		return await definition.execute(
 			{
 				...ctx,
 				signal,
@@ -606,6 +611,7 @@ export function createIntegrationToolRequestService(input: {
 	};
 	return {
 		cancel: service.cancel,
+		hasPending: () => pending.size > 0,
 		handle(instanceId: string, payload: WorkerIntegrationToolRequestPayload) {
 			const key = integrationToolIdempotencyKey({ instanceId, ...payload });
 			const existing = pending.get(key);

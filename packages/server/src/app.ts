@@ -108,6 +108,10 @@ import type { RouteDeps } from "./routes/processes.js";
 import { createScopedSettingsService } from "./scoped-settings-service.js";
 import { collectCleanupErrors, createAppLifecycle } from "./server-bootstrap/app-lifecycle.js";
 import { buildHostCapabilities } from "./server-bootstrap/build-host-capabilities.js";
+import {
+	createDevelopmentReload,
+	hasUnfinishedWork,
+} from "./server-bootstrap/development-reload.js";
 import { loadServerExtensionCatalog } from "./server-bootstrap/load-extension-catalog.js";
 import { registerHttp } from "./server-bootstrap/register-http.js";
 import { registerWebsocket } from "./server-bootstrap/register-websocket.js";
@@ -187,6 +191,8 @@ export interface AppOptions {
 	};
 	/** Local runner spawn seam for tests/dev only. @public */
 	localWorkerSpawnImpl?: typeof spawn;
+	/** Enable idle reloads and direct local workers to the private backend. @internal */
+	development?: { localWorkerServerUrl: string };
 	/** Test seam shared by local Docker admission and worker startup. @public */
 	localWorkerDockerPreflightImpl?: (timeoutMs: number) => Promise<void>;
 	/** Credential-store seam. Declared credential providers default unavailable until it is wired. @internal */
@@ -238,6 +244,8 @@ export interface AppContext {
 	close(): Promise<void>;
 	/** @internal */
 	isReady(): boolean;
+	/** Fence mutations and pause pollers until shutdown or cancellation. @internal */
+	pauseForDevelopmentReload?(signal?: AbortSignal): Promise<boolean>;
 }
 
 function createConfiguredDatabase(config: LeitwerkConfig): LeitwerkDb {
@@ -408,6 +416,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 				}
 			: {}),
 	});
+	const reload = opts.development ? createDevelopmentReload(app) : undefined;
 	const markStartup = (stage: string): void => {
 		const now = performance.now();
 		app.log.info(
@@ -512,7 +521,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		const processOperations = createProcessOperationCoordinator();
 		const processGraphs = extensionCatalog.processes;
 		const processActionRegistry = buildProcessActionRegistry(extensionCatalog);
-		const integrationTools = new IntegrationToolRegistry(repos.externalWrites);
+		const integrationTools = new IntegrationToolRegistry(repos.externalWrites, reload?.pending);
 		const scopedSettings = createScopedSettingsService({
 			repos,
 			catalog: extensionCatalog,
@@ -604,7 +613,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		});
 		const authService = createAuthService({ config, repos, logger: app.log });
 		await registerWebsocket(app, broadcaster, workerWebSocketIpc, authService);
-		const extensionHost = createExtensionHost<ServerExtensionEventMap>();
+		const extensionHost = createExtensionHost<ServerExtensionEventMap>(reload?.pending);
 		let launchCoordinator: LaunchCoordinator | undefined;
 		let applyGeneratedFutureExecutionTitle: NonNullable<
 			Parameters<typeof createProcessTitleGenerator>[0]["futureExecutionTitleApplier"]
@@ -693,6 +702,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			});
 		}
 		async function refreshModelStatusAndApplyTransitions(): Promise<void> {
+			if (reload?.paused) return;
 			const snapshot = await modelStatusCache.refresh();
 			await applyProcessModelAvailabilityTransitions({
 				snapshot,
@@ -774,6 +784,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		const afterSuccessHooks = new Set<(instanceId: string) => void | Promise<void>>();
 		const toastTtlMs = parseDurationMs(config.server.websocket.toast_ttl, 6_000);
 		const processEngine = createProcessEngine({
+			reload,
 			processes: baseDeps.processes,
 			events: baseDeps.events,
 			futureExecutions: baseDeps.futureExecutions,
@@ -946,7 +957,13 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			repos: baseDeps,
 			limits: sessionTransferLimits,
 		});
-		const supervisorConfig = config;
+		const supervisorConfig =
+			config.workers.runner === "local" && opts.development
+				? {
+						...config,
+						server: { ...config.server, base_url: opts.development.localWorkerServerUrl },
+					}
+				: config;
 		const runnerRuntime = await createConfiguredWorkerRunnerRuntime({
 			config: supervisorConfig,
 			webSocketIpc: workerWebSocketIpc,
@@ -1350,6 +1367,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		});
 		afterSuccessHooks.add((instanceId) => {
 			// Resolving readiness invokes this hook again; never await our own check.
+			if (reload?.paused) return;
 			void turnWaitService.check(instanceId).catch((error: unknown) => {
 				app.log.error({ err: error, instanceId }, "Turn readiness check failed");
 			});
@@ -1479,6 +1497,20 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			listen: lifecycle.listen,
 			close: lifecycle.close,
 			isReady: lifecycle.isReady,
+			async pauseForDevelopmentReload(signal) {
+				if (!reload) return false;
+				return reload.pause(
+					polling,
+					() =>
+						!lifecycle.isReady() ||
+						processOperations.hasPending() ||
+						modelRefreshWork.size > 0 ||
+						turnWaitService.hasPending() ||
+						integrationToolRequests.hasPending() ||
+						hasUnfinishedWork(repos),
+					signal,
+				);
+			},
 		};
 	} catch (error) {
 		const errors = [

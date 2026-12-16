@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { copiedUnknownRecordSchema, orderDependencies } from "@leitwerk-dev/domain";
 import {
 	type CapabilityToken,
@@ -164,30 +165,14 @@ async function readJsonFile(pathname: string): Promise<unknown> {
 	return JSON.parse(await readFile(pathname, "utf8"));
 }
 
-function expandHome(p: string): string {
-	if (p.startsWith("~/")) {
-		const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
-		return path.resolve(home, p.slice(2));
-	}
-	return p;
-}
-
-function isPathLike(source: string): boolean {
-	return (
-		source.startsWith("./") ||
-		source.startsWith("../") ||
-		source.startsWith("/") ||
-		source.startsWith("~/") ||
-		source.startsWith("file:")
-	);
-}
-
-function resolveSourcePath(startDir: string, source: string): string {
-	const expanded = expandHome(source);
-	if (expanded.startsWith("file:")) {
-		return new URL(expanded).pathname;
-	}
-	return path.isAbsolute(expanded) ? expanded : path.resolve(startDir, expanded);
+/** Resolve filesystem sources relative to the runtime config. Leave package names intact. @internal */
+export function resolveExtensionSource(startDir: string, source: string): string {
+	if (source.startsWith("file:")) return fileURLToPath(source);
+	if (source.startsWith("~/"))
+		return path.resolve(process.env.HOME ?? process.env.USERPROFILE ?? "", source.slice(2));
+	return path.isAbsolute(source) || source.startsWith(".")
+		? path.resolve(startDir, source)
+		: source;
 }
 
 function findPackageDirFromResolvedFile(resolvedPath: string): string {
@@ -416,8 +401,8 @@ async function resolveConfiguredExtensionSource(
 	source: string,
 	lane: LeitwerkRuntimeLane = resolveRuntimeLane(),
 ): Promise<DiscoveredExtensionEntry> {
-	if (isPathLike(source)) {
-		const resolved = resolveSourcePath(startDir, source);
+	const resolved = resolveExtensionSource(startDir, source);
+	if (path.isAbsolute(resolved)) {
 		const statTarget = resolved.endsWith("package.json")
 			? resolved
 			: existsSync(path.join(resolved, "package.json"))
@@ -544,8 +529,21 @@ export async function importPiServerAdapter(entryPath: string): Promise<PiServer
 	return candidate as PiServerAdapter;
 }
 
+class DuplicateExtensionIdError extends Error {
+	override name = "DuplicateExtensionIdError";
+}
+
 function sortByDependencies(modules: readonly LoadedExtensionModule[]): LoadedExtensionModule[] {
-	const byId = new Map(modules.map((loaded) => [loaded.module.manifest.id, loaded]));
+	const byId = new Map<string, LoadedExtensionModule>();
+	for (const loaded of modules) {
+		const { id } = loaded.module.manifest;
+		const existing = byId.get(id);
+		if (existing)
+			throw new DuplicateExtensionIdError(
+				`Duplicate extension ID '${id}' in '${existing.packageName}' and '${loaded.packageName}'`,
+			);
+		byId.set(id, loaded);
+	}
 	return orderDependencies(
 		byId.keys(),
 		function* (id) {

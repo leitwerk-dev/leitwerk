@@ -99,6 +99,7 @@ describe("local Docker preflight", () => {
 it("omits inherited server secrets while preserving explicitly supplied worker bootstrap credentials", async () => {
 	const { EventEmitter } = await import("node:events");
 	vi.stubEnv("FORGE_API_TOKEN", "server-secret");
+	vi.stubEnv("LEITWERK_CREDENTIAL_ENCRYPTION_KEY", "server-store-key");
 	const localWorkerSpawnImpl = vi.fn(() =>
 		Object.assign(new EventEmitter(), { pid: 123, kill: () => true }),
 	) as unknown as typeof spawn;
@@ -106,5 +107,6 @@ it("omits inherited server secrets while preserving explicitly supplied worker b
 	await runner.start({ ...startInput({ WORKER_CONNECT_TOKEN: "worker-scoped" }), docker: false });
 	const env = vi.mocked(localWorkerSpawnImpl).mock.calls[0]?.[2]?.env;
 	expect(env?.FORGE_API_TOKEN).toBeUndefined();
+	expect(env?.LEITWERK_CREDENTIAL_ENCRYPTION_KEY).toBeUndefined();
 	expect(env?.WORKER_CONNECT_TOKEN).toBe("worker-scoped");
 });

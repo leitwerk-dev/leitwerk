@@ -8,6 +8,7 @@ versions. Node 26, npm and POSIX are required. Git is needed only for source mod
 {
   "scripts": {
     "dev": "leitwerk-dev dev",
+    "dev:test": "leitwerk-dev dev:test",
     "build": "leitwerk-dev build",
     "typecheck": "leitwerk-dev typecheck",
     "test:full": "leitwerk-dev test:full",
@@ -60,6 +61,25 @@ Successful configuration edits reread ports and proxy targets. `HOST`, `PORT`,
 corresponding settings. The UI listens on loopback with strict port selection.
 This runner uses your configured application storage and credentials; isolated
 scripted scenarios belong to the separate development sandbox.
+
+### Run against test credentials
+
+`leitwerk-dev dev:test [--url URL] [--token-file PATH] [--once]` uses a dedicated
+development session. Set `LEITWERK_DEV_URL` and `LEITWERK_DEV_TOKEN_FILE`, or
+provide the grant via `LEITWERK_DEV_TOKEN`. Keep grant files outside the workspace.
+The deployment grant permits running trusted code with the test account's access.
+
+Builds and type checks run on your machine. The CLI sends missing files over
+HTTPS, checks the revision in the Pod and starts the first build. Press Enter to
+apply later builds when idle. Ctrl+C drains a server activated by this watcher.
+`--once` applies once if idle and leaves it running. The same command supports
+the released host and a workspace selected with `core:use-local`.
+
+See the [extension walkthrough](https://github.com/leitwerk-dev/leitwerk/blob/main/docs/extensions/development-setup.md#use-a-prepared-test-workspace)
+and [operator setup](https://github.com/leitwerk-dev/leitwerk/blob/main/docs/admin/remote-development.md).
+The chart runs the internal `dev:upload` and `dev:runtime` commands in separate containers.
+
+### Workspace checks
 
 Repository-specific checks can use two optional npm scripts:
 

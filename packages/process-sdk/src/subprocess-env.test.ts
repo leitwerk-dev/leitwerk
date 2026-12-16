@@ -45,6 +45,7 @@ it("filters credential and helper variables after merging overrides", () => {
 			"LEITWERK_INTERNAL_REPOSITORY_GIT_SSH_HELPER",
 			"LEITWERK_INTERNAL_REPOSITORY_GIT_HTTPS_HELPER",
 			"FORGE_TOKEN",
+			"LEITWERK_CREDENTIAL_ENCRYPTION_KEY",
 			"API_KEY",
 			"DB_PASSWORD",
 			"CLIENT_SECRET",

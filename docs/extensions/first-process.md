@@ -6,7 +6,9 @@ Create a process that drafts a response, pauses so you can read it, and complete
 draft → review → completed
 ```
 
-You’ll need a running Leitwerk with an available model. Follow the [live-model setup](../admin/local-quickstart.md) if you have a Leitwerk checkout. To work without a checkout, follow [Development setup](development-setup.md#start-with-released-packages) and then go to [Run your process](#run-your-process).
+You’ll need a running Leitwerk with an available model. For a local checkout, follow the [live-model setup](../admin/local-quickstart.md).
+
+For a [standalone workspace](development-setup.md#start-with-released-packages) or a [private test session](development-setup.md#use-a-prepared-test-workspace), complete the linked setup and skip to [Run your process](#run-your-process). Keep `npm run dev:test` running throughout this guide for a private session. If you stopped it, restart it in the same terminal.
 
 ## Add the process to a checkout
 
@@ -60,7 +62,9 @@ In `extensions/first-process/src/index.ts`, change the draft turn’s `prompt` f
 prompt: (ctx) => `Answer in one sentence.\n\n${ctx.params.prompt}`,
 ```
 
-Wait for the development server to reload, then start a new **First Process** run with the same prompt. Compare the shorter draft with the first run before accepting it.
+Save your changes. For a private test session, wait for `Checked` in the `npm run dev:test` terminal, press **Enter**, then refresh the UI when you see `Ready`. For local development, wait for the server to reload automatically.
+
+Start a new **First Process** run with the same prompt. Compare the shorter draft with the first run before accepting it.
 
 ## Read the process definition
 

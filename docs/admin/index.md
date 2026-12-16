@@ -34,3 +34,4 @@ Stop the sandbox with `Ctrl+C` when finished. [Sandbox storage and recovery](htt
 - [Run a local process with a live model](local-quickstart.md) from a source checkout.
 - [Deploy on a single Docker host](deploy-docker.md) with Docker Compose.
 - [Deploy to Kubernetes](deploy-kubernetes.md) with Helm and persistent volumes.
+- [Give a trusted developer a private test session](remote-development.md) with HTTPS code uploads and test credentials.

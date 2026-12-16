@@ -1,0 +1,5 @@
+# Default composition when running dev:test from the core checkout.
+version: 1
+workspace_root: ../../..
+runtime_config: ../../../leitwerk.yaml.example
+extensions: []

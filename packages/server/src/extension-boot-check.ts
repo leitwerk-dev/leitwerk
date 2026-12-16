@@ -17,12 +17,12 @@ export async function runExtensionBootCheck(
 		AppOptions,
 		"extensionLoadingStartDir" | "extensionCatalog" | "resolvedExtensionEntries"
 	>,
-	mode: "boot" | "source-reload" = "boot",
+	mode: "boot" | "source-reload" | "deployment" = "boot",
 ): Promise<void> {
 	await using scratch = await mkdtempDisposable(path.join(tmpdir(), "leitwerk-extension-boot-"));
 	let sqlitePath = ":memory:";
 	const sourcePath = config.storage.sqlite_path;
-	if (mode === "source-reload" && sourcePath !== ":memory:") {
+	if (mode !== "boot" && sourcePath !== ":memory:") {
 		sqlitePath = path.join(scratch.path, "leitwerk.sqlite");
 		if (statSync(sourcePath, { throwIfNoEntry: false }))
 			await backupProductionDatabase({ sourcePath, destinationPath: sqlitePath });
@@ -32,5 +32,5 @@ export async function runExtensionBootCheck(
 		config: deploymentPreflightConfig(config, scratch.path, sqlitePath),
 		logger: mode === "source-reload" ? undefined : false,
 	});
-	await checkPreflightApp(app, mode === "boot");
+	await checkPreflightApp(app, mode !== "source-reload");
 }

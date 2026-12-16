@@ -5,6 +5,7 @@ export default workspaceBuild({
 		"src/skill-pack.ts",
 		"src/benchmark.ts",
 		"src/server.ts",
+		"src/remote-child.ts",
 		"src/composition.ts",
 		"src/workspace.ts",
 		"src/bundle.ts",

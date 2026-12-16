@@ -20,6 +20,7 @@ import type { LeitwerkConfig } from "../config/config-types.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { ExtensionHost } from "../extensions/extension-host.js";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
+import type { PendingWork } from "../pending-work.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
 import type { QueuedProcessInput } from "../process-input-dispatch.js";
@@ -74,6 +75,8 @@ export interface ProcessEngineDeps
 	/** Required for processes that declare mapped LLM turns. @internal */
 	mappedRuns?: RepositoryBundle["mappedRuns"];
 	processOperations: ProcessOperationCoordinator;
+	/** @internal */
+	reload?: { readonly paused: boolean; pending: PendingWork };
 	broadcaster: Broadcaster;
 	config?: LeitwerkConfig;
 	toastTtlMs?: number;

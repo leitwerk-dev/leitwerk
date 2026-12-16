@@ -1,15 +1,14 @@
-import { execFile } from "node:child_process";
 import { createHash, type Hash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
-import * as extensionRuntime from "@leitwerk-dev/extension-runtime";
+import { resolveExtensionSource } from "@leitwerk-dev/extension-runtime";
 import { loadConfig } from "@leitwerk-dev/server";
 import { loadWorkspaceComposition } from "./composition.js";
+import { declaredResources, resolveSourcePackage } from "./extension-package.js";
 import {
-	packageDirectory,
-	readJson,
-	readWorkspacePackage,
+	runtimeDependencies,
+	selectedFiles,
+	visitPackage,
 	type WorkspacePackage,
 } from "./workspace.js";
 
@@ -27,38 +26,13 @@ export interface ExtensionBundleManifest {
 	sources: BundleSource[];
 }
 
-type PackageRecord = WorkspacePackage & {
-	leitwerk?: { pi?: { resources?: unknown }; skills?: unknown };
-};
-
 function hostPackage(name: string): boolean {
 	return name.startsWith("@leitwerk-dev/") || name.startsWith("@earendil-works/");
 }
 
-function packagePath(root: string, name: string, workspace: Map<string, WorkspacePackage>): string {
-	const local = workspace.get(name);
-	if (local) return local.dir;
-	return packageDirectory(name, root);
-}
-
-const run = promisify(execFile);
-
-async function selectedFiles(root: string): Promise<string[]> {
-	const { stdout } = await run("npm", ["pack", ".", "--dry-run", "--json", "--ignore-scripts"], {
-		cwd: root,
-		env: {
-			...process.env,
-			PATH: [path.dirname(process.execPath), process.env.PATH].join(path.delimiter),
-		},
-		maxBuffer: 16 * 1024 * 1024,
-	});
-	const [pack] = JSON.parse(stdout) as Array<{ files: Array<{ path: string }> }>;
-	return pack.files.map((file) => file.path).sort();
-}
-
 async function copyPackage(
 	destination: string,
-	manifest: PackageRecord,
+	manifest: WorkspacePackage,
 	hash: Hash,
 ): Promise<void> {
 	for (const relative of await selectedFiles(manifest.dir)) {
@@ -71,15 +45,7 @@ async function copyPackage(
 		await chmod(to, mode);
 		hash.update(`${manifest.name}/${relative}\0${mode}\0`).update(contents);
 	}
-	const { skillDirectories, promptDirectories } = extensionRuntime.resolvePiResourceDirectories(
-		destination,
-		manifest.name,
-		manifest.leitwerk?.pi?.resources,
-	);
-	const skillPack = extensionRuntime.resolveSkillPackPath(destination, manifest.leitwerk?.skills);
-	const resources = [...skillDirectories, ...promptDirectories];
-	if (skillPack) resources.push(skillPack);
-	for (const target of resources) {
+	for (const target of declaredResources(manifest, destination)) {
 		if (!(await stat(target).catch(() => null)))
 			throw new Error(
 				`Extension package '${manifest.name}' declares missing resource '${path.relative(destination, target)}'`,
@@ -99,38 +65,35 @@ export async function buildExtensionBundle(
 	const sourceList = [...loaded.config.extension_loading.sources, ...composition.extensionDirs];
 	const sourceRecords: BundleSource[] = [];
 	const workspace = new Map(composition.packages.map((entry) => [entry.name, entry]));
-	const roots: PackageRecord[] = [];
+	const roots: WorkspacePackage[] = [];
 	for (const source of sourceList) {
-		const resolved =
-			path.isAbsolute(source) || source.startsWith(".") ? path.resolve(configDir, source) : null;
-		if (!resolved) continue;
-		const manifest = readWorkspacePackage(resolved);
+		const resolved = resolveExtensionSource(configDir, source);
+		const manifest = resolveSourcePackage(resolved, workspace, composition.workspaceRoot);
 		roots.push(manifest);
-		const relative = path.relative(composition.manifestDir, resolved).split(path.sep).join("/");
+		const relative = path.isAbsolute(resolved)
+			? path.relative(composition.manifestDir, resolved).split(path.sep).join("/")
+			: source;
 		sourceRecords.push({
-			source: path.isAbsolute(source) ? relative : source,
+			source: source.startsWith(".") ? source : relative,
 			packageName: manifest.name,
 			path: relative,
 		});
 	}
-	const packages = new Map<string, PackageRecord>();
-	const hosts = new Set<string>();
-	const visit = (entry: PackageRecord) => {
-		if (packages.has(entry.name) || hostPackage(entry.name)) return;
-		packages.set(entry.name, entry);
-		for (const dependency of Object.keys({
-			...entry.dependencies,
-			...entry.optionalDependencies,
-		})) {
-			if (hostPackage(dependency)) {
-				hosts.add(dependency);
-				continue;
-			}
-			if (packages.has(dependency)) continue;
-			const dir = packagePath(composition.workspaceRoot, dependency, workspace);
-			const manifest = readJson<PackageRecord>(path.join(dir, "package.json"));
-			visit({ ...manifest, name: dependency, dir });
+	const packages = new Map<string, WorkspacePackage>();
+	const hosts = new Map<string, string | undefined>();
+	const visit = (entry: WorkspacePackage) => {
+		if (hostPackage(entry.name)) {
+			// A host dependency contributes a version requirement, not files.
+			if (hosts.has(entry.name) && hosts.get(entry.name) !== entry.version)
+				throw new Error(
+					`Conflicting host versions for ${entry.name}. Align the installed versions.`,
+				);
+			hosts.set(entry.name, entry.version);
+			return;
 		}
+		if (!visitPackage(packages, entry)) return;
+		// npm aliases occupy the directory named by the dependency key.
+		for (const [name, dep] of runtimeDependencies(entry)) visit({ ...dep, name });
 	};
 	roots.forEach(visit);
 	await mkdir(path.dirname(path.resolve(output)), { recursive: true });
@@ -147,12 +110,7 @@ export async function buildExtensionBundle(
 			formatVersion: 1,
 			digest: hash.digest("hex"),
 			packages: packed,
-			hostPackages: [...hosts].sort().map((name) => ({
-				name,
-				version: readJson(
-					path.join(packagePath(composition.workspaceRoot, name, workspace), "package.json"),
-				).version,
-			})),
+			hostPackages: [...hosts.keys()].sort().map((name) => ({ name, version: hosts.get(name) })),
 			sources: sourceRecords,
 		};
 		await writeFile(path.join(staging, "bundle.json"), `${JSON.stringify(manifest, null, 2)}\n`);

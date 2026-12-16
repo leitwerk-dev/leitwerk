@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { PROVIDER_CREDENTIAL_KEY_ENV } from "../db/credential-cipher.js";
 import { createFilesystemProcessStateExporter } from "./filesystem-process-state-exporter.js";
 import { UnitExitNotifier } from "./runner-utils.js";
 import type {
@@ -163,7 +164,9 @@ export function createLocalWorkerRunner(options: LocalWorkerRunnerOptions): {
 				env: {
 					...Object.fromEntries(
 						Object.entries(process.env).filter(
-							([key]) => !/(?:^|_)(?:TOKEN|API_KEY|PASSWORD|SECRET)$/.test(key),
+							([key]) =>
+								key !== PROVIDER_CREDENTIAL_KEY_ENV &&
+								!/(?:^|_)(?:TOKEN|API_KEY|PASSWORD|SECRET)$/.test(key),
 						),
 					),
 					...input.env,

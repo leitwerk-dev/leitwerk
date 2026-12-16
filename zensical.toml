@@ -38,6 +38,7 @@ nav = [
       { "Run with a live model" = "admin/local-quickstart.md" },
       { "Docker Compose" = "admin/deploy-docker.md" },
       { "Kubernetes (Helm)" = "admin/deploy-kubernetes.md" },
+      { "Remote extension development" = "admin/remote-development.md" },
     ] },
     { "Operations" = [
       { "Configuration reference" = "admin/configuration.md" },

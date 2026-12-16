@@ -160,6 +160,8 @@ export function createEngineRunner(deps: ProcessEngineDeps) {
 		operation: OperationSpec<Input, Data>,
 		input: NoInfer<Input>,
 	): Promise<EngineResult<Data>> {
+		// Track the whole operation, including post-commit work outside the lifecycle lock.
+		using _work = deps.reload?.pending.begin();
 		const { instanceId } = input;
 		const context = { instanceId, operationKind: operation.kind };
 		const outcome = await deps.processOperations.runExclusive(
@@ -169,6 +171,8 @@ export function createEngineRunner(deps: ProcessEngineDeps) {
 			> => {
 				const before = deps.processes.getById(instanceId);
 				if (!before) return preCommitFailure(reject("process_not_found", "Process not found"));
+				if (operation.admission === "new_turn" && deps.reload?.paused)
+					return preCommitFailure(reject("server_reloading", "Server is reloading"), before);
 				if (operation.admission === "new_turn" && deps.isNewTurnBlocked?.(instanceId))
 					return preCommitFailure(
 						reject(

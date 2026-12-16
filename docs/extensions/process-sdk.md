@@ -71,7 +71,7 @@ An extension package exports a default `LeitwerkExtensionModule`:
 
 | Property | Phase | Purpose |
 | --- | --- | --- |
-| `manifest` | Discovery | Declares unique `id`, `version`, and optional `requires` / `optional` extension IDs. |
+| `manifest` | Discovery | Declares a unique `id`, a `version` and optional `requires` / `optional` extension IDs. Two distinct entries with the same ID fail before `setupCatalog` runs. |
 | `scopedSettings` | Startup | Declares versioned non-secret settings, scopes, and execution purposes. |
 | `modelProviders` | Pre-server | Resolves owner-scoped model providers from `extensions.<id>` before `setupServer`. |
 | `setupCatalog(api)` | Catalog | Registers processes (`registerProcess`), tool renderers (`registerToolRenderer`), and catalog capabilities. |

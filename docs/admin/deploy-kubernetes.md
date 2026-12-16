@@ -1,5 +1,7 @@
 # Kubernetes deployment
 
+For a trusted developer who needs to push code over HTTPS, use the separate [development session chart](remote-development.md).
+
 The Helm chart deploys a singleton server (`Recreate`), Service, RBAC, `ValidatingAdmissionPolicy`, and an optional Caddy gateway that extracts and serves the SPA from the server image. This deployment provisions the server PVC separately from the Helm release so the same claim is available to upgrade preflight. Each process receives its own namespace, worker Pod, and retained PVC created dynamically by the server.
 
 Use a trusted cluster for this walkthrough. Port forwarding gives you a local browser address. With authentication disabled, other workloads that can reach the Service can also access Leitwerk. Configure HTTPS, `server.base_url`, and [Security](security.md) before exposing the service.

@@ -9,12 +9,12 @@ import {
 	type PiResourceBundle,
 } from "@leitwerk-dev/worker-protocol";
 import type { SkillRepositoryConfig } from "../config/config-types.js";
+import { PROVIDER_CREDENTIAL_KEY_ENV } from "../db/credential-cipher.js";
 import { ResourceCollector, SKILL_RESOURCE_OWNER } from "../pi-resources/resource-collector.js";
 import { skillMetadata } from "./skill-frontmatter.js";
 import { SAFE_SKILL_ID_PATTERN } from "./skill-id.js";
 
 const execFileAsync = promisify(execFile);
-const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false" };
 const FORBIDDEN_SKILL_NAMES = new Set([".git"]);
 
 /** @internal */
@@ -64,15 +64,21 @@ async function checkoutGitSource(
 	source: { url: string; ref: string },
 	root: string,
 ): Promise<{ root: string; commit: string }> {
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		GIT_TERMINAL_PROMPT: "0",
+		GIT_ASKPASS: "/bin/false",
+	};
+	delete env[PROVIDER_CREDENTIAL_KEY_ENV];
 	await execFileAsync(
 		"git",
 		["clone", "--quiet", "--no-checkout", "--filter=blob:none", source.url, root],
-		{ env: GIT_ENV },
+		{ env },
 	);
 	await execFileAsync("git", ["-C", root, "checkout", "--quiet", "--detach", source.ref], {
-		env: GIT_ENV,
+		env,
 	});
-	const { stdout } = await execFileAsync("git", ["-C", root, "rev-parse", "HEAD"]);
+	const { stdout } = await execFileAsync("git", ["-C", root, "rev-parse", "HEAD"], { env });
 	return { root, commit: stdout.trim() };
 }
 
