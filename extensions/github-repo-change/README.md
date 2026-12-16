@@ -60,8 +60,10 @@ Editing previously processed feedback starts a new revision after the same quiet
 If a concurrent branch update leaves a plan revision outside the branch history,
 Leitwerk reloads the plan from the new branch head and applies the feedback again.
 A reviewer commit on top of the published revision confirms publication.
-Leitwerk acknowledges inline feedback in its original thread. If an acknowledgment
-fails, the Chronicle shows a warning and the process returns to waiting for review.
+Leitwerk replies to feedback with a summary of the revised plan or an explanation
+of why it stayed the same. Inline replies appear in their original threads. If a
+reply fails, the Chronicle shows a warning and the process returns to waiting for
+review.
 Comments from the configured `bot_login` and marked automation replies are
 excluded from plan feedback, including when the integration account opened the
 issue. A merge approves the Markdown at the recorded merge commit. Closing the
@@ -150,6 +152,8 @@ The source issue author can also review the code PR from the integration account
 Leitwerk excludes its marked replies from feedback.
 
 The same `bot_login` and automation marker exclusions apply to code PR feedback.
+After handling a code PR comment, Leitwerk replies with the changes that address it
+or explains why it left the code as it was.
 
 ## Composition
 

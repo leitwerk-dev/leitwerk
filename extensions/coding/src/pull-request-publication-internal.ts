@@ -21,6 +21,8 @@ import type {
 } from "./repository-change-publication.js";
 import {
 	createRepositoryChangePublication,
+	feedbackReplyKey,
+	formatFeedbackReply,
 	publicationObject as object,
 	publicationRequestCopy,
 	readPublicationState,
@@ -164,6 +166,7 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 	options?: {
 		/** @internal */ updatePullRequestTool?: string;
 		/** @internal */ feedbackSourceIssueNumber?(params: P): number | undefined;
+		/** @internal */ feedbackDiscussionReplies?: boolean;
 	},
 ) {
 	const remote = (state: RepositoryChangeState) =>
@@ -273,6 +276,7 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 	const adapter: Omit<RepositoryChangePublicationAdapter<P>, "sources"> = {
 		/** @internal */ namespace: `${provider}RepoChange`,
 		/** @internal */ label: `${label} PR`,
+		/** @internal */ feedbackDiscussionReplies: options?.feedbackDiscussionReplies,
 		/** @internal */ ids: {
 			/** @internal */ deliver: "deliver_change",
 			/** @internal */ feedback: "revise_from_pull_request_feedback",
@@ -318,16 +322,26 @@ export function pullRequestPublicationDefaults<P extends PublicationParams>(
 					writeKey: `${provider}:${ctx.process.id}:source-pr-link:${current.prNumber}`,
 				});
 		},
-		async reply(ctx, current) {
+		async reply(ctx, current, result) {
 			const invoke = call(ctx);
-			for (const feedback of current.feedbackIds)
+			const revision = current.headSha?.slice(0, 8) ?? "the current revision";
+			for (const feedback of current.feedbackIds) {
+				const body = options?.feedbackDiscussionReplies
+					? formatFeedbackReply({
+							published: result?.published ?? false,
+							publishedMessage: `I updated the implementation in \`${revision}\`.`,
+							unpublishedMessage: "I reviewed the feedback. No new code commit was published.",
+							explanation: result?.discussionReplies?.[feedbackReplyKey(feedback)],
+						})
+					: `Addressed in ${revision}.`;
 				await invoke("reply_to_pull_request_feedback", {
 					pullRequestNumber: current.prNumber,
 					feedbackKind: feedback.kind,
 					feedbackId: feedback.id,
-					body: `Addressed in ${current.headSha?.slice(0, 8) ?? "the current revision"}.`,
+					body,
 					writeKey: `${provider}:${ctx.process.id}:feedback-reply:${feedback.kind}:${feedback.id}:${current.headSha}`,
 				});
+			}
 		},
 		async acknowledge(ctx, current) {
 			const invoke = call(ctx);

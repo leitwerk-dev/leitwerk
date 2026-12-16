@@ -249,7 +249,7 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 					return {
 						state: {
 							...(config.planReview?.enabled(ctx.params)
-								? config.planReview.storeDraft(ctx.state, ctx.output?.content ?? "")
+								? config.planReview.storeDraft(ctx.state, event.turnResultMarkdown ?? "")
 								: ctx.state),
 							routing: { ...ctx.state.routing, plan: { ...policy, planRevision } },
 						},

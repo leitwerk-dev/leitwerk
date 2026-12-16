@@ -118,12 +118,15 @@ function createConfig(
 	};
 }
 
-function configuredWatcher() {
-	const registry = buildProcessWatcherRegistry({ processes }, createConfig(), {
+function createRegistry() {
+	return buildProcessWatcherRegistry({ processes }, createConfig(), {
 		modelProfiles: defaultModelProfiles,
 		getModelProfilesForProcess: (processId) =>
 			processId === "test_process" ? filteredModelProfiles : [],
 	});
+}
+
+function configuredWatcher(registry = createRegistry()) {
 	const watcher = registry.listBySource(testWatcherSource)[0];
 	if (!watcher) throw new Error("Expected configured test watcher");
 	return watcher;

@@ -3,7 +3,7 @@ import {
 	type RepositoryFeedbackItem,
 	type RepositoryFeedbackSourceConfig,
 	repositoryFeedbackBatch,
-} from "@leitwerk-dev/process-sdk";
+} from "@leitwerk-dev/coding/repository-host";
 import { type GitHubFeedbackItem, githubFeedbackVersion } from "./client.js";
 
 /** @internal */
