@@ -6,8 +6,8 @@ import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { parse } from "yaml";
 import {
 	assertReleaseContext,
+	assertSuccessfulMainCi,
 	type GitHubRelease,
-	missingSourceChecks,
 	prepareReleaseCommit,
 	resolveMainRelease,
 } from "./release-main.ts";
@@ -260,28 +260,72 @@ describe("main release queue (real git, local registry boundary)", () => {
 		);
 	});
 
-	it("honors overrides and drains rapid merges numerically, resuming unfinished releases first", () => {
+	it("publishes one tip after multiple merges and includes every release change in order", () => {
 		const f = fixture();
-		const first = f.commit("fix: first queued merge\n\nRelease-As: 0.4.9");
-		f.commit("test: non-release merge");
-		const second = f.commit("feat: second queued merge");
-		const third = f.commit("feat!: third queued merge");
+		f.commit("fix: first change\n\nRelease-As: 0.4.9", { push: false });
+		f.commit("test: coverage only", { push: false });
+		f.commit("feat: second change", { push: false });
+		f.commit("feat!: updated contract\n\nBREAKING CHANGE: use the new contract", { push: false });
+		f.commit("fix: last change");
+		const tip = f.commit("docs: describe the update");
+		const release = f.requireRelease();
+		expect(release).toMatchObject({ source: tip, tag: "v0.5.1", previousTag: "v0.4.0" });
+		expect(f.validations).toEqual([tip]);
+		expect(git(f.root, "tag", "--list")).toBe("v0.4.0\nv0.5.1");
+		expect(git(f.root, "rev-parse", "v0.5.1^")).toBe(tip);
+		expect(f.creations).toHaveLength(1);
+		const notes = f.creations[0].notes;
+		expect(notes).toMatch(
+			/first change.*second change.*BREAKING CHANGE: use the new contract.*last change/su,
+		);
+		expect(notes).not.toMatch(/Release-As:|coverage only|describe the update/u);
+		expect(git(f.root, "show", "v0.5.1:CHANGELOG.md")).toContain(notes);
+		expect(f.resolve()).toEqual(release);
+		f.publish();
+		expect(f.resolve()).toBeNull();
+		f.commit("test: more coverage");
+		expect(f.resolve()).toBeNull();
+		const next = f.commit("fix: next");
+		expect(f.requireRelease()).toMatchObject({
+			tag: "v0.5.2",
+			previousTag: "v0.5.1",
+			source: next,
+		});
+	}, 30_000);
+
+	it("resumes a reserved release before combining newer changes at the latest tip", () => {
+		const f = fixture();
+		f.commit("fix: already reserved");
 		const initial = f.requireRelease();
-		expect(initial).toMatchObject({ tag: "v0.4.9", source: first });
+		f.commit("feat: next update");
+		const tip = f.commit("fix: newest change");
 		expect(f.resolve()).toEqual(initial);
 		expect(f.creations).toHaveLength(1);
 		f.publish();
-		expect(f.resolve()).toMatchObject({ tag: "v0.4.10", source: second });
-		f.publish();
-		expect(f.resolve()).toMatchObject({ tag: "v0.5.0", source: third });
-		f.publish();
-		expect(f.resolve()).toBeNull();
-		const changelog = git(f.root, "show", "v0.5.0:CHANGELOG.md");
-		for (const version of ["0.5.0", "0.4.10", "0.4.9", "0.4.0"])
-			expect(
-				changelog.match(new RegExp(`## ${version.replaceAll(".", "\\.")}`, "gu")),
-			).toHaveLength(1);
-	}, 30_000);
+		expect(f.requireRelease()).toMatchObject({
+			tag: "v0.4.3",
+			previousTag: initial.tag,
+			source: tip,
+		});
+		expect(git(f.root, "rev-parse", initial.tag)).toBe(initial.sha);
+		expect(git(f.root, "tag", "--list")).toBe("v0.4.0\nv0.4.1\nv0.4.3");
+	});
+
+	it("refuses to reserve a stale tip if main moves during validation", () => {
+		const f = fixture();
+		f.commit("fix: first");
+		expect(() =>
+			f.resolve(() => {
+				f.commit("fix: main advanced");
+			}),
+		).toThrow("main advanced");
+		expect(f.creations).toEqual([]);
+		expect(git(f.root, "tag", "--list")).toBe("v0.4.0");
+		expect(f.requireRelease()).toMatchObject({
+			tag: "v0.4.2",
+			source: git(f.root, "rev-parse", "HEAD"),
+		});
+	});
 
 	it("repairs a crash between tag reservation and draft creation without changing the tag", () => {
 		const f = fixture();
@@ -344,40 +388,28 @@ describe("main release queue (real git, local registry boundary)", () => {
 		expect(f.requireRelease().tag).toBe("v0.4.2");
 	});
 
-	it("plans checks for missing intermediate sources without skipping or reserving any tags", () => {
+	it("does not fall back to an earlier green merge when tip CI is missing", () => {
 		const f = fixture();
-		f.commit("fix: already reserved");
-		const initial = f.requireRelease();
-		f.publish();
-		const a = f.commit("feat: first in a push", { push: false });
-		f.commit("docs: same push, no release", { push: false });
-		const b = f.commit("refactor!: second in a push", { push: false });
-		const tip = f.commit("fix: final merge");
-		const checked = new Set<string>();
-		const status = (sha: string) => (checked.has(sha) ? "success" : "missing");
-		expect(missingSourceChecks(f.root, status)).toEqual([a, b]);
-		expect(git(f.root, "tag", "--list")).toBe("v0.4.0\nv0.4.1");
-		const release = () =>
+		const green = f.commit("fix: validated change");
+		const tip = f.commit("fix: still waiting");
+		const checked: string[] = [];
+		expect(() =>
 			f.resolve((sha) => {
-				if (sha !== tip && !checked.has(sha)) throw new Error("missing source");
-			});
-		checked.add(b);
-		expect(missingSourceChecks(f.root, status)).toEqual([a]);
-		expect(release).toThrow("missing source");
-		expect(f.creations).toHaveLength(1);
-		checked.add(a);
-		expect(missingSourceChecks(f.root, status)).toEqual([]);
-		expect(release()).toMatchObject({ source: a, tag: "v0.4.2", previousTag: initial.tag });
-		f.publish();
-		expect(release()).toMatchObject({ source: b, tag: "v0.5.0", previousTag: "v0.4.2" });
-		f.publish();
-		expect(release()).toMatchObject({ source: tip, tag: "v0.5.1", previousTag: "v0.5.0" });
-	}, 30_000);
+				checked.push(sha);
+				if (sha !== green) throw new Error("Missing tip CI");
+			}),
+		).toThrow("Missing tip CI");
+		expect(checked).toEqual([tip]);
+		expect(f.creations).toEqual([]);
+		expect(git(f.root, "tag", "--list")).toBe("v0.4.0");
+		expect(f.requireRelease()).toMatchObject({ source: tip, tag: "v0.4.2" });
+	});
 
 	it("requires CI for the exact source and current tooling before reserving any artifacts", () => {
 		const f = fixture();
-		const source = f.commit("fix: first");
 		const tooling = f.commit("ci: repair publication");
+		const source = f.commit("fix: first");
+		git(f.root, "checkout", "--detach", tooling);
 		expect(() =>
 			f.resolve((sha) => {
 				if (sha === tooling) throw new Error("CI pending");
@@ -429,7 +461,7 @@ describe("main release queue (real git, local registry boundary)", () => {
 		expect(f.creations).toHaveLength(1);
 	});
 
-	it("rejects skipped merges and unfinished releases followed by newer reservations", () => {
+	it("rejects deleted reservations and unfinished releases followed by newer reservations", () => {
 		const f = fixture();
 		f.commit("fix: first");
 		const first = f.requireRelease();
@@ -442,7 +474,7 @@ describe("main release queue (real git, local registry boundary)", () => {
 		git(f.root, "tag", "--delete", first.tag);
 		git(f.root, "push", "origin", `:refs/tags/${first.tag}`);
 		f.releases.splice(1);
-		expect(() => f.resolve()).toThrow("Unexpected release tag or skipped merge");
+		expect(() => f.resolve()).toThrow("does not match its main source");
 	});
 
 	it.each([
@@ -475,6 +507,22 @@ describe("publication workflow trust boundary", () => {
 		expect(() => assertReleaseContext({ ...env, RELEASE_TAG: "v0.4.1" })).toThrow(
 			"without overrides",
 		);
+	});
+
+	it("requires a successful main push CI for the exact release revision", () => {
+		const source = "a".repeat(40);
+		const run = { head_sha: source, head_branch: "main", event: "push", conclusion: "success" };
+		expect(() => assertSuccessfulMainCi([run], source)).not.toThrow();
+		for (const other of [
+			{ ...run, head_sha: "b".repeat(40) },
+			{ ...run, head_branch: "feature" },
+			{ ...run, event: "pull_request" },
+			{ ...run, conclusion: "failure" },
+			{ ...run, conclusion: null },
+		]) {
+			expect(() => assertSuccessfulMainCi([other], source)).toThrow("Main CI has not succeeded");
+		}
+		expect(() => assertSuccessfulMainCi([], source)).toThrow("Main CI has not succeeded");
 	});
 
 	it.each([

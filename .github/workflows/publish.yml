@@ -5,8 +5,7 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
-  # Git history is the durable queue. Scheduled scans also drain rapid merges and
-  # recover interrupted publication without exposing a manual release entry point.
+  # Scheduled scans pick up missed tip changes and resume interrupted releases.
   schedule:
     - cron: '*/15 * * * *'
 
@@ -16,8 +15,8 @@ env:
   TURBO_DISABLE_UPDATE_CHECK: '1'
   TURBO_TELEMETRY_DISABLED: '1'
 
-# Git history and immutable tags are the queue. Replaced pending Actions runs are safe:
-# every surviving run starts with the oldest unfinished release, not its triggering SHA.
+# A surviving run resumes the reserved tag or publishes all changes at the
+# latest main tip. A newer trigger can safely replace a pending run.
 concurrency:
   group: publish-main
   cancel-in-progress: false
@@ -27,7 +26,7 @@ permissions:
 
 jobs:
   resolve:
-    name: Prepare the oldest pending main release
+    name: Resume a release or prepare the latest main tip
     environment: npm-publish
     if: >-
       github.event_name == 'schedule' ||

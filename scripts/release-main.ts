@@ -11,7 +11,6 @@ import {
 	readWorkspaceManifests,
 	validateReleaseContract,
 } from "./release-contract.ts";
-import { sourceValidation } from "./release-validation.ts";
 import { readJson } from "./workspace-packages.ts";
 
 const botName = "github-actions[bot]";
@@ -25,6 +24,8 @@ export interface MainRelease {
 	version: string;
 	source: string;
 	previousTag: string;
+	/** Release-producing commits when the tip includes multiple changes or ends in docs/tests. */
+	changes?: string[];
 }
 
 /** @internal */
@@ -61,6 +62,7 @@ function commitMessage(release: MainRelease): string {
 		"",
 		`Release-Source: ${release.source}`,
 		`Release-Previous: ${release.previousTag}`,
+		...(release.changes ? [`Release-Changes: ${release.changes.length}`] : []),
 		"",
 		`Signed-off-by: ${botName} <${botEmail}>`,
 		"",
@@ -68,12 +70,15 @@ function commitMessage(release: MainRelease): string {
 }
 
 function releaseNotes(root: string, release: MainRelease): string {
-	const message = git(root, ["show", "-s", "--format=%B", release.source]);
-	const notes = message
-		.split("\n")
-		.filter((line) => !/^(?:Signed-off-by|Co-authored-by|Release-As):/iu.test(line))
-		.join("\n")
-		.trim();
+	const notes = (release.changes ?? [release.source])
+		.map((sha) =>
+			git(root, ["show", "-s", "--format=%B", sha])
+				.split("\n")
+				.filter((line) => !/^(?:Signed-off-by|Co-authored-by|Release-As):/iu.test(line))
+				.join("\n")
+				.trim(),
+		)
+		.join("\n\n");
 	return `${notes}\n\nSource: ${release.source}\nPrevious release: ${release.previousTag}\n`;
 }
 
@@ -163,14 +168,12 @@ export function prepareReleaseCommit(root: string, release: MainRelease): string
 	}
 }
 
-function releaseBaseline(root: string): string {
-	const { baselineTag } = readJson<{ baselineTag?: unknown }>(path.join(root, policyPath));
-	if (typeof baselineTag !== "string" || !stableTag.test(baselineTag))
-		throw new Error("Expected a stable baselineTag");
-	return baselineTag;
-}
-
-function* releaseSequence(root: string, main: string, baselineTag: string): Generator<MainRelease> {
+function* releaseSequence(
+	root: string,
+	main: string,
+	baselineTag: string,
+	reservedSources: Set<string>,
+): Generator<MainRelease> {
 	// The first main commit adding the policy is the cutover. Do not backfill old merges.
 	const activations = lines(
 		git(root, ["log", "--first-parent", "--diff-filter=A", "--format=%H", main, "--", policyPath]),
@@ -188,18 +191,30 @@ function* releaseSequence(root: string, main: string, baselineTag: string): Gene
 		`${activation}^..${main}`,
 	]).split("\0");
 	let previousTag = baselineTag;
+	let version = previousTag.slice(1);
+	let changes: string[] = [];
 	for (let index = 0; index < commits.length - 1; index += 2) {
 		const source = commits[index].trim();
 		// Read the policy at the source commit so upgrades never renumber historical releases.
 		const sourcePolicy = JSON.parse(git(root, ["show", `${source}:${policyPath}`]));
-		const version = calculateConventionalVersion(
-			previousTag.slice(1),
+		const next = calculateConventionalVersion(
+			version,
 			commits[index + 1],
 			sourcePolicy.releaseAllTypes === true,
 		);
-		if (!version) continue;
+		if (next) {
+			version = next;
+			changes.push(source);
+		}
+		// A tag's parent fixes a historical release boundary. Only the current
+		// tip may create a new one, even when the last change was docs-only.
+		if (!changes.length || (source !== main && !reservedSources.has(source))) continue;
 		const tag = `v${version}`;
-		yield { source, tag, version, previousTag };
+		const release: MainRelease = { source, tag, version, previousTag };
+		// Preserve the original commit message and notes for every single-merge release.
+		if (changes.length > 1 || changes[0] !== source) release.changes = changes;
+		yield release;
+		changes = [];
 		previousTag = tag;
 	}
 }
@@ -214,7 +229,7 @@ function validateGitHubRelease(release: GitHubRelease, tag: string) {
 		throw new Error(`Expected an automation-owned stable GitHub Release: ${tag}`);
 }
 
-/** Process the oldest unfinished release; git tags reserve versions across interrupted runs.
+/** Resume an immutable reservation or publish all pending changes at the current main tip.
  * @internal
  */
 export function resolveMainRelease({
@@ -228,7 +243,9 @@ export function resolveMainRelease({
 }): (MainRelease & { sha: string }) | null {
 	git(root, ["fetch", "origin", "main", "--tags"]);
 	const main = git(root, ["rev-parse", "refs/remotes/origin/main"]);
-	const baselineTag = releaseBaseline(root);
+	const { baselineTag } = readJson<{ baselineTag?: unknown }>(path.join(root, policyPath));
+	if (typeof baselineTag !== "string" || !stableTag.test(baselineTag))
+		throw new Error("Expected a stable baselineTag");
 	// Batch history and tag reads: scanning an old queue must not spawn a process per merge.
 	const tagFields = git(root, [
 		"for-each-ref",
@@ -261,12 +278,13 @@ export function resolveMainRelease({
 			throw new Error(`Release has no immutable reservation tag: ${tag}`);
 		}
 	}
-	const sequence = releaseSequence(root, main, baselineTag);
+	const reservedSources = new Set(tags.map((tag) => tagRecords.get(tag)?.parents ?? ""));
+	const sequence = releaseSequence(root, main, baselineTag, reservedSources);
 	let pending: MainRelease | undefined;
 	for (const [index, tag] of tags.entries()) {
 		const expected = sequence.next().value;
 		if (!expected || expected.tag !== tag)
-			throw new Error(`Unexpected release tag or skipped merge: ${tag}`);
+			throw new Error(`Unexpected release tag or source: ${tag}`);
 		const record = tagRecords.get(tag);
 		if (
 			record?.message !== commitMessage(expected).trimEnd() ||
@@ -295,6 +313,9 @@ export function resolveMainRelease({
 			throw new Error(`Release tag contents differ from the verified main source: ${selected.tag}`);
 		}
 	} else {
+		const current = git(root, ["ls-remote", "--refs", "origin", "refs/heads/main"]).split("\t")[0];
+		if (current !== main)
+			throw new Error("main advanced during release preparation. Retry on the new tip.");
 		// Push first: a crash before draft creation is repaired from this immutable reservation.
 		git(root, ["push", "origin", `${sha}:refs/tags/${selected.tag}`]);
 		git(root, ["update-ref", `refs/tags/${selected.tag}`, sha, ""]);
@@ -314,18 +335,22 @@ export function assertReleaseContext(env: NodeJS.ProcessEnv) {
 	}
 }
 
-/** @internal Plan only unreserved, release-producing first parents. The push
- * tip always runs normal CI, even when GitHub has not listed its run yet. */
-export function missingSourceChecks(root: string, validation: ReturnType<typeof sourceValidation>) {
-	const tip = git(root, ["rev-parse", "HEAD"]);
-	const baselineTag = releaseBaseline(root);
-	const reserved = new Set(lines(git(root, ["tag", "--list"])));
-	const sources: string[] = [];
-	for (const { source, tag } of releaseSequence(root, tip, baselineTag)) {
-		if (reserved.has(tag) || source === tip) continue;
-		if (validation(source) === "missing") sources.push(source);
+/** @internal */
+export function assertSuccessfulMainCi(
+	runs: { head_sha: string; head_branch: string; event: string; conclusion: string | null }[],
+	source: string,
+) {
+	if (
+		!runs.some(
+			(run) =>
+				run.head_sha === source &&
+				run.head_branch === "main" &&
+				run.event === "push" &&
+				run.conclusion === "success",
+		)
+	) {
+		throw new Error(`Main CI has not succeeded for ${source}`);
 	}
-	return sources;
 }
 
 function githubRegistry(repository: string): ReleaseRegistry {
@@ -352,45 +377,41 @@ function githubRegistry(repository: string): ReleaseRegistry {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	assertReleaseContext(process.env);
 	const { GITHUB_REPOSITORY: repository, GITHUB_OUTPUT: output } = process.env;
 	if (!repository || !/^[\w.-]+\/[\w.-]+$/u.test(repository) || !output)
 		throw new Error("GITHUB_REPOSITORY and GITHUB_OUTPUT are required");
-	const plan = process.argv[2] === "plan-source-checks";
-	if (plan) {
-		if (process.env.GITHUB_EVENT_NAME !== "push" || process.env.GITHUB_REF !== "refs/heads/main")
-			throw new Error("Only main pushes can plan source validation");
-	} else {
-		assertReleaseContext(process.env);
-	}
-	const root = fileURLToPath(new URL("../", import.meta.url));
-	const history = lines(git(root, ["rev-list", "--first-parent", "HEAD"]));
-	const validation = sourceValidation(repository, history);
-	if (plan) {
-		const sources = missingSourceChecks(root, validation);
-		appendFileSync(output, `sources=${JSON.stringify(sources)}\n`);
-		console.info(`Queued ${sources.length} exact source checks`);
-	} else {
-		const release = resolveMainRelease({
-			root,
-			registry: githubRegistry(repository),
-			assertValidated: (source) => {
-				if (validation(source) !== "success") {
-					throw new Error(
-						`Main CI has not succeeded for ${source}. Check CI and Validate queued release sources.`,
-					);
-				}
-			},
-		});
-		appendFileSync(
-			output,
-			release
-				? `release=true\nversion=${release.version}\ntag=${release.tag}\ngit_sha=${release.sha}\n`
-				: "release=false\n",
-		);
-		console.info(
-			release
-				? `${release.tag}: ${release.source} → ${release.sha}`
-				: "No pending release-producing merges",
-		);
-	}
+	const release = resolveMainRelease({
+		root: fileURLToPath(new URL("../", import.meta.url)),
+		registry: githubRegistry(repository),
+		assertValidated: (source) => {
+			const pages = JSON.parse(
+				execFileSync(
+					"gh",
+					[
+						"api",
+						"--paginate",
+						"--slurp",
+						`repos/${repository}/actions/workflows/ci.yml/runs?head_sha=${source}&event=push&per_page=100`,
+					],
+					{ encoding: "utf8" },
+				),
+			);
+			assertSuccessfulMainCi(
+				pages.flatMap((page: { workflow_runs: [] }) => page.workflow_runs),
+				source,
+			);
+		},
+	});
+	appendFileSync(
+		output,
+		release
+			? `release=true\nversion=${release.version}\ntag=${release.tag}\ngit_sha=${release.sha}\n`
+			: "release=false\n",
+	);
+	console.info(
+		release
+			? `${release.tag}: ${release.source} → ${release.sha}`
+			: "No pending release-producing merges",
+	);
 }
