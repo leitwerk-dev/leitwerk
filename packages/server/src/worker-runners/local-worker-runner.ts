@@ -163,7 +163,9 @@ export function createLocalWorkerRunner(options: LocalWorkerRunnerOptions): {
 				env: {
 					...Object.fromEntries(
 						Object.entries(process.env).filter(
-							([key]) => !/(?:^|_)(?:TOKEN|API_KEY|PASSWORD|SECRET)$/.test(key),
+							([key]) =>
+								key !== "LEITWERK_CREDENTIAL_ENCRYPTION_KEY" &&
+								!/(?:^|_)(?:TOKEN|API_KEY|PASSWORD|SECRET)$/.test(key),
 						),
 					),
 					...input.env,

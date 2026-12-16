@@ -1,12 +1,13 @@
+import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { hash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtempDisposable, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtempDisposable, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
-import { expect, it, vi } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
 
 async function bind(server: ReturnType<typeof createServer>) {
 	server.listen(0, "127.0.0.1");
@@ -25,10 +26,16 @@ async function end(child: ChildProcess) {
 	if (child.exitCode !== null || child.signalCode !== null) return;
 	const exit = once(child, "exit");
 	child.kill("SIGTERM");
-	await exit;
+	const timeout = setTimeout(() => child.kill("SIGKILL"), 30_000);
+	try {
+		await exit;
+	} finally {
+		clearTimeout(timeout);
+	}
 }
 
-it("watches an installed composition, preserves in-flight work and recovers from rejected builds", async () => {
+/** Exercise the installed CLI, server, UI and worker together on disposable storage. @internal */
+export async function checkRemoteDevelopment() {
 	await using workspace = await mkdtempDisposable(path.join(tmpdir(), "lw-remote-"));
 	const root = workspace.path;
 	const cli = path.resolve("packages/dev-tools/dist/cli.js");
@@ -40,8 +47,16 @@ it("watches an installed composition, preserves in-flight work and recovers from
 		grant = randomUUID();
 	const calls: string[] = [];
 	const release = Promise.withResolvers<void>();
+	const finishWrite = Promise.withResolvers<void>();
+	let writing = false;
 	await using gateway = createServer(async (req, res) => {
 		const body = await text(req);
+		if (req.url === "/effect") {
+			writing = true;
+			await finishWrite.promise;
+			res.end();
+			return;
+		}
 		if (req.headers.authorization !== `Bearer ${modelKey}`) {
 			res.writeHead(401);
 			res.end();
@@ -61,14 +76,36 @@ it("watches an installed composition, preserves in-flight work and recovers from
 	await mkdir(path.join(root, "ext/src"), { recursive: true });
 	const save = (file: string, value: unknown) =>
 		writeFile(path.join(root, file), typeof value === "string" ? value : JSON.stringify(value));
-	await save("package.json", { name: "fixture", private: true, workspaces: ["ext"] });
-	await save("ext/package.json", {
+	// This path extension is deliberately outside npm workspaces.
+	await save("package.json", { name: "fixture", private: true });
+	const author = {
 		name: "@example/author",
 		version: "0.1.0",
 		type: "module",
-		scripts: { build: "tsc -p tsconfig.json" },
 		leitwerk: { extension: { source: "./src/index.ts", import: "./dist/index.js" } },
+	};
+	await save("ext/package.json", {
+		...author,
+		scripts: { build: "rm -rf ./dist && tsc -p tsconfig.json" },
 	});
+	// The upload must shadow an operator-selected image package with the same name and version.
+	const installed = "host/node_modules/@example/author";
+	await mkdir(path.join(root, installed, "dist"), { recursive: true });
+	await save(`${installed}/package.json`, author);
+	await save(`${installed}/dist/index.js`, 'throw new Error("Unpatched image extension loaded")');
+	for (const dir of ["host/pinned", "patch"]) {
+		await mkdir(path.join(root, dir, "dist"), { recursive: true });
+		await save(`${dir}/package.json`, {
+			...author,
+			name: "@example/pinned",
+			leitwerk: { extension: { import: "./dist/index.js" } },
+		});
+	}
+	await save(
+		"host/pinned/dist/index.js",
+		"export default { manifest: { id: 'pinned', version: '1' } };",
+	);
+	await save("patch/dist/index.js", 'throw new TypeError("Imported a conflicting package")');
 	await save("ext/tsconfig.json", {
 		compilerOptions: {
 			target: "ES2023",
@@ -83,14 +120,26 @@ it("watches an installed composition, preserves in-flight work and recovers from
 		include: ["src/**/*.ts"],
 	});
 	const edit = (src: string) => save("ext/src/index.ts", src);
-	await edit(sample);
+	await edit(
+		sample.replace(
+			"setupCatalog(api) {",
+			`setupServer(api) {
+		api.events.on("turn_outcome", async () => {
+			await fetch("http://127.0.0.1:${provider}/effect", { method: "POST" });
+		});
+	}, setupCatalog(api) {`,
+		),
+	);
 	await save("leitwerk.composition.yaml", {
 		version: 1,
 		runtime_config: "./local.yaml",
 		extensions: ["./ext"],
 	});
-	await save("local.yaml", { extension_loading: { sources: ["@leitwerk-dev/models"] } });
+	const localSources = (...extra: string[]) =>
+		save("local.yaml", { extension_loading: { sources: ["@leitwerk-dev/models", ...extra] } });
+	await localSources();
 	await save("test.yaml", {
+		extension_loading: { sources: [author.name, "./host/pinned"] },
 		server: { host: "127.0.0.1", port: backend, base_url: `http://127.0.0.1:${backend}` },
 		workers: { runner: "local" },
 		storage: {
@@ -116,7 +165,7 @@ it("watches an installed composition, preserves in-flight work and recovers from
 		},
 	});
 	const serviceEnv = {
-		LEITWERK_DEV_ROOT: path.join(root, "files"),
+		LEITWERK_DEV_ROOT: path.join(root, "host/files"),
 		LEITWERK_DEV_SOCKET: path.join(root, "socket"),
 		LEITWERK_DEV_UI_URL: browser,
 		LEITWERK_UI_PORT: String(ui),
@@ -141,11 +190,16 @@ it("watches an installed composition, preserves in-flight work and recovers from
 			});
 		return child;
 	};
-	const wait = (fn: () => boolean | Promise<boolean>) =>
-		vi.waitFor(async () => expect(await fn(), output).toBe(true), {
-			timeout: 30_000,
-			interval: 100,
-		});
+	const wait = async (fn: () => boolean | Promise<boolean>) => {
+		const deadline = Date.now() + 30_000;
+		while (!(await fn())) {
+			if (Date.now() >= deadline)
+				throw new Error(
+					`Timed out waiting for development session.\n${output.replaceAll(grant, "[grant]").replaceAll(modelKey, "[key]")}`,
+				);
+			await delay(100);
+		}
+	};
 	const session = async () => {
 		const res = await fetch(`${deployment}/v1/session`, {
 			headers: { authorization: `Bearer ${grant}` },
@@ -163,7 +217,7 @@ it("watches an installed composition, preserves in-flight work and recovers from
 			}),
 		});
 		const launched = await result.json();
-		expect(result.ok, JSON.stringify(launched)).toBe(true);
+		assert.ok(result.ok, JSON.stringify(launched));
 		return launched.launchRunId;
 	};
 	const instance = async (id: string) => {
@@ -173,9 +227,12 @@ it("watches an installed composition, preserves in-flight work and recovers from
 		return proc.process;
 	};
 	const reviewed = async (id: string) => (await instance(id))?.selectedTurnId === "review";
+	const scratch = path.join(root, "runtime-tmp");
+	await mkdir(scratch);
 	try {
 		start("dev:runtime", {
 			...serviceEnv,
+			TMPDIR: scratch,
 			LEITWERK_CONFIG_PATH: path.join(root, "test.yaml"),
 			LEITWERK_CREDENTIAL_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
 			TEST_MODEL_API_KEY: modelKey,
@@ -195,19 +252,28 @@ it("watches an installed composition, preserves in-flight work and recovers from
 		const client = start("dev:test", { LEITWERK_DEV_TOKEN: grant, LEITWERK_DEV_URL: deployment });
 		await wait(() => output.includes("Ready "));
 		const a = await session();
-		expect(a.active).toBeTruthy();
-		expect((await fetch(browser)).headers.get("content-type")).toContain("html");
-		expect((await fetch(`${browser}/internal/workers/connect`)).status).toBe(404);
+		assert.ok(a.active);
+		assert.match((await fetch(browser)).headers.get("content-type") ?? "", /html/);
+		assert.equal((await fetch(`${browser}/internal/workers/connect`)).status, 404);
+		// Kubernetes may replace the mounted Secret. The next check, activation and
+		// recovery must use the launcher's original validated configuration.
+		await save("test.yaml", {});
+
+		await localSources("./patch");
+		await wait(() => output.includes("An operator path pins this extension"));
+		assert.deepEqual(await session(), a);
+		await localSources();
+		await wait(() => output.includes("is already active"));
 
 		await edit(`${sample}\nconsole.log(({}).badField);`);
 		await wait(() => output.includes("TS2339"));
-		expect(await session()).toMatchObject(a);
+		assert.deepEqual(await session(), a);
 		await edit(
 			`${sample}\nconst absent: unknown = undefined;\nconsole.log((absent as {x:string}).x);`,
 		);
 		await wait(() => output.includes("Preflight failed (TypeError)"));
-		expect(output).toMatch(/at node_modules\/@example\/author\/dist\/index\.js:\d+:\d+/);
-		expect(await session()).toMatchObject(a);
+		assert.match(output, /at node_modules\/@example\/author\/dist\/index\.js:\d+:\d+/);
+		assert.deepEqual(await session(), a);
 		const old = await launch();
 		await wait(() => calls.length === 1);
 
@@ -217,17 +283,28 @@ it("watches an installed composition, preserves in-flight work and recovers from
 		);
 		await edit(changed);
 		await wait(() => output.includes("Press Enter to apply."));
+		const busy = await fetch(`${deployment}/v1/session/stop`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${grant}`, "content-type": "application/json" },
+			body: JSON.stringify({ expectedGeneration: a.generation }),
+		});
+		assert.equal(busy.status, 423, "a running worker must prevent shutdown");
+		release.resolve();
+		// The worker has handed the process back for review. The post-commit
+		// listener still owns an unfinished external write outside the lock.
+		await wait(() => writing);
+		assert.ok(await reviewed(old));
 		client.stdin.write("\n");
 		await wait(() => output.includes("Waiting for active work"));
-		expect(await session()).toMatchObject(a);
-		release.resolve();
+		assert.deepEqual(await session(), a);
+		finishWrite.resolve();
 		await wait(() => output.split("Ready ").length === 3);
 		const b = await session();
-		expect(b.active).not.toEqual(a.active);
-		expect(await reviewed(old)).toBe(true);
+		assert.notEqual(b.active, a.active);
+		assert.ok(await reviewed(old));
 		const second = await launch();
 		await wait(() => reviewed(second));
-		expect(calls).toEqual(["original", "edited"]);
+		assert.deepEqual(calls, ["original", "edited"]);
 
 		await edit(
 			changed.replace(
@@ -238,9 +315,9 @@ it("watches an installed composition, preserves in-flight work and recovers from
 		await wait(() => output.split("Press Enter to apply.").length === 3);
 		client.stdin.write("\n");
 		await wait(() => output.includes("Previous revision restored"));
-		expect((await session()).active).toEqual(b.active);
-		expect(await reviewed(old)).toBe(true);
-		expect(calls).toHaveLength(2);
+		assert.equal((await session()).active, b.active);
+		assert.ok(await reviewed(old));
+		assert.equal(calls.length, 2);
 
 		// Code that runs only inside a turn can pass preflight. A reload must not
 		// replay the failed attempt or an earlier external write.
@@ -261,18 +338,28 @@ it("watches an installed composition, preserves in-flight work and recovers from
 		await wait(async () => (await instance(failed))?.lifecycleStatus === "error");
 		await apply(changed);
 		const parked = await instance(failed);
-		expect(parked).toMatchObject({ lifecycleStatus: "error", selectedTurnId: "draft" });
-		expect(calls).toEqual(["original", "edited"]);
+		assert.equal(parked.lifecycleStatus, "error");
+		assert.equal(parked.selectedTurnId, "draft");
+		assert.deepEqual(calls, ["original", "edited"]);
 		const retry = await fetch(`${browser}/api/processes/${parked.id}/retry`, { method: "POST" });
-		expect(retry.ok).toBe(true);
+		assert.ok(retry.ok);
 		await wait(() => reviewed(failed));
-		expect(calls).toEqual(["original", "edited", "edited"]);
-		expect(output).not.toContain(modelKey);
-		expect(output).not.toContain(grant);
+		assert.deepEqual(calls, ["original", "edited", "edited"]);
+		assert.ok(!output.includes(modelKey));
+		assert.ok(!output.includes(grant));
 		await end(client);
-		expect((await session()).active).toBeNull();
+		assert.equal((await session()).active, null);
+		assert.deepEqual(
+			(await readdir(scratch)).filter((name) => name.startsWith("leitwerk-extension-boot-")),
+			[],
+			"preflight must dispose its database copies after the candidate closes",
+		);
+		console.info(
+			"[test:parity] Applied an extension override, recovered and retried on the remote development runtime",
+		);
 	} finally {
 		release.resolve();
+		finishWrite.resolve();
 		for (const child of children.reverse()) await end(child);
 	}
-}, 120_000);
+}

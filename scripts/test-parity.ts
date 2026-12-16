@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
+import { checkRemoteDevelopment } from "./check-remote-development.ts";
 import { loadActiveDevelopmentComposition } from "./development-composition.ts";
 
 interface ExtensionEntryLike {
@@ -607,6 +608,7 @@ async function main(): Promise<void> {
 		return;
 	}
 	await runParity(repoRoot);
+	await checkRemoteDevelopment();
 }
 
 void main().catch((error) => {

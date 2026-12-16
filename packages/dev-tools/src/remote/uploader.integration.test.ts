@@ -156,6 +156,23 @@ it("keeps completed files and discards a partial request across a disconnect", a
 	);
 });
 
+it("does not attribute a later activation of identical bytes to a stale watcher", async () => {
+	const { api, client } = await fixture();
+	const activate = async (script: string) => {
+		const upload = await client.push(build(script));
+		if (!upload) throw new Error("Missing upload");
+		return client.activate(upload);
+	};
+	const first = await activate("one");
+	await activate("two");
+	const latest = await activate("one");
+	expect(latest.revision).toBe(first.revision);
+	expect(latest.generation).not.toBe(first.generation);
+	const status = async (id: string) => (await api(`uploads/${id}`)).json();
+	expect(await status(first.id)).toMatchObject({ phase: "superseded" });
+	expect(await status(latest.id)).toMatchObject({ phase: "active", generation: latest.generation });
+});
+
 it("keeps a busy candidate retryable and prevents an older check from taking over", async () => {
 	const { client, markBusy } = await fixture();
 	const first = await client.push(build("one"));

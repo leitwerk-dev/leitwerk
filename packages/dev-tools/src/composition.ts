@@ -3,6 +3,7 @@ import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
 	isInside,
+	isInstalledPackage,
 	listWorkspacePackageDirs,
 	packageDirectory,
 	readWorkspacePackage,
@@ -234,7 +235,11 @@ export function loadDevelopmentComposition(
 	return {
 		...composition,
 		leitwerkRoot,
-		externalPackages: packages.filter((entry) => !isInside(leitwerkRoot, entry.dir)),
+		// Installed extensions stay in extensionDirs for loading. Only build, lint
+		// and watch external source projects, never a dependency's lifecycle scripts.
+		externalPackages: packages.filter(
+			(entry) => !isInside(leitwerkRoot, entry.dir) && !isInstalledPackage(entry),
+		),
 	};
 }
 

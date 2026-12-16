@@ -6,8 +6,10 @@ import {
 	type Server,
 	type ServerResponse,
 } from "node:http";
-import { DeploymentError, digestPattern, type RuntimeState } from "./protocol.js";
+import * as v from "valibot";
+import { DeploymentError, digestPattern, generationSchema, type RuntimeState } from "./protocol.js";
 
+/** @internal */
 export async function readJsonBody(req: IncomingMessage, limit = 4096): Promise<unknown> {
 	const chunks: Buffer[] = [];
 	let total = 0;
@@ -24,6 +26,7 @@ export async function readJsonBody(req: IncomingMessage, limit = 4096): Promise<
 	}
 }
 
+/** @internal */
 export function respond(res: ServerResponse, status: number, value: unknown) {
 	res.writeHead(status, {
 		"content-type": "application/json",
@@ -33,6 +36,7 @@ export function respond(res: ServerResponse, status: number, value: unknown) {
 	res.end(JSON.stringify(value));
 }
 
+/** @internal */
 export function service(
 	handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
 ): Server {
@@ -48,12 +52,14 @@ export function service(
 	});
 }
 
+/** @internal */
 export async function listen(server: Server, address: string | { host: string; port: number }) {
 	const ready = once(server, "listening");
 	server.listen(typeof address === "string" ? { path: address } : address);
 	await ready;
 }
 
+/** @internal */
 export function port(name: string, defaultPort: number) {
 	const value = Number(process.env[name] ?? defaultPort);
 	if (!Number.isInteger(value) || value < 1 || value > 65535) throw new Error(`Invalid ${name}`);
@@ -68,22 +74,30 @@ export interface Controller {
 	stop(generation: string): Promise<RuntimeState>;
 }
 
+/** @internal */
 export function controlServer(runtime: Controller): Server {
 	return service(async (req, res) => {
-		const [, command, revision, generation] = (req.url ?? "").split("/");
+		const [, command, ...args] = (req.url ?? "").split("/");
 		if (req.method !== "POST") throw new DeploymentError(405, "Expected POST");
 		let status: RuntimeState;
-		if (command === "status") status = await runtime.status();
-		else if (command === "stop") status = await runtime.stop(revision);
-		else if (command === "check" && digestPattern.test(revision))
-			status = await runtime.check(revision);
-		else if (command === "activate" && digestPattern.test(revision))
-			status = await runtime.activate(revision, generation);
+		if (command === "status" && !args.length) status = await runtime.status();
+		else if (command === "stop" && args.length === 1 && v.is(generationSchema, args[0]))
+			status = await runtime.stop(args[0]);
+		else if (command === "check" && args.length === 1 && digestPattern.test(args[0]))
+			status = await runtime.check(args[0]);
+		else if (
+			command === "activate" &&
+			args.length === 2 &&
+			digestPattern.test(args[0]) &&
+			v.is(generationSchema, args[1])
+		)
+			status = await runtime.activate(args[0], args[1]);
 		else throw new DeploymentError(400, "Invalid control request");
 		respond(res, 200, status);
 	});
 }
 
+/** @internal */
 export function controlClient(socketPath: string): Controller {
 	const call = (path: string) =>
 		new Promise<RuntimeState>((resolve, reject) => {

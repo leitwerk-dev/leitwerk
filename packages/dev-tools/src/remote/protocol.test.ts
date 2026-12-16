@@ -1,4 +1,4 @@
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { testWorkspace } from "../../test-workspace.js";
@@ -41,6 +41,7 @@ describe("remote development manifests", () => {
 		"/etc/passwd",
 		"node_modules/example/../keys",
 		"node_modules/example/.env",
+		"node_modules/example/src/index.js",
 		"node_modules/example/src/index.ts",
 		"node_modules/example/dist/bad\\name",
 		"node_modules/example/node_modules/a/index.js",
@@ -89,9 +90,13 @@ describe("remote development manifests", () => {
 			extensions: ["./extension"],
 		});
 		json("config.yaml", { extension_loading: { sources: ["@leitwerk-dev/demo"] } });
-		json("extension/package.json", { name: "example" });
+		json("extension/package.json", {
+			name: "example",
+			dependencies: { "@leitwerk-dev/domain": "*" },
+		});
 		json("extension/dist/extension.js", "code");
 		const modules = "node_modules/@leitwerk-dev";
+		const checkout = path.join(root, "checkout");
 		for (const [pkg, entry] of Object.entries({
 			server: "index.js",
 			worker: "worker-entry.js",
@@ -99,21 +104,23 @@ describe("remote development manifests", () => {
 			demo: "index.js",
 			domain: "index.js",
 		})) {
-			json(`${modules}/${pkg}/package.json`, {
+			// A sibling workspace has an older installation without the checkout's migrations.
+			json(`${modules}/${pkg}/package.json`, { name: `@leitwerk-dev/${pkg}`, version: "0.1.0" });
+			json(`checkout/${modules}/${pkg}/package.json`, {
 				name: `@leitwerk-dev/${pkg}`,
 				dependencies: pkg === "server" ? { "@leitwerk-dev/domain": "*" } : {},
 			});
-			json(`${modules}/${pkg}/dist/${entry}`, pkg);
+			json(`checkout/${modules}/${pkg}/dist/${entry}`, pkg);
 		}
-		json(`${modules}/server/migrations/0001.json`, {});
+		json(`checkout/${modules}/server/migrations/0001.json`, {});
 		const composition = loadWorkspaceComposition(path.join(root, "manifest.yaml"));
-		const release = await exportRevision(composition, "release", "base");
+		const release = await exportRevision(composition, "base");
 		expect(release.manifest.sources).toEqual(["@leitwerk-dev/demo", "example"]);
 		expect(release.manifest.files.map((f) => f.path)).toEqual([
 			"node_modules/example/dist/extension.js",
 			"node_modules/example/package.json",
 		]);
-		const first = await exportRevision(composition, "local", "base");
+		const first = await exportRevision(composition, "base", checkout);
 		const domain = `${modules}/domain/dist/index.js`;
 		expect(first.manifest.files.map((f) => f.path)).toEqual(
 			expect.arrayContaining([
@@ -125,11 +132,58 @@ describe("remote development manifests", () => {
 				"node_modules/example/dist/extension.js",
 			]),
 		);
-		json(domain, "changed");
-		const second = await exportRevision(composition, "local", "base");
+		json(`checkout/${domain}`, "changed");
+		const second = await exportRevision(composition, "base", checkout);
 		expect(
 			second.manifest.files.filter((f) => !first.blobs.has(f.sha256)).map((f) => f.path),
 		).toEqual([domain]);
+	});
+
+	it("does not silently replace a local built-in bugfix with the image's version", async () => {
+		const { root, json } = testWorkspace();
+		json("package.json", {});
+		json("manifest.yaml", {
+			version: 1,
+			runtime_config: "config.yaml",
+			extensions: ["./patch", "./extension"],
+		});
+		json("config.yaml", {});
+		json("patch/package.json", { name: "@leitwerk-dev/demo" });
+		json("patch/dist/index.js", "patched");
+		json("extension/package.json", { name: "example" });
+		json("extension/dist/index.js", "other");
+		const composition = loadWorkspaceComposition(path.join(root, "manifest.yaml"));
+		await expect(exportRevision(composition, "base")).rejects.toThrow("core:use-local");
+	});
+
+	it("packs a published dependency's JavaScript entry in src without the TypeScript or maps", async () => {
+		const { root, json } = testWorkspace();
+		json("package.json", {});
+		json("manifest.yaml", {
+			version: 1,
+			runtime_config: "config.yaml",
+			extensions: ["./extension"],
+		});
+		json("config.yaml", {});
+		json("extension/package.json", { name: "example", dependencies: { portable: "*" } });
+		json("extension/dist/index.js", "code");
+		json("node_modules/portable/package.json", {
+			name: "portable",
+			version: "1.0.0",
+			main: "./src/index.js",
+			files: ["src"],
+			scripts: { prepack: "exit 1" },
+		});
+		json("node_modules/portable/src/index.js", "runtime");
+		json("node_modules/portable/src/index.ts", "source");
+		json("node_modules/portable/src/index.js.map", "map");
+		const { manifest } = await exportRevision(
+			loadWorkspaceComposition(path.join(root, "manifest.yaml")),
+			"base",
+		);
+		expect(manifest.files.filter((f) => f.path.includes("/src/")).map((f) => f.path)).toEqual([
+			"node_modules/portable/src/index.js",
+		]);
 	});
 
 	it("freezes only compiled code, runtime metadata and declared resources", async () => {
@@ -167,7 +221,7 @@ describe("remote development manifests", () => {
 			);
 		}
 		const exportFiles = () =>
-			exportRevision(loadWorkspaceComposition(path.join(root, "manifest.yaml")), "release", "base");
+			exportRevision(loadWorkspaceComposition(path.join(root, "manifest.yaml")), "base");
 		const { manifest, blobs } = await exportFiles();
 		expect(manifest.sources).toEqual(["@demo/example"]);
 		expect(manifest.files.map((f) => f.path)).toEqual(
@@ -178,6 +232,11 @@ describe("remote development manifests", () => {
 		await writeFile(path.join(root, "extension/dist/main.js"), "new");
 		expect(blobs.get(sha256("old"))?.toString()).toBe("old");
 		expect(Buffer.concat([...blobs.values()]).toString()).not.toContain("secret");
+		const source = path.join(root, "extension/src/main.ts");
+		const moved = path.join(root, "extension/src/renamed.ts");
+		await rename(source, moved);
+		await expect(exportFiles()).rejects.toThrow("missing its declared extension source");
+		await rename(moved, source);
 		await symlink(path.join(root, "config.yaml"), path.join(root, "extension/dist/bad.js"));
 		await expect(exportFiles()).rejects.toThrow("links");
 	});

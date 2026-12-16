@@ -2,10 +2,15 @@ import { hash } from "node:crypto";
 import * as v from "valibot";
 import { isPackageName } from "../workspace.js";
 
+/** @internal */
 export const digestPattern = /^[a-f0-9]{64}$/;
+/** @internal */
 export const maxManifestBytes = 2 * 1024 * 1024;
+/** @internal */
 export const maxFileBytes = 64 * 1024 * 1024;
+/** @internal */
 export const maxRevisionBytes = 256 * 1024 * 1024;
+/** @internal */
 export const maxFiles = 8192;
 const packageName = v.pipe(
 	v.string(),
@@ -47,16 +52,21 @@ export class DeploymentError extends Error {
 	}
 }
 
+/** @internal */
 export function sha256(data: string | Uint8Array): string {
 	return hash("sha256", data);
 }
 
+/** @internal */
 export function revisionId(manifest: Manifest): string {
 	return sha256(JSON.stringify(manifest));
 }
 
-export function excludedFile(file: string): boolean {
-	return /(^|\/)(?:\.[^/]*|node_modules|src|leitwerk(?:\.composition)?\.ya?ml|(?:npm-)?shrinkwrap\.json|package-lock\.json|tsconfig[^/]*\.json)(?:\/|$)|\.(?:map|[cm]?tsx?|tsbuildinfo|pem|key|p12|pfx|sqlite|db|env|log|node)$/i.test(
+/** Published JS dependencies can use src/ as their runtime entry point. @internal */
+export function excludedFile(file: string, portable: boolean): boolean {
+	if (/(^|\/)src(?:\/|$)/i.test(file) && !(portable && /\.(?:[cm]?js|json)$/i.test(file)))
+		return true;
+	return /(^|\/)(?:\.[^/]*|node_modules|leitwerk(?:\.composition)?\.ya?ml|(?:npm-)?shrinkwrap\.json|package-lock\.json|tsconfig[^/]*\.json)(?:\/|$)|\.(?:map|[cm]?tsx?|tsbuildinfo|pem|key|p12|pfx|sqlite|db|env|log|node)$/i.test(
 		file,
 	);
 }
@@ -65,7 +75,7 @@ function invalid(reason: string): never {
 	throw new DeploymentError(400, reason);
 }
 
-function checkPath(file: string, mode: Manifest["mode"]): string {
+function checkPath(file: string, { mode, sources }: Manifest): string {
 	const parts = file.split("/");
 	if (
 		parts.shift() !== "node_modules" ||
@@ -76,7 +86,8 @@ function checkPath(file: string, mode: Manifest["mode"]): string {
 		invalid("Invalid runtime path");
 	}
 	const name = parts.splice(0, parts[0]?.startsWith("@") ? 2 : 1).join("/");
-	if (!isPackageName(name) || !parts.length || excludedFile(parts.join("/")))
+	const portable = !name.startsWith("@leitwerk-dev/") && !sources.includes(name);
+	if (!isPackageName(name) || !parts.length || excludedFile(parts.join("/"), portable))
 		invalid("File outside the runtime layout");
 	if (mode === "release" && name.startsWith("@leitwerk-dev/"))
 		invalid("Select local core to replace a host package");
@@ -95,7 +106,7 @@ export function parseManifest(input: unknown, base: string): Manifest {
 	const packages = new Set<string>();
 	let total = 0;
 	for (const f of m.files) {
-		packages.add(checkPath(f.path, m.mode));
+		packages.add(checkPath(f.path, m));
 		if (files.has(f.path)) invalid("Duplicate runtime path");
 		files.add(f.path);
 		if (sizes.has(f.sha256) && sizes.get(f.sha256) !== f.size) invalid("Inconsistent content size");
@@ -126,14 +137,19 @@ export function parseManifest(input: unknown, base: string): Manifest {
 	return m;
 }
 
+/** @internal */
+export const generationSchema = v.pipe(v.string(), v.uuid());
+
+/** @internal */
 export const activationSchema = v.strictObject({
 	revision: digest,
-	expectedGeneration: v.pipe(v.string(), v.uuid()),
+	expectedGeneration: generationSchema,
 });
 
 // Never relay exception messages or stacks. The launcher can map this index
 // back to a file the developer uploaded, without disclosing any host paths.
 const coordinate = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(99_999_999));
+/** @internal */
 export const diagnosticSchema = v.strictObject({
 	kind: v.picklist(["Error", "SyntaxError", "TypeError", "ReferenceError"]),
 	location: v.optional(
@@ -171,6 +187,7 @@ export interface Upload extends RuntimeState {
 	error?: string;
 }
 
+/** @internal */
 export function endpoint(value: string): URL {
 	const url = new URL(value);
 	const loopback =

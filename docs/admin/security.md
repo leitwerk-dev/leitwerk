@@ -130,7 +130,7 @@ Missing or invalid Origin/CSRF returns `403`; auth failures return `401`. Cookie
 
 ### Encrypted provider credentials
 
-`provider_credentials` in SQLite are encrypted with AES-256-GCM using `LEITWERK_CREDENTIAL_ENCRYPTION_KEY` (Base64 of 32 bytes). Omitting the key fails startup whenever `provider_credentials` is non-empty or configured providers attempt to seed credentials. Keep the key paired with database backups. Model resource snapshots are immutable and non-secret; credentials are delivered separately per physical worker start with mode `0600`, and workers never import `~/.pi/agent` or repository Pi files.
+`provider_credentials` in SQLite are encrypted with AES-256-GCM using `LEITWERK_CREDENTIAL_ENCRYPTION_KEY` (Base64 of 32 bytes). Omitting the key fails startup whenever `provider_credentials` is non-empty or configured providers attempt to seed credentials. Keep the key paired with database backups. Local workers and repository subprocesses do not inherit this key. Model resource snapshots are immutable and non-secret. Workers receive credentials separately at each physical start with mode `0600` and never import `~/.pi/agent` or repository Pi files.
 
 ### Internal TLS
 

@@ -25,6 +25,7 @@ describe("development composition", () => {
 		const composition = loadDevelopmentComposition(manifest, checkout);
 		expect(composition.leitwerkRoot).toBe(realpathSync(checkout));
 		expect(composition.extensionDirs).toEqual([realpathSync(extension)]);
+		expect(composition.externalPackages).toEqual([]);
 		writeFileSync(
 			manifest,
 			'version: 1\nruntime_config: ./leitwerk.yaml\nextensions: ["@example/missing"]\n',

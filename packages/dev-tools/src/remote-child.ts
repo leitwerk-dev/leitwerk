@@ -1,9 +1,12 @@
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { resolveExtensionEntries } from "@leitwerk-dev/extension-runtime";
 import type { AppContext } from "@leitwerk-dev/server";
 import { type PreviewServer, preview } from "vite";
 import { port } from "./remote/http.js";
+import type { OperatorConfig } from "./remote/launcher.js";
 import type { Manifest } from "./remote/protocol.js";
 import { isPackageName, packageDirectory, readJson } from "./workspace.js";
 
@@ -24,19 +27,34 @@ function locationOf(error: unknown) {
 
 // Only this disposable child imports code from an uploaded revision.
 async function run() {
+	const [loaded] = (await once(process, "message")) as [OperatorConfig];
 	const server = packageDirectory("@leitwerk-dev/server", root);
 	const ui = packageDirectory("@leitwerk-dev/ui", root);
 	if (!existsSync(path.join(ui, "dist/index.html"))) throw new Error("Missing UI");
 	const core: typeof import("@leitwerk-dev/server") = await import(
 		pathToFileURL(path.join(server, "dist/index.js")).href
 	);
-	const loaded = core.loadConfig(process.env.LEITWERK_CONFIG_PATH);
-	if (!loaded.ok) throw new Error("Invalid operator configuration");
 	const config = loaded.config;
 	const uiUrl = new URL(process.env.LEITWERK_DEV_UI_URL as string);
 	const backend = `http://127.0.0.1:${config.server.port}`;
 	// Auth callbacks, secure cookies and origin checks use the browser's external URL.
 	config.server.base_url = uiUrl.origin;
+	const pinned = await resolveExtensionEntries({
+		startDir: path.dirname(loaded.filePath),
+		sources: config.extension_loading.sources.filter((source) => !isPackageName(source)),
+	});
+	// A path pin and an uploaded package can resolve to two distinct entries
+	// with the same extension ID. Detect the collision before importing either.
+	if (
+		pinned.some(
+			({ packageName }) =>
+				manifest.sources.includes(packageName) &&
+				manifest.files.some((f) => f.path === `node_modules/${packageName}/package.json`),
+		)
+	) {
+		process.send?.("pinned-source", () => process.exit(1));
+		return;
+	}
 	const sources = [...config.extension_loading.sources, ...manifest.sources].map((name) =>
 		isPackageName(name)
 			? packageDirectory(name, root)
@@ -65,19 +83,14 @@ async function run() {
 	process.once("SIGINT", () => void shutdown());
 	process.once("SIGTERM", () => void shutdown());
 	try {
-		context = await core.createAppContext({ config, ...options, localWorkerServerUrl: backend });
+		context = await core.createAppContext({
+			config,
+			...options,
+			development: { localWorkerServerUrl: backend },
+		});
 		const app = context;
 		if (!app.pauseForDevelopmentReload)
 			throw new Error("The runtime lacks support for safe development reloads");
-		const mutations = new Set<object>();
-		app.app.addHook("onRequest", async (req, reply) => {
-			if (req.method === "GET" || req.method === "HEAD" || req.url.startsWith("/internal/")) return;
-			if (fenced) return reply.code(503).send({ error: "Reloading" });
-			mutations.add(req);
-		});
-		app.app.addHook("onResponse", async (req) => {
-			mutations.delete(req);
-		});
 		await app.listen({ host: "127.0.0.1", port: config.server.port });
 		const ready = await fetch(`${backend}/api/ready`, { signal: AbortSignal.timeout(2000) });
 		if (!ready.ok) throw new Error("Server failed readiness check");
@@ -128,7 +141,7 @@ async function run() {
 				return;
 			fenced = true;
 			try {
-				if (!mutations.size && (await app.pauseForDevelopmentReload?.())) {
+				if (await app.pauseForDevelopmentReload?.()) {
 					process.send?.("paused");
 					return;
 				}

@@ -9,6 +9,7 @@ import { parse } from "yaml";
 import type { WorkspaceComposition } from "../composition.js";
 import {
 	isInside,
+	isInstalledPackage,
 	packageDirectory,
 	readJson,
 	readWorkspacePackage,
@@ -32,6 +33,7 @@ export interface ExportedRevision {
 	blobs: Map<string, Buffer>;
 }
 
+/** @internal */
 export function dependencyBase(root: string): string {
 	const release = path.join(root, "node_modules/.leitwerk-release/server/package.json");
 	const file = existsSync(release)
@@ -40,7 +42,9 @@ export function dependencyBase(root: string): string {
 	return `node${process.versions.node.split(".")[0]}-${readJson(file).version}`;
 }
 
-function sourceDirs(input: WorkspaceComposition) {
+const isCore = (name: string) => name.startsWith("@leitwerk-dev/");
+
+function extensionSources(input: WorkspaceComposition) {
 	// Read only source names. Resolving the operator's auth and model settings belongs to the Pod.
 	const config = parse(readFileSync(input.runtimeConfigPath, "utf8"));
 	const sources: unknown = config?.extension_loading?.sources ?? [];
@@ -48,11 +52,7 @@ function sourceDirs(input: WorkspaceComposition) {
 		throw new Error("Expected extension_loading.sources to be a list of package names or paths");
 	const dir = path.dirname(input.runtimeConfigPath);
 	return [
-		...sources.map((s) =>
-			path.isAbsolute(s) || s.startsWith(".")
-				? path.resolve(dir, s)
-				: packageDirectory(s, input.workspaceRoot),
-		),
+		...sources.map((s) => (path.isAbsolute(s) || s.startsWith(".") ? path.resolve(dir, s) : s)),
 		...input.extensionDirs,
 	];
 }
@@ -72,8 +72,8 @@ const metadataKeys = [
 /** Freeze the exact bytes that were hashed. No path supplied by a receiver is ever opened. @internal */
 export async function exportRevision(
 	input: WorkspaceComposition,
-	mode: Manifest["mode"],
 	base: string,
+	checkout?: string,
 ): Promise<ExportedRevision> {
 	const files = new Map<string, RuntimeFile>();
 	const blobs = new Map<string, Buffer>();
@@ -105,7 +105,7 @@ export async function exportRevision(
 			if (relative === "package.json" || files.has(prefix + relative)) return;
 			if (relative.endsWith(".node"))
 				throw new Error(`Native dependency ${pkg.name} needs a compatible host build`);
-			if (excludedFile(relative)) return;
+			if (excludedFile(relative, portable)) return;
 			const info = await lstat(absolute);
 			if (info.isSymbolicLink()) throw new Error(`Runtime links cannot be uploaded: ${relative}`);
 			if (info.isDirectory()) {
@@ -134,7 +134,11 @@ export async function exportRevision(
 		await include(path.join(pkg.dir, "dist"));
 		if (pkg.name === "@leitwerk-dev/server") await include(path.join(pkg.dir, "migrations"));
 		const lw = pkg.leitwerk as
-			| { pi?: { resources?: unknown }; skills?: unknown; extension?: { import?: string } }
+			| {
+					pi?: { resources?: unknown };
+					skills?: unknown;
+					extension?: { import?: string; source?: string };
+			  }
 			| undefined;
 		const resources = resolvePiResourceDirectories(pkg.dir, pkg.name, lw?.pi?.resources);
 		for (const entry of [...resources.promptDirectories, ...resources.skillDirectories])
@@ -142,14 +146,25 @@ export async function exportRevision(
 		const skills = resolveSkillPackPath(pkg.dir, lw?.skills);
 		if (skills) await includePath(skills);
 		if (lw?.extension) {
+			const source = lw.extension.source;
+			if (source && !isInstalledPackage(pkg) && !existsSync(path.resolve(pkg.dir, source)))
+				throw new Error(
+					`${pkg.name} is missing its declared extension source ${source}. Check the entry and rebuild.`,
+				);
 			const entry = lw.extension.import;
 			if (!entry || !files.has(prefix + path.normalize(entry)))
 				throw new Error(`${pkg.name} needs a built extension entry under dist/`);
 		}
 	}
+	// A sibling composition can have its own, older npm installation. All core
+	// sources and transitive dependencies must come from the checkout we built.
+	function resolvePackage(name: string, from: string) {
+		if (checkout && isCore(name)) return readWorkspacePackage(packageDirectory(name, checkout));
+		return workspace.get(name) ?? readWorkspacePackage(packageDirectory(name, from));
+	}
 	async function visit(pkg: WorkspacePackage, portable = false): Promise<void> {
-		const core = pkg.name.startsWith("@leitwerk-dev/");
-		if ((core && mode === "release") || pkg.name.startsWith("@earendil-works/")) return;
+		const core = isCore(pkg.name);
+		if ((core && !checkout) || pkg.name.startsWith("@earendil-works/")) return;
 		const prior = visited.get(pkg.name);
 		if (prior) {
 			if (prior !== pkg.dir)
@@ -162,36 +177,58 @@ export async function exportRevision(
 		await pack(pkg, portable && !core);
 		for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
 			// Core's platform dependencies come from the prepared image.
-			if ((core && !name.startsWith("@leitwerk-dev/")) || name.startsWith("@earendil-works/"))
-				continue;
-			const local = workspace.get(name);
-			let dep = local;
-			if (!dep) {
-				let directory: string;
-				try {
-					directory = packageDirectory(name, pkg.dir);
-				} catch (error) {
-					if (Object.hasOwn(pkg.optionalDependencies ?? {}, name)) continue;
-					throw error;
-				}
-				dep = readWorkspacePackage(directory);
+			if ((core && !isCore(name)) || name.startsWith("@earendil-works/")) continue;
+			let dep: WorkspacePackage;
+			try {
+				dep = resolvePackage(name, pkg.dir);
+			} catch (error) {
+				if (Object.hasOwn(pkg.optionalDependencies ?? {}, name)) continue;
+				throw error;
 			}
 			if (dep.name !== name) throw new Error(`Unsupported package alias ${name}`);
-			await visit(dep, !local);
+			await visit(dep, !workspace.has(name));
 		}
 	}
-	for (const dir of sourceDirs(input)) {
-		const entry = readWorkspacePackage(dir);
+	for (const source of extensionSources(input)) {
+		if (isCore(source) && !workspace.has(source)) {
+			// A named host source comes from the prepared image or the selected checkout.
+			sources.add(source);
+			if (checkout) await visit(resolvePackage(source, checkout));
+			continue;
+		}
+		const entry = path.isAbsolute(source)
+			? readWorkspacePackage(source)
+			: (workspace.get(source) ??
+				readWorkspacePackage(packageDirectory(source, input.workspaceRoot)));
 		sources.add(entry.name);
-		await visit(entry);
+		if (!isCore(entry.name)) {
+			await visit(entry);
+			continue;
+		}
+		const selected = checkout && resolvePackage(entry.name, checkout);
+		if (!isInstalledPackage(entry) && (!selected || entry.dir !== selected.dir))
+			throw new Error(
+				`To patch ${entry.name}, run core:use-local and edit it in the selected checkout`,
+			);
+		if (selected) await visit(selected);
 	}
-	if (mode === "local") {
+	if (checkout) {
 		for (const name of ["@leitwerk-dev/server", "@leitwerk-dev/worker", "@leitwerk-dev/ui"]) {
-			await visit(readWorkspacePackage(packageDirectory(name, input.workspaceRoot)));
+			await visit(resolvePackage(name, checkout));
 		}
 	}
+	if (!files.size)
+		throw new Error(
+			"No local extensions to upload. Add an extension or run core:use-local to change built-ins.",
+		);
 	const manifest = parseManifest(
-		{ version: 1, base, mode, sources: [...sources], files: [...files.values()] },
+		{
+			version: 1,
+			base,
+			mode: checkout ? "local" : "release",
+			sources: [...sources],
+			files: [...files.values()],
+		},
 		base,
 	);
 	return { manifest, blobs };

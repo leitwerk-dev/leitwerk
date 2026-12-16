@@ -68,7 +68,9 @@ auth:
         users: [alice]
 ```
 
-The runtime loads operator sources first and adds the uploaded extension sources in order. Use package names for image-provided sources. Configure only the integrations this developer may exercise. Use scratch destinations and manual launchers. Leave pollers and webhooks disabled unless the session has its own event source.
+Use package names for image-provided sources. The runtime combines the operator and developer source lists. It resolves a package name to the uploaded copy when present and falls back to the image. Preflight rejects attempts to override a package pinned to an explicit filesystem path. The loader removes duplicate entries and orders extensions by their dependencies.
+
+Configure only the integrations this developer may exercise. Use scratch destinations and manual launchers. The image includes Git and CA certificates so a worker can clone a scratch project over HTTPS. Provision any required project access separately. Uploads require no Git credentials or SSH service. Leave pollers and webhooks disabled unless the session has its own event source.
 
 ## Expose two private HTTPS origins
 
@@ -117,6 +119,7 @@ The uploader checks its private connection to the launcher at `/healthz`. A read
 
 - **Storage.** The chart starts one Pod with a private 5 GiB persistent claim. Set `storage.existingClaim` to reuse a dedicated claim. The uploader writes an ephemeral revision cache. The runtime mounts it read-only. Only the runtime mounts `/state` and the configuration. The Pod has no Kubernetes API token.
 - **Updates.** A code upload restarts the server inside the Pod when idle. A Pod replacement clears the uploaded files. Have the developer push again to reopen the same session data. The claim is retained on uninstall. Follow your test-data retention policy for the claim, configuration and keys.
+- **Configuration changes.** The launcher validates the operator configuration once at startup. Checks, activations and recoveries use that same configuration, even if Kubernetes updates the mounted Secret. Restart the Pod while idle to apply changes, then have the developer push again.
 - **Expiry.** An expired grant blocks further deployment requests. An already running server continues. To revoke access, block the upload route, end UI access and stop the session. Rotate the grant with a fresh file and Helm upgrade while idle. Replacing the Pod interrupts running work.
 - **Compatibility.** Use the standard local worker with host Docker disabled. A change to native modules or platform dependencies needs a new development image. For a custom dependency set, choose a distinct `base` value and give the author the same `LEITWERK_DEV_BASE`. The default compares Node major and server version. It cannot detect arbitrary changes to installed dependencies.
 - **Failed activation.** The launcher tries the previous revision only if it can still open a scratch copy of the current database. If recovery fails, inspect the session before the next push. Preserve the volume and encryption key. See [upload and reload behavior](../maintainers/development-compositions.md#remote-development-sessions).

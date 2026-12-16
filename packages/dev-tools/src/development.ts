@@ -10,7 +10,13 @@ import {
 	useRelease,
 	workspaceRoot,
 } from "./selection.js";
-import { orderedPackages, packageDirectory, readJson, workspacePackages } from "./workspace.js";
+import {
+	orderedPackages,
+	packageDirectory,
+	readJson,
+	type WorkspacePackage,
+	workspacePackages,
+} from "./workspace.js";
 
 /** @internal */
 export type DevelopmentCommand =
@@ -22,8 +28,14 @@ export type DevelopmentCommand =
 	| "core:use-release"
 	| "core:status";
 
-export async function build(root: string): Promise<void> {
-	for (const entry of orderedPackages(workspacePackages(root))) {
+/** @internal */
+export function build(root: string): Promise<void> {
+	return buildPackages(workspacePackages(root));
+}
+
+/** @internal */
+export async function buildPackages(packages: WorkspacePackage[]): Promise<void> {
+	for (const entry of orderedPackages(packages)) {
 		for (const script of ["build", "build:ext-ui"]) {
 			if (entry.scripts?.[script]) await run("npm", ["run", script], { cwd: entry.dir });
 		}

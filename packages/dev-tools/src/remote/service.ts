@@ -49,7 +49,7 @@ export async function runService(command: string, args: string[]) {
 	const { loadConfig } = await import("@leitwerk-dev/server");
 	const loaded = loadConfig(required("LEITWERK_CONFIG_PATH"));
 	if (!loaded.ok) throw new Error("Cannot load development runtime configuration");
-	const { server, storage, workers, internal_tls, pi, local_worker, auth } = loaded.config;
+	const { server, storage, workers, internal_tls, local_worker, auth } = loaded.config;
 	if (
 		server.host !== "127.0.0.1" ||
 		internal_tls?.enabled ||
@@ -73,7 +73,7 @@ export async function runService(command: string, args: string[]) {
 	) {
 		throw new Error("Use Leitwerk authentication or an authenticated private UI gateway");
 	}
-	const launcher = new Launcher(root, base, pi.default_model_profile);
+	const launcher = new Launcher(root, base, loaded);
 	const control = controlServer(launcher);
 	await mkdir(path.dirname(socket), { recursive: true });
 	if ((await lstat(socket).catch(() => null))?.isSocket()) await unlink(socket);

@@ -3,7 +3,7 @@ import path from "node:path";
 import { run } from "../command.js";
 import { devWatchPaths, loadWorkspaceComposition } from "../composition.js";
 import { coreEnvironment } from "../core-checkout.js";
-import { build } from "../development.js";
+import { buildPackages } from "../development.js";
 import {
 	assertSelection,
 	compositionPath,
@@ -11,9 +11,10 @@ import {
 	localComposition,
 	workspaceRoot,
 } from "../selection.js";
-import { packageDirectory, workspacePackages } from "../workspace.js";
+import { isInstalledPackage, packageDirectory } from "../workspace.js";
 import { dependencyBase, exportRevision } from "./export.js";
 
+/** @internal */
 export function remoteWorkspace(options: DevelopmentOptions) {
 	const root = workspaceRoot(options);
 	const core =
@@ -26,7 +27,9 @@ export function remoteWorkspace(options: DevelopmentOptions) {
 			: compositionPath(options);
 	const input = loadWorkspaceComposition(manifest);
 	const checkout = core ? root : selection?.mode === "local" ? selection.checkout : undefined;
-	const packages = workspacePackages(input.workspaceRoot);
+	// Explicit path extensions can be standalone packages outside npm workspaces.
+	// Installed packages are already built and must not run lifecycle scripts.
+	const packages = input.packages.filter((p) => !isInstalledPackage(p));
 	return {
 		base: process.env.LEITWERK_DEV_BASE ?? dependencyBase(root),
 		watchPaths: [
@@ -35,7 +38,7 @@ export function remoteWorkspace(options: DevelopmentOptions) {
 			path.join(root, "package.json"),
 			path.join(root, "package-lock.json"),
 			...devWatchPaths(),
-			...input.packages.map((p) => p.dir),
+			...packages.map((p) => p.dir),
 			...(checkout
 				? [
 						path.join(checkout, "packages"),
@@ -66,7 +69,7 @@ export function remoteWorkspace(options: DevelopmentOptions) {
 					{ cwd: checkout, env },
 				);
 			} else {
-				await build(input.workspaceRoot);
+				await buildPackages(packages);
 			}
 			if (checkout !== input.workspaceRoot) {
 				const projects = packages.map((p) => p.dir);
@@ -77,7 +80,7 @@ export function remoteWorkspace(options: DevelopmentOptions) {
 					await run(process.execPath, [tsc, "--noEmit", "-p", dir], { cwd: dir });
 				}
 			}
-			return exportRevision(input, checkout ? "local" : "release", this.base);
+			return exportRevision(input, this.base, checkout);
 		},
 	};
 }

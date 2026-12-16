@@ -9,6 +9,11 @@ import {
 	type Upload,
 } from "./protocol.js";
 
+async function retryDelay(error: unknown, tries: number) {
+	if (tries >= 3 || (error instanceof DeploymentError && error.status < 500)) throw error;
+	await delay(250 * (tries + 1));
+}
+
 /** @internal */
 export class RejectedUpload extends Error {
 	constructor(readonly status: Upload) {
@@ -62,8 +67,7 @@ export class DeploymentClient {
 			try {
 				return await this.request<Upload>(route);
 			} catch (error) {
-				if (tries >= 3 || (error instanceof DeploymentError && error.status < 500)) throw error;
-				await delay(250 * (tries + 1));
+				await retryDelay(error, tries);
 			}
 		}
 	}
@@ -122,8 +126,7 @@ export class DeploymentClient {
 				}
 				break;
 			} catch (error) {
-				if (tries >= 3 || (error instanceof DeploymentError && error.status < 500)) throw error;
-				await delay(250 * (tries + 1));
+				await retryDelay(error, tries);
 				u = await this.status(route);
 			}
 		}

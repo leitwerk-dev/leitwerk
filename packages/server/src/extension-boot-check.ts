@@ -28,11 +28,13 @@ export async function runExtensionBootCheck(
 		sourcePath !== ":memory:" &&
 		statSync(sourcePath, { throwIfNoEntry: false })
 	) {
-		return runDeploymentPreflight({
+		// Keep the disposable directory alive through the backup and candidate shutdown.
+		await runDeploymentPreflight({
 			config,
 			extensionLoadingStartDir: options.extensionLoadingStartDir ?? process.cwd(),
 			scratchRoot: scratch.path,
 		});
+		return;
 	}
 	if (mode === "source-reload" && sourcePath !== ":memory:") {
 		sqlitePath = path.join(scratch.path, "leitwerk.sqlite");

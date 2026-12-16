@@ -6,6 +6,7 @@ import {
 	activationSchema,
 	DeploymentError,
 	digestPattern,
+	generationSchema,
 	type Manifest,
 	maxManifestBytes,
 	parseManifest,
@@ -31,6 +32,7 @@ interface Transfer {
 	revision: string;
 	manifest: Manifest;
 	expectedGeneration: string;
+	activationGeneration?: string;
 	phase: Upload["phase"];
 	updated: number;
 	error?: string;
@@ -55,12 +57,17 @@ export async function uploadService(options: Settings, runtime: Controller) {
 	await store.init();
 	const uploads = new Map<string, Transfer>();
 	function status(u: Transfer, state: RuntimeState): Upload {
+		// A later watcher can serve identical bytes. Only this activation (or
+		// the recovery it triggered) can confer ownership of a serving process.
+		const superseded =
+			(u.activationGeneration !== undefined && u.activationGeneration !== state.generation) ||
+			(u.phase === "active" && state.active !== u.revision);
 		return {
 			...state,
 			id: u.id,
 			revision: u.revision,
 			expectedGeneration: u.expectedGeneration,
-			phase: u.phase === "active" && state.active !== u.revision ? "superseded" : u.phase,
+			phase: superseded ? "superseded" : u.phase,
 			missing: store.missing(u.manifest),
 			error: u.error,
 		};
@@ -99,7 +106,7 @@ export async function uploadService(options: Settings, runtime: Controller) {
 				return respond(res, 200, { ...(await runtime.status()), base, uiUrl, target, expiresAt });
 			if (req.method === "POST" && req.url === "/v1/session/stop") {
 				const input = v.safeParse(
-					v.strictObject({ expectedGeneration: v.pipe(v.string(), v.uuid()) }),
+					v.strictObject({ expectedGeneration: generationSchema }),
 					await readJsonBody(req),
 				);
 				if (!input.success) throw new DeploymentError(400, "Expected an activation generation");
@@ -172,12 +179,20 @@ export async function uploadService(options: Settings, runtime: Controller) {
 						await runtime.check(u.revision);
 						u.phase = "checked";
 					} else {
-						await runtime.activate(u.revision, u.expectedGeneration);
+						const serving = await runtime.activate(u.revision, u.expectedGeneration);
+						u.activationGeneration = serving.generation;
 						u.phase = "active";
 					}
 				} catch (error) {
-					u.phase =
+					const phase =
 						error instanceof DeploymentError && error.status === 423 ? "checked" : "rejected";
+					if (!checking && phase === "rejected") {
+						// A compatible recovery can restart the previous revision. Read its
+						// identity while this operation still excludes all other activations.
+						const recovered = await runtime.status().catch(() => undefined);
+						u.activationGeneration = recovered?.generation ?? u.expectedGeneration;
+					}
+					u.phase = phase;
 					u.error =
 						error instanceof DeploymentError ? error.message : "Revision could not be prepared";
 				}

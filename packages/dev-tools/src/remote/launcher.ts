@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { LeitwerkConfig } from "@leitwerk-dev/server";
 import * as v from "valibot";
 import { signalProcessGroup, stopAttached, waitForSuccess } from "../child-process.js";
 import type { Controller } from "./http.js";
@@ -16,6 +17,12 @@ import {
 } from "./protocol.js";
 
 type Child = { revision: string; process: ChildProcess };
+
+/** Snapshot validated by the launcher. Only passed over a private child IPC channel. @internal */
+export interface OperatorConfig {
+	config: LeitwerkConfig;
+	filePath: string;
+}
 
 function reply(child: ChildProcess, stage: string, manifest?: Manifest): Promise<string> {
 	return new Promise((resolve, reject) => {
@@ -34,6 +41,10 @@ function reply(child: ChildProcess, stage: string, manifest?: Manifest): Promise
 			failed("child exited");
 		}
 		function message(value: unknown) {
+			if (value === "pinned-source")
+				return failed(
+					"An operator path pins this extension. Use a package name to allow an override",
+				);
 			if (typeof value !== "string") {
 				const diagnostic = v.safeParse(diagnosticSchema, value);
 				if (!diagnostic.success) return;
@@ -67,7 +78,7 @@ export class Launcher implements Controller {
 	constructor(
 		private readonly root: string,
 		private readonly base: string,
-		private readonly profile: string,
+		private readonly operator: OperatorConfig,
 	) {}
 
 	async status(): Promise<RuntimeState> {
@@ -75,7 +86,7 @@ export class Launcher implements Controller {
 			active: this.active?.revision ?? null,
 			generation: this.generation,
 			previous: this.previous,
-			profile: this.profile,
+			profile: this.operator.config.pi.default_model_profile,
 		};
 	}
 
@@ -110,6 +121,7 @@ export class Launcher implements Controller {
 			{
 				execArgv: [],
 				stdio: ["ignore", "ignore", "ignore", "ipc"],
+				serialization: "advanced",
 				detached: true,
 				env: {
 					...process.env,
@@ -130,7 +142,11 @@ export class Launcher implements Controller {
 			}
 		});
 		try {
-			const result = await reply(child, check ? "Preflight" : "Startup", manifest);
+			// A Secret volume can rotate between checking, starting and recovering.
+			// Every child must use the exact configuration approved at launcher startup.
+			const response = reply(child, check ? "Preflight" : "Startup", manifest);
+			child.send(this.operator);
+			const result = await response;
 			if (result !== (check ? "checked" : "ready") || this.closed)
 				throw new DeploymentError(422, "Unexpected startup response");
 			if (!check) this.active = { process: child, revision };

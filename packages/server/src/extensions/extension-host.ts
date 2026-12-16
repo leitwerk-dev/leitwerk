@@ -1,4 +1,5 @@
 import type { ServerExtensionEventMap } from "@leitwerk-dev/process-sdk";
+import type { PendingWork } from "../pending-work.js";
 
 /**
  * Server-side extension host. Mirrors the worker-side ProcessAPI.events pattern.
@@ -23,9 +24,9 @@ export interface ExtensionHost<TEventMap extends object = ServerExtensionEventMa
 }
 
 /** @internal */
-export function createExtensionHost<
-	TEventMap extends object = ServerExtensionEventMap,
->(): ExtensionHost<TEventMap> {
+export function createExtensionHost<TEventMap extends object = ServerExtensionEventMap>(
+	pending?: PendingWork,
+): ExtensionHost<TEventMap> {
 	const handlers = new Map<string, Set<ExtensionEventHandler>>();
 
 	return {
@@ -45,6 +46,7 @@ export function createExtensionHost<
 		async emit(event, payload) {
 			const set = handlers.get(event);
 			if (!set) return;
+			using _work = pending?.begin();
 			const errors: unknown[] = [];
 			for (const handler of set) {
 				try {

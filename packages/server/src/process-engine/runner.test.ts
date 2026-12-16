@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createExtensionHost } from "../extensions/extension-host.js";
+import { PendingWork } from "../pending-work.js";
 import { buildProcessActionRegistry } from "../process-action-registry.js";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { createFakeWorkerSupervisor } from "../test-helpers/fake-worker-supervisor.js";
@@ -97,6 +98,18 @@ function fixture(active = false) {
 }
 
 describe("process command failures", () => {
+	it("does not start a new turn after a development pause", async () => {
+		const { id, engine, engineDeps, deps } = fixture();
+		engineDeps.reload = { paused: true, pending: new PendingWork() };
+		expect(await engine.executeProcessAction(id, "approve", {})).toMatchObject({
+			ok: false,
+			code: "server_reloading",
+			stage: "pre_commit",
+		});
+		expect(deps.processes.getById(id)?.selectedTurnId).toBe("review");
+		expect(engineDeps.reload.pending.busy).toBe(false);
+	});
+
 	it("rejects missing processes and blocks only commands that admit a new turn", async () => {
 		const { id, engine, engineDeps, deps } = fixture();
 		engineDeps.isNewTurnBlocked = (instanceId) => instanceId === id;

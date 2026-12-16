@@ -41,7 +41,7 @@ Save this as the root `package.json`. Replace `0.4.0` in both manifests with the
 }
 ```
 
-Save this as `extensions/first-process/package.json`. The build writes the extension’s runtime entry point to `dist/index.js`.
+Save this as `extensions/first-process/package.json`. Reserve `dist/` for generated files. The build clears it before emitting `dist/index.js` so deleted files cannot survive a rebuild.
 
 ```json
 {
@@ -50,7 +50,7 @@ Save this as `extensions/first-process/package.json`. The build writes the exten
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "build": "rm -rf ./dist && tsc -p tsconfig.json"
   },
   "dependencies": {
     "@leitwerk-dev/process-sdk": "0.4.0"
@@ -125,7 +125,13 @@ A compile error stops the push. A bad import, such as reading a property on `und
 
 If the connection drops, press **Enter** again to retry. The session reuses files it has already verified. If your grant has expired, obtain a fresh one and restart the command. An expired grant leaves the running server in place.
 
-For joint development, [select local core](#optional-local-core) and run the same `npm run dev:test` command. Changes to the server, worker, UI and their core packages travel with the extension. The Pod needs matching platform dependencies. Ask the operator for an updated image when those change. To work directly in a core checkout, see [remote development sessions](../maintainers/development-compositions.md#remote-development-sessions).
+### Test a fix for an installed extension
+
+Keep the same npm package name and extension ID. Put the local package path in the composition's `extensions` list and run `npm run dev:test`. If the operator selected that package by name, the uploaded build takes its place in this session. You can keep the same version. The image and other sessions stay unchanged. If the operator pinned the package to a filesystem path, preflight rejects the override. Ask the operator to select it by package name instead.
+
+For a built-in such as `@leitwerk-dev/models`, [select local core](#optional-local-core), edit the extension in the selected checkout and list its package name in `extension_loading.sources`. Run the same `npm run dev:test` command. Released mode uses the image's built-ins and rejects local replacements for them.
+
+Local core also includes your changes to the server, worker, UI and their core packages. The Pod needs matching platform dependencies. Ask the operator for an updated image when those change. To work directly in a core checkout, see [remote development sessions](../maintainers/development-compositions.md#remote-development-sessions).
 
 ## Configure the local runtime
 

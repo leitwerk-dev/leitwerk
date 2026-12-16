@@ -198,6 +198,7 @@ export function createTurnWaitService(deps: TurnWaitServiceDeps) {
 
 	return {
 		check,
+		hasPending: () => running.size > 0,
 		async poll() {
 			const errors: string[] = [];
 			const candidates = deps.processes

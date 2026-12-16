@@ -117,6 +117,11 @@ export function workspacePackages(root: string): WorkspacePackage[] {
 	return listWorkspacePackageDirs(root).map(readWorkspacePackage);
 }
 
+/** Package directories are real paths, so linked workspaces remain buildable. @internal */
+export function isInstalledPackage(entry: WorkspacePackage): boolean {
+	return entry.dir.split(path.sep).includes("node_modules");
+}
+
 /** @internal */
 export function orderedPackages<T extends WorkspacePackage>(
 	packages: readonly T[],

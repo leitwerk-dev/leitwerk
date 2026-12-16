@@ -1,9 +1,10 @@
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { loadConfig } from "@leitwerk-dev/server";
 import { describe, expect, it } from "vitest";
 import { testWorkspace } from "../test-workspace.js";
 import { buildExtensionBundle } from "./bundle.js";
-import { runBundleCheckCli } from "./bundle-check.js";
+import { checkExtensionBundle, runBundleCheckCli } from "./bundle-check.js";
 
 async function fixture(options: { missingResource?: boolean; source?: string } = {}) {
 	const { root, json } = testWorkspace();
@@ -53,13 +54,23 @@ describe("extension bundles", () => {
 		);
 		// Use a private installation so no package is written through the fixture's node_modules link.
 		const config = path.join(input.root, "nested");
-		await mkdir(path.join(config, "node_modules/@leitwerk-dev/example-provider"), {
-			recursive: true,
-		});
+		const provider = path.join(config, "node_modules/@leitwerk-dev/example-provider");
+		await mkdir(path.join(provider, "dist"), { recursive: true });
 		await writeFile(path.join(config, "package.json"), "{}");
+		const install = (version: string) =>
+			writeFile(
+				path.join(provider, "package.json"),
+				JSON.stringify({
+					name: "@leitwerk-dev/example-provider",
+					version,
+					type: "module",
+					leitwerk: { extension: { import: "./dist/index.js" } },
+				}),
+			);
+		await install("9.9.9");
 		await writeFile(
-			path.join(config, "node_modules/@leitwerk-dev/example-provider/package.json"),
-			JSON.stringify({ name: "@leitwerk-dev/example-provider", version: "9.9.9" }),
+			path.join(provider, "dist/index.js"),
+			"export default { manifest: { id: 'fixture_provider', version: '1' } };",
 		);
 		await writeFile(
 			input.composition,
@@ -76,6 +87,13 @@ describe("extension bundles", () => {
 		});
 		await expect(input.check(output)).rejects.toThrow(
 			"@leitwerk-dev/example-provider is not installed",
+		);
+		const loaded = loadConfig(path.join(input.root, "config.yaml"));
+		if (!loaded.ok) throw new Error(loaded.error);
+		await checkExtensionBundle(output, loaded.config, config);
+		await install("9.9.8");
+		await expect(checkExtensionBundle(output, loaded.config, config)).rejects.toThrow(
+			"version mismatch",
 		);
 	});
 

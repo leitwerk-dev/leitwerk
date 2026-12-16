@@ -27,6 +27,8 @@ npm run test:full -- --composition=../my-extensions/leitwerk.composition.yaml
 - **Vitest runs against live sources:** `vitest.config.ts` aliases all workspace packages to source via `buildWorkspaceSourceAliases` across seven projects (`unit`, `unit-isolated`, `unit-forks`, `integration`, `integration-isolated`, `e2e`, `ui-integration`). Focused Vitest commands (`npm run test:unit`, `test:integration`, `test:e2e`) do not consume stale `dist/` artifacts.
 - **Built-artifact suites require `build` / `parity:build`:** `npm run test:parity*`, `npm run test:browser` (serves `packages/ui` via Vite preview), `npm run api:check` (checks built `dist/` outputs), and `scripts/check-doc-examples.mjs` execute compiled outputs. Always run `npm run build` (or `npm run parity:build`) before debugging failures in `dist/` or running Playwright.
 
+`npm run test:parity:built` also exercises the [remote development session](development-compositions.md#remote-development-sessions) on loopback. It runs the built CLI, uploader, launcher, server and worker with a local model fixture and temporary credentials. It covers package overrides, rejected builds, idle reload, recovery and explicit retry.
+
 Never edit `dist/` by hand. Run concurrent validations in separate checkouts or worktrees so builds and caches do not collide.
 
 ## Test and boundary rules
