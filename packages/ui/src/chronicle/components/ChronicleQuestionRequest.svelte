@@ -69,12 +69,13 @@ async function submit() {
 	{#if request.status === "open" && mode === "interactive"}
 	<form onsubmit={(event) => { event.preventDefault(); void submit(); }} novalidate>
 		{#each request.questions as question, questionIndex (question.id)}
-			<fieldset data-question-index={questionIndex} data-unanswered={unanswered[questionIndex]} aria-describedby={`question-help-${question.id}`}>
+			{@const helpId = `question-help-${request.id}-${question.id}`}
+			<fieldset data-question-index={questionIndex} data-unanswered={unanswered[questionIndex]} aria-describedby={helpId}>
 				<legend>
 					{#if request.questions.length > 1}<span>{questionIndex + 1}.</span>{/if}
 					{question.question}
 				</legend>
-				<p id={`question-help-${question.id}`} class="selection-help">
+				<p id={helpId} class="selection-help">
 					{question.selection === "single" ? "Choose one option or write another answer." : "Choose one or more options, or write another answer."}
 				</p>
 				<div class="options">

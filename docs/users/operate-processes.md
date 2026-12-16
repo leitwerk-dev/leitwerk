@@ -21,7 +21,7 @@ In **All processes**, choose a status or process type to update the results. Sel
 2. Open a result. The header shows the run's current status. Read the Chronicle for results and any decision that needs you.
 3. To revisit an earlier turn, choose it in the step list beside the Chronicle. On mobile, open **Quick nav**. For longer histories, **Load earlier steps** retrieves older entries.
 
-If a turn asks for input, the Chronicle opens at the first unanswered question. You can scroll back to read earlier steps. Press **.** outside a text field to return to the question or the latest activity.
+If a turn asks for input, the Chronicle opens at the first unanswered question. A turn can ask for more than one set of answers. Open a notification to go to its question. Press **.** outside a text field to return to the first unanswered question or the latest activity.
 
 ### Check how a turn produced a result
 

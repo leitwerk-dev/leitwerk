@@ -42,14 +42,22 @@ const transitions = $derived(detail.processFlow.edges.filter((edge) => edge.from
 const usage = $derived(detail.usageEstimate);
 const resources = $derived(
 	detail.timeline.turns.flatMap((turn) =>
-		(turn.resources ?? []).map((link) => ({ ...link, turnRecordId: turn.id })),
+		(turn.resources ?? []).map((link) => ({
+			...link,
+			turnRecordId: turn.id,
+			traceLabel: "Recorded by execution",
+		})),
 	),
 );
 const progressLinks = $derived(
 	detail.timeline.turns.flatMap((turn) =>
 		(turn.progress?.links ?? [])
 			.filter((link) => !turn.resources?.some((resource) => resource.url === link.url))
-			.map((link) => ({ ...link, turnRecordId: turn.id, turn: turn.displayTurn })),
+			.map((link) => ({
+				...link,
+				turnRecordId: turn.id,
+				traceLabel: `View ${turn.displayTurn} trace`,
+			})),
 	),
 );
 const request = $derived(detail.timeline.prompt.text);
@@ -98,6 +106,16 @@ function selectExecution(turnRecordId: string) {
 	onNavigate({ scope: "execution", turnRecordId, section: "context" });
 }
 </script>
+{#snippet evidenceLinks(links: typeof resources)}
+  <ul class="resource-list">
+    {#each links as link (`${link.turnRecordId}:${link.id}`)}
+      <li>
+        <ExternalLink href={link.url} label={link.label} resourceType={link.kind === "other" ? undefined : link.kind} />
+        <button class="text-link" onclick={() => onNavigate({scope:"execution", turnRecordId:link.turnRecordId, section:"trace"})}>{link.traceLabel}</button>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
 <div class="process-reference" class:workflow-map={target.scope === "process" && target.section === "workflow"} class:process-overview={target.scope === "process" && target.section === "overview"} class:context-map={target.scope === "process" && target.section === "context-map"}>
   {#if target.scope === "step"}
     {#if !node}<p class="notice" role="status">This step is unavailable in the current workflow. Its recorded executions remain in the chronicle.</p>
@@ -126,27 +144,11 @@ function selectExecution(turnRecordId: string) {
     {#if detail.launchConfiguration.projects.length}<section><h2>Recorded repositories and branches</h2><p class="note">Repository configuration does not prove a repository was changed.</p>{#each detail.launchConfiguration.projects as project (project.key)}<div class="repository"><div class="repository-identity"><h3>{#if project.externalUrl}<ExternalLink href={project.externalUrl} label={project.key} resourceType="project" />{:else}{project.key}{/if}</h3><p><code>{project.repoLocator}</code></p></div><dl class="repository-branches"><div><dt>Base branch</dt><dd>{project.baseBranch}</dd></div><div><dt>Work branch</dt><dd>{project.workBranch ?? "Not recorded"}</dd></div></dl></div>{/each}</section>{/if}
     <section>
       <h2>Deliverables and evidence</h2>
-      {#if resources.length}
-        <ul class="resource-list">
-          {#each resources as resource (`${resource.turnRecordId}:${resource.id}`)}
-            <li>
-              <ExternalLink href={resource.url} label={resource.label} />
-              <button class="text-link" onclick={() => onNavigate({scope:"execution", turnRecordId:resource.turnRecordId, section:"trace"})}>Recorded by execution</button>
-            </li>
-          {/each}
-        </ul>
-      {/if}
+      {#if resources.length}{@render evidenceLinks(resources)}{/if}
       {#if progressLinks.length}
         <h3>Reported in progress</h3>
         <p class="note">These links come from progress updates. Check the linked resource for its current status.</p>
-        <ul class="resource-list">
-          {#each progressLinks as link (`${link.turnRecordId}:${link.id}`)}
-            <li>
-              <ExternalLink href={link.url} label={link.label} resourceType={link.kind && link.kind !== "other" ? link.kind : "external_resource"} />
-              <button class="text-link" onclick={() => onNavigate({scope:"execution", turnRecordId:link.turnRecordId, section:"trace"})}>View {link.turn} trace</button>
-            </li>
-          {/each}
-        </ul>
+        {@render evidenceLinks(progressLinks)}
       {:else if !resources.length}
         <p class="note">No links in the loaded steps. Read the Chronicle for results and decisions.</p>
       {/if}
@@ -183,7 +185,7 @@ h2,h3,p,dl,dd {margin:0;} h2 {font-size:var(--type-title-sm); font-weight:650;} 
 .note,.reference-note,dt {color:var(--chronicle-text-muted);} .reference-note {padding:var(--space-sm) var(--space-md); background:var(--chronicle-panel-muted); border-radius:var(--radius-sm);}
 dl {display:grid; gap:var(--space-md);} dl > div {display:grid; grid-template-columns:minmax(120px,1fr) 2fr; gap:var(--space-md);} .fact-grid {grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-xs) var(--space-lg);} .fact-grid > div {grid-template-columns:6rem minmax(0,1fr); gap:var(--space-xs); align-items:baseline;} dt {font-size:var(--type-caption);} code {font-size:var(--type-caption); overflow-wrap:anywhere;}
 .repository {display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:var(--space-md); padding:var(--space-xs) 0; align-items:start;} .repository-identity {display:grid; gap:var(--space-2xs);} .repository-branches {grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-sm);} .repository-branches > div {display:block;} .ui-button {justify-self:start;}
-.text-link {border:0; padding:var(--space-xs) 0; background:transparent; color:var(--chronicle-accent); font:inherit; font-size:var(--type-body-sm); cursor:pointer; text-align:left; text-decoration:underline; text-underline-offset:3px;}
+.text-link {min-height:44px; border:0; padding:var(--space-xs) 0; background:transparent; color:var(--chronicle-accent); font:inherit; font-size:var(--type-body-sm); cursor:pointer; text-align:left; text-decoration:underline; text-underline-offset:3px;}
 .text-link:focus-visible,.step-list a:focus-visible {outline:2px solid var(--chronicle-accent); outline-offset:3px;}
 .step-list {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-sm) var(--space-lg);} .step-list a {display:flex; align-items:baseline; justify-content:space-between; gap:var(--space-md); padding:var(--space-sm) 0; border-bottom:1px solid var(--chronicle-border); color:var(--chronicle-accent); font-size:var(--type-body-sm); text-decoration:none;}
 .transition-list,.resource-list,.context-list {list-style:none; padding:0; margin:0; display:grid; gap:var(--space-sm);} .transition-list li,.resource-list li {display:flex; gap:var(--space-md); align-items:baseline; flex-wrap:wrap;}

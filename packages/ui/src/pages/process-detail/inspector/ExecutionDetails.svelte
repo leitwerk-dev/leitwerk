@@ -110,11 +110,8 @@ function follow() {
 	const el = scroller();
 	if (el) el.scrollTop = el.scrollHeight;
 }
-const origin = $derived(
-	data.summary?.origin.conversation.state === "recorded"
-		? data.summary.origin.conversation.value
-		: null,
-);
+const conversation = $derived(context?.origin.conversation ?? data.summary?.origin.conversation);
+const origin = $derived(conversation?.state === "recorded" ? conversation.value : null);
 
 function source(turnRecordId: string, entryId: string, boundaryFor?: string) {
 	onNavigate({
@@ -169,10 +166,6 @@ function eventLabel(event: ProcessEvent) {
     {#if trace.output}<section class="section" data-inspection-item="output"><h2>Execution output</h2><ChronicleMarkdown markdown={trace.output} /></section>{/if}
   {:else if target.section === "context" && context}
     <section class="section"><h2>Inherited conversation</h2><p>{context.origin.summary}</p>
-      {#if context.origin.conversation.state === "recorded" && context.origin.conversation.value?.turnRecordId}
-        {@const boundary = context.origin.conversation.value}
-        <button class="ui-button" onclick={() => source(boundary.turnRecordId ?? "", boundary.entryId, target.turnRecordId)}>Open exact source boundary</button>
-      {/if}
       <div class="facts"><InspectionEvidence label="Authored context mode" evidence={context.origin.authoredMode} /><InspectionEvidence label="Resolved start" evidence={context.origin.startTarget} /></div>
       {#if context.ancestry.length}<ol class="ancestry">{#each context.ancestry as ancestor, ancestorIndex (ancestor.turnRecordId)}<li><button class="text-link" onclick={() => source(ancestor.turnRecordId, ancestor.boundaryEntryId, ancestorIndex === 0 ? target.turnRecordId : context.ancestry[ancestorIndex - 1].turnRecordId)}>{ancestor.turnId}</button><span> through {ancestor.boundaryEntryId}</span></li>{/each}</ol>{/if}
     </section>

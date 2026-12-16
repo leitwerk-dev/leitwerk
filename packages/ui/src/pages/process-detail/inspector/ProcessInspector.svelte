@@ -94,9 +94,22 @@ const sections = $derived(
 );
 </script>
 
-<!-- Process inspector: Operate. Preserve Public Sans, white/gray surfaces and operational blue.
-     Identity and context stay above a single evidence reading pane. Explicit links select scope.
-     The chronicle retains actions and drafts while hidden. Finish: review and document the built surface. -->
+{#snippet executionDetails(turnRecordId: string)}
+  <details class="execution-meta" data-disclosure-key="execution-details" open={wide.current}>
+    <summary>Execution details</summary>
+    <p class="execution-facts"><code>{turnRecordId}</code>
+      {#if execution}
+        <span>{execution.turnType} · {execution.status}</span>
+        <time datetime={execution.startedAt}>{formatLocalDateTime24Hour(execution.startedAt)}</time>
+        {#if execution.endedAt}<span>{Math.max(0, Math.round((Date.parse(execution.endedAt) - Date.parse(execution.startedAt))/1000))}s</span>{/if}
+      {/if}
+      {#if data.summary?.model.state === "recorded"}<span>{data.summary.model.value.provider} / {data.summary.model.value.id}</span>{/if}
+      {#if data.summary?.usage}<ChronicleUsageStats usage={data.summary.usage} />{/if}
+    </p>
+    <p class="context-summary">{data.summary?.origin.summary ?? data.summaryError ?? "Loading context origin…"}</p>
+  </details>
+{/snippet}
+
 <section class="inspector" aria-labelledby="inspector-heading" data-section="process-inspector">
   <header class="inspector-header">
     <div class="inspector-navigation">
@@ -105,15 +118,7 @@ const sections = $derived(
     </div>
     <div class="identity-row"><h1 id="inspector-heading" tabindex="-1">{target.scope === "execution" ? `${step?.description ?? execution?.turnId ?? "Execution"}${execution ? ` · Attempt ${execution.attemptNumber}` : ""}` : target.scope === "step" ? step?.description ?? target.turnId : "Process inspector"}</h1>
     {#if target.scope === "execution"}<div class="execution-nav"><button class="ui-button" aria-label="Previous execution" disabled={!data.summary?.previousTurnRecordId} onclick={() => data.summary?.previousTurnRecordId && onNavigate({scope:"execution", turnRecordId:data.summary.previousTurnRecordId, section:target.section})}>Previous</button><button class="ui-button" aria-label="Next execution" disabled={!data.summary?.nextTurnRecordId} onclick={() => data.summary?.nextTurnRecordId && onNavigate({scope:"execution", turnRecordId:data.summary.nextTurnRecordId, section:target.section})}>Next</button></div>{/if}</div>
-    {#if target.scope === "execution"}
-      <details class="execution-meta" open={wide.current}>
-      <summary>Execution details</summary>
-      <p class="execution-facts"><code>{target.turnRecordId}</code>{#if execution}<span>{execution.turnType} · {execution.status}</span><time datetime={execution.startedAt}>{formatLocalDateTime24Hour(execution.startedAt)}</time>{#if execution.endedAt}<span>{Math.max(0, Math.round((Date.parse(execution.endedAt) - Date.parse(execution.startedAt))/1000))}s</span>{/if}{/if}
-      {#if data.summary?.model.state === "recorded"}<span>{data.summary.model.value.provider} / {data.summary.model.value.id}</span>{/if}
-      {#if data.summary?.usage}<ChronicleUsageStats usage={data.summary.usage} />{/if}</p>
-      <p class="context-summary">{data.summary?.origin.summary ?? data.summaryError ?? "Loading context origin…"}</p>
-      </details>
-    {/if}
+    {#if target.scope === "execution" && wide.current}{@render executionDetails(target.turnRecordId)}{/if}
   </header>
     <nav aria-label="Inspector sections">
       {#each sections as {target: next, label} (next.section)}
@@ -124,6 +129,7 @@ const sections = $derived(
     {#if error && detail}<p role="status">Couldn't refresh process details: {error}. Showing the last loaded details.</p>{/if}
     {#if target.scope === "invalid"}<p role="status">{target.reason}</p>
     {:else if target.scope === "execution"}
+      {#if !wide.current}{@render executionDetails(target.turnRecordId)}{/if}
       <ExecutionDetails {target} {data} toolRendererIndex={renderers} questions={detail?.questionRequests?.filter(request => request.turnRecordId === target.turnRecordId) ?? []} {onNavigate} onChronicle={() => onChronicle({turnRecordId:target.turnRecordId})} {onReady} />
     {:else if !detail}<p role="status">{error ?? "Loading process…"}</p>
     {:else}<ProcessReference {detail} {target} {onNavigate} {onChronicle} {onShowSummary} {onReady} />{/if}
@@ -147,6 +153,7 @@ const sections = $derived(
 .execution-meta > summary {
   color: var(--chronicle-accent);
   width: fit-content;
+  min-height: 44px;
   padding: var(--space-xs) 0;
   cursor: pointer;
   font-size: var(--type-body-sm);
@@ -165,7 +172,7 @@ nav {
   padding-inline: var(--space-xl);
   border-bottom: 1px solid var(--chronicle-border);
 }
-nav a {white-space:nowrap; color:var(--chronicle-text-muted); text-decoration:none; padding:var(--space-sm) 0; border-bottom:2px solid transparent; font-size:var(--type-body-sm); font-weight:600;}
+nav a {min-height:44px; display:flex; align-items:center; white-space:nowrap; color:var(--chronicle-text-muted); text-decoration:none; padding:var(--space-sm) 0; border-bottom:2px solid transparent; font-size:var(--type-body-sm); font-weight:600;}
 nav a[aria-current] {color:var(--chronicle-accent); border-bottom-color:var(--chronicle-accent);}
 nav a:hover {color:var(--chronicle-text);}
 nav a:focus-visible { outline-offset: -2px; }
@@ -174,9 +181,9 @@ nav a:focus-visible { outline-offset: -2px; }
 @media (max-width: 720px), (max-height: 560px) {
   .inspector-header { padding: 6px var(--space-xs) 0; }
   .inspector-navigation { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-xs); }
-  .breadcrumbs { gap: 2px 6px; line-height: 1.4; }
+  .breadcrumbs { gap: 2px 6px; line-height: 1.4; flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
   .breadcrumbs .breadcrumb {
-    min-height: 32px;
+    flex-shrink: 0;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -188,7 +195,6 @@ nav a:focus-visible { outline-offset: -2px; }
   .execution-facts { gap: var(--space-2xs) var(--space-sm); }
   .context-summary { padding: var(--space-xs) 10px; }
   nav { padding-inline: var(--space-xs); gap: var(--space-sm); }
-  nav a { min-height: 44px; display: flex; align-items: center; }
   .inspector-scroll { padding: var(--space-sm) var(--space-xs); }
 }
 </style>

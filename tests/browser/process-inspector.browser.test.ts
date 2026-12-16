@@ -170,7 +170,7 @@ for (const width of [1280, 390])
 			page.getByRole("region", { name: "Process timeline", exact: true }),
 		).not.toBeVisible();
 		await expect(inspector.getByText("Inherited conversation", { exact: true })).toBeVisible();
-		await inspector.getByRole("button", { name: "Open exact source boundary" }).click();
+		await inspector.getByRole("button", { name: "Open source boundary", exact: true }).click();
 		await expect(page).toHaveURL(
 			new RegExp(`turnRecordId=${source.id}.*entryId=${source.id}-middle.*boundaryFor=${child.id}`),
 		);

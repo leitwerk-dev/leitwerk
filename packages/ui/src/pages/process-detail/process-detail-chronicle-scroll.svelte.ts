@@ -353,10 +353,9 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		) {
 			return;
 		}
-		if (focusRequest.target.kind === "question_request") {
-			const request = args.detail.questionRequests?.find(
-				(candidate) => candidate.id === focusRequest.target.requestId,
-			);
+		const { target } = focusRequest;
+		if (target.kind === "question_request") {
+			const request = args.detail.questionRequests?.find(({ id }) => id === target.requestId);
 			if (!request) return;
 			if (request.status !== "open") {
 				clearPendingProcessToastFocus();
@@ -364,17 +363,16 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			}
 			args.onCloseBlockingDetailOverlays();
 			void tick().then(() => {
-				jumpToLatest();
 				document
-					.querySelector<HTMLElement>(
-						`#question-request-${request.id} [data-unanswered="true"] :is(input, textarea):not(:disabled)`,
-					)
+					.getElementById(`question-request-${request.id}`)
+					?.querySelector<HTMLElement>('[data-unanswered="true"] :is(input, textarea):enabled')
 					?.focus({ preventScroll: true });
+				jumpToLatest();
 				clearPendingProcessToastFocus();
 			});
 			return;
 		}
-		const targetAnchorId = resolveToastFocusAnchorId(focusRequest.target);
+		const targetAnchorId = resolveToastFocusAnchorId(target);
 		if (!targetAnchorId) return;
 		args.onCloseBlockingDetailOverlays();
 		void tick().then(() => {
@@ -647,7 +645,10 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 
 	function firstUnansweredQuestion(viewport: HTMLElement) {
 		if (!hasOpenQuestion) return null;
-		const legend = viewport.querySelector<HTMLElement>('[data-unanswered="true"] legend');
+		// A toast can focus a later request. Keep its question in view during layout changes.
+		const legend =
+			viewport.querySelector<HTMLElement>('[data-unanswered="true"]:focus-within legend') ??
+			viewport.querySelector<HTMLElement>('[data-unanswered="true"] legend');
 		return legend && readScrollableElementLayout(viewport, legend);
 	}
 
