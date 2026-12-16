@@ -554,6 +554,10 @@ describe("publication workflow trust boundary", () => {
 		expect(workflow.jobs["new-packages"].permissions).toEqual({ contents: "read" });
 		expect(workflow.jobs["verify-publishers"].environment).toBe(workflow.jobs.npm.environment);
 		expect(workflow.jobs.npm.environment).toBe("npm-publish");
+		expect(workflow.jobs.npm.env.npm_config_userconfig).toBe("/dev/null");
+		for (const step of workflow.jobs.npm.steps) {
+			expect(step.with?.["registry-url"]).toBeUndefined();
+		}
 		expect(workflow.jobs["merge-images"].needs).toEqual(
 			expect.arrayContaining(["validate", "build-images"]),
 		);

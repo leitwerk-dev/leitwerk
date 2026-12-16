@@ -56,6 +56,8 @@ For new, renamed or newly public packages, **Full validation** also requires a s
 
 If the publisher check fails, verify the package's trusted publisher with `npm trust list @leitwerk-dev/<name>`. Check the repository, workflow, environment and permission to publish. After fixing registration, rerun the failed publisher job and then rerun CI. Both results must match the current PR head and base. If the check is missing, reopen the PR.
 
+The npm release job uses OIDC with an empty user configuration. Keep `registry-url` off its `setup-node` step. That option writes a token placeholder which can cause npm to attempt an upload after a rejected exchange and report a misleading `E404`. If npm reports `ENEEDAUTH`, check the job's identity and publisher settings first.
+
 ## Dependency updates
 
 Renovate (`renovate.json`) runs via the hosted Renovate GitHub App (no Actions workflow or repository secret; trigger immediate scans from the Dependency Dashboard issue or Mend developer portal). It enforces a 14-day minimum release age on routine updates, auto-merging non-major updates once required checks pass and requiring maintainer approval for major updates; security updates bypass the waiting period.

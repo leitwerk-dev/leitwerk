@@ -196,6 +196,10 @@ jobs:
       contents: read
       id-token: write
     env:
+      # Use OIDC only. setup-node's registry-url would write a literal token
+      # placeholder that lets npm attempt a PUT after a failed exchange.
+      npm_config_registry: https://registry.npmjs.org
+      npm_config_userconfig: /dev/null
       RELEASE_GIT_SHA: ${{ needs.resolve.outputs.git_sha }}
       RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
       RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
@@ -220,7 +224,6 @@ jobs:
         with:
           node-version: 26
           package-manager-cache: false
-          registry-url: https://registry.npmjs.org
 
       - name: Install trusted-publishing npm CLI
         run: npm install --global npm@11.16.0
@@ -242,8 +245,6 @@ jobs:
 
       - name: Verify public npm versions
         run: node .release-tooling/scripts/publish-workspaces.mjs verify
-        env:
-          npm_config_userconfig: /dev/null
 
       - name: Upload sanitized npm publication diagnostics
         if: failure()
