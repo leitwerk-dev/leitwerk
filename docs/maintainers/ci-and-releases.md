@@ -54,7 +54,7 @@ Before merging a PR that introduces a new `@leitwerk-dev/*` workspace name, run 
 
 For new, renamed or newly public packages, **Full validation** also requires a successful GitHub OIDC exchange with npm for each new name. In `publish.yml` on `main`, a read-only job compares the proposed merge with its base using Git objects. A separate job in `npm-publish` receives only the new names, discards the credentials and publishes nothing. No PR code receives publishing access.
 
-A stacked PR that adds a public name can pass this check only once it targets `main`. After retargeting it, push an update or reopen the PR to trigger both workflows.
+A stacked PR that adds a public name can pass this check only once it targets `main`. Both workflows run again on PR edits because retargeting can change which packages the merge introduces without changing the head commit.
 
 If the publisher check fails, verify the package's trusted publisher with `npm trust list @leitwerk-dev/<name>`. Check the repository, workflow, environment and permission to publish. After fixing registration, rerun the failed publisher job and then rerun CI. Both results must match the current PR head and base. If the check is missing, reopen the PR.
 

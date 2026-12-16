@@ -15,12 +15,14 @@ import { fileURLToPath } from "node:url";
 const registry = "https://registry.npmjs.org/";
 const version = "0.0.0-bootstrap.0";
 
+/** Resolve every workspace glob relative to the repository, as Git lists paths. @internal */
+export function workspaceManifests({ workspaces }) {
+	return workspaces.map((pattern) => path.join(pattern, "package.json"));
+}
+
 export function bootstrapCatalog(root = fileURLToPath(new URL("../", import.meta.url))) {
 	const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-	const files = globSync(
-		manifest.workspaces.map((pattern) => `${pattern}/package.json`),
-		{ cwd: root },
-	);
+	const files = globSync(workspaceManifests(manifest), { cwd: root });
 	return files
 		.flatMap((file) => {
 			const workspace = JSON.parse(readFileSync(path.join(root, file), "utf8"));

@@ -507,7 +507,7 @@ describe("publication workflow trust boundary", () => {
 		writeJson("packages/tool/package.json", { name: "@leitwerk-dev/tool", private: true });
 		const start = commit("test: private workspace");
 		// The new package only becomes a workspace when combined with main.
-		writeJson("package.json", { workspaces: ["packages/*", "extensions/*", "extra/*"] });
+		writeJson("package.json", { workspaces: ["packages/*", "extensions/*", "./extra/*"] });
 		const base = commit("build: include extra workspaces");
 		git(root, "switch", "--detach", start);
 		writeJson("extra/new/package.json", {

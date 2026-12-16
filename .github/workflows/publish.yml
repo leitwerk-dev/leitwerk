@@ -6,6 +6,8 @@ run-name: >-
 
 on:
   pull_request_target:
+    # Retargeting a stack changes which workspaces the merge introduces.
+    types: [opened, edited, synchronize, reopened]
     branches: [main]
   workflow_run:
     workflows: [CI]

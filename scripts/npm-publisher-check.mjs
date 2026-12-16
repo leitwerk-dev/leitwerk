@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { matchesGlob } from "node:path";
 import { pathToFileURL } from "node:url";
-import { publicPackageName } from "./npm-bootstrap.mjs";
+import { publicPackageName, workspaceManifests } from "./npm-bootstrap.mjs";
 
 const repository = "leitwerk-dev/leitwerk";
 const actions = `https://api.github.com/repos/${repository}/actions`;
@@ -12,7 +12,7 @@ const probeJob = "Verify npm publisher access";
 // install its dependencies, run filters or follow links in its tree.
 function publicNames(sha, git) {
 	const read = (file) => JSON.parse(git("cat-file", "blob", `${sha}:${file}`));
-	const patterns = read("package.json").workspaces.map((dir) => `${dir}/package.json`);
+	const patterns = workspaceManifests(read("package.json"));
 	const names = new Set();
 	for (const file of git("ls-tree", "-r", "-z", "--name-only", sha).split("\0")) {
 		if (!file.endsWith("/package.json") || !patterns.some((p) => matchesGlob(file, p))) continue;
@@ -77,9 +77,7 @@ export async function verifyPublisher(name, env, request = fetch) {
 /** @internal */
 export async function requireProbe(pr, token, request = fetch) {
 	if (pr.base.ref !== "main")
-		throw new Error(
-			"New npm packages require a publisher check on main. Retarget the PR to main and reopen it.",
-		);
+		throw new Error("New npm packages require a publisher check on main. Retarget the PR to main.");
 	const title = `npm publishers #${pr.number} ${pr.head.sha} on ${pr.base.sha}`;
 	async function get(path) {
 		const response = await request(`${actions}/${path}`, {

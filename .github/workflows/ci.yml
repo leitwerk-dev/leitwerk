@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # Retargeting a stack changes which workspaces the merge introduces.
+    types: [opened, edited, synchronize, reopened]
   push:
     branches:
       - main
