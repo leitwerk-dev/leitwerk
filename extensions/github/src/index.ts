@@ -33,10 +33,10 @@ const extension: LeitwerkExtensionModule = {
 		const profiles = parseGitHubProfiles(config);
 		const integration: GitHubReviewIntegration = {
 			profiles: () => [...profiles.keys()],
-			client(profile) {
+			client(profile, signal) {
 				const value = profiles.get(profile);
 				if (!value) throw new Error(`Unknown GitHub profile '${profile}'`);
-				return new GitHubClient(value);
+				return new GitHubClient(value, signal);
 			},
 		};
 		api.provide(githubReviewIntegration, integration);

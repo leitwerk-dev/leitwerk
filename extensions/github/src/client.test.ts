@@ -135,6 +135,34 @@ describe("GitHubClient", () => {
 		await expect(client.resolveReviewThread("thread-7")).rejects.toMatchObject({ status: 429 });
 	});
 
+	it("cancels a paginated check read without starting another page or affecting other clients", async () => {
+		const controller = new AbortController();
+		const secondPage = Promise.withResolvers<void>();
+		const fetch = vi.fn(async (_url: string, init?: RequestInit): Promise<Response> => {
+			if (fetch.mock.calls.length === 1)
+				return Response.json({ check_runs: Array(100).fill({ status: "queued" }) });
+			if (fetch.mock.calls.length > 2) return Response.json({ check_runs: [] });
+			const pending = Promise.withResolvers<Response>();
+			const signal = init?.signal;
+			signal?.addEventListener("abort", () => pending.reject(signal.reason), { once: true });
+			secondPage.resolve();
+			return pending.promise;
+		});
+		vi.stubGlobal("fetch", fetch);
+		const client = new GitHubClient(testClient().profile, controller.signal);
+		const reading = client.getCheckSummary("team", "repo", "abc");
+		await secondPage.promise;
+		controller.abort();
+		expect(fetch.mock.calls[1][0]).toContain("page=2");
+		expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(true);
+		await expect(reading).rejects.toThrow();
+		await expect(client.getCheckSummary("team", "repo", "abc")).rejects.toThrow();
+		await expect(testClient().getCheckSummary("team", "repo", "abc")).resolves.toMatchObject({
+			status: "pending",
+		});
+		expect(fetch).toHaveBeenCalledTimes(3);
+	});
+
 	it("cancels an in-flight label creation request with the caller's signal", async () => {
 		const controller = new AbortController();
 		const signals: Array<AbortSignal | null | undefined> = [];

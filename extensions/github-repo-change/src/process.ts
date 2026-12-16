@@ -115,7 +115,7 @@ export function createGitHubRepoChangeProcess(
 						pr.head.sha !== recoveryHeadSha
 					)
 						throw new Error(
-							"Tracked GitHub pull request changed before delivery. Retry only if it is closed at the recorded head with the same merge status. Otherwise reconcile the issue manually.",
+							"Tracked GitHub pull request changed before delivery. Retry only if it is closed at the recorded head with the same merge status. Otherwise review the process and any linked issue manually.",
 						);
 				}
 				await sharedSources.adapter.reconcileTerminal(ctx, current, request);

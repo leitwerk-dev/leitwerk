@@ -230,7 +230,10 @@ async function rateLimited(response: Response) {
 /** @public */
 export class GitHubClient extends RepositoryHttpClient {
 	/** @internal */
-	constructor(/** @internal */ readonly profile: GitHubProfile) {
+	constructor(
+		/** @internal */ readonly profile: GitHubProfile,
+		/** @internal */ private readonly operationSignal?: AbortSignal,
+	) {
 		super("GitHub", profile.apiBaseUrl, {
 			Accept: "application/vnd.github+json",
 			Authorization: `Bearer ${profile.token}`,
@@ -240,10 +243,12 @@ export class GitHubClient extends RepositoryHttpClient {
 
 	/** @internal */
 	protected override rawResponse(path: string, init: RequestInit = {}): Promise<Response> {
+		this.operationSignal?.throwIfAborted();
+		const signal = init.signal ?? AbortSignal.timeout(30_000);
 		return super.rawResponse(path, {
 			...init,
 			redirect: "error",
-			signal: init.signal ?? AbortSignal.timeout(30_000),
+			signal: this.operationSignal ? AbortSignal.any([this.operationSignal, signal]) : signal,
 		});
 	}
 

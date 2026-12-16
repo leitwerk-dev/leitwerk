@@ -49,6 +49,21 @@ describe("polling coordinator", () => {
 		}
 	});
 
+	it("treats a scheduled read cancelled by shutdown as a clean stop", async () => {
+		const log = logger();
+		const coordinator = createPollingCoordinator(log);
+		coordinator.create({
+			...registration,
+			pollOnce: (signal) =>
+				new Promise<PollResult>((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+				}),
+		});
+		coordinator.start();
+		await expect(coordinator.stop()).resolves.toBeUndefined();
+		expect(log.error).not.toHaveBeenCalled();
+	});
+
 	it("rejects duplicate and late registrations", async () => {
 		const coordinator = createPollingCoordinator(logger());
 		const poller = { ...registration, pollOnce: async () => emptyPollResult() };

@@ -37,6 +37,18 @@ interface Policy {
 type Process = ProcessObservationUpdate["expected"];
 const namespace = "githubRepoChange";
 
+function rolloutTime(value: unknown): number {
+	if (typeof value !== "string") return Number.NaN;
+	const day = /^(\d{4}-\d{2}-\d{2})T.*(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1];
+	if (!day) return Number.NaN;
+	// Date.parse normalizes some impossible days. Compare the local calendar
+	// date separately so a valid time zone offset can still cross midnight.
+	const midnight = Date.parse(day);
+	if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day)
+		return Number.NaN;
+	return Date.parse(value);
+}
+
 /** @internal */
 export function parseStartupRecovery(raw: unknown): Policy {
 	const value = publicationObject(raw).startup_recovery;
@@ -56,8 +68,7 @@ export function parseStartupRecovery(raw: unknown): Policy {
 	const terminal = mode("terminal"),
 		retry = mode("retry");
 	const from = config.apply_from;
-	const applyFrom =
-		typeof from === "string" && /T.*(Z|[+-]\d\d:\d\d)$/.test(from) ? Date.parse(from) : Number.NaN;
+	const applyFrom = rolloutTime(from);
 	if (
 		(from !== undefined || terminal === "apply" || retry === "apply") &&
 		!Number.isFinite(applyFrom)
@@ -69,7 +80,7 @@ export function parseStartupRecovery(raw: unknown): Policy {
 }
 
 interface Tracking {
-	signal?: AbortSignal;
+	signal: AbortSignal;
 	process: Process;
 	projectsJson: string;
 	params: GitHubRepoChangeParams;
@@ -83,7 +94,7 @@ function tracked(
 	deps: CoreServerSetupDeps,
 	github: GitHubIntegration,
 	process: Process,
-	signal?: AbortSignal,
+	signal: AbortSignal,
 ): Tracking {
 	const params = githubRepoChangeParamsCodec.parse(JSON.parse(process.paramsJson ?? "{}"));
 	const state: RepositoryChangeState = JSON.parse(process.stateJson ?? "{}");
@@ -114,7 +125,7 @@ function tracked(
 		current.delivery.adjustment
 	)
 		throw new Error("Unverified GitHub publication");
-	const client = github.client(binding.profile);
+	const client = github.client(binding.profile, signal);
 	if (
 		client.profile.reviewerOnly ||
 		(client.profile.allowedOrganization &&
@@ -135,11 +146,9 @@ function tracked(
 
 async function readPullRequest(t: Tracking) {
 	const { params, client, current, prNumber, process } = t;
-	t.signal?.throwIfAborted();
-	// Supplying a signal replaces the GitHub client's default request timeout.
-	const signal = t.signal && AbortSignal.any([t.signal, AbortSignal.timeout(30_000)]);
-	const pr = await client.getPullRequest(params.owner, params.repo, prNumber, signal);
-	t.signal?.throwIfAborted();
+	t.signal.throwIfAborted();
+	const pr = await client.getPullRequest(params.owner, params.repo, prNumber, t.signal);
+	t.signal.throwIfAborted();
 	verifyRecoveryPullRequest(pr, params, process.id, current);
 	return pr;
 }
@@ -188,7 +197,7 @@ type Decision =
 
 const freshForMs = 15 * 60_000;
 
-function rearm(t: Tracking, pr: GitHubPullRequest): Decision {
+function rearm(t: Tracking, pr: GitHubPullRequest, sameEvidence: boolean): Decision {
 	const { current } = t;
 	// Feedback was consumed when the failed turn was selected. Let the normal
 	// source rebuild its batch from the first still-unanswered item.
@@ -209,7 +218,8 @@ function rearm(t: Tracking, pr: GitHubPullRequest): Decision {
 			workBaselineSha: current.workBaselineSha ?? current.headSha,
 			lastPublishedHeadSha: current.lastPublishedHeadSha ?? current.headSha,
 			headSha: pr.head.sha,
-			pipeline: null,
+			// A base-only change must not consume the same failed CI run twice.
+			pipeline: sameEvidence && current.repairReason === "ci" ? current.pipeline : null,
 			conflict: null,
 			lastConflictKey: null,
 			repairReason: undefined,
@@ -278,13 +288,12 @@ async function observeOpen(
 	const age = Date.now() - Date.parse(start.episodeStartedAt);
 	if (!(age >= 0 && age < freshForMs)) return { action: "historical" };
 	const { status } = start.automaticRetry;
-	if (status === "waiting" || status === "exhausted") return { action: status };
-	if (policy.retry === "off" || status !== "ready") return { action: "blocked" };
+	if (status === "exhausted") return { action: status };
+	if (policy.retry === "off" || (status !== "ready" && status !== "waiting"))
+		return { action: "blocked" };
 	if (current.reconciliationRequired || current.pendingEvidence || current.delivery.feedbackResult)
 		return { action: "review" };
 	const { owner, repo } = params;
-	const need = await repairStillNeeded(t, pr);
-	t.signal?.throwIfAborted();
 	if (isIssueOrigin(params)) {
 		const source = await client.authorizedTrigger(
 			owner,
@@ -302,6 +311,7 @@ async function observeOpen(
 	}
 	const fresh = await readPullRequest(t);
 	if (fresh.merged || fresh.state !== "open") return terminal(t, fresh);
+	const need = await repairStillNeeded(t, fresh);
 	if (need === "waiting" || need === "review") return { action: need };
 	if (Date.now() - Date.parse(start.episodeStartedAt) >= freshForMs)
 		return { action: "historical" };
@@ -312,8 +322,10 @@ async function observeOpen(
 		(current.repairReason === "rebase" &&
 			(fresh.mergeable !== pr.mergeable || fresh.mergeable_state !== pr.mergeable_state))
 	)
-		return rearm(t, fresh);
-	return { action: "retry" };
+		return rearm(t, fresh, need === "same");
+	// A provider deadline governs retrying the same repair. Delivery can
+	// inspect changed evidence without starting that repair again.
+	return { action: status === "waiting" ? "waiting" : "retry" };
 }
 
 async function observe(
@@ -464,9 +476,11 @@ export function createStartupRecovery(
 						start.turnId !== process.selectedTurnId
 					)
 						continue;
-					const t = tracked(deps, github, process, signal);
+					const timeout = AbortSignal.timeout(30_000);
+					const readSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+					const t = tracked(deps, github, process, readSignal);
 					const decision = await observe(t, start, policy);
-					if (signal?.aborted) break;
+					readSignal.throwIfAborted();
 					const mode = modeFor(policy, start, decision);
 					const action = mode === "apply" ? await apply(deps, t, start, decision) : decision.action;
 					watch.failures = 0;

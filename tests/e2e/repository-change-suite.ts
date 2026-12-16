@@ -734,20 +734,21 @@ export function repositoryChangeTests(provider: Provider) {
 				expect(f.repo.comments[issue.number]).toHaveLength(2);
 				expect(records()).toEqual([...prior, "deliver_change", "deliver_change"]);
 			}, 45000);
-			it.for(["still behind", "already updated"])(
-				"recovers an open PR that is %s after the retry delay",
+			it.for(["still behind", "already updated", "updated during backoff"])(
+				"recovers an open PR that is %s after a failed repair start",
 				async (scenario, { onTestFinished }) => {
 					const { f, id, head, records, prior, failure } = await failedGitHubRepair(
 						onTestFinished,
 						"startup_timeout",
 					);
-					const changed = scenario === "already updated";
+					const changed = scenario !== "still behind";
 					const updated = changed ? f.git.merge(f.bare, "main", head.ref) : null;
 					// The empty base commit rebases cleanly during preparation. The
 					// scripted model only needs to verify it, without editing README.
 					f.setRepair("none");
 					const realNow = Date.now;
-					const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 31_000);
+					const elapsed = scenario === "updated during backoff" ? 0 : 31_000;
+					const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + elapsed);
 					try {
 						await f.restart();
 						await f.waitForProcess(

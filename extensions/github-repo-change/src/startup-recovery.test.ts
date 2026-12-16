@@ -126,9 +126,10 @@ function fixture(config: Record<string, unknown> = enabled) {
 		},
 	};
 	const shutdown = new AbortController();
+	const createClient = vi.fn((_profile: string, _signal?: AbortSignal) => client);
 	const service = createStartupRecovery(
 		deps as never,
-		{ client: () => client } as never,
+		{ client: createClient } as never,
 		parseStartupRecovery({ startup_recovery: config }),
 		logger,
 	);
@@ -141,6 +142,7 @@ function fixture(config: Record<string, unknown> = enabled) {
 		evidence,
 		inspectCurrentStartupFailure,
 		client,
+		createClient,
 		commands,
 		logger,
 		shutdown,
@@ -158,8 +160,17 @@ afterEach(() => vi.useRealTimers());
 describe("GitHub repair startup recovery", () => {
 	it("cancels a pending GitHub read during shutdown without scheduling delivery", async () => {
 		const f = fixture();
+		const pending = Promise.withResolvers<never>();
+		f.client.getPullRequest.mockImplementationOnce(
+			(_owner, _repo, _number, signal: AbortSignal) => {
+				signal.addEventListener("abort", () => pending.reject(signal.reason), { once: true });
+				return pending.promise;
+			},
+		);
 		const polling = f.poll();
 		const signal = f.client.getPullRequest.mock.calls[0][3];
+		expect(signal.aborted).toBe(false);
+		expect(f.createClient.mock.calls[0][1]).toBe(signal);
 		f.shutdown.abort();
 		await expect(polling).resolves.toEqual({ errors: [] });
 		expect(signal?.aborted).toBe(true);
@@ -213,6 +224,11 @@ describe("GitHub repair startup recovery", () => {
 		expect(() => parseStartupRecovery({ startup_recovery: { retry: "automatic" } })).toThrow(
 			/retry/,
 		);
+		const policy = (apply_from: string) =>
+			parseStartupRecovery({ startup_recovery: { ...enabled, apply_from } });
+		expect(() => policy("2026-02-29T10:00:00Z")).toThrow(/apply_from/);
+		expect(() => policy("2026-04-31T23:00:00-03:00")).toThrow(/apply_from/);
+		expect(policy("2028-02-29T23:00:00-03:00").applyFrom).toBe(Date.UTC(2028, 2, 1, 2));
 	});
 	it("keeps historical and separately disabled actions read-only", async () => {
 		for (const config of [
@@ -276,6 +292,87 @@ describe("GitHub repair startup recovery", () => {
 				});
 			}
 		}
+	});
+
+	it("keeps the consumed CI failure when only the base changes during authorization", async () => {
+		const f = fixture();
+		f.open();
+		f.evidence.turnId = f.process.selectedTurnId = "repair_github_checks";
+		const pipeline = { headSha: head, status: "failure", evidenceKey: `${head}:run` };
+		f.process.stateJson = JSON.stringify({
+			extensionState: {
+				githubRepoChange: { ...f.remote, conflict: null, repairReason: "ci", pipeline },
+			},
+		});
+		f.client.authorizedTrigger.mockImplementationOnce(async () => {
+			f.pr.base.sha = next;
+			return { issue: f.issue };
+		});
+		f.client.getCheckSummary.mockResolvedValue({
+			headSha: head,
+			status: "failure",
+			failed: [{ url: "run" }],
+		});
+		await f.poll();
+		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		const observation = f.commands.applyProcessObservation.mock.calls[0][1];
+		expect(readPublicationState(observation.state, "githubRepoChange").pipeline).toMatchObject(
+			pipeline,
+		);
+	});
+
+	it("rechecks feedback added during authorization before retrying an unchanged head", async () => {
+		const f = fixture();
+		f.open();
+		const feedbackIds = [{ kind: "conversation", id: 12 }];
+		f.process.stateJson = JSON.stringify({
+			extensionState: {
+				githubRepoChange: {
+					...f.remote,
+					conflict: null,
+					repairReason: "feedback",
+					feedbackIds,
+					conversationCursor: 12,
+				},
+			},
+		});
+		f.client.listActionablePullRequestFeedback.mockResolvedValue(feedbackIds);
+		f.client.authorizedTrigger.mockImplementationOnce(async () => {
+			f.client.listActionablePullRequestFeedback.mockResolvedValue([
+				...feedbackIds,
+				{ kind: "conversation", id: 13 },
+			]);
+			return { issue: f.issue };
+		});
+		await f.poll();
+		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.applyProcessObservation).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		"head",
+		"resolved",
+		"unchanged",
+		"cancelled",
+	])("checks changed evidence during a long provider delay (%s)", async (change) => {
+		const f = fixture();
+		f.open();
+		f.evidence.automaticRetry.status = "waiting";
+		f.evidence.automaticRetry.nextRetryAt = new Date(now + 20 * 60_000).toISOString();
+		if (change === "head" || change === "cancelled") f.pr.head.sha = next;
+		if (change === "resolved") f.pr.mergeable_state = "clean";
+		if (change === "cancelled") f.client.authorizedTrigger.mockResolvedValue(null);
+		await f.poll();
+		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		if (change === "head" || change === "resolved") {
+			expect(f.commands.applyProcessObservation).toHaveBeenCalledWith(
+				"original",
+				expect.objectContaining({
+					expiresAt: now + 838_000,
+					interrupt: expect.objectContaining({ turnId: "deliver_change" }),
+				}),
+			);
+		} else expect(f.commands.applyProcessObservation).not.toHaveBeenCalled();
 	});
 
 	it("delivers a merge that races with an open PR check", async () => {
