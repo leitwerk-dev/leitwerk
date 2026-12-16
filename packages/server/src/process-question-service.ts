@@ -139,7 +139,6 @@ export function createProcessQuestionService(input: {
 				},
 				instanceId,
 			);
-			await input.emitQuestionRequested?.(result.request);
 			input.broadcaster.sendEphemeral(
 				WS_PROCESS_TYPES.TOAST,
 				{
@@ -153,6 +152,8 @@ export function createProcessQuestionService(input: {
 				},
 				instanceId,
 			);
+			// Operators can answer as soon as the request is broadcast.
+			await input.emitQuestionRequested?.(result.request);
 		},
 		/** @internal */
 		async submitAnswers(

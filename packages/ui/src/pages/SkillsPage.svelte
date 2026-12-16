@@ -91,11 +91,11 @@ const routeView = $derived<CatalogView | null>(
 	detailKind === "available" ? "available" : detailKind === "installed" ? "installed" : null,
 );
 const activeView = $derived(routeView ?? selectedView);
-const repositoryLabels = $derived(new Map(repositories.map((repo) => [repo.id, repo.label])));
 const repositoriesById = $derived(new Map(repositories.map((repo) => [repo.id, repo])));
-const uninstalledAvailableSkills = $derived(
-	availableSkills.filter((skill) => !skill.registered && !skill.stale),
-);
+function canActivate(skill: SkillCatalogItem) {
+	return !skill.stale && !skill.conflict && (!skill.registered || skill.updateAvailable);
+}
+const readySkills = $derived(availableSkills.filter(canActivate));
 const selectedKey = $derived(
 	skillId
 		? detailKind === "available" && repositoryId
@@ -118,9 +118,9 @@ const filteredInstalled = $derived.by(() => {
 });
 const filteredAvailable = $derived.by(() => {
 	const needle = query.trim().toLocaleLowerCase();
-	return availableSkills.filter((skill) => {
+	const candidates = remoteFilter === "available" ? readySkills : availableSkills;
+	return candidates.filter((skill) => {
 		if (repositoryFilter !== "all" && skill.repositoryId !== repositoryFilter) return false;
-		if (remoteFilter === "available" && (skill.registered || skill.stale)) return false;
 		if (remoteFilter === "updates" && !skill.updateAvailable) return false;
 		if (remoteFilter === "invoked" && skill.usage.invokedLast30Days === 0) return false;
 		if (remoteFilter === "stale" && !skill.stale) return false;
@@ -129,7 +129,7 @@ const filteredAvailable = $derived.by(() => {
 			skill.label,
 			skill.id,
 			skill.description ?? "",
-			repositoryLabels.get(skill.repositoryId) ?? "",
+			repositoriesById.get(skill.repositoryId)?.label ?? "",
 			skill.repositoryId,
 		]
 			.join(" ")
@@ -144,9 +144,9 @@ function skillStatus(skill: SkillCatalogItem | InstalledSkillCatalogItem) {
 	if ("registrationKind" in skill && skill.registrationKind === "bundled") {
 		return { label: "Bundled", className: "registered" };
 	}
-	if ("stale" in skill && skill.stale) {
-		return { label: "No longer available", className: "stale" };
-	}
+	if ("stale" in skill && skill.stale)
+		return { label: "No longer available", className: "blocked" };
+	if ("conflict" in skill && skill.conflict) return { label: "ID conflict", className: "blocked" };
 	if (skill.updateAvailable) return { label: "Update available", className: "update" };
 	if (!("registered" in skill) || skill.registered) {
 		return { label: "Installed", className: "registered" };
@@ -340,7 +340,7 @@ $effect(() => {
 	{@const href = available ? buildAvailableSkillPath(item.value.repositoryId, skill.id) : buildInstalledSkillPath(skill.id)}
 	{@const selected = selectedKey === `${item.kind}/${available ? `${item.value.repositoryId}/` : ""}${skill.id}`}
 	{@const status = skillStatus(skill)}
-	{@const repoLabel = bundled && item.kind === "installed" ? item.value.sourceExtensionId ?? "Bundled extension" : registrationKind === "extension" && item.kind === "installed" ? item.value.ownerExtensionId ?? "Extension" : registrationKind === "configuration" ? "Configuration" : repositoryLabels.get(repositoryId ?? "") ?? repositoryId ?? "Repository"}
+	{@const repoLabel = bundled && item.kind === "installed" ? item.value.sourceExtensionId ?? "Bundled extension" : registrationKind === "extension" && item.kind === "installed" ? item.value.ownerExtensionId ?? "Extension" : registrationKind === "configuration" ? "Configuration" : repositoriesById.get(repositoryId ?? "")?.label ?? repositoryId ?? "Repository"}
 	<tr
 		class:selected
 		onclick={(event) => {
@@ -361,14 +361,13 @@ $effect(() => {
 		<td>
 			<span>{repoLabel}</span>
 			<code>
-				{#if item.kind === "installed" && bundled}{item.value.sourceExtensionId ?? "Extension"}{:else}{repositoryId && repositoryLabels.get(repositoryId) && repositoryLabels.get(repositoryId) !== repositoryId
+				{#if item.kind === "installed" && bundled}{item.value.sourceExtensionId ?? "Extension"}{:else}{repositoryId && repoLabel !== repositoryId
 					? `${repositoryId} · `
 					: ""}{revision?.slice(0, 8) ?? "local"}{/if}
 			</code>
 		</td>
 		<td>
 			<span class={`status-chip ${status.className}`}>{status.label}</span>
-			{#if available && item.value.conflict}<span class="conflict">ID conflict</span>{/if}
 		</td>
 		{#if bundled}
 			<td><strong>Automatic</strong><span>Every AI step</span></td>
@@ -414,7 +413,7 @@ $effect(() => {
 				aria-pressed={activeView === "available"}
 				onclick={() => switchView("available")}
 			>
-				Available remotely <span>{uninstalledAvailableSkills.length}</span>
+				Available remotely <span>{readySkills.length}</span>
 			</button>
 		</div>
 		<p class="view-explanation">
@@ -461,10 +460,10 @@ $effect(() => {
 		{:else if activeView === "installed" && installedSkills.length === 0}
 			<div class="catalog-state">
 				<strong>No skills are installed.</strong>
-				{#if uninstalledAvailableSkills.length}
+				{#if readySkills.length}
 					<button type="button" class="ui-button" onclick={browseAvailableSkills}>Browse available skills</button>
 				{:else}
-					<span>No remote skills are ready to install. Check the latest refresh in Repositories.</span>
+					<span>No remote skills are ready to install. Choose All states under Available remotely to see why.</span>
 				{/if}
 			</div>
 		{:else if visibleCount === 0}
@@ -511,7 +510,7 @@ $effect(() => {
 				<header class="detail-header"><div><h2>{detail.value.label}</h2><p>{detail.value.description ?? detail.value.id}</p></div><span class={`status-chip ${detailStatus.className}`}>{detailStatus.label}</span></header>
 				{#if actionSuccess}<div class="status-banner success detail-feedback" role="status">{actionSuccess}</div>{/if}
 				{#if detail.kind === "available"}
-					<div class="detail-actions"><button class="ui-button primary-action" data-variant="primary" type="button" disabled={actionPending || detail.value.stale || detail.value.conflict || (detail.value.registered && !detail.value.updateAvailable)} onclick={() => void activateSkill()}>{actionPending ? "Working…" : detail.value.updateAvailable ? "Update skill" : detail.value.registered ? "Already installed" : "Install skill"}</button></div>
+					<div class="detail-actions"><button class="ui-button primary-action" data-variant="primary" type="button" disabled={actionPending || !canActivate(detail.value)} onclick={() => void activateSkill()}>{actionPending ? "Working…" : detail.value.updateAvailable ? "Update skill" : detail.value.registered ? "Already installed" : "Install skill"}</button></div>
 					{#if detail.value.stale}<p class="action-note warning">This revision was not found during the latest successful repository refresh. It remains visible for history but cannot be installed or updated.</p>{/if}
 					{#if detail.value.conflict}<p class="action-note warning">This skill ID conflicts with another repository, extension, or configuration-managed skill. Resolve the conflict before installing it.</p>{/if}
 				{:else}
@@ -535,7 +534,7 @@ $effect(() => {
 						{#if detail.kind === "available"}
 							{@render sourceMetadata(detail.value)}
 						{:else}
-							<dl class="detail-meta"><div><dt>Managed by</dt><dd>{detail.value.registrationKind === "bundled" ? detail.value.sourceExtensionId ?? "Bundled extension" : detail.value.registrationKind === "extension" ? detail.value.ownerExtensionId ?? "Extension" : detail.value.registrationKind === "configuration" ? "Configuration" : repositoryLabels.get(detail.value.sourceRepositoryId ?? "") ?? detail.value.sourceRepositoryId ?? "Repository"}</dd></div><div><dt>{detail.value.registrationKind === "bundled" ? "Bundle digest" : "Active revision"}</dt><dd><code>{detail.value.activeSourceRevision ?? detail.value.activeRevisionId}</code></dd></div>{#if detail.value.registrationKind !== "bundled"}<div><dt>Usage</dt><dd>{detail.value.usage.attachedAllTime} attached · {detail.value.usage.invokedAllTime} invoked</dd></div>{/if}</dl>
+							<dl class="detail-meta"><div><dt>Managed by</dt><dd>{detail.value.registrationKind === "bundled" ? detail.value.sourceExtensionId ?? "Bundled extension" : detail.value.registrationKind === "extension" ? detail.value.ownerExtensionId ?? "Extension" : detail.value.registrationKind === "configuration" ? "Configuration" : repositoriesById.get(detail.value.sourceRepositoryId ?? "")?.label ?? detail.value.sourceRepositoryId ?? "Repository"}</dd></div><div><dt>{detail.value.registrationKind === "bundled" ? "Bundle digest" : "Active revision"}</dt><dd><code>{detail.value.activeSourceRevision ?? detail.value.activeRevisionId}</code></dd></div>{#if detail.value.registrationKind !== "bundled"}<div><dt>Usage</dt><dd>{detail.value.usage.attachedAllTime} attached · {detail.value.usage.invokedAllTime} invoked</dd></div>{/if}</dl>
 							{#if detail.value.provenance}
 								<dl class="detail-meta"><div><dt>Package</dt><dd><code>{detail.value.provenance.packageName}@{detail.value.provenance.packageVersion}</code></dd></div><div><dt>Upstream</dt><dd>{detail.value.provenance.upstream.url}</dd></div><div><dt>Source path</dt><dd><code>{detail.value.provenance.sourcePath}</code></dd></div><div><dt>Adaptation digest</dt><dd><code>{detail.value.provenance.patchDigest}</code></dd></div></dl>
 							{/if}
@@ -611,20 +610,19 @@ $effect(() => {
 	.view-explanation { margin: calc(-1 * var(--space-xs)) 0 0; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); }
 	.status-banner { padding: 10px 12px; border-radius: var(--radius-sm); font-size: var(--type-body-sm); }
 	.status-banner.success { background: var(--chronicle-success-surface); color: var(--chronicle-success); }
-	.status-banner.error { background: var(--chronicle-danger-surface-soft); color: var(--chronicle-danger-text); }
 
 	.catalog-controls { display: flex; gap: var(--space-xs); align-items: center; }
 	.with-filters { display: grid; grid-template-columns: minmax(220px, 2fr) repeat(2, minmax(0, 1fr)) auto; }
 	.catalog-controls > label:not(.search-field) { min-width: 0; }
 	.search-field { position: relative; min-width: 220px; flex: 1 1 300px; }
 	.search-field svg { position: absolute; left: 12px; top: 50%; width: 17px; height: 17px; transform: translateY(-50%); stroke: var(--chronicle-text-faint); stroke-width: 1.6; fill: none; pointer-events: none; }
-	input, select { width: 100%; min-height: 40px; border: 1px solid var(--chronicle-border); border-radius: var(--radius-sm); background: var(--chronicle-bg); color: var(--chronicle-text); padding: 8px 12px; }
+	input, select { width: 100%; min-height: 44px; border: 1px solid var(--chronicle-border); border-radius: var(--radius-sm); background: var(--chronicle-bg); color: var(--chronicle-text); padding: 8px 12px; }
 	input { padding-left: 38px; }
 	.result-count { color: var(--chronicle-text-muted); font-size: var(--type-body-sm); white-space: nowrap; }
 	.catalog-state { overflow-wrap: anywhere; display: grid; gap: 4px; padding: var(--space-lg); border-radius: var(--radius-md); background: var(--chronicle-panel-muted); color: var(--chronicle-text-muted); }
 	.catalog-state button { justify-self: start; margin-top: var(--space-xs); }
 	.catalog-state strong { color: var(--chronicle-text); }
-	.catalog-state.error, .inline-error, .action-note.error { background: var(--chronicle-danger-surface-soft); color: var(--chronicle-danger-text); }
+	.status-banner.error, .catalog-state.error, .inline-error, .action-note.error { background: var(--chronicle-danger-surface-soft); color: var(--chronicle-danger-text); }
 	.inline-error, .action-note { margin: 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--chronicle-panel-muted); font-size: var(--type-body-sm); }
 	.skill-table-wrap { min-width: 0; overflow-x: clip; }
 	.skill-table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; }
@@ -648,14 +646,13 @@ $effect(() => {
 	.status-chip { display: inline-flex !important; width: fit-content; padding: 5px 9px; border-radius: 999px; background: var(--chronicle-panel-muted); color: var(--chronicle-text-muted); font-size: var(--type-caption); font-weight: 650; white-space: nowrap; }
 	.status-chip.registered { background: var(--chronicle-success-surface); color: var(--chronicle-success); }
 	.status-chip.update { background: color-mix(in srgb, white 88%, var(--chronicle-attention) 12%); color: var(--chronicle-attention); }
-	.status-chip.stale { background: color-mix(in srgb, white 88%, var(--chronicle-danger) 12%); color: var(--chronicle-danger-text); }
-	.conflict { margin-top: 5px; color: var(--chronicle-danger-text); font-size: var(--type-caption); }
+	.status-chip.blocked { background: color-mix(in srgb, white 88%, var(--chronicle-danger) 12%); color: var(--chronicle-danger-text); }
 	.detail-pane { position: relative; width: min(500px, 38vw); min-width: 400px; height: 100%; min-height: 0; padding: var(--space-xl); overflow-y: auto; border-radius: var(--radius-lg); background: var(--chronicle-card-surface-strong); box-shadow: var(--chronicle-shadow); }
 	.mobile-detail-nav { display: none; margin-bottom: var(--space-md); }
-	.mobile-back-button { display: inline-flex; align-items: center; gap: var(--space-2xs); padding: 6px 12px; border-radius: var(--radius-sm); background: var(--chronicle-panel-muted); color: var(--chronicle-text); font-size: var(--type-body-sm); font-weight: 620; text-decoration: none; }
+	.mobile-back-button { min-height: 44px; display: inline-flex; align-items: center; gap: var(--space-2xs); padding: 6px 12px; border-radius: var(--radius-sm); background: var(--chronicle-panel-muted); color: var(--chronicle-text); font-size: var(--type-body-sm); font-weight: 620; text-decoration: none; }
 	.mobile-back-button:hover { background: var(--chronicle-border); }
 	.mobile-back-button svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 2; fill: none; }
-	.detail-close { position: absolute; right: var(--space-md); top: var(--space-md); display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-sm); color: var(--chronicle-text-muted); }
+	.detail-close { position: absolute; right: var(--space-md); top: var(--space-md); display: grid; place-items: center; width: 44px; height: 44px; border-radius: var(--radius-sm); color: var(--chronicle-text-muted); }
 	.detail-close:hover { background: var(--chronicle-panel-muted); color: var(--chronicle-text); }
 	.detail-close svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.7; fill: none; }
 	.detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-md); padding-right: 38px; }
@@ -672,7 +669,7 @@ $effect(() => {
 	.remove-confirmation p { margin: 0; }
 	.remove-confirmation > div { display: flex; gap: var(--space-xs); margin-top: 4px; }
 	.detail-tabs { display: flex; gap: var(--space-lg); margin-top: var(--space-xl); border-bottom: 1px solid var(--chronicle-border); }
-	.detail-tabs button { min-height: 42px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--chronicle-text-muted); font-weight: 650; cursor: pointer; }
+	.detail-tabs button { min-height: 44px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--chronicle-text-muted); font-weight: 650; cursor: pointer; }
 	.detail-tabs button[aria-selected="true"] { border-bottom-color: var(--chronicle-accent); color: var(--chronicle-text); }
 	.detail-meta { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-md); margin: var(--space-lg) 0; padding: var(--space-md) 0; border-bottom: 1px solid var(--chronicle-border); }
 	.detail-meta .full { grid-column: 1 / -1; }
@@ -712,9 +709,12 @@ $effect(() => {
 	@media (max-width: 960px) { .detail-pane { min-height: calc(100dvh - 28px); border-radius: 0; } }
 	@media (max-width: 760px) { .catalog-controls { display: grid; grid-template-columns: 1fr 1fr; } .search-field, .result-count { grid-column: 1 / -1; } .result-count { justify-self: start; } .catalog-tabs { width: 100%; } .catalog-tabs button { flex: 1 1 50%; } .skill-table { table-layout: auto; } .skill-table th:first-child { width: auto; } .skill-table th:nth-child(3) { width: 132px; } .skill-table th:nth-child(2), .skill-table td:nth-child(2), .skill-table th:nth-child(4), .skill-table td:nth-child(4), .skill-table th:nth-child(5), .skill-table td:nth-child(5) { display: none; } .skill-table td:first-child { min-width: 0; } .detail-pane { padding: var(--space-lg); } .detail-close { display: none; } .detail-meta { grid-template-columns: 1fr; } .detail-meta .full { grid-column: auto; } }
 	@media (max-width: 430px) {
-		.catalog-tabs { width: 100%; }
 		.catalog-tabs button { flex: 1 1 auto; padding: 4px; font-size: var(--type-body-sm); }
 		.catalog-tabs span { margin-left: 2px; }
+		.catalog-controls { grid-template-columns: 1fr; }
+		.catalog-controls > * { grid-column: 1; }
+		.skill-table th, .skill-table td { padding-inline: 8px; }
+		.skill-table th:nth-child(3) { width: 116px; }
+		.detail-actions, .remove-confirmation > div, .repository-modal-footer { flex-wrap: wrap; }
 	}
-	@media (max-width: 430px) { .catalog-controls { grid-template-columns: 1fr; } .catalog-controls > * { grid-column: 1; } .skill-table th, .skill-table td { padding-left: 8px; padding-right: 8px; } .skill-table th:nth-child(3) { width: 116px; } .detail-actions, .remove-confirmation > div, .repository-modal-footer { flex-wrap: wrap; } }
 </style>

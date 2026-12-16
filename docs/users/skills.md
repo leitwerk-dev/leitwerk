@@ -10,7 +10,7 @@ A skill gives the AI instructions for a task. For example, a review skill can te
 
 If nothing is installed yet, **Browse available skills** opens the remote skills you can install. If there are no repositories, ask an administrator to configure one.
 
-If a published skill or update is missing, open **Repositories** and click **Refresh all** to check the configured sources. The **Ready to install** filter excludes installed skills and those missing from the latest successful refresh. Choose **No longer available** to find those missing entries.
+If a published skill or update is missing, open **Repositories** and click **Refresh all** to check the configured sources. The **Ready to install** filter excludes installed revisions, conflicting IDs and skills missing from the latest successful refresh. Choose **All states** to inspect ID conflicts or **No longer available** to find missing entries.
 
 ## Use a skill on a new run
 

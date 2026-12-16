@@ -180,7 +180,7 @@ describe("createIpcHandler", () => {
 		expect(handleIntegrationToolCancel).toHaveBeenCalledWith(process.id, payload);
 	});
 
-	it("persists a question before invalidating detail and notifying once", async () => {
+	it("notifies once before a slow extension can outlive the question", async () => {
 		const sendDurable = vi.spyOn(t.broadcaster, "sendDurable");
 		const sendEphemeral = vi.spyOn(t.broadcaster, "sendEphemeral");
 		const process = t.processes.create({
@@ -201,7 +201,8 @@ describe("createIpcHandler", () => {
 			questions: [createTestQuestion()],
 		};
 		const onQuestionResponse = vi.fn();
-		const onQuestionRequested = vi.fn();
+		const delivery = Promise.withResolvers<void>();
+		const onQuestionRequested = vi.fn(() => delivery.promise);
 		const handler = createTestIpcHandler(t, { onQuestionResponse, onQuestionRequested });
 
 		handler.handleMessage(baseEnvelope("worker.question_requested", process.id, workerId, payload));
@@ -255,11 +256,13 @@ describe("createIpcHandler", () => {
 			answers: ["Safe"],
 			actor: { id: "operator", kind: "user", provider: null },
 		});
+		delivery.resolve();
 		handler.handleMessage(
 			baseEnvelope("worker.question_requested", process.id, replacementWorkerId, payload),
 		);
 		await flushAsyncWork();
 
+		expect(sendEphemeral).toHaveBeenCalledOnce();
 		expect(onQuestionResponse).toHaveBeenCalledWith(process.id, replacementWorkerId, {
 			turnRecordId: payload.turnRecordId,
 			toolCallId: payload.toolCallId,

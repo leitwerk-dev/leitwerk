@@ -13,23 +13,6 @@ export interface ActionModelDisplay {
 	switchCostWarningText: string | null;
 }
 
-function findModelProfile(
-	availableProfiles: readonly ModelProfileOptionSummary[],
-	modelProfileId: string | null,
-): ModelProfileOptionSummary | null {
-	if (!modelProfileId) return null;
-	return availableProfiles.find((profile) => profile.id === modelProfileId) ?? null;
-}
-
-function describeModel(profile: ModelProfileOptionSummary | null, modelProfileId: string): string {
-	const label = profile?.label?.trim() ?? "";
-	if (label !== "") {
-		const [shortLabel] = label.split(" — ");
-		if (shortLabel?.trim()) return shortLabel.trim();
-	}
-	return modelProfileId;
-}
-
 function describeModelSource(
 	source: Exclude<ProcessActionModelResolutionPreview["source"], null>,
 ): string {
@@ -106,8 +89,10 @@ export function buildActionModelDisplay(input: {
 		});
 	}
 
-	const resolvedProfile = findModelProfile(input.availableProfiles, resolvedModel.modelProfileId);
-	const resolvedModelDescription = describeModel(resolvedProfile, resolvedModel.modelProfileId);
+	const profiles = new Map(input.availableProfiles.map((profile) => [profile.id, profile]));
+	const describeModel = (id: string) =>
+		profiles.get(id)?.label?.trim().split(" — ")[0]?.trim() || id;
+	const resolvedModelDescription = describeModel(resolvedModel.modelProfileId);
 	const effectiveModelProfileId = selectedModelOverrideValue ?? resolvedModel.modelProfileId;
 	const cacheSwitch = resolvePromptCacheSwitch({
 		context: preview.warmPromptCache,
@@ -120,14 +105,14 @@ export function buildActionModelDisplay(input: {
 	const recommendedProfileId = cacheSwitch.recommendedModelProfileId;
 	const switchCostWarningText = cacheSwitch.switchingModelMayBypassPromptCache
 		? recommendedProfileId
-			? `Switching models may lose prompt-cache reuse, so costs may increase. To keep using the previous model, select ${describeModel(findModelProfile(input.availableProfiles, recommendedProfileId), recommendedProfileId)}.`
+			? `Switching models may lose prompt-cache reuse, so costs may increase. To keep using the previous model, select ${describeModel(recommendedProfileId)}.`
 			: "Switching models may lose prompt-cache reuse, so costs may increase. No equivalent selectable profile is currently available."
 		: null;
 
 	return {
 		blankOptionLabel: `Default · ${resolvedModelDescription}`,
 		helperText: selectedModelOverrideValue
-			? `Selected for the next turn · ${describeModel(findModelProfile(input.availableProfiles, selectedModelOverrideValue), selectedModelOverrideValue)}`
+			? `Selected for the next turn · ${describeModel(selectedModelOverrideValue)}`
 			: `${resolvedModelDescription} from ${describeModelSource(resolvedModel.source as Exclude<ProcessActionModelResolutionPreview["source"], null>)}.`,
 		helperTone: "muted",
 		switchCostWarningText,

@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	fetchInstalledSkillDetail,
+	fetchSkillDetail,
 	fetchSkills,
 	refreshSkills,
 	registerSkill,
@@ -85,7 +86,9 @@ function catalog() {
 	};
 }
 
-function mountSubject(props: { detailKind?: string; skillId?: string } = {}) {
+function mountSubject(
+	props: { detailKind?: string; repositoryId?: string; skillId?: string } = {},
+) {
 	return mountTest(SkillsPage, props).target;
 }
 
@@ -154,6 +157,30 @@ describe("SkillsPage", () => {
 		expect(search.value).toBe("");
 		expect(target.textContent).toContain("Review changes");
 		expect(target.textContent).not.toContain("Retired candidate");
+	});
+
+	it("keeps conflicting skills out of the ready count and shows why they cannot be installed", async () => {
+		const conflict = { ...remote, conflict: true };
+		vi.mocked(fetchSkills).mockResolvedValue({ ...catalog(), availableSkills: [conflict] });
+		vi.mocked(fetchSkillDetail).mockResolvedValue({
+			...conflict,
+			processes: [],
+			skillMarkdown: "",
+		});
+		const target = mountSubject({
+			detailKind: "available",
+			repositoryId: "shared",
+			skillId: "review",
+		});
+		await flush();
+		expect(target.querySelector('[data-catalog-view="available"] span')?.textContent).toBe("0");
+		expect(target.querySelector("tbody")).toBeNull();
+		expect(target.querySelector("aside header")?.textContent).toContain("ID conflict");
+		expect(target.querySelector<HTMLButtonElement>(".detail-actions button")?.disabled).toBe(true);
+		choose(target.querySelectorAll("select")[1] ?? null, "all");
+		await flush();
+		expect(target.querySelector("tbody")?.textContent).toContain("ID conflict");
+		expect(target.querySelector("tbody")?.textContent).not.toContain("Available");
 	});
 
 	it("shows bundled skills and their instructions without install or remove actions", async () => {
