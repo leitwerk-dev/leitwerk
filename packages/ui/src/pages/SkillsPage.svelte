@@ -140,7 +140,17 @@ const filteredAvailable = $derived.by(() => {
 const visibleCount = $derived(
 	activeView === "installed" ? filteredInstalled.length : filteredAvailable.length,
 );
-function skillStatus(skill: SkillCatalogItem | InstalledSkillCatalogItem) {
+function ownerLabel(skill: SkillRowItem["value"]) {
+	if ("registrationKind" in skill) {
+		if (skill.registrationKind === "bundled") return skill.sourceExtensionId ?? "Bundled extension";
+		if (skill.registrationKind === "extension") return skill.ownerExtensionId ?? "Extension";
+		if (skill.registrationKind === "configuration") return "Configuration";
+	}
+	const id = "repositoryId" in skill ? skill.repositoryId : skill.sourceRepositoryId;
+	return id ? (repositoriesById.get(id)?.label ?? id) : "Repository";
+}
+
+function skillStatus(skill: SkillRowItem["value"]) {
 	if ("registrationKind" in skill && skill.registrationKind === "bundled") {
 		return { label: "Bundled", className: "registered" };
 	}
@@ -334,13 +344,12 @@ $effect(() => {
 	{@const skill = item.value}
 	{@const available = item.kind === "available"}
 	{@const repositoryId = available ? item.value.repositoryId : item.value.sourceRepositoryId}
-	{@const registrationKind = available ? null : item.value.registrationKind}
-	{@const bundled = registrationKind === "bundled"}
+	{@const bundled = item.kind === "installed" && item.value.registrationKind === "bundled"}
 	{@const revision = available ? item.value.sourceRevision : item.value.activeSourceRevision}
 	{@const href = available ? buildAvailableSkillPath(item.value.repositoryId, skill.id) : buildInstalledSkillPath(skill.id)}
 	{@const selected = selectedKey === `${item.kind}/${available ? `${item.value.repositoryId}/` : ""}${skill.id}`}
 	{@const status = skillStatus(skill)}
-	{@const repoLabel = bundled && item.kind === "installed" ? item.value.sourceExtensionId ?? "Bundled extension" : registrationKind === "extension" && item.kind === "installed" ? item.value.ownerExtensionId ?? "Extension" : registrationKind === "configuration" ? "Configuration" : repositoriesById.get(repositoryId ?? "")?.label ?? repositoryId ?? "Repository"}
+	{@const repoLabel = ownerLabel(skill)}
 	<tr
 		class:selected
 		onclick={(event) => {
@@ -360,11 +369,9 @@ $effect(() => {
 		</td>
 		<td>
 			<span>{repoLabel}</span>
-			<code>
-				{#if item.kind === "installed" && bundled}{item.value.sourceExtensionId ?? "Extension"}{:else}{repositoryId && repoLabel !== repositoryId
-					? `${repositoryId} · `
-					: ""}{revision?.slice(0, 8) ?? "local"}{/if}
-			</code>
+			{#if !bundled}
+				<code>{repositoryId && repoLabel !== repositoryId ? `${repositoryId} · ` : ""}{revision?.slice(0, 8) ?? "local"}</code>
+			{/if}
 		</td>
 		<td>
 			<span class={`status-chip ${status.className}`}>{status.label}</span>
@@ -534,7 +541,7 @@ $effect(() => {
 						{#if detail.kind === "available"}
 							{@render sourceMetadata(detail.value)}
 						{:else}
-							<dl class="detail-meta"><div><dt>Managed by</dt><dd>{detail.value.registrationKind === "bundled" ? detail.value.sourceExtensionId ?? "Bundled extension" : detail.value.registrationKind === "extension" ? detail.value.ownerExtensionId ?? "Extension" : detail.value.registrationKind === "configuration" ? "Configuration" : repositoriesById.get(detail.value.sourceRepositoryId ?? "")?.label ?? detail.value.sourceRepositoryId ?? "Repository"}</dd></div><div><dt>{detail.value.registrationKind === "bundled" ? "Bundle digest" : "Active revision"}</dt><dd><code>{detail.value.activeSourceRevision ?? detail.value.activeRevisionId}</code></dd></div>{#if detail.value.registrationKind !== "bundled"}<div><dt>Usage</dt><dd>{detail.value.usage.attachedAllTime} attached · {detail.value.usage.invokedAllTime} invoked</dd></div>{/if}</dl>
+							<dl class="detail-meta"><div><dt>Managed by</dt><dd>{ownerLabel(detail.value)}</dd></div><div><dt>{detail.value.registrationKind === "bundled" ? "Bundle digest" : "Active revision"}</dt><dd><code>{detail.value.activeSourceRevision ?? detail.value.activeRevisionId}</code></dd></div>{#if detail.value.registrationKind !== "bundled"}<div><dt>Usage</dt><dd>{detail.value.usage.attachedAllTime} attached · {detail.value.usage.invokedAllTime} invoked</dd></div>{/if}</dl>
 							{#if detail.value.provenance}
 								<dl class="detail-meta"><div><dt>Package</dt><dd><code>{detail.value.provenance.packageName}@{detail.value.provenance.packageVersion}</code></dd></div><div><dt>Upstream</dt><dd>{detail.value.provenance.upstream.url}</dd></div><div><dt>Source path</dt><dd><code>{detail.value.provenance.sourcePath}</code></dd></div><div><dt>Adaptation digest</dt><dd><code>{detail.value.provenance.patchDigest}</code></dd></div></dl>
 							{/if}

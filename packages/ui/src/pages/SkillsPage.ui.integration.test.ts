@@ -201,7 +201,7 @@ describe("SkillsPage", () => {
 		const target = mountSubject({ detailKind: "installed", skillId: "writing" });
 		await flush();
 		expect(target.textContent).toContain("Bundled");
-		expect(target.textContent).toContain("example-skills");
+		expect(target.querySelector("tbody")?.textContent?.match(/example-skills/g)).toHaveLength(1);
 		expect(target.textContent).toContain("automatically available to every AI step");
 		expect(target.textContent).toContain("Automatic");
 		expect(target.textContent).not.toContain("Revision history");
