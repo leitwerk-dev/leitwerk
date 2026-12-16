@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { parse } from "yaml";
+import { addedNames } from "./npm-publisher-check.mjs";
 import {
 	assertReleaseContext,
 	assertSuccessfulMainCi,
@@ -501,6 +502,40 @@ describe("main release queue (real git, local registry boundary)", () => {
 });
 
 describe("publication workflow trust boundary", () => {
+	it("checks new, renamed and newly public names from the exact proposed merge", () => {
+		const { root, writeJson, commit } = fixture();
+		writeJson("packages/tool/package.json", { name: "@leitwerk-dev/tool", private: true });
+		const start = commit("test: private workspace");
+		// The new package only becomes a workspace when combined with main.
+		writeJson("package.json", { workspaces: ["packages/*", "extensions/*", "./extra/*"] });
+		const base = commit("build: include extra workspaces");
+		git(root, "switch", "--detach", start);
+		writeJson("extra/new/package.json", {
+			name: "@leitwerk-dev/new",
+			scripts: { prepare: "exit 1" },
+		});
+		writeJson("packages/a/package.json", { name: "@leitwerk-dev/renamed" });
+		writeJson("packages/tool/package.json", { name: "@leitwerk-dev/tool" });
+		writeJson("packages/private/package.json", { private: true });
+		writeJson("unrelated/subdirectory/package.json", { name: "unrelated" });
+		const head = commit("feat: expose packages", { push: false });
+		git(root, "switch", "main");
+		git(root, "merge", "--no-edit", head);
+		writeJson("extra/new/package.json", { name: "uncommitted" });
+		const pr = { base: { sha: base }, head: { sha: head } };
+		expect(addedNames(pr, "HEAD", root)).toEqual([
+			"@leitwerk-dev/new",
+			"@leitwerk-dev/renamed",
+			"@leitwerk-dev/tool",
+		]);
+		expect(() => addedNames({ ...pr, base: { sha: start } }, "HEAD", root)).toThrow(
+			"does not match",
+		);
+		expect(() => addedNames({ ...pr, head: { sha: start } }, "HEAD", root)).toThrow(
+			"does not match",
+		);
+	});
+
 	it.each(["schedule", "workflow_run"])("accepts automatic %s only without overrides", (event) => {
 		const env = { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: event };
 		expect(() => assertReleaseContext(env)).not.toThrow();
@@ -529,6 +564,7 @@ describe("publication workflow trust boundary", () => {
 		["refs/heads/feature", "workflow_dispatch"],
 		["refs/tags/v0.4.1", "workflow_dispatch"],
 		["refs/heads/main", "pull_request"],
+		["refs/heads/main", "pull_request_target"],
 		["refs/heads/main", "push"],
 		["refs/heads/main", "workflow_dispatch"],
 		["refs/heads/feature", "schedule"],
@@ -548,7 +584,8 @@ describe("publication workflow trust boundary", () => {
 		expect(workflow.on.workflow_run.branches).toEqual(["main"]);
 		expect(workflow.on.schedule).toHaveLength(1);
 		expect(workflow.concurrency["cancel-in-progress"]).toBe(false);
-		expect(workflow.concurrency.group).not.toContain("${{");
+		expect(workflow.on.pull_request_target.branches).toEqual(["main"]);
+		expect(workflow.jobs["verify-publishers"].environment).toBe(workflow.jobs.npm.environment);
 		expect(workflow.jobs.npm.environment).toBe("npm-publish");
 		expect(workflow.jobs["merge-images"].needs).toEqual(
 			expect.arrayContaining(["validate", "build-images"]),

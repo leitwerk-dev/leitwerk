@@ -1,6 +1,14 @@
 name: Publish release artifacts
+run-name: >-
+  ${{ github.event_name == 'pull_request_target' &&
+      format('npm publishers #{0} {1} on {2}', github.event.pull_request.number, github.event.pull_request.head.sha, github.event.pull_request.base.sha) ||
+      'Publish release artifacts' }}
 
 on:
+  pull_request_target:
+    # Retargeting a stack changes which workspaces the merge introduces.
+    types: [opened, edited, synchronize, reopened]
+    branches: [main]
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -18,19 +26,67 @@ env:
 # A surviving run resumes the reserved tag or publishes all changes at the
 # latest main tip. A newer trigger can safely replace a pending run.
 concurrency:
-  group: publish-main
+  # A PR must never displace a pending release from the main queue.
+  group: ${{ github.event_name == 'pull_request_target' && format('npm-pr-{0}', github.event.pull_request.number) || 'publish-main' }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  new-packages:
+    name: Identify new public packages
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      names: ${{ steps.packages.outputs.names }}
+    steps:
+      - &trusted-tooling
+        name: Checkout trusted tooling only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &publisher-node
+        name: Setup trusted-publishing Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Read PR manifests as Git objects
+        id: packages
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git fetch --no-tags --no-recurse-submodules --depth=2 origin "refs/pull/$PR_NUMBER/merge"
+          node scripts/npm-publisher-check.mjs discover
+
+  verify-publishers:
+    name: Verify npm publisher access
+    needs: new-packages
+    if: github.event_name == 'pull_request_target' && needs.new-packages.outputs.names != '[]'
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *trusted-tooling
+      - *publisher-node
+      - name: Check GitHub OIDC exchange without publishing
+        env:
+          NPM_PACKAGE_NAMES: ${{ needs.new-packages.outputs.names }}
+        run: node scripts/npm-publisher-check.mjs probe
+
   resolve:
     name: Resume a release or prepare the latest main tip
     environment: npm-publish
     if: >-
       github.event_name == 'schedule' ||
-      (github.event.workflow_run.conclusion == 'success' &&
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
@@ -137,6 +193,10 @@ jobs:
       contents: read
       id-token: write
     env:
+      # Use OIDC only. setup-node's registry-url would write a literal token
+      # placeholder that lets npm attempt a PUT after a failed exchange.
+      npm_config_registry: https://registry.npmjs.org
+      npm_config_userconfig: /dev/null
       RELEASE_GIT_SHA: ${{ needs.resolve.outputs.git_sha }}
       RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
       RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
@@ -156,12 +216,7 @@ jobs:
           # Keep the complete tooling checkout rather than a partial import graph.
           persist-credentials: false
 
-      - name: Setup trusted-publishing Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          package-manager-cache: false
-          registry-url: https://registry.npmjs.org
+      - *publisher-node
 
       - name: Install trusted-publishing npm CLI
         run: npm install --global npm@11.16.0
@@ -183,8 +238,6 @@ jobs:
 
       - name: Verify public npm versions
         run: node .release-tooling/scripts/publish-workspaces.mjs verify
-        env:
-          npm_config_userconfig: /dev/null
 
       - name: Upload sanitized npm publication diagnostics
         if: failure()
@@ -666,7 +719,7 @@ jobs:
 
   release-status:
     name: Release completion
-    if: always()
+    if: always() && github.event_name != 'pull_request_target'
     needs: [resolve, validate, npm, inspect-images, build-images, merge-images, publish]
     runs-on: ubuntu-latest
     permissions: {}

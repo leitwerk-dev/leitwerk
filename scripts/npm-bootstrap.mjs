@@ -15,18 +15,19 @@ import { fileURLToPath } from "node:url";
 const registry = "https://registry.npmjs.org/";
 const version = "0.0.0-bootstrap.0";
 
+/** Resolve every workspace glob relative to the repository, as Git lists paths. @internal */
+export function workspaceManifests({ workspaces }) {
+	return workspaces.map((pattern) => path.join(pattern, "package.json"));
+}
+
 export function bootstrapCatalog(root = fileURLToPath(new URL("../", import.meta.url))) {
 	const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-	const files = globSync(
-		manifest.workspaces.map((pattern) => `${pattern}/package.json`),
-		{ cwd: root },
-	);
+	const files = globSync(workspaceManifests(manifest), { cwd: root });
 	return files
 		.flatMap((file) => {
 			const workspace = JSON.parse(readFileSync(path.join(root, file), "utf8"));
 			if (workspace.private === true) return [];
-			bootstrapManifest(workspace.name);
-			return [{ name: workspace.name }];
+			return [{ name: publicPackageName(workspace.name) }];
 		})
 		.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -50,10 +51,16 @@ export async function missingPackages(catalog, request = fetch) {
 	return missing;
 }
 
+/** @internal */
+export function publicPackageName(name) {
+	if (typeof name !== "string" || !/^@leitwerk-dev\/[a-z0-9-]+$/u.test(name))
+		throw new Error("Invalid package name");
+	return name;
+}
+
 export function bootstrapManifest(name) {
-	if (!/^@leitwerk-dev\/[a-z0-9-]+$/u.test(name)) throw new Error("Invalid package name");
 	return {
-		name,
+		name: publicPackageName(name),
 		version,
 		description: "Registration placeholder only. Not a usable Leitwerk release.",
 		license: "Apache-2.0",
@@ -82,7 +89,7 @@ export function bootstrapInstructions(missing) {
 		"",
 		"The bootstrap command also configures stable publishing with `npm trust`: `leitwerk-dev/leitwerk`, `publish.yml`, `npm-publish`. Requires npm 11.16+ within npm 11 and an npm login with 2FA enabled.",
 		"Matching publishers are skipped; conflicting publishers stop setup without being changed. Rerun to resume interrupted setup.",
-		"Authentication and writes run directly in the terminal. Publisher checks use a separate structured JSON channel. CI checks registration only.",
+		"Authentication and writes run directly in the terminal. This registration check verifies names only. For new package names, PR validation also requires a successful npm publisher exchange from publish.yml.",
 		"",
 	].join("\n");
 }
@@ -177,8 +184,8 @@ export function bootstrapPackages(
 	report = console.info,
 ) {
 	// Validate every name and check existing publishers before the first external write.
-	for (const { name } of catalog) bootstrapManifest(name);
-	for (const name of missing) bootstrapManifest(name);
+	for (const { name } of catalog) publicPackageName(name);
+	for (const name of missing) publicPackageName(name);
 	const pending = [];
 	for (const [index, { name }] of catalog.entries()) {
 		const progress = `[${index + 1}/${catalog.length}] ${name}`;

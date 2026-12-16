@@ -6,7 +6,7 @@ Each release publishes the latest validated `main` tip across all `@leitwerk-dev
 
 Every PR must pass two required checks (see `CONTRIBUTING.md`):
 
-1. **`Full validation`:** Runs application validation (`npm run publish:registration`, `npm run test:full`, `npm run api:check`, `npm run docs:build`, `npm run publish:dry-run`, plus `helm version --short` and a non-blocking 5% test-runtime regression check against the last 10 `main` runs) and image validation (Docker Buildx `build` targets for server and generic worker) in parallel. Both jobs must succeed.
+1. **`Full validation`:** Runs application validation (`npm run publish:registration`, `npm run test:full`, `npm run api:check`, `npm run docs:build`, `npm run publish:dry-run`, plus `helm version --short` and a non-blocking 5% test-runtime regression check against the last 10 `main` runs) and image validation (Docker Buildx `build` targets for server and generic worker) in parallel. Both jobs must succeed. Application validation also requires npm publisher access for every new public package name.
 2. **`Conventional PR title and DCO`:** Validates the Conventional Commits PR title and `Signed-off-by` trailers on all commits (`git commit -s`).
 
 CI runs on Node 26 across Chromium, Firefox, and WebKit. `npm run api:check` validates `@public`/`@internal` annotations and public signature dependencies against built `dist/` outputs.
@@ -50,7 +50,15 @@ For example, after `v0.5.34`, two fixes and a documentation update produce one r
 
 Before merging a PR that introduces a new `@leitwerk-dev/*` workspace name, run `npm run publish:bootstrap` from an interactive terminal with npm `11.16+` (within npm 11), `npm login`, and 2FA. It publishes metadata-only `0.0.0-bootstrap.0` placeholders under `bootstrap` (leaving `latest` and `next` untouched), configures `npm trust` for `leitwerk-dev/leitwerk` / `publish.yml` / `npm-publish`, and stops without overwriting conflicting publishers.
 
-CI verifies registration (`npm run publish:registration`) without modifying registry state.
+`npm run publish:registration` checks that package names exist. A bootstrap placeholder satisfies that check. The package dry run checks tarball contents. Neither proves npm will accept the release workflow's identity.
+
+For new, renamed or newly public packages, **Full validation** also requires a successful GitHub OIDC exchange with npm for each new name. In `publish.yml` on `main`, a read-only job compares the proposed merge with its base using Git objects. A separate job in `npm-publish` receives only the new names, discards the credentials and publishes nothing. No PR code receives publishing access.
+
+A stacked PR that adds a public name can pass this check only once it targets `main`. Both workflows run again on PR edits because retargeting can change which packages the merge introduces without changing the head commit.
+
+If the publisher check fails, verify the package's trusted publisher with `npm trust list @leitwerk-dev/<name>`. Check the repository, workflow, environment and permission to publish. After fixing registration, rerun the failed publisher job and then rerun CI. Both results must match the current PR head and base. If the check is missing, reopen the PR.
+
+The npm release job uses OIDC with an empty user configuration. Keep `registry-url` off its `setup-node` step. That option writes a token placeholder which can cause npm to attempt an upload after a rejected exchange and report a misleading `E404`. If npm reports `ENEEDAUTH`, check the job's identity and publisher settings first.
 
 ## Dependency updates
 
