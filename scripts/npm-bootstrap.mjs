@@ -51,7 +51,8 @@ export async function missingPackages(catalog, request = fetch) {
 }
 
 export function bootstrapManifest(name) {
-	if (!/^@leitwerk-dev\/[a-z0-9-]+$/u.test(name)) throw new Error("Invalid package name");
+	if (typeof name !== "string" || !/^@leitwerk-dev\/[a-z0-9-]+$/u.test(name))
+		throw new Error("Invalid package name");
 	return {
 		name,
 		version,
@@ -82,7 +83,7 @@ export function bootstrapInstructions(missing) {
 		"",
 		"The bootstrap command also configures stable publishing with `npm trust`: `leitwerk-dev/leitwerk`, `publish.yml`, `npm-publish`. Requires npm 11.16+ within npm 11 and an npm login with 2FA enabled.",
 		"Matching publishers are skipped; conflicting publishers stop setup without being changed. Rerun to resume interrupted setup.",
-		"Authentication and writes run directly in the terminal. Publisher checks use a separate structured JSON channel. CI checks registration only.",
+		"Authentication and writes run directly in the terminal. This registration check verifies names only. For new package names, PR validation also requires a successful npm publisher exchange from publish.yml.",
 		"",
 	].join("\n");
 }

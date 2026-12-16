@@ -529,6 +529,7 @@ describe("publication workflow trust boundary", () => {
 		["refs/heads/feature", "workflow_dispatch"],
 		["refs/tags/v0.4.1", "workflow_dispatch"],
 		["refs/heads/main", "pull_request"],
+		["refs/heads/main", "pull_request_target"],
 		["refs/heads/main", "push"],
 		["refs/heads/main", "workflow_dispatch"],
 		["refs/heads/feature", "schedule"],
@@ -548,7 +549,10 @@ describe("publication workflow trust boundary", () => {
 		expect(workflow.on.workflow_run.branches).toEqual(["main"]);
 		expect(workflow.on.schedule).toHaveLength(1);
 		expect(workflow.concurrency["cancel-in-progress"]).toBe(false);
-		expect(workflow.concurrency.group).not.toContain("${{");
+		expect(workflow.concurrency.group).toContain("'publish-main'");
+		expect(workflow.on.pull_request_target.branches).toEqual(["main"]);
+		expect(workflow.jobs["new-packages"].permissions).toEqual({ contents: "read" });
+		expect(workflow.jobs["verify-publishers"].environment).toBe(workflow.jobs.npm.environment);
 		expect(workflow.jobs.npm.environment).toBe("npm-publish");
 		expect(workflow.jobs["merge-images"].needs).toEqual(
 			expect.arrayContaining(["validate", "build-images"]),
