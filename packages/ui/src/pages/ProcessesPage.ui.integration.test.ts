@@ -31,7 +31,7 @@ vi.mock("../lib/processes.svelte", () => ({
 }));
 
 function makeRow(overrides: Record<string, unknown> = {}) {
-	return {
+	const item = {
 		instanceId: "agt_1",
 		processId: "review_process",
 		title: "Review navigation",
@@ -50,10 +50,11 @@ function makeRow(overrides: Record<string, unknown> = {}) {
 		initialPromptPreview: "Review the navigation",
 		...overrides,
 	};
+	return { kind: "process", item, timelineAt: item.updatedAt };
 }
 
 function makeFuture(overrides: Record<string, unknown> = {}) {
-	return {
+	const item = {
 		id: "fut_1",
 		kind: "launch",
 		scheduleKind: "once",
@@ -67,6 +68,7 @@ function makeFuture(overrides: Record<string, unknown> = {}) {
 		initialPromptPreview: "review the archive navigation",
 		...overrides,
 	};
+	return { kind: "future", item, timelineAt: item.nextRunAt };
 }
 
 function setBrowseState(overrides: Record<string, unknown> = {}) {
@@ -126,9 +128,9 @@ afterEach(async () => {
 describe("ProcessesPage", () => {
 	it("requests server-side search and renders the returned page without filtering it again", async () => {
 		mocks.browseItemsStore.set([
-			{ kind: "process", item: makeRow({ instanceId: "agt_title", title: "Archive navigation" }) },
-			{ kind: "process", item: makeRow({ instanceId: "agt_prompt", title: "Unrelated" }) },
-			{ kind: "future", item: makeFuture() },
+			makeRow({ instanceId: "agt_title", title: "Archive navigation" }),
+			makeRow({ instanceId: "agt_prompt", title: "Unrelated" }),
+			makeFuture(),
 		]);
 		setBrowseState({
 			pagination: {
@@ -223,9 +225,9 @@ describe("ProcessesPage", () => {
 
 	it("distinguishes blocked launches and errors from waiting decisions", async () => {
 		mocks.browseItemsStore.set([
-			{ kind: "future", item: makeFuture({ status: "blocked" }) },
-			{ kind: "process", item: makeRow({ lifecycleStatus: "error", title: "Check failed" }) },
-			{ kind: "process", item: makeRow({ instanceId: "agt_2", lifecycleStatus: "waiting" }) },
+			makeFuture({ status: "blocked" }),
+			makeRow({ lifecycleStatus: "error", title: "Check failed" }),
+			makeRow({ instanceId: "agt_2", lifecycleStatus: "waiting" }),
 		]);
 		const target = mountSubject();
 		await flush();
@@ -292,7 +294,7 @@ describe("ProcessesPage", () => {
 	});
 
 	it("shows a scheduled-action target only as the process row returned by the server", async () => {
-		mocks.browseItemsStore.set([{ kind: "process", item: makeRow({ instanceId: "agt_1" }) }]);
+		mocks.browseItemsStore.set([makeRow({ instanceId: "agt_1" })]);
 		setBrowseState({
 			pagination: {
 				limit: 100,

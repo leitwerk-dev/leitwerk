@@ -2,7 +2,11 @@
 
 ## What to do when a process pauses
 
-Open the process and look at the latest entry in the Chronicle. In **All processes**, use **Needs attention** to find waiting runs, errors and blocked launches. A turn that has asked a question can still appear under **Running**. Open the question notification or the run to answer it.
+On the **Dashboard**, **Needs attention** lists the five most recently updated decisions and recovery tasks. If a process has several open questions or approvals, the newest request sets its position. Blocked schedules use the time the problem was detected. Choose a row to open the process or a blocked launch. **All processes** beside the list opens every record, even if you previously filtered by type.
+
+Use **Needs attention** in the process list for unanswered questions, tool approvals, human decisions, errors and blocked schedules. A turn that has asked a question still appears under **Running**. Answering it clears that request from the list.
+
+Use **Waiting on others** for an external event, a condition or a passive step. A scheduled action appears once under **Scheduled** until it runs or needs recovery. Open a process to read the latest entry in the Chronicle.
 
 | What you see | What to do |
 | --- | --- |

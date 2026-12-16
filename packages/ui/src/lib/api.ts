@@ -325,6 +325,7 @@ export interface ProcessBrowseRequest {
 
 export async function fetchProcessBrowse(
 	request: ProcessBrowseRequest = {},
+	signal?: AbortSignal,
 ): Promise<ProcessBrowseResponseBody> {
 	const params = new URLSearchParams();
 	for (const [key, value] of Object.entries(request)) {
@@ -337,6 +338,7 @@ export async function fetchProcessBrowse(
 		`/api/processes/browse${query}`,
 		"Couldn't browse processes",
 		"Malformed process browse response",
+		{ signal },
 	);
 }
 

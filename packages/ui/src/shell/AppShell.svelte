@@ -297,7 +297,7 @@ $effect(() => {
 		{:else if route.page === "api-tokens"}
  <RouteLoadBoundary load={import("../pages/ApiTokensPage.svelte")} props={{ authEnabled, actor }} />
 		{:else if route.page === "processes"}
-			<RouteLoadBoundary load={import("../pages/ProcessesPage.svelte")} props={{}} />
+			<RouteLoadBoundary load={import("../pages/ProcessesPage.svelte")} props={{initialStatus: route.params.status}} />
 		{:else if route.page === "watchers"}
 			<RouteLoadBoundary load={import("../pages/WatchersPage.svelte")} props={{}} />
 		{:else if route.page === "skills"}

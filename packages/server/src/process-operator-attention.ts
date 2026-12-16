@@ -1,5 +1,4 @@
 import { type ProcessInstance, trimToNull } from "@leitwerk-dev/domain";
-import { isHumanTurnDefinition } from "@leitwerk-dev/process-sdk";
 import {
 	createEphemeralWsFrame,
 	WS_PROCESS_TYPES,
@@ -110,34 +109,18 @@ function getProcessAttentionLabel(
 	);
 }
 
-function selectedTurnRequiresActionAttention(
-	deps: ProcessOperatorAttentionDeps,
-	process: ProcessInstance,
-): boolean {
-	if (!process.selectedTurnId) {
-		return true;
-	}
-	const turnDef = deps.processActionRegistry?.getTurnDefinition(
-		process.processId,
-		process.selectedTurnId,
-	);
-	return !turnDef || !isHumanTurnDefinition(turnDef) || turnDef.operatorAttention !== "passive";
-}
-
 function buildActionRequiredToast(
 	deps: ProcessOperatorAttentionDeps,
 	process: ProcessInstance,
 ): Omit<ProcessToastFramePayload, "instanceId" | "ttlMs"> | null {
-	if (process.lifecycleStatus !== "waiting") {
+	if (
+		process.lifecycleStatus !== "waiting" ||
+		!deps.processActionRegistry?.decisionTurns.some(
+			([id, turn]) => id === process.processId && turn === process.selectedTurnId,
+		) ||
+		deps.futureExecutions.getScheduledActionByInstance(process.id)
+	)
 		return null;
-	}
-	if (!selectedTurnRequiresActionAttention(deps, process)) {
-		return null;
-	}
-	const actions = listVisibleActionsForProcess(deps, process);
-	if (actions.length === 0) {
-		return null;
-	}
 	const processLabel = getProcessAttentionLabel(deps, process);
 	const turnDescription = getSelectedTurnDescription(deps, process);
 	return {

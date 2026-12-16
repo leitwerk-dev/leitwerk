@@ -1,39 +1,12 @@
-import type { ProcessInput, ProcessInstance } from "@leitwerk-dev/domain";
-import {
-	createDurableWsFrame,
-	createEphemeralWsFrame,
-	WS_PRIMARY_PATH_TYPES,
-} from "@leitwerk-dev/protocol";
+import { type ProcessInput, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
+import { createEphemeralWsFrame, WS_PRIMARY_PATH_TYPES } from "@leitwerk-dev/protocol";
 import { describe, expect, it } from "vitest";
+import { durableFrame, processCreatedFrame } from "../test-support/process-events.js";
 import { createRequestGuard } from "./request-guard.js";
 import { classifyWsEvent } from "./ws-classifier.js";
 
-function durableFrame(input: Parameters<typeof createDurableWsFrame>[0]) {
-	return createDurableWsFrame({ ...input, sentAt: "2026-01-01T00:00:00Z" });
-}
-
 function ephemeralFrame(input: Parameters<typeof createEphemeralWsFrame>[0]) {
 	return createEphemeralWsFrame({ ...input, sentAt: "2026-01-01T00:00:00Z" });
-}
-
-function makeProcess(overrides: Partial<ProcessInstance> = {}): ProcessInstance {
-	return {
-		id: "agt_1",
-		processId: "ticket_issue_process",
-		selectedTurnId: "generate_plan",
-		lifecycleStatus: "active",
-		planRevision: 0,
-		title: null,
-		externalId: "PROJ-1",
-		externalUrl: null,
-		metadata: null,
-		modelProfileId: null,
-		paramsJson: null,
-		stateJson: null,
-		createdAt: "2026-01-01T00:00:00Z",
-		updatedAt: "2026-01-01T00:00:00Z",
-		...overrides,
-	};
 }
 
 function makeInput(): ProcessInput {
@@ -41,6 +14,7 @@ function makeInput(): ProcessInput {
 		id: "inp_1",
 		instanceId: "agt_1",
 		sequence: 1,
+		actor: SYSTEM_ACTOR,
 		source: "app_steer",
 		kind: "instruction",
 		target: null,
@@ -65,16 +39,10 @@ describe("createRequestGuard", () => {
 
 describe("classifyWsEvent", () => {
 	it("refreshes server-owned list projections after process creation", () => {
-		const process = makeProcess({ id: "agt_created" });
-		expect(
-			classifyWsEvent(
-				durableFrame({
-					type: "process.created",
-					payload: { process, processId: process.processId },
-				}),
-				null,
-			),
-		).toEqual([{ kind: "reload_list" }, { kind: "refresh_active_browse" }]);
+		expect(classifyWsEvent(processCreatedFrame(), null)).toEqual([
+			{ kind: "reload_list" },
+			{ kind: "refresh_active_browse" },
+		]);
 	});
 
 	it("refreshes lists and removes the matching detail after deletion", () => {
@@ -109,6 +77,46 @@ describe("classifyWsEvent", () => {
 			{ kind: "refresh_active_browse" },
 			{ kind: "reload_detail", instanceId: "agt_1" },
 		]);
+	});
+
+	it.each([
+		"question_requested",
+		"question_answered",
+		"tool_approval_updated",
+	])("refreshes the queue when %s arrives without changing the process lifecycle", (eventType) => {
+		const frame = durableFrame({
+			type: "process.event",
+			instanceId: "agt_2",
+			payload: { eventType, level: "info", message: "Operator response" },
+		});
+		expect(classifyWsEvent(frame, null)).toEqual([{ kind: "refresh_active_browse" }]);
+		expect(classifyWsEvent(frame, "agt_2")).toContainEqual({
+			kind: "reload_detail",
+			instanceId: "agt_2",
+		});
+	});
+
+	it("removes unanswered questions from the queue when their worker exits", () => {
+		const exit = durableFrame({
+			type: "worker.state",
+			instanceId: "agt_2",
+			payload: {
+				workerId: "worker",
+				state: "exited",
+				previousState: "busy",
+				reason: "closed",
+				worker: {
+					id: "lease",
+					workerId: "worker",
+					instanceId: "agt_2",
+					state: "exited",
+					startedAt: "2026-01-01T10:00:00Z",
+					lastHeartbeatAt: null,
+					exitedAt: "2026-01-01T12:00:00Z",
+				},
+			},
+		});
+		expect(classifyWsEvent(exit, null)).toContainEqual({ kind: "refresh_active_browse" });
 	});
 
 	it("does not reload detail for a different process", () => {

@@ -1111,7 +1111,12 @@ test("reveals the unanswered question on a short phone and respects reading hist
 		],
 	});
 	await page.setViewportSize({ width: 320, height: 568 });
-	await page.goto(`/processes/${process.id}`);
+	await page.goto("/");
+	const queue = page.getByRole("region", { name: /Needs attention/ });
+	const entry = queue.getByRole("link", { name: /Answer question.*QUESTION-READING/ });
+	await expect(entry).toBeVisible();
+	await entry.click();
+	await expect(page).toHaveURL(`/processes/${process.id}`);
 	const question = page.getByText("Which garden should the poem describe?", { exact: true });
 	await expect(question).toBeInViewport({ ratio: 1 });
 	await expect(page.getByText("Courtyard", { exact: true })).toBeInViewport({ ratio: 1 });

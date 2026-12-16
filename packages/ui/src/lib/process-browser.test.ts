@@ -15,6 +15,7 @@ const defaultFilters: ProcessBrowserFilterState = { status: "all", query: "", pr
 function processItem(overrides: Partial<ProcessOverviewItem> = {}): ProcessBrowseItem {
 	return {
 		kind: "process",
+		timelineAt: "2026-01-01T11:00:00Z",
 		item: {
 			instanceId: "agt_1",
 			processId: "review_process",
@@ -42,6 +43,7 @@ function future(
 ): ProcessBrowseItem {
 	return {
 		kind: "future",
+		timelineAt: "2026-01-02T10:00:00Z",
 		item: {
 			id: "fut_1",
 			kind: "launch",
@@ -82,6 +84,18 @@ describe("process browser helpers", () => {
 			["agt_active", "running"],
 			["agt_waiting", "needs_attention"],
 		]);
+	});
+
+	it("keeps the description visible when an imported prompt begins with the issue title", () => {
+		const [item] = buildProcessBrowserItems([
+			processItem({
+				title: "ATLAS-1: Align dates",
+				externalId: "ATLAS-1",
+				initialPromptPreview: "ATLAS-1: Align dates Show the same range in checkout and the API.",
+			}),
+		]);
+		expect(item.title).toBe("ATLAS-1: Align dates");
+		expect(item.initialPrompt).toBe("Show the same range in checkout and the API.");
 	});
 
 	it("reports active controls", () => {

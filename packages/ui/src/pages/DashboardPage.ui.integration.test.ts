@@ -2,12 +2,13 @@
 import { createDashboardFixture as fixture } from "@leitwerk-dev/test-support/fixtures";
 import { writable } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchDashboard } from "../lib/api.js";
+import { fetchDashboard, fetchProcessBrowse } from "../lib/api.js";
+import { EMPTY_PROCESS_BROWSER_STATUS_COUNTS } from "../lib/process-browser.js";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import { flushUi as flush } from "../test-support/wait.js";
 import DashboardPage from "./DashboardPage.svelte";
 
-vi.mock("../lib/api.js", () => ({ fetchDashboard: vi.fn() }));
+vi.mock("../lib/api.js", () => ({ fetchDashboard: vi.fn(), fetchProcessBrowse: vi.fn() }));
 const connection = writable({ reconnectCount: 0 });
 vi.mock("../lib/ws.svelte.js", () => ({
 	wsStore: {
@@ -29,6 +30,21 @@ function button(target: HTMLElement, text: string) {
 }
 beforeEach(() => {
 	connection.set({ reconnectCount: 0 });
+	vi.mocked(fetchProcessBrowse).mockResolvedValue({
+		items: [],
+		pagination: {
+			limit: 5,
+			offset: 0,
+			hasMore: false,
+			total: 0,
+			processTotal: 0,
+			futureExecutionTotal: 0,
+		},
+		facets: {
+			processTypes: [],
+			statusCounts: { ...EMPTY_PROCESS_BROWSER_STATUS_COUNTS, all: 2, waiting_on_others: 2 },
+		},
+	});
 });
 afterEach(async () => {
 	await unmountTests();
@@ -37,6 +53,22 @@ afterEach(async () => {
 });
 
 describe("DashboardPage", () => {
+	it("keeps all processes reachable when the attention list fails, and only shows the empty state after recovery", async () => {
+		vi.mocked(fetchProcessBrowse).mockRejectedValueOnce(new Error("offline"));
+		const { target } = await render();
+		expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+			"Couldn't refresh the attention list",
+		);
+		expect(target.textContent).not.toContain("No open decisions");
+		expect(target.querySelector('a[href="/processes?status=all"]')).not.toBeNull();
+		button(target, "Retry list").click();
+		await flush();
+		expect(
+			target.querySelector('a[href="/processes?status=waiting_on_others"]')?.textContent,
+		).toMatch(/Waiting on others\s*2/);
+		expect(target.textContent).toContain("No open decisions");
+		expect(fetchDashboard).toHaveBeenCalledOnce();
+	});
 	it("summarizes catalogs with sorted previews and working destinations", async () => {
 		const { target } = await render();
 		const catalogs = target.querySelectorAll(".catalog");
