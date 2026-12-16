@@ -100,13 +100,16 @@ async function fixture(
 					},
 				],
 			};
-		if (prompt.includes("Revise the implementation plan using the eligible GitHub review feedback"))
+		if (tools.includes("plan_revised"))
 			return {
 				content: "",
 				toolCalls: [
 					{
-						name: "markdown_result",
+						name: "plan_revised",
 						arguments: {
+							reviewSummary: prompt.includes("Include a usage example")
+								? "I added a usage example to the documentation section of the plan."
+								: "The documentation section now asks for an explanation of the new behavior.",
 							markdown: prompt.includes("Include a configuration example")
 								? "# Revised plan\nDocument the behavior and include a configuration example.\n"
 								: prompt.includes("Include a usage example")
@@ -154,6 +157,24 @@ async function fixture(
 						? { ...c.arguments, commitMessage: "docs: clarify the readme" }
 						: c.arguments,
 			}));
+			if (provider === "github") {
+				for (const call of calls) {
+					const properties = tools.find(({ name }) => name === call.toolName)?.parameters
+						?.properties as Record<string, { properties?: Record<string, unknown> }> | undefined;
+					const replyKeys = properties?.discussionReplies?.properties;
+					if (!replyKeys) continue;
+					const reply =
+						repairMode === "none"
+							? "README.md already explains the new behavior."
+							: "Updated README.md to explain the new behavior.";
+					call.args = {
+						...call.args,
+						discussionReplies: Object.fromEntries(
+							Object.keys(replyKeys).map((key) => [key, reply]),
+						),
+					};
+				}
+			}
 			if (
 				provider === "gitlab" &&
 				instanceId &&
@@ -991,7 +1012,12 @@ export function repositoryChangeTests(provider: Provider) {
 					f.repo.feedback[plan.number].filter(({ body }) =>
 						body.includes(`plan-feedback:inline:${followUp.id}`),
 					),
-				).toEqual([expect.objectContaining({ in_reply_to_id: firstComment.id })]);
+				).toEqual([
+					expect.objectContaining({
+						in_reply_to_id: firstComment.id,
+						body: expect.stringContaining("I added a usage example to the documentation section"),
+					}),
+				]);
 				expect(f.harness.ctx.deps.events.listByInstanceEventTypes(id, ["turn.progress"])).toEqual(
 					expect.arrayContaining([
 						expect.objectContaining({
@@ -1098,12 +1124,40 @@ export function repositoryChangeTests(provider: Provider) {
 				await f.armed(id);
 				expect(f.state(id).headSha).not.toBe(beforeFeedback);
 				expect(f.state(id).inlineCursor).toBe(codeFeedback.id);
+				expect(f.repo.feedback[f.state(id).prNumber ?? 0]).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({
+							in_reply_to_id: codeFeedback.id,
+							body: expect.stringContaining("Updated README.md to explain the new behavior."),
+						}),
+					]),
+				);
 				await f.poll();
 				expect(
 					f.harness.ctx.deps.turnRecords
 						.listByInstance(id)
 						.filter((turn) => turn.turnId === "revise_from_pull_request_feedback"),
 				).toHaveLength(1);
+				const publishedHead = f.state(id).headSha;
+				f.setRepair("none");
+				const noChangeFeedback = f.github.addFeedback(f.repo, f.state(id).prNumber ?? 0, {
+					kind: "inline",
+					body: "Is the new behavior documented?",
+					author: reviewerLogin,
+				});
+				await f.poll();
+				await f.armed(id);
+				expect(f.state(id).headSha).toBe(publishedHead);
+				expect(f.repo.feedback[f.state(id).prNumber ?? 0]).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({
+							in_reply_to_id: noChangeFeedback.id,
+							body: expect.stringContaining(
+								"No new code commit was published.\n\nREADME.md already explains the new behavior.",
+							),
+						}),
+					]),
+				);
 				f.merge(id);
 				await f.poll();
 				await f.wait(id, null, "completed");

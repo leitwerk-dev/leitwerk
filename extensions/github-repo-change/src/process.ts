@@ -46,6 +46,7 @@ export function createGitHubRepoChangeProcess(
 		},
 		{
 			updatePullRequestTool: "github_update_pull_request",
+			feedbackDiscussionReplies: true,
 			feedbackSourceIssueNumber: (params) =>
 				isIssueOrigin(params) && params.workBranch === `leitwerk/issue-${params.issueNumber}`
 					? params.issueNumber

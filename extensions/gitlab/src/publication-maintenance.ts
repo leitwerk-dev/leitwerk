@@ -1,6 +1,7 @@
 import {
 	applyPublicationEvidence,
 	createPublicationSelection,
+	formatFeedbackReply,
 	type PublicationEvidence,
 	type PublicationReconciliationContext,
 	type PublicationState,
@@ -295,25 +296,26 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 				const text = outcome.discussionReplies?.[discussionId];
 				const reply = text === undefined ? undefined : paragraph(text);
 				const isTitleDiscussion = titleDiscussion === discussionId;
+				let titleNotice: string | undefined;
+				if (isTitleDiscussion && outcome.updatedTitle)
+					titleNotice = `Verified merge request title: ${outcome.updatedTitle.title}.`;
+				else if (isTitleDiscussion && outcome.skippedTitle)
+					titleNotice = `${outcome.skippedTitle.reason} The proposed title is ${outcome.skippedTitle.title}.`;
 				return {
 					discussionId,
 					writeKey: `gitlab:${ctx.process.id}:feedback-reply:${id}:${head}:${outcome.published ? "published" : "no-change"}`,
-					body: [
-						outcome.updatedTitle &&
-							isTitleDiscussion &&
-							`Verified merge request title: ${outcome.updatedTitle.title}.`,
-						outcome.skippedTitle &&
-							isTitleDiscussion &&
-							`${outcome.skippedTitle.reason} The proposed title is ${outcome.skippedTitle.title}.`,
-						outcome.published
-							? `${reply ? "Published" : "Addressed"} in ${commit}.`
-							: reply || outcome.updatedTitle || outcome.skippedTitle
+					body: formatFeedbackReply({
+						published: outcome.published,
+						publishedMessage: `${reply ? "Published" : "Addressed"} in ${commit}.`,
+						unpublishedMessage:
+							reply || outcome.updatedTitle || outcome.skippedTitle
 								? "No repository change was published."
 								: "No repository change was needed.",
-						reply ?? ((!titleDiscussion || isTitleDiscussion) && paragraph(outcome.summary)),
-					]
-						.filter(Boolean)
-						.join("\n\n"),
+						explanation:
+							reply ??
+							(!titleDiscussion || isTitleDiscussion ? paragraph(outcome.summary) : undefined),
+						context: titleNotice,
+					}),
 				};
 			});
 		},

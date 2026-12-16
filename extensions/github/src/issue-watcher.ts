@@ -3,7 +3,10 @@ import {
 	presentRepositoryIssueWatcherConfig,
 	type RepositoryIssueWatcherConfig,
 } from "@leitwerk-dev/coding/repository-host";
-import { defineProcessWatcherSource, type ProcessWatcherPresentation } from "@leitwerk-dev/process-sdk";
+import {
+	defineProcessWatcherSource,
+	type ProcessWatcherPresentation,
+} from "@leitwerk-dev/process-sdk";
 import type { GitHubIssue, GitHubRepository } from "./client.js";
 
 export const githubPollTickMs = 5_000;

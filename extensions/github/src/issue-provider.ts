@@ -3,7 +3,6 @@ import {
 	parseRepositoryFeedbackConfig as parseFeedbackConfig,
 	parseRepositoryIssueCancelledConfig as parseIssueCancelledConfig,
 	parseRepositoryPullRequestConfig as parsePrConfig,
-	repositoryFeedbackBatch,
 } from "@leitwerk-dev/coding/repository-host";
 import { asUnknownRecord } from "@leitwerk-dev/domain";
 import {
