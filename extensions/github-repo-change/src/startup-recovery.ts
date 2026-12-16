@@ -435,7 +435,12 @@ async function apply(
 					})
 				: null;
 	if (!result || result.ok) return decision.action;
-	if (result.code === "model_unavailable" || result.code === "model_stale") return "waiting";
+	if (
+		result.code === "model_unavailable" ||
+		result.code === "model_stale" ||
+		result.code === "turn_not_ready"
+	)
+		return "waiting";
 	if (result.code === "observation_superseded" || result.code === "stale_turn_start")
 		return "superseded";
 	throw new Error("GitHub recovery was rejected");

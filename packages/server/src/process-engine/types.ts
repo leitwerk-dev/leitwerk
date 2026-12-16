@@ -4,6 +4,7 @@ import type {
 	ProcessInput,
 	ProcessInstance,
 	ProcessLifecycleStatus,
+	ProcessProject,
 	TurnFailedPayload,
 	TurnId,
 	TurnOutcomePayload,
@@ -93,6 +94,7 @@ export interface ProcessEngineDeps
 	afterRecord?: (process: ProcessInstance) => void | Promise<void>;
 	afterSuccessHooks?: Set<(instanceId: string) => void | Promise<void>>;
 	isNewTurnBlocked?: (instanceId: string) => boolean;
+	checkRetryReadiness?: (process: ProcessInstance, projects: ProcessProject[]) => Promise<boolean>;
 	prepareTurnStarts?: (
 		mutation: Mutation,
 		input: TurnStartPreflightInput,

@@ -199,9 +199,9 @@ export const AutomaticRetryStartup: OperationSpec<
 			{ ...retry, starts: retry.starts + 1, nextRetryAt: null },
 			automaticRetryInput(ctx, start, retry.episodeStartRecordId),
 		);
+		mutation.observedRetry = input.observation;
 		return accept({
 			mutation,
-			metadata: { requirePreparedStart: !!input.observation },
 			data: {
 				...summary,
 				starts: retry.starts + 1,

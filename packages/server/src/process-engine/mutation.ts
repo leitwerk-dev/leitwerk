@@ -13,6 +13,7 @@ import {
 import type {
 	MappedTurnIteration,
 	ProcessLifecycleEffects,
+	ProcessObservationGuard,
 	ServerExtensionEventMap,
 	ServerExtensionEventName,
 	ServerExtensionEventPayloadInputMap,
@@ -51,8 +52,6 @@ export type WorkerIntent =
 
 /** @internal */
 export interface DecisionMetadata {
-	/** An observed retry cannot transfer its authorization to later model recovery. */
-	requirePreparedStart?: boolean;
 	nextTurnModelProfileId?: string | null;
 	providerOptions?: Readonly<Record<string, string>>;
 }
@@ -80,6 +79,8 @@ export class Mutation {
 	mappedItem?: MappedTurnIteration;
 	mappedResultJson?: string;
 	waitForAdmission?: string;
+	/** Readiness checked before the lock. Valid only for this mutation. */
+	observedRetry?: ProcessObservationGuard;
 	preserveUpdatedAt?: boolean;
 	refreshExecution?: boolean;
 	worker?: WorkerIntent;

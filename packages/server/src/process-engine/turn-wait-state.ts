@@ -73,6 +73,8 @@ export function deferTurnWaitStarts(
 			writeTurnWait(mutation, null);
 		return;
 	}
+	// Observed retries already ran this predicate against the guarded snapshot.
+	if (mutation.observedRetry) return;
 	if (mutation.waitForAdmission === previous?.id && previous?.turnId === start.turnId) return;
 	// Subsequent items belong to an already admitted mapped run. Explicit recovery still checks.
 	if (start.iteration && start.startKind === "selected_turn") return;
