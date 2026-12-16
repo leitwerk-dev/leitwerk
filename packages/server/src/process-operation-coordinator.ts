@@ -8,10 +8,13 @@ export interface ProcessOperationCoordinator {
 }
 
 /** @internal */
-export function createProcessOperationCoordinator(): ProcessOperationCoordinator {
+export function createProcessOperationCoordinator(): ProcessOperationCoordinator & {
+	hasPending(): boolean;
+} {
 	const tails = new Map<string, Promise<void>>();
 
 	return {
+		hasPending: () => tails.size > 0,
 		async runExclusive(instanceId, operation, onQueued) {
 			const previous = tails.get(instanceId);
 			if (previous) onQueued?.();

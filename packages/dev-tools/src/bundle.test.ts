@@ -43,6 +43,42 @@ export default { manifest: { id: 'x', version: '1' }, modelProviders: fixtureMod
 }
 
 describe("extension bundles", () => {
+	it("keeps installed host sources in configuration order and checks their versions", async () => {
+		const input = await fixture();
+		const output = path.join(input.root, "bundle");
+		await writeFile(
+			path.join(input.root, "config.yaml"),
+			"extension_loading:\n  sources: ['@leitwerk-dev/example-provider']\n",
+			{ flag: "a" },
+		);
+		// Use a private installation so no package is written through the fixture's node_modules link.
+		const config = path.join(input.root, "nested");
+		await mkdir(path.join(config, "node_modules/@leitwerk-dev/example-provider"), {
+			recursive: true,
+		});
+		await writeFile(path.join(config, "package.json"), "{}");
+		await writeFile(
+			path.join(config, "node_modules/@leitwerk-dev/example-provider/package.json"),
+			JSON.stringify({ name: "@leitwerk-dev/example-provider", version: "9.9.9" }),
+		);
+		await writeFile(
+			input.composition,
+			"version: 1\nworkspace_root: nested\nruntime_config: config.yaml\nextensions: [./extension]\n",
+		);
+		const bundle = await buildExtensionBundle(input.composition, output);
+		expect(bundle.sources.map((source) => source.packageName)).toEqual([
+			"@leitwerk-dev/example-provider",
+			"@example/path-extension",
+		]);
+		expect(bundle.hostPackages).toContainEqual({
+			name: "@leitwerk-dev/example-provider",
+			version: "9.9.9",
+		});
+		await expect(input.check(output)).rejects.toThrow(
+			"@leitwerk-dev/example-provider is not installed",
+		);
+	});
+
 	it("produces the same digest for equal inputs and preserves ordered provenance", async () => {
 		const first = await fixture();
 		const a = await buildExtensionBundle(first.composition, path.join(first.root, "one"));

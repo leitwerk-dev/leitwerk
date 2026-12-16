@@ -3,7 +3,11 @@ import { parseArgs } from "node:util";
 import { type DevelopmentCommand, runDevelopment } from "./development.js";
 
 try {
-	if (process.argv[2] === "bundle") {
+	if (process.argv[2] === "dev:test") {
+		await (await import("./remote/client.js")).runRemote(process.argv.slice(3));
+	} else if (process.argv[2] === "dev:upload" || process.argv[2] === "dev:runtime") {
+		await (await import("./remote/service.js")).runService(process.argv[2], process.argv.slice(3));
+	} else if (process.argv[2] === "bundle") {
 		await (await import("./bundle.js")).runBundleCli(process.argv.slice(3));
 	} else if (process.argv[2] === "bundle:check") {
 		await (await import("./bundle-check.js")).runBundleCheckCli(process.argv.slice(3));
@@ -43,7 +47,10 @@ try {
 		if (values.help || positionals.length === 0) {
 			console.info(`Usage: leitwerk-dev <command> [options]
 
-Commands: bundle, bundle:check, skills:prepare, skills:diff, skills:build, dev, build, typecheck, test:full, sandbox, api:check, api:report, core:status, core:use-local, core:use-release, benchmark:worker-startup
+Commands: bundle, bundle:check, skills:prepare, skills:diff, skills:build, dev, dev:test, build, typecheck, test:full, sandbox, api:check, api:report, core:status, core:use-local, core:use-release, benchmark:worker-startup
+
+dev:test [--url URL] [--once]     Push builds to a private development session
+dev:upload, dev:runtime           Run the two development Pod containers
 
 sandbox [--sandbox=NAME] [--llm=scripted|real] [--ui-port=N] [--backend-port=N] [reset]
                     Start a manifest-declared sandbox

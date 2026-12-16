@@ -1,5 +1,9 @@
 # Kubernetes deployment
 
+For a private session that runs a developer's compiled code with test credentials,
+use the separate [development chart](../../docs/admin/remote-development.md). The
+regular Leitwerk deployment has no code upload endpoint.
+
 This directory contains the Kubernetes packaging:
 
 - `../images/Dockerfile.server` builds the singleton server image.

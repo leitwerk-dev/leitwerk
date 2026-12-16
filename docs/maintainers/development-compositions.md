@@ -54,6 +54,42 @@ Without `--composition`, core commands validate only the public repository. Comp
 - Run `leitwerk-dev bundle:check DIRECTORY --config FILE` to boot-check a bundle with external configuration, disposable storage, and background services stopped.
 - Extension workspaces may define `leitwerk:before-test` and `leitwerk:after-typecheck` package hooks; see `packages/dev-tools/README.md`.
 
+## Remote development sessions
+
+The [development Pod](../admin/remote-development.md) runs `leitwerk-dev dev:upload` and `leitwerk-dev dev:runtime`. The uploader owns the writable revision cache. The launcher owns the application process, operator configuration and state. They communicate over a private Unix socket. A server crash leaves the upload endpoint available. The normal Leitwerk API has no deployment routes.
+
+Run `npm run dev:test` in this checkout to build local core with the extension sources in `leitwerk.yaml.example`. The default composition lives at `deploy/kubernetes/dev/leitwerk.composition.yaml`. Pass `-- --composition PATH` to select another manifest. In an [extension workspace](../extensions/development-setup.md#use-a-prepared-test-workspace), the same command follows the workspace's core selection.
+
+### Revision contents
+
+The client freezes built files in memory. Released mode uses the image's `@leitwerk-dev` packages. Local mode includes the compiled server, migrations, worker, UI and reachable core packages alongside the extensions. A workspace package contributes runtime metadata, `dist/` and declared Pi resources and skills. Portable dependencies use the files selected by npm with install scripts disabled. The exporter omits dotfiles, TypeScript, source maps and local configuration. Keep secrets out of build output and declared resources. Bundle or deduplicate dependencies with incompatible layouts or multiple versions. The Pod never installs dependencies.
+
+The version 1 manifest contains `base`, `mode`, ordered `sources` and a list of `files`. Each file declares a relative `node_modules/<package>/…` path, byte size, mode (0644 or 0755) and lowercase SHA-256 digest. The revision is the SHA-256 of the validated JSON with files sorted by path. Source order matters. Limits are 2 MiB of metadata, 8,192 files, 64 MiB per file and 256 MiB total. Files with conflicting paths, traversal, links or unsupported modes fail validation.
+
+### Private upload API
+
+Send the session grant in `Authorization: Bearer …` over HTTPS. Only loopback permits HTTP for tests. The client refuses redirects. All responses are JSON.
+
+| Request | Contract |
+| --- | --- |
+| `GET /v1/session` | Read the target, UI URL, default profile, base, grant expiry, active and previous revisions and current generation. |
+| `POST /v1/uploads` | Submit the manifest. HTTP 201 gives the upload `id`, `revision`, `expectedGeneration` and `missing` hashes. |
+| `PUT /v1/uploads/{id}/blobs/{sha256}` | Send one declared file as raw bytes with `Content-Length`. The uploader verifies length and digest before caching. Repeated PUTs are safe until check seals the upload. |
+| `GET /v1/uploads/{id}` | Read phase, missing hashes and filtered errors. Resume by sending only missing files. |
+| `POST /v1/uploads/{id}/check` | Seal a complete transfer, assemble and verify the revision, then preflight it. |
+| `POST /v1/uploads/{id}/activate` | Supply `revision` and `expectedGeneration` from the checked upload. A stale generation returns HTTP 409. |
+| `POST /v1/session/stop` | Supply the owned `expectedGeneration` to stop an idle server. Busy returns HTTP 423. |
+
+Check and activate return HTTP 202. Poll the upload until `checking` or `activating` finishes. A busy activation returns to `checked` with an error so it can be retried. After a lost response, read status before retrying. Abandoned uploads expire after 30 minutes. The cache keeps active and previous revisions. A renamed file can reuse cached bytes. Omitting a path removes it from the next tree.
+
+### Reload and recovery
+
+Only disposable children import a revision. The check boots the candidate on temporary storage, using an SQLite backup when a database exists. It verifies HTTP health with background services stopped. A failed import, registration or schema check leaves the previous server and its worker files untouched.
+
+At activation the serving child briefly blocks new browser requests and checks pending mutations, pollers, launches, processes, leases and session transfers. The watcher retries while busy. When idle, the launcher stops the old process, starts the checked revision on the same storage and waits for `/api/ready` and the UI listener. This causes a short interruption. A startup failure triggers a fresh compatibility check of the previous revision against the current database before recovery. No database or external write is rolled back. If recovery fails, the launcher leaves the session stopped.
+
+Preflight cannot exercise a new worker or every turn. Start a fresh process after applying a change. Check turn failures and external writes before explicitly retrying. Filtered status reports the failed stage, exception class and location in an uploaded file when available. Application output, host paths and stacks stay out of the upload protocol.
+
 ## Source sandboxes
 
 `npm run dev:sandbox` runs the public source sandbox without provider credentials (`sandbox/README.md`). Custom compositions implement `SandboxCompositionFactory` from `@leitwerk-dev/dev-sandbox` (`packages/dev-sandbox/README.md`) to supply catalogs, scripted Pi behavior, controls, and provider fixtures without placing extension code in `packages/`.

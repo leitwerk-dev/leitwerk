@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { createHash, type Hash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import * as extensionRuntime from "@leitwerk-dev/extension-runtime";
 import { loadConfig } from "@leitwerk-dev/server";
 import { loadWorkspaceComposition } from "./composition.js";
@@ -10,6 +8,7 @@ import {
 	packageDirectory,
 	readJson,
 	readWorkspacePackage,
+	selectedFiles,
 	type WorkspacePackage,
 } from "./workspace.js";
 
@@ -39,21 +38,6 @@ function packagePath(root: string, name: string, workspace: Map<string, Workspac
 	const local = workspace.get(name);
 	if (local) return local.dir;
 	return packageDirectory(name, root);
-}
-
-const run = promisify(execFile);
-
-async function selectedFiles(root: string): Promise<string[]> {
-	const { stdout } = await run("npm", ["pack", ".", "--dry-run", "--json", "--ignore-scripts"], {
-		cwd: root,
-		env: {
-			...process.env,
-			PATH: [path.dirname(process.execPath), process.env.PATH].join(path.delimiter),
-		},
-		maxBuffer: 16 * 1024 * 1024,
-	});
-	const [pack] = JSON.parse(stdout) as Array<{ files: Array<{ path: string }> }>;
-	return pack.files.map((file) => file.path).sort();
 }
 
 async function copyPackage(
@@ -103,7 +87,14 @@ export async function buildExtensionBundle(
 	for (const source of sourceList) {
 		const resolved =
 			path.isAbsolute(source) || source.startsWith(".") ? path.resolve(configDir, source) : null;
-		if (!resolved) continue;
+		if (!resolved) {
+			const manifest = readWorkspacePackage(
+				packagePath(composition.workspaceRoot, source, workspace),
+			);
+			roots.push(manifest);
+			sourceRecords.push({ source, packageName: manifest.name, path: source });
+			continue;
+		}
 		const manifest = readWorkspacePackage(resolved);
 		roots.push(manifest);
 		const relative = path.relative(composition.manifestDir, resolved).split(path.sep).join("/");
@@ -116,7 +107,11 @@ export async function buildExtensionBundle(
 	const packages = new Map<string, PackageRecord>();
 	const hosts = new Set<string>();
 	const visit = (entry: PackageRecord) => {
-		if (packages.has(entry.name) || hostPackage(entry.name)) return;
+		if (hostPackage(entry.name)) {
+			hosts.add(entry.name);
+			return;
+		}
+		if (packages.has(entry.name)) return;
 		packages.set(entry.name, entry);
 		for (const dependency of Object.keys({
 			...entry.dependencies,

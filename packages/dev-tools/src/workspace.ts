@@ -1,6 +1,26 @@
+import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { promisify } from "node:util";
+
+/** Ask npm which files a package distributes without running its lifecycle scripts. @internal */
+export async function selectedFiles(root: string): Promise<string[]> {
+	const { stdout } = await promisify(execFile)(
+		"npm",
+		["pack", ".", "--dry-run", "--json", "--ignore-scripts"],
+		{
+			cwd: root,
+			env: {
+				...process.env,
+				PATH: [path.dirname(process.execPath), process.env.PATH].join(path.delimiter),
+			},
+			maxBuffer: 16 * 1024 * 1024,
+		},
+	);
+	const [pack] = JSON.parse(stdout) as Array<{ files: Array<{ path: string }> }>;
+	return pack.files.map((file) => file.path).sort();
+}
 
 /** Expand literal package paths and trailing /* workspace patterns. @internal */
 export function listWorkspacePackageDirs(
@@ -59,7 +79,8 @@ export function readJson<T = PackageManifest>(file: string): T {
 	return JSON.parse(readFileSync(file, "utf8"));
 }
 
-function isPackageName(name: unknown): name is string {
+/** @internal */
+export function isPackageName(name: unknown): name is string {
 	return (
 		typeof name === "string" &&
 		/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(name) &&

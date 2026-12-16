@@ -1,0 +1,115 @@
+{{- $name := include "dev.name" . -}}
+{{- if and .Values.uiHost (eq .Values.uiHost .Values.uploadHost) }}{{ fail "Use separate UI and upload hosts" }}{{ end -}}
+{{- if and .Values.grant.sha256 (not (regexMatch "^[a-f0-9]{64}$" .Values.grant.sha256)) }}{{ fail "Provide only the SHA-256 digest in grant.sha256" }}{{ end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "dev.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "dev.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dev.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: uploader
+          image: {{ required "Set image to the development image" .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["dev:upload"]
+          securityContext:
+            {{- include "dev.security" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.uploader | nindent 12 }}
+          ports:
+            - name: upload
+              containerPort: 8090
+          env:
+            {{- include "dev.env" . | nindent 12 }}
+            - name: LEITWERK_DEV_TOKEN_SHA256
+              value: {{ required "Set grant.sha256" .Values.grant.sha256 | quote }}
+            - name: LEITWERK_DEV_EXPIRES_AT
+              value: {{ required "Set grant.expiresAt" .Values.grant.expiresAt | quote }}
+            - name: LEITWERK_DEV_TARGET
+              value: {{ required "Set target to describe the scratch destination" .Values.target | quote }}
+          # The probe checks the control socket even when no build is running.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: upload
+            periodSeconds: 3
+          volumeMounts:
+            - name: releases
+              mountPath: /app/dev
+            - name: control
+              mountPath: /control
+              readOnly: true
+        - name: runtime
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["dev:runtime"]
+          securityContext:
+            {{- include "dev.security" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources.runtime | nindent 12 }}
+          ports:
+            - name: ui
+              containerPort: 5173
+          env:
+            {{- include "dev.env" . | nindent 12 }}
+            - name: LEITWERK_CONFIG_PATH
+              value: /etc/leitwerk/leitwerk.yaml
+            - name: HOME
+              value: /tmp
+            - name: LEITWERK_DEV_AUTHENTICATED_GATEWAY
+              value: {{ ternary "1" "0" .Values.authenticatedGateway | quote }}
+          envFrom:
+            - secretRef:
+                name: {{ required "Set runtimeSecret" .Values.runtimeSecret | quote }}
+          volumeMounts:
+            - name: releases
+              mountPath: /app/dev
+              readOnly: true
+            - name: control
+              mountPath: /control
+            - name: config
+              mountPath: /etc/leitwerk
+              readOnly: true
+            - name: data
+              mountPath: /state
+            - name: scratch
+              mountPath: /tmp
+      volumes:
+        - name: releases
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: control
+          emptyDir: {}
+        - name: scratch
+          emptyDir: {}
+        - name: config
+          secret:
+            secretName: {{ required "Set configSecret" .Values.configSecret | quote }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.storage.existingClaim | default $name | quote }}

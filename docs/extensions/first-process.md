@@ -6,7 +6,7 @@ Create a process that drafts a response, pauses so you can read it, and complete
 draft → review → completed
 ```
 
-You’ll need a running Leitwerk with an available model. Follow the [live-model setup](../admin/local-quickstart.md) if you have a Leitwerk checkout. To work without a checkout, follow [Development setup](development-setup.md#start-with-released-packages) and then go to [Run your process](#run-your-process).
+You’ll need a running Leitwerk with an available model. Follow the [live-model setup](../admin/local-quickstart.md) for a local checkout. For a standalone workspace or a [private test session](development-setup.md#use-a-prepared-test-workspace), follow [Development setup](development-setup.md#start-with-released-packages) and then go to [Run your process](#run-your-process).
 
 ## Add the process to a checkout
 

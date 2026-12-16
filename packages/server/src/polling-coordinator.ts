@@ -8,6 +8,7 @@ export interface PollingLogger {
 
 /** @internal */
 export interface PollingCoordinator extends PollingServiceLike {
+	hasRunning(): boolean;
 	start(): void;
 	stop(): Promise<void>;
 }
@@ -16,8 +17,10 @@ export interface PollingCoordinator extends PollingServiceLike {
 export function createPollingCoordinator(logger: PollingLogger): PollingCoordinator {
 	const loops = new Map<string, { start(): void; stop(): Promise<void> }>();
 	let sealed = false;
+	let pending = 0;
 
 	return {
+		hasRunning: () => pending > 0,
 		create(registration) {
 			const id = registration.id.trim();
 			if (!id) throw new Error("Polling registration id must not be empty");
@@ -30,11 +33,13 @@ export function createPollingCoordinator(logger: PollingLogger): PollingCoordina
 
 			async function poll() {
 				if (running) return running;
+				pending++;
 				try {
 					running = registration.pollOnce();
 					return await running;
 				} finally {
 					running = undefined;
+					pending--;
 				}
 			}
 

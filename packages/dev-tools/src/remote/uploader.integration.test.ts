@@ -1,0 +1,170 @@
+import { randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { request } from "node:http";
+import path from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { testWorkspace } from "../../test-workspace.js";
+import { type Controller, listen } from "./http.js";
+import { DeploymentError, parseManifest, type RuntimeState, sha256 } from "./protocol.js";
+import { DeploymentClient } from "./transport.js";
+import { uploadService } from "./uploader.js";
+
+function build(script: string, extra?: string) {
+	const entries = [
+		["package.json", "{}"],
+		["dist/index.js", script],
+	];
+	if (extra) entries.push(["dist/old.js", extra]);
+	const files = entries.map(([relative, body]) => ({
+		path: `node_modules/example/${relative}`,
+		sha256: sha256(body),
+		size: Buffer.byteLength(body),
+		mode: 0o644,
+	}));
+	return {
+		manifest: parseManifest(
+			{ version: 1, base: "test", mode: "release", sources: ["example"], files },
+			"test",
+		),
+		blobs: new Map(entries.map(([, body]) => [sha256(body), Buffer.from(body)])),
+	};
+}
+
+async function fixture(expiresAt = new Date(Date.now() + 60_000).toISOString()) {
+	const { root } = testWorkspace();
+	const token = randomUUID();
+	const state: RuntimeState = {
+		generation: randomUUID(),
+		profile: "test",
+		active: null,
+		previous: null,
+	};
+	let busy = false;
+	const controller: Controller = {
+		status: async () => state,
+		check: async () => state,
+		async activate(revision) {
+			if (busy) throw new DeploymentError(423, "Busy");
+			state.previous = state.active;
+			state.active = revision;
+			state.generation = randomUUID();
+			return state;
+		},
+		stop: async () => state,
+	};
+	const app = await uploadService(
+		{
+			root,
+			base: "test",
+			target: "test",
+			uiUrl: "https://ui.test",
+			tokenHash: sha256(token),
+			expiresAt,
+		},
+		controller,
+	);
+	await listen(app, { host: "127.0.0.1", port: 0 });
+	onTestFinished(() => app.close());
+	const address = app.address();
+	if (!address || typeof address === "string") throw new Error("Missing port");
+	const url = `http://127.0.0.1:${address.port}`;
+	const api = (route: string, method = "GET", body?: unknown) =>
+		fetch(`${url}/v1/${route}`, {
+			method,
+			headers: { authorization: `Bearer ${token}` },
+			body: typeof body === "string" ? body : JSON.stringify(body),
+		});
+	return {
+		root,
+		api,
+		url,
+		token,
+		client: new DeploymentClient(url, token),
+		markBusy: (value: boolean) => {
+			busy = value;
+		},
+	};
+}
+
+it("requires a deployment grant before exposing session state or accepting a manifest", async () => {
+	const { url } = await fixture();
+	expect((await fetch(`${url}/v1/session`)).status).toBe(401);
+	expect((await fetch(`${url}/v1/uploads`, { method: "POST", body: "{}" })).status).toBe(401);
+	const expired = await fixture(new Date(0).toISOString());
+	await expect(expired.client.session()).rejects.toMatchObject({ status: 401 });
+});
+
+it("resumes verified files, rejects unknown or corrupt bytes and keeps the previous tree intact", async () => {
+	const { client, root, api } = await fixture();
+	const first = await client.push(build("a", "old"));
+	if (!first) throw new Error("Missing upload");
+	await client.activate(first);
+	const change = build("b");
+	const offer = await api("uploads", "POST", change.manifest);
+	const { id, missing, revision, expectedGeneration } = await offer.json();
+	expect(missing).toEqual([sha256("b")]);
+	const route = `uploads/${id}`;
+	expect((await api(`${route}/blobs/${sha256("x")}`, "PUT", "x")).status).toBe(404);
+	const blob = `${route}/blobs/${sha256("b")}`;
+	expect((await api(blob, "PUT", "c")).status).toBe(422);
+	expect((await api(blob, "PUT", "different length")).status).toBe(422);
+	expect((await api(`${route}/check`, "POST", {})).status).toBe(409);
+	expect((await api(`${route}/activate`, "POST", { revision, expectedGeneration })).status).toBe(
+		409,
+	);
+	expect((await api(blob, "PUT", "b")).ok).toBe(true);
+	expect((await api(blob, "PUT", "b")).ok).toBe(true);
+	expect(await (await api(route)).json()).toMatchObject({ missing: [], active: first.revision });
+	const prepared = await client.push(change);
+	if (!prepared) throw new Error("Missing upload");
+	expect((await api(`uploads/${prepared.id}/blobs/${sha256("b")}`, "PUT", "b")).status).toBe(409);
+	await client.activate(prepared);
+	const asset = (digest: string) =>
+		readFile(path.join(root, "revisions", digest, "node_modules/example/dist/old.js"), "utf8");
+	expect(await asset(first.revision)).toBe("old");
+	await expect(asset(revision)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("keeps completed files and discards a partial request across a disconnect", async () => {
+	const { api, root, token, url } = await fixture();
+	const { manifest } = build("incomplete");
+	const { id } = await (await api("uploads", "POST", manifest)).json();
+	const route = `uploads/${id}`;
+	const content = sha256("incomplete");
+	expect((await api(`${route}/blobs/${sha256("{}")}`, "PUT", "{}")).ok).toBe(true);
+	const interrupted = request(`${url}/v1/${route}/blobs/${content}`, {
+		method: "PUT",
+		headers: { authorization: `Bearer ${token}`, "content-length": 10 },
+	});
+	interrupted.on("error", () => {});
+	const incoming = () => readdir(path.join(root, "incoming"));
+	try {
+		interrupted.write("inco");
+		await vi.waitFor(async () => expect(await incoming()).toHaveLength(1));
+	} finally {
+		interrupted.destroy();
+	}
+	await vi.waitFor(async () => expect(await incoming()).toEqual([]));
+	expect((await (await api(route)).json()).missing).toEqual([content]);
+	expect((await api(`${route}/check`, "POST")).status).toBe(409);
+	const resumed = await (await api("uploads", "POST", manifest)).json();
+	expect(resumed.missing).toEqual([content]);
+	expect((await api(`uploads/${resumed.id}/blobs/${content}`, "PUT", "incomplete")).ok).toBe(true);
+	expect((await api(`uploads/${resumed.id}/check`, "POST")).status).toBe(202);
+	await vi.waitFor(async () =>
+		expect((await (await api(`uploads/${resumed.id}`)).json()).phase).toBe("checked"),
+	);
+});
+
+it("keeps a busy candidate retryable and prevents an older check from taking over", async () => {
+	const { client, markBusy } = await fixture();
+	const first = await client.push(build("one"));
+	const next = await client.push(build("two"));
+	if (!first || !next) throw new Error("Missing upload");
+	markBusy(true);
+	await expect(client.activate(next)).rejects.toMatchObject({ status: 423 });
+	markBusy(false);
+	await client.activate(next);
+	await expect(client.activate(first)).rejects.toMatchObject({ status: 409 });
+	expect((await client.session()).active).toBe(next.revision);
+});

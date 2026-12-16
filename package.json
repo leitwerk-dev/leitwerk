@@ -23,6 +23,7 @@
 	},
 	"scripts": {
 		"dev": "node --conditions=source --import ./scripts/pi-source-conditions.mjs --import tsx scripts/dev-supervisor.ts",
+		"dev:test": "node --conditions=source --import ./scripts/pi-source-conditions.mjs --import tsx packages/dev-tools/src/cli.ts dev:test",
 		"dev:server:source": "node --conditions=source --import ./scripts/pi-source-conditions.mjs --import tsx scripts/dev-server-source.ts",
 		"dev:server:dist": "node --import tsx scripts/dev-server-dist.ts",
 		"dev:parity": "npm run parity:build && LEITWERK_RUNTIME_LANE=dist concurrently --kill-others-on-fail --names runtime,server,ext-ui,ui \"npm:dev:runtime\" \"npm:dev:server:dist\" \"npm:dev:ext-ui\" \"npm:dev:ui\"",

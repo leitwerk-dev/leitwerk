@@ -1,0 +1,31 @@
+{{- if .Values.ingress.enabled }}
+{{- range $port, $host := dict "ui" .Values.uiHost "upload" .Values.uploadHost }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "dev.name" $ }}-{{ $port }}
+  labels:
+    {{- include "dev.labels" $ | nindent 4 }}
+  {{- with index $.Values.ingress (printf "%sAnnotations" $port) }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ required "Set the private ingress.className" $.Values.ingress.className | quote }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ required "Set ingress.tlsSecret" $.Values.ingress.tlsSecret | quote }}
+  rules:
+    - host: {{ required (printf "Set %sHost" $port) $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "dev.name" $ }}
+                port:
+                  name: {{ $port }}
+{{- end }}
+{{- end }}

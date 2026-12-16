@@ -1,6 +1,8 @@
 # Development setup
 
-Use released npm packages to build and run an extension in its own workspace. You’ll need macOS or Linux with Node.js 26, npm, OpenSSL, and access to an LLM provider. This example uses an OpenAI API key. See [Models & gateways](../admin/models.md) for other providers.
+Build your extension on macOS or Linux with Node.js 26 and npm. If your team keeps credentials in the test environment, set up the workspace below and [run the extension there](#use-a-prepared-test-workspace). You need the private upload URL and a short-lived deployment grant.
+
+For the local example, you’ll also need OpenSSL and an OpenAI API key. See [Models & gateways](../admin/models.md) for other providers.
 
 ## Start with released packages
 
@@ -20,6 +22,7 @@ Save this as the root `package.json`. Replace `0.4.0` in both manifests with the
   "workspaces": ["extensions/*"],
   "scripts": {
     "dev": "leitwerk-dev dev",
+    "dev:test": "leitwerk-dev dev:test",
     "build": "leitwerk-dev build",
     "core:use-local": "leitwerk-dev core:use-local",
     "core:status": "leitwerk-dev core:status",
@@ -80,7 +83,7 @@ Save these compiler options as `extensions/first-process/tsconfig.json`.
 
 Download [first-process.ts](../examples/first-process.ts) and save it as `extensions/first-process/src/index.ts`.
 
-## Configure the local runtime
+## Choose the extension to run
 
 Save this as `leitwerk.composition.yaml` in the workspace root. The development command adds the extension in the composition to the ones listed in the runtime configuration.
 
@@ -91,7 +94,42 @@ extensions:
   - ./extensions/first-process
 ```
 
-Save this as `leitwerk.yaml` in the workspace root. Choose an OpenAI model ID available to your account.
+## Use a prepared test workspace
+
+Ask the operator of a [development session](../admin/remote-development.md) for the matching release, upload URL and grant file. Keep the grant outside your checkout and readable only by you. It authorizes code execution with the session's permissions. You can work without a provider key, SSH or Kubernetes access.
+
+Save this minimal `leitwerk.yaml` next to the composition. The client reads just the list of extension sources from this file. The remote server supplies the model profiles, credentials and storage.
+
+```yaml
+extension_loading:
+  sources:
+    - "@leitwerk-dev/models"
+```
+
+Install the workspace once with `npm install`. In a checkout with a committed lockfile use `npm ci`. Set the two values for your session and run the watcher.
+
+```sh
+export LEITWERK_DEV_URL=https://alice-upload.test.example.com
+export LEITWERK_DEV_TOKEN_FILE="$HOME/.config/leitwerk/alice.grant"
+npm run dev:test
+```
+
+If your installed `leitwerk-dev` predates this command, use a matching Leitwerk checkout with `npm ci` already run. From that checkout, run `npm run dev:test -- --workspace /path/to/leitwerk-extensions` with the same environment variables. Both directories stay on your machine.
+
+1. Check the printed target, model profile and UI address. The command builds from your working files, including uncommitted changes. It sends a manifest and uploads only the compiled files and runtime resources the session lacks. An empty session starts automatically after the first successful check.
+2. Open the private UI when the terminal prints `Ready`. Select **Start a process** → **First Process**, enter a short prompt and read the draft in the **Chronicle**. Leave it at review.
+3. Edit the prompt in `extensions/first-process/src/index.ts` and save. When the terminal prints `Checked`, press **Enter** to apply the change. The server waits for running turns to finish. Saving again while it waits replaces the pending change. Refresh the UI after the restart and run a fresh process with the same input. The first draft stays in history.
+4. Press **Ctrl+C** to stop watching. If this watcher activated the serving revision, it waits for idle and stops that server. Session data stays on the test host. Use `npm run dev:test -- --once` to apply once while idle and leave the server running.
+
+A compile error stops the push. A bad import, such as reading a property on `undefined` during setup, fails the remote check and leaves the running revision in place. Correct the code and save again. An error that only happens inside a turn appears in the Chronicle. After fixing and applying the code, use **Retry** to run that turn again. Reloading never replays it automatically.
+
+If the connection drops, press **Enter** again to retry. The session reuses files it has already verified. If your grant has expired, obtain a fresh one and restart the command. An expired grant leaves the running server in place.
+
+For joint development, [select local core](#optional-local-core) and run the same `npm run dev:test` command. Changes to the server, worker, UI and their core packages travel with the extension. The Pod needs matching platform dependencies. Ask the operator for an updated image when those change. To work directly in a core checkout, see [remote development sessions](../maintainers/development-compositions.md#remote-development-sessions).
+
+## Configure the local runtime
+
+For a local run, save this as `leitwerk.yaml` in the workspace root. Choose an OpenAI model ID available to your account.
 
 ```yaml
 server:
@@ -181,11 +219,11 @@ npm run build
 
 You can switch back at any time. The checkout and your work stay on disk. Ordinary development commands never clone, fetch or switch dependency modes implicitly.
 
-## Reload behavior
+## Local reload behavior {#reload-behavior}
 
-- **Standalone released mode (`leitwerk-dev dev`):** Runs in the `dist` runtime lane. On file changes, it rebuilds workspace extensions; build failures keep the running backend up, and successful builds stop and restart the backend with the rebuilt artifacts.
-- **Core source mode (`npm run dev` / local core):** Watches TypeScript sources directly. Runtime edits pass an import and Fastify readiness preflight before replacing the backend; a failed preflight leaves the healthy backend running. Configuration or extension-metadata changes restart the session.
+- **Released packages** (`leitwerk-dev dev`) rebuild workspace extensions and check the built candidate on disposable storage before restarting the backend. A failed build or preflight keeps the previous backend running. A new worker can still load changed files from `dist`. Fix the error and wait for a successful reload before launching more work.
+- **Core source mode** (`npm run dev` in core or a selected local checkout) watches TypeScript directly. Runtime edits pass an import and Fastify readiness check before replacing the backend. Configuration or extension metadata changes restart the session.
 
-Local workers load composed source roots directly. Docker and Kubernetes workers do not read host source paths; package built extension artifacts into worker images for isolated runners.
+Restarting during a turn can interrupt it. Check the Chronicle before retrying. Docker and Kubernetes workers need the same built extension files at matching paths in their images.
 
 For core-maintainer compositions, sandboxes, and API reports, see [Development compositions](../maintainers/development-compositions.md).

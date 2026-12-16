@@ -187,6 +187,8 @@ export interface AppOptions {
 	};
 	/** Local runner spawn seam for tests/dev only. @public */
 	localWorkerSpawnImpl?: typeof spawn;
+	/** Private local-worker endpoint when a separate gateway owns the browser origin. @internal */
+	localWorkerServerUrl?: string;
 	/** Test seam shared by local Docker admission and worker startup. @public */
 	localWorkerDockerPreflightImpl?: (timeoutMs: number) => Promise<void>;
 	/** Credential-store seam. Declared credential providers default unavailable until it is wired. @internal */
@@ -238,6 +240,8 @@ export interface AppContext {
 	close(): Promise<void>;
 	/** @internal */
 	isReady(): boolean;
+	/** With browser mutations fenced, pause pollers for an immediate development shutdown. @internal */
+	pauseForDevelopmentReload?(): Promise<boolean>;
 }
 
 function createConfiguredDatabase(config: LeitwerkConfig): LeitwerkDb {
@@ -946,7 +950,10 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			repos: baseDeps,
 			limits: sessionTransferLimits,
 		});
-		const supervisorConfig = config;
+		const supervisorConfig =
+			config.workers.runner === "local" && opts.localWorkerServerUrl
+				? { ...config, server: { ...config.server, base_url: opts.localWorkerServerUrl } }
+				: config;
 		const runnerRuntime = await createConfiguredWorkerRunnerRuntime({
 			config: supervisorConfig,
 			webSocketIpc: workerWebSocketIpc,
@@ -1479,6 +1486,29 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			listen: lifecycle.listen,
 			close: lifecycle.close,
 			isReady: lifecycle.isReady,
+			async pauseForDevelopmentReload() {
+				const busy = () =>
+					!lifecycle.isReady() ||
+					polling.hasRunning() ||
+					processOperations.hasPending() ||
+					repos.launchRuns.listIncomplete().length > 0 ||
+					repos.processes
+						.listAll()
+						.some((p) => p.lifecycleStatus === "active" || p.lifecycleStatus === "discovered") ||
+					repos.leases.listActive().some((lease) => lease.state !== "idle") ||
+					repos.sessionTransfers.listActive().length > 0;
+				if (busy()) return false;
+				// Stop scheduling synchronously, then recheck in case other work started.
+				try {
+					await polling.stop();
+					if (!busy()) return true;
+				} catch (error) {
+					polling.start();
+					throw error;
+				}
+				polling.start();
+				return false;
+			},
 		};
 	} catch (error) {
 		const errors = [

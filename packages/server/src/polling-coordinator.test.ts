@@ -77,6 +77,7 @@ describe("polling coordinator", () => {
 			const second = poller.poll();
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(pollOnce).toHaveBeenCalledTimes(1);
+			expect(coordinator.hasRunning()).toBe(true);
 
 			const stopped = vi.fn();
 			const stopping = coordinator.stop().then(stopped);
@@ -86,6 +87,7 @@ describe("polling coordinator", () => {
 			await expect(first).resolves.toBe(result);
 			await expect(second).resolves.toBe(result);
 			await stopping;
+			expect(coordinator.hasRunning()).toBe(false);
 			if (start === "timer") {
 				expect(log.warn).toHaveBeenCalledExactlyOnceWith(
 					{ pollerId: "work-queue", durationMs: 2_000, result },
