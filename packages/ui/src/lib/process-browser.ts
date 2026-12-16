@@ -80,6 +80,7 @@ interface ProcessBrowserItemBase {
 	processDisplayName: string;
 	statusFilter: Exclude<ProcessBrowserStatusFilter, "all">;
 	statusDetail: string;
+	needsRecovery: boolean;
 	initialPrompt: string | null;
 	createdAt: string | null;
 	updatedAt: string | null;
@@ -129,6 +130,7 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 			processDisplayName: item.processDisplayName?.trim() || formatDefinition(item.processId),
 			statusFilter: statusFilterForProcess(item),
 			statusDetail: statusLine(item),
+			needsRecovery: item.lifecycleStatus === "error",
 			initialPrompt: item.initialPromptPreview,
 			createdAt: item.createdAt,
 			updatedAt: item.updatedAt,
@@ -142,6 +144,14 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 		};
 	}
 	const item = entry.item;
+	const blocked = item.status === "blocked";
+	const status = blocked ? "Blocked" : "Scheduled";
+	const detail =
+		item.kind === "action"
+			? `${status} action · ${item.actionLabel}`
+			: item.scheduleKind === "cron" && !blocked
+				? "Recurring scheduled start"
+				: `${status} start`;
 	return {
 		id: item.id,
 		kind: "future",
@@ -151,13 +161,9 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 			item.kind === "launch"
 				? item.launcherLabel || formatDefinition(item.processId)
 				: formatDefinition(item.processId),
-		statusFilter: "scheduled",
-		statusDetail:
-			item.kind === "action"
-				? `Scheduled action · ${item.actionLabel}`
-				: item.scheduleKind === "cron"
-					? "Recurring scheduled start"
-					: "Scheduled start",
+		statusFilter: blocked ? "needs_attention" : "scheduled",
+		statusDetail: detail,
+		needsRecovery: blocked,
 		initialPrompt: item.initialPromptPreview,
 		createdAt: null,
 		updatedAt: item.nextRunAt,

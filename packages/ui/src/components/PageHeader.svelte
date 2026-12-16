@@ -88,7 +88,7 @@ let {
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-family: var(--font-display);
-		font-size: clamp(1.12rem, 1rem + 0.45vw, 1.42rem);
+		font-size: clamp(var(--type-title-md), 1.15rem + 0.4vw, var(--type-title-lg));
 		line-height: 1.08;
 		font-weight: 650;
 		letter-spacing: -0.012em;
@@ -124,7 +124,6 @@ let {
 		}
 
 		h1 {
-			font-size: 1.02rem;
 			line-height: 1.16;
 			white-space: normal;
 		}
@@ -141,6 +140,7 @@ let {
 		}
 
 		.page-header[data-mobile-layout="compact"] h1 {
+			font-size: 1.02rem;
 			white-space: nowrap;
 		}
 	}

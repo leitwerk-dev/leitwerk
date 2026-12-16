@@ -118,14 +118,14 @@ $effect(() => {
 		--chronicle-border-strong: #aeb7c2;
 		--chronicle-text: #18212b;
 		--chronicle-text-muted: #4c5968;
-		--chronicle-text-faint: #687483;
+		--chronicle-text-faint: #526274;
 		--chronicle-text-on-accent: #ffffff;
 		--chronicle-accent: #2f61b7;
 		--chronicle-accent-soft: rgba(47, 97, 183, 0.12);
 		--chronicle-link: color-mix(in srgb, var(--chronicle-text) 66%, var(--chronicle-accent) 34%);
-		--chronicle-success: #157a52;
+		--chronicle-success: #126a48;
 		--chronicle-success-surface: color-mix(in srgb, white 90%, var(--chronicle-success) 10%);
-		--chronicle-attention: #a76313;
+		--chronicle-attention: #92530d;
 		--chronicle-danger: #a83a32;
 		--chronicle-danger-surface: color-mix(in srgb, white 88%, var(--chronicle-danger) 12%);
 		--chronicle-danger-surface-soft: color-mix(in srgb, white 92%, var(--chronicle-danger) 8%);
@@ -225,6 +225,11 @@ $effect(() => {
 	:global(textarea),
 	:global(select) {
 		font: inherit;
+	}
+
+	:global(:where(input, textarea)::placeholder) {
+		color: var(--chronicle-text-faint);
+		opacity: 1;
 	}
 
 	:global(:where(a, button, input, textarea, select, summary, [tabindex]):focus-visible) {

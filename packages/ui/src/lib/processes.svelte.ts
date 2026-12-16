@@ -264,10 +264,14 @@ export async function loadProcessBrowse(
 	request: ProcessBrowseRequest = {},
 	options: { append?: boolean } = {},
 ) {
-	if (!options.append) {
+	if (options.append) {
+		// During search debounce, the displayed page still belongs to the old request.
+		const { loading, error, pagination } = get(browseState);
+		if (request !== activeBrowseRequest || loading || error || !pagination?.hasMore) return;
+		request = { ...request, offset: get(browseItems).length };
+	} else {
 		browseReload.clear();
-		activeBrowseRequest = { ...request };
-		delete activeBrowseRequest.offset;
+		activeBrowseRequest = request;
 	}
 	const gen = browseGuard.next();
 	browseState.update((state) => ({ ...state, loading: true, error: null }));
@@ -293,12 +297,9 @@ export async function loadProcessBrowse(
 		if (browseGuard.isStale(gen)) return;
 		browseState.update((state) => ({
 			...state,
+			loading: false,
 			error: err instanceof Error ? err.message : "Couldn't browse processes",
 		}));
-	} finally {
-		if (!browseGuard.isStale(gen)) {
-			browseState.update((state) => ({ ...state, loading: false }));
-		}
 	}
 }
 

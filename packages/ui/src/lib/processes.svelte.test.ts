@@ -147,6 +147,34 @@ afterEach(() => {
 });
 
 describe("active process browse WebSocket refreshes", () => {
+	it("does not append to a previous filter during or after a failed replacement", async () => {
+		const previous = makeBrowseResponse({ items: [{ kind: "process", item: makeOverview() }] });
+		previous.pagination.hasMore = true;
+		browseResponses.push(previous);
+		const all = { status: "all" };
+		await loadProcessBrowse(all);
+
+		const next = { status: "running" };
+		// A new search can still be waiting for its debounce timer.
+		await loadProcessBrowse(next, { append: true });
+		fetchMock.mockRejectedValueOnce(new Error("Filter unavailable"));
+		const loading = loadProcessBrowse(next);
+		const append = () => loadProcessBrowse(next, { append: true });
+		await append();
+		await loading;
+		await append();
+		expect(browseFetches()).toHaveLength(2);
+		expect(get(browseState).error).toContain("Filter unavailable");
+		expect(get(browseItems)).toEqual(previous.items);
+
+		const second = { kind: "process" as const, item: makeOverview({ instanceId: "agt_2" }) };
+		browseResponses.push(previous, makeBrowseResponse({ items: [second] }));
+		await loadProcessBrowse(all);
+		await loadProcessBrowse(all, { append: true });
+		expect(browseFetches().at(-1)).toContain("offset=1");
+		expect(get(browseItems)).toEqual([...previous.items, second]);
+	});
+
 	it("refreshes rows, pagination, and facets for process.created", async () => {
 		const created = makeOverview({ instanceId: "agt_created", title: "Created review" });
 		browseResponses.push(

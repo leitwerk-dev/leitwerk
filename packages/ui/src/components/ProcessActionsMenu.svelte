@@ -352,7 +352,7 @@ function handleDownloadSession() {
 		<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
 			<circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" />
 		</svg>
-		<span class:sr-only={presentation === "sheet"} class="menu-trigger-label">More actions</span>
+		<span class:sr-only={presentation !== "default"} class="menu-trigger-label">More actions</span>
 	</button>
 
 	{#if useListPopover || menuOpen}
@@ -456,7 +456,19 @@ function handleDownloadSession() {
 		position: relative;
 	}
 
-	.process-actions-menu[data-presentation="sheet"] .menu-trigger {
+	.process-actions-menu[data-presentation="list"] .menu-trigger {
+		color: var(--chronicle-text-muted);
+		border-color: transparent;
+		background: transparent;
+	}
+
+	.process-actions-menu[data-presentation="list"] .menu-trigger:is(:hover, [aria-expanded="true"]) {
+		color: var(--chronicle-text);
+		background: var(--chronicle-panel-muted);
+		border-color: var(--chronicle-border);
+	}
+
+	.process-actions-menu:not([data-presentation="default"]) .menu-trigger {
 		width: 44px;
 		min-height: 44px;
 		padding: 0;
@@ -648,8 +660,8 @@ function handleDownloadSession() {
 	}
 
 	@media (max-width: 720px) {
-		.process-actions-menu:not([data-presentation="sheet"]),
-		.process-actions-menu:not([data-presentation="sheet"]) .menu-trigger {
+		.process-actions-menu[data-presentation="default"],
+		.process-actions-menu[data-presentation="default"] .menu-trigger {
 			width: 100%;
 		}
 	}

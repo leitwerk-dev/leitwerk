@@ -29,8 +29,13 @@ test("keeps the last row's actions reachable outside the list", async ({ page, l
 	const results = page.locator('[data-section="process-browser-results"]');
 
 	// At each width, opening the menu focuses Retry without scrolling the results.
-	for (const width of [1440, 1024, 390]) {
+	for (const width of [1440, 1121, 1024, 390, 320]) {
 		await page.setViewportSize({ width, height: 800 });
+		await expect(page.getByRole("button", { name: /^(Sort by )?Timeline/ })).toBeVisible();
+		const time = await box(results.locator(".time-cell").last());
+		const actions = await box(trigger);
+		expect(time.x + time.width).toBeLessThanOrEqual(actions.x + 1);
+		expect(actions.x + actions.width).toBeLessThanOrEqual(width);
 		await trigger.click();
 		await expect(trigger).toHaveAttribute("aria-expanded", "true");
 		await expect(retry).toBeFocused();
