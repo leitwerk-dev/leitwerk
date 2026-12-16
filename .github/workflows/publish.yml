@@ -7,7 +7,6 @@ run-name: >-
 on:
   pull_request_target:
     branches: [main]
-    # Inspect the complete tree even when GitHub truncates the PR file list.
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -42,21 +41,24 @@ jobs:
     outputs:
       names: ${{ steps.packages.outputs.names }}
     steps:
-      - name: Checkout trusted tooling only
+      - &trusted-tooling
+        name: Checkout trusted tooling only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - &publisher-node
+        name: Setup trusted-publishing Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           package-manager-cache: false
       - name: Read PR manifests as Git objects
         id: packages
         env:
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          git fetch --no-tags --no-recurse-submodules --depth=1 origin "$PR_HEAD"
+          git fetch --no-tags --no-recurse-submodules --depth=2 origin "refs/pull/$PR_NUMBER/merge"
           node scripts/npm-publisher-check.mjs discover
 
   verify-publishers:
@@ -69,15 +71,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - name: Checkout trusted tooling only
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
-          package-manager-cache: false
+      - *trusted-tooling
+      - *publisher-node
       - name: Check GitHub OIDC exchange without publishing
         env:
           NPM_PACKAGE_NAMES: ${{ needs.new-packages.outputs.names }}
@@ -219,11 +214,7 @@ jobs:
           # Keep the complete tooling checkout rather than a partial import graph.
           persist-credentials: false
 
-      - name: Setup trusted-publishing Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          package-manager-cache: false
+      - *publisher-node
 
       - name: Install trusted-publishing npm CLI
         run: npm install --global npm@11.16.0

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { matchesGlob } from "node:path";
 import { pathToFileURL } from "node:url";
-import { bootstrapManifest } from "./npm-bootstrap.mjs";
+import { publicPackageName } from "./npm-bootstrap.mjs";
 
 const repository = "leitwerk-dev/leitwerk";
 const actions = `https://api.github.com/repos/${repository}/actions`;
@@ -10,25 +10,29 @@ const probeJob = "Verify npm publisher access";
 
 // The candidate is untrusted. Only read JSON blobs, never check out the PR,
 // install its dependencies, run filters or follow links in its tree.
-function publicNames(sha, cwd) {
-	if (!/^[0-9a-f]{40}$/u.test(sha)) throw new Error("Invalid commit");
-	const git = (...args) =>
-		execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+function publicNames(sha, git) {
 	const read = (file) => JSON.parse(git("cat-file", "blob", `${sha}:${file}`));
 	const patterns = read("package.json").workspaces.map((dir) => `${dir}/package.json`);
 	const names = new Set();
 	for (const file of git("ls-tree", "-r", "-z", "--name-only", sha).split("\0")) {
 		if (!file.endsWith("/package.json") || !patterns.some((p) => matchesGlob(file, p))) continue;
 		const pkg = read(file);
-		if (pkg.private !== true) names.add(bootstrapManifest(pkg.name).name);
+		if (pkg.private !== true) names.add(publicPackageName(pkg.name));
 	}
 	return names;
 }
 
 /** @internal */
-export function addedNames(base, head, cwd = process.cwd()) {
-	const existing = publicNames(base, cwd);
-	return [...publicNames(head, cwd)].filter((name) => !existing.has(name)).sort();
+export function addedNames(pr, ref, cwd = process.cwd()) {
+	const git = (...args) =>
+		execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+	// The merge ref can advance between the PR event and the trusted fetch.
+	const [merge, base, head] = git("rev-list", "-1", "--parents", "--end-of-options", ref)
+		.trim()
+		.split(" ");
+	if (base !== pr.base.sha || head !== pr.head.sha)
+		throw new Error("Merge does not match the PR base and head. Update the branch and retry.");
+	return [...publicNames(merge, git).difference(publicNames(base, git))].sort();
 }
 
 // Never log request URLs, tokens, response bodies or transport errors. The
@@ -52,7 +56,7 @@ async function exchange(url, bearer, method, step, field, request) {
 
 /** @internal */
 export async function verifyPublisher(name, env, request = fetch) {
-	bootstrapManifest(name);
+	publicPackageName(name);
 	const { ACTIONS_ID_TOKEN_REQUEST_URL: url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: token } = env;
 	if (!url || !token) throw new Error("GitHub OIDC is unavailable");
 	if (!URL.canParse(url) || new URL(url).protocol !== "https:")
@@ -72,6 +76,10 @@ export async function verifyPublisher(name, env, request = fetch) {
 
 /** @internal */
 export async function requireProbe(pr, token, request = fetch) {
+	if (pr.base.ref !== "main")
+		throw new Error(
+			"New npm packages require a publisher check on main. Retarget the PR to main and reopen it.",
+		);
 	const title = `npm publishers #${pr.number} ${pr.head.sha} on ${pr.base.sha}`;
 	async function get(path) {
 		const response = await request(`${actions}/${path}`, {
@@ -108,7 +116,7 @@ async function main(mode, env) {
 	if (env.GITHUB_REPOSITORY !== repository) throw new Error("Unexpected repository");
 	const pr = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")).pull_request;
 	if (mode === "require" && env.GITHUB_EVENT_NAME === "pull_request") {
-		const names = addedNames(pr.base.sha, pr.head.sha);
+		const names = addedNames(pr, env.GITHUB_SHA);
 		if (names.length) {
 			console.info("Checking publisher access for", names.join(", "));
 			await requireProbe(pr, env.GITHUB_TOKEN);
@@ -122,7 +130,7 @@ async function main(mode, env) {
 	)
 		throw new Error("Publisher checks must run on the trusted main revision");
 	if (mode === "discover") {
-		const names = addedNames(pr.base.sha, pr.head.sha);
+		const names = addedNames(pr, "FETCH_HEAD");
 		appendFileSync(env.GITHUB_OUTPUT, `names=${JSON.stringify(names)}\n`);
 	} else if (mode === "probe") {
 		const names = JSON.parse(env.NPM_PACKAGE_NAMES);

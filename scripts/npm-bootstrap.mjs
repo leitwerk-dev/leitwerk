@@ -25,8 +25,7 @@ export function bootstrapCatalog(root = fileURLToPath(new URL("../", import.meta
 		.flatMap((file) => {
 			const workspace = JSON.parse(readFileSync(path.join(root, file), "utf8"));
 			if (workspace.private === true) return [];
-			bootstrapManifest(workspace.name);
-			return [{ name: workspace.name }];
+			return [{ name: publicPackageName(workspace.name) }];
 		})
 		.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -50,11 +49,16 @@ export async function missingPackages(catalog, request = fetch) {
 	return missing;
 }
 
-export function bootstrapManifest(name) {
+/** @internal */
+export function publicPackageName(name) {
 	if (typeof name !== "string" || !/^@leitwerk-dev\/[a-z0-9-]+$/u.test(name))
 		throw new Error("Invalid package name");
+	return name;
+}
+
+export function bootstrapManifest(name) {
 	return {
-		name,
+		name: publicPackageName(name),
 		version,
 		description: "Registration placeholder only. Not a usable Leitwerk release.",
 		license: "Apache-2.0",
@@ -178,8 +182,8 @@ export function bootstrapPackages(
 	report = console.info,
 ) {
 	// Validate every name and check existing publishers before the first external write.
-	for (const { name } of catalog) bootstrapManifest(name);
-	for (const name of missing) bootstrapManifest(name);
+	for (const { name } of catalog) publicPackageName(name);
+	for (const name of missing) publicPackageName(name);
 	const pending = [];
 	for (const [index, { name }] of catalog.entries()) {
 		const progress = `[${index + 1}/${catalog.length}] ${name}`;
