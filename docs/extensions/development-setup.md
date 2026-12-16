@@ -118,8 +118,9 @@ If your installed `leitwerk-dev` predates this command, use a matching Leitwerk 
 
 1. Check the printed target, model profile and UI address. The command builds from your working files, including uncommitted changes. It sends a manifest and uploads only the compiled files and runtime resources the session lacks. An empty session starts automatically after the first successful check.
 2. Open the private UI when the terminal prints `Ready`. Select **Start a process** → **First Process**, enter a short prompt and read the draft in the **Chronicle**. Leave it at review.
-3. Edit the prompt in `extensions/first-process/src/index.ts` and save. When the terminal prints `Checked`, press **Enter** to apply the change. The server waits for running turns to finish. Saving again while it waits replaces the pending change. Refresh the UI after the restart and run a fresh process with the same input. The first draft stays in history.
-4. Press **Ctrl+C** to stop watching. If this watcher activated the serving revision, it waits for idle and stops that server. Session data stays on the test host. Use `npm run dev:test -- --once` to apply once while idle and leave the server running.
+3. Edit the prompt in `extensions/first-process/src/index.ts` and save. When the terminal prints `Checked`, press **Enter** to apply the change. If the server is busy, the watcher retries. Saving again stops further retries. A request already sent can still finish. Wait for the new `Checked` and press **Enter** to apply the latest edit.
+4. When you see `Ready`, refresh the UI and run a fresh process with the same input. The first draft stays in history.
+5. Press **Ctrl+C** to stop watching. If this watcher activated the serving revision, it waits for idle and stops that server. Session data stays on the test host. Use `npm run dev:test -- --once` to apply once while idle and leave the server running.
 
 A compile error stops the push. A bad import, such as reading a property on `undefined` during setup, fails the remote check and leaves the running revision in place. Correct the code and save again. An error that only happens inside a turn appears in the Chronicle. After fixing and applying the code, use **Retry** to run that turn again. Reloading never replays it automatically.
 

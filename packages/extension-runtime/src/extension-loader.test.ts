@@ -306,6 +306,18 @@ describe("buildExtensionCatalog", () => {
 		]);
 	}
 
+	it("rejects conflicting extension IDs before setting up either package", async () => {
+		const setupCatalog = vi.fn();
+		const modules = ["pinned", "renamed"].map((packageName) =>
+			createLoadedExtensionModuleForTest(
+				{ manifest: { id: "shared", version: "1" }, setupCatalog },
+				{ packageName },
+			),
+		);
+		await expect(buildExtensionCatalog(modules)).rejects.toThrow(/shared.*pinned.*renamed/);
+		expect(setupCatalog).not.toHaveBeenCalled();
+	});
+
 	it("orders present optional dependencies before capability consumers", async () => {
 		const token = createCapabilityToken<string>("test:optional-owner");
 		const observed: unknown[] = [];

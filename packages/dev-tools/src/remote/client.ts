@@ -72,7 +72,7 @@ Press Enter to apply a checked revision. Ctrl+C drains a session started here.
 			} catch (error) {
 				if (!isBusy(error) || values.once) throw error;
 				if (!waiting)
-					console.info("Waiting for active work to finish. A new edit cancels this request.");
+					console.info("Waiting for active work to finish. A new edit stops further retries.");
 				waiting = true;
 				await delay(1000);
 			}

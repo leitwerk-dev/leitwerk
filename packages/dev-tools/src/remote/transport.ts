@@ -141,6 +141,8 @@ export class DeploymentClient {
 		return this.change(upload, "activate");
 	}
 
+	push(revision: ExportedRevision): Promise<Upload>;
+	push(revision: ExportedRevision, stale: () => boolean): Promise<Upload | undefined>;
 	async push({ manifest, blobs }: ExportedRevision, stale: () => boolean = () => false) {
 		await this.reconcileActivation();
 		const revision = revisionId(manifest);

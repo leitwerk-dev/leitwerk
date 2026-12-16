@@ -94,19 +94,20 @@ export async function checkRemoteDevelopment() {
 	await mkdir(path.join(root, installed, "dist"), { recursive: true });
 	await save(`${installed}/package.json`, author);
 	await save(`${installed}/dist/index.js`, 'throw new Error("Unpatched image extension loaded")');
-	for (const dir of ["host/pinned", "patch"]) {
+	for (const dir of ["host/pinned", "patch", "renamed"]) {
 		await mkdir(path.join(root, dir, "dist"), { recursive: true });
 		await save(`${dir}/package.json`, {
 			...author,
-			name: "@example/pinned",
+			name: dir === "renamed" ? "@example/renamed" : "@example/pinned",
 			leitwerk: { extension: { import: "./dist/index.js" } },
 		});
+		await save(
+			`${dir}/dist/index.js`,
+			dir === "patch"
+				? 'throw new TypeError("Imported a conflicting package")'
+				: "export default { manifest: { id: 'pinned', version: '1' } };",
+		);
 	}
-	await save(
-		"host/pinned/dist/index.js",
-		"export default { manifest: { id: 'pinned', version: '1' } };",
-	);
-	await save("patch/dist/index.js", 'throw new TypeError("Imported a conflicting package")');
 	await save("ext/tsconfig.json", {
 		compilerOptions: {
 			target: "ES2023",
@@ -268,9 +269,16 @@ export default { ...example, setupServer(api) { ${setup} } } satisfies LeitwerkE
 		// recovery must use the launcher's original validated configuration.
 		await save("test.yaml", {});
 
-		await localSources("./patch");
-		await wait(() => output.includes("An operator path pins this extension"));
-		assert.deepEqual(await session(), a);
+		// A later-sorting package can claim the same extension ID under another name.
+		for (const [source, message] of [
+			["./patch", "An operator path pins this extension"],
+			["./renamed", "Preflight failed (DuplicateExtensionIdError)"],
+		]) {
+			const start = output.length;
+			await localSources(source);
+			await wait(() => output.slice(start).includes(message));
+			assert.deepEqual(await session(), a);
+		}
 		await localSources();
 		await wait(() => output.includes("is already active"));
 
@@ -283,12 +291,19 @@ export default { ...example, setupServer(api) { ${setup} } } satisfies LeitwerkE
 		await wait(() => output.includes("Preflight failed (TypeError)"));
 		assert.match(output, /at node_modules\/@example\/author\/dist\/index\.js:\d+:\d+/);
 		assert.deepEqual(await session(), a);
+		// The check child cannot run its scratch disposer after an abrupt exit.
+		await edit(sample(undefined, "process.exit(1);"));
+		await wait(() => output.includes("Preflight failed (child exited)"));
+		assert.deepEqual(await session(), a);
 		const old = await launch();
 		await wait(() => calls.length === 1);
 
-		const changed = sample('"AFTER_EDIT " + ctx.params.prompt');
-		await edit(changed);
-		await wait(() => output.includes("Press Enter to apply."));
+		const check = async (source: string) => {
+			const start = output.length;
+			await edit(source);
+			await wait(() => output.slice(start).includes("Press Enter to apply."));
+		};
+		await check(sample('"SUPERSEDED " + ctx.params.prompt'));
 		const busy = await fetch(`${deployment}/v1/session/stop`, {
 			method: "POST",
 			headers: { authorization: `Bearer ${grant}`, "content-type": "application/json" },
@@ -300,9 +315,17 @@ export default { ...example, setupServer(api) { ${setup} } } satisfies LeitwerkE
 		// listener still owns an unfinished external write outside the lock.
 		await wait(() => writing);
 		assert.ok(await reviewed(old));
-		client.stdin.write("\n");
-		await wait(() => output.includes("Waiting for active work"));
-		assert.deepEqual(await session(), a);
+		const applyWhileBusy = async () => {
+			const start = output.length;
+			client.stdin.write("\n");
+			await wait(() => output.slice(start).includes("Waiting for active work"));
+			assert.deepEqual(await session(), a);
+		};
+		await applyWhileBusy();
+		// A save stops retries for the old edit. Only the new edit should reach the worker.
+		const changed = sample('"AFTER_EDIT " + ctx.params.prompt');
+		await check(changed);
+		await applyWhileBusy();
 		finishWrite.resolve();
 		await wait(() => output.split("Ready ").length === 3);
 		const b = await session();
@@ -312,10 +335,9 @@ export default { ...example, setupServer(api) { ${setup} } } satisfies LeitwerkE
 		await wait(() => reviewed(second));
 		assert.deepEqual(calls, ["original", "edited"]);
 
-		await edit(
+		await check(
 			sample(undefined, "api.onStart(() => { throw new Error(process.env.TEST_MODEL_API_KEY); });"),
 		);
-		await wait(() => output.split("Press Enter to apply.").length === 3);
 		client.stdin.write("\n");
 		await wait(() => output.includes("Previous revision restored"));
 		assert.equal((await session()).active, b.active);
@@ -325,9 +347,8 @@ export default { ...example, setupServer(api) { ${setup} } } satisfies LeitwerkE
 		// Code that runs only inside a turn can pass preflight. A reload must not
 		// replay the failed attempt or an earlier external write.
 		const apply = async (source: string) => {
+			await check(source);
 			const start = output.length;
-			await edit(source);
-			await wait(() => output.slice(start).includes("Press Enter to apply."));
 			client.stdin.write("\n");
 			await wait(() => output.slice(start).includes("Ready "));
 		};
@@ -346,6 +367,8 @@ export default { ...example, setupServer(api) { ${setup} } } satisfies LeitwerkE
 		assert.ok(!output.includes(modelKey));
 		assert.ok(!output.includes(grant));
 		await end(client);
+		assert.equal(client.signalCode, null, "dev:test must finish its shutdown handler");
+		assert.equal(client.exitCode, 0, "dev:test must exit successfully");
 		assert.equal((await session()).active, null);
 		assert.deepEqual(
 			(await readdir(scratch, { recursive: true })).filter((name) => name.endsWith(".sqlite")),

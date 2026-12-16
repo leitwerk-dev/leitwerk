@@ -4,11 +4,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveExtensionEntries, resolveExtensionSource } from "@leitwerk-dev/extension-runtime";
 import type { AppContext } from "@leitwerk-dev/server";
+import * as v from "valibot";
 import { type PreviewServer, preview } from "vite";
 import { createGatewayGuard } from "./remote/gateway.js";
 import { port } from "./remote/http.js";
 import type { OperatorConfig } from "./remote/launcher.js";
-import type { Manifest } from "./remote/protocol.js";
+import { diagnosticKind, type Manifest } from "./remote/protocol.js";
 import { isPackageName, packageDirectory, readJson } from "./workspace.js";
 
 const root = process.argv[2];
@@ -48,8 +49,8 @@ async function run() {
 		startDir,
 		sources: configured.filter((source) => !isPackageName(source)),
 	});
-	// A path pin and an uploaded package can resolve to two distinct entries
-	// with the same extension ID. Detect the collision before importing either.
+	// Reject a path-pinned package override before evaluating either entry.
+	// The catalog also checks IDs across differently named packages.
 	if (
 		pinned.some(
 			({ packageName }) =>
@@ -146,14 +147,8 @@ try {
 	await run();
 } catch (error) {
 	// Never send exception messages or stacks to a workstation. They may contain credentials.
-	const kind =
-		error instanceof SyntaxError
-			? "SyntaxError"
-			: error instanceof TypeError
-				? "TypeError"
-				: error instanceof ReferenceError
-					? "ReferenceError"
-					: "Error";
+	const name = error instanceof Error ? error.name : "Error";
+	const kind = v.is(diagnosticKind, name) ? name : "Error";
 	process.send?.({ kind, location: locationOf(error) }, () => process.exit(1));
 	if (!process.connected) process.exit(1);
 }

@@ -68,7 +68,7 @@ auth:
         users: [alice]
 ```
 
-Use package names for image-provided sources. The runtime combines the operator and developer source lists. It resolves a package name to the uploaded copy when present and falls back to the image. Preflight rejects attempts to override a package pinned to an explicit filesystem path. The loader removes duplicate entries and orders extensions by their dependencies.
+Use package names for image-provided sources. The runtime combines the operator and developer source lists. It resolves a package name to the uploaded copy when present and falls back to the image. Preflight rejects attempts to override a package pinned to an explicit filesystem path. The loader combines repeated references to the same entry. Two distinct entries that claim the same extension ID fail preflight, even if the package names differ.
 
 Configure only the integrations this developer may exercise. Use scratch destinations and manual launchers. The image includes Git and CA certificates so a worker can clone a scratch project over HTTPS. Provision any required project access separately. Uploads require no Git credentials or SSH service. Leave pollers and webhooks disabled unless the session has its own event source.
 

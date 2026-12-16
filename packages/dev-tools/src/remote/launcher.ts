@@ -1,7 +1,8 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { on } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdtempDisposable, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LeitwerkConfig } from "@leitwerk-dev/server";
@@ -128,6 +129,10 @@ export class Launcher implements Controller {
 		);
 		if (revisionId(manifest) !== revision)
 			throw new DeploymentError(422, "Revision digest mismatch");
+		// A stalled check can be killed before it disposes its SQLite backup.
+		await using scratch = check
+			? await mkdtempDisposable(path.join(tmpdir(), "leitwerk-preflight-"))
+			: undefined;
 		if (this.closed) throw new DeploymentError(503, "Launcher stopping");
 		const child = fork(
 			fileURLToPath(new URL("./remote-child.js", import.meta.url)),
@@ -139,6 +144,7 @@ export class Launcher implements Controller {
 				detached: true,
 				env: {
 					...process.env,
+					TMPDIR: scratch?.path ?? process.env.TMPDIR,
 					LEITWERK_RUNTIME_LANE: "dist",
 					LEITWERK_DEV_TOKEN: undefined,
 					LEITWERK_DEV_TOKEN_SHA256: undefined,

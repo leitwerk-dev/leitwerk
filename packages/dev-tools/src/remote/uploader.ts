@@ -135,8 +135,13 @@ export async function uploadService(options: Settings, runtime: Controller) {
 			const u = match && uploads.get(match[1]);
 			if (!u) throw new DeploymentError(404, "Unknown or expired upload");
 			u.updated = Date.now();
-			if (req.method === "GET" && !match[2])
-				return respond(res, 200, status(u, await runtime.status()));
+			if (req.method === "GET" && !match[2]) {
+				// Activation or recovery can finish while the launcher's previous status is in flight.
+				const generation = u.activationGeneration;
+				let state = await runtime.status();
+				if (generation !== u.activationGeneration) state = await runtime.status();
+				return respond(res, 200, status(u, state));
+			}
 			if (req.method === "PUT" && match[3]) {
 				if (u.phase !== "uploading") throw new DeploymentError(409, "Upload is sealed");
 				const file = u.manifest.files.find((f) => f.sha256 === match[3]);

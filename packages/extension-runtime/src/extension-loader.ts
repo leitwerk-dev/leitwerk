@@ -529,8 +529,21 @@ export async function importPiServerAdapter(entryPath: string): Promise<PiServer
 	return candidate as PiServerAdapter;
 }
 
+class DuplicateExtensionIdError extends Error {
+	override name = "DuplicateExtensionIdError";
+}
+
 function sortByDependencies(modules: readonly LoadedExtensionModule[]): LoadedExtensionModule[] {
-	const byId = new Map(modules.map((loaded) => [loaded.module.manifest.id, loaded]));
+	const byId = new Map<string, LoadedExtensionModule>();
+	for (const loaded of modules) {
+		const { id } = loaded.module.manifest;
+		const existing = byId.get(id);
+		if (existing)
+			throw new DuplicateExtensionIdError(
+				`Duplicate extension ID '${id}' in '${existing.packageName}' and '${loaded.packageName}'`,
+			);
+		byId.set(id, loaded);
+	}
 	return orderDependencies(
 		byId.keys(),
 		function* (id) {

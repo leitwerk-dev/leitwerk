@@ -150,8 +150,16 @@ export const activationSchema = v.strictObject({
 // back to a file the developer uploaded, without disclosing any host paths.
 const coordinate = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(99_999_999));
 /** @internal */
+export const diagnosticKind = v.picklist([
+	"Error",
+	"SyntaxError",
+	"TypeError",
+	"ReferenceError",
+	"DuplicateExtensionIdError",
+]);
+/** @internal */
 export const diagnosticSchema = v.strictObject({
-	kind: v.picklist(["Error", "SyntaxError", "TypeError", "ReferenceError"]),
+	kind: diagnosticKind,
 	location: v.optional(
 		v.strictObject({
 			index: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(maxFiles - 1)),
