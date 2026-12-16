@@ -58,7 +58,7 @@ function emptyDisplay(input: {
 	helperTone: "muted" | "error";
 }): ActionModelDisplay {
 	return {
-		blankOptionLabel: "Use selected/default model",
+		blankOptionLabel: "Default model",
 		helperText: input.helperText,
 		helperTone: input.helperTone,
 		switchCostWarningText: null,
@@ -125,7 +125,7 @@ export function buildActionModelDisplay(input: {
 		: null;
 
 	return {
-		blankOptionLabel: `Use selected/default model (${resolvedModelDescription})`,
+		blankOptionLabel: `Default · ${resolvedModelDescription}`,
 		helperText: `Resolved model: ${resolvedModelDescription} from ${describeModelSource(resolvedModel.source as Exclude<ProcessActionModelResolutionPreview["source"], null>)}.`,
 		helperTone: "muted",
 		switchCostWarningText,

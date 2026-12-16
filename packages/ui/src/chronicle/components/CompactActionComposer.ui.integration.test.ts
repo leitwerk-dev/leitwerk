@@ -37,19 +37,22 @@ const revisionAction: ProcessActionSummary = {
 	},
 };
 
-function mountSubject() {
+function mountSubject(selected = revisionAction) {
 	const values: Record<string, Record<string, string | number | boolean>> = {
 		request_revision: { message: "" },
 	};
 	const submitActionDecision = vi.fn();
 	const onOpenDetails = vi.fn();
 	const controller: ActionSectionController = {
-		actionSectionActions: [approveAction, revisionAction],
+		actionSectionActions: [
+			selected.id === approveAction.id ? selected : approveAction,
+			revisionAction,
+		],
 		openActionModelPreview: null,
 		openActionModelPreviewLoading: false,
 		actionBusyId: null,
 		actionError: null,
-		selectedActionId: "request_revision",
+		selectedActionId: selected.id,
 		openActionFormId: null,
 		actionFieldDomId: (actionId, fieldId) => `${actionId}-${fieldId}`,
 		getActionFieldValue: (actionId, field) => values[actionId]?.[field.id] ?? "",
@@ -127,6 +130,18 @@ describe("CompactActionComposer", () => {
 		choice.dispatchEvent(new Event("change", { bubbles: true }));
 
 		expect(controller.selectAction).toHaveBeenCalledWith("approve_plan");
+	});
+
+	it("uses the approval caret for settings and the main button for one immediate decision", async () => {
+		const approval = { ...approveAction, supportsNextTurnModelOverride: true };
+		const { target, onOpenDetails, submitActionDecision } = mountSubject(approval);
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[aria-label="Options for Approve plan"]')?.click();
+		expect(onOpenDetails).toHaveBeenCalledWith("approve_plan");
+		expect(submitActionDecision).not.toHaveBeenCalled();
+		target.querySelector<HTMLButtonElement>('[aria-label="Approve plan"]')?.click();
+		await flushUi();
+		expect(submitActionDecision).toHaveBeenCalledExactlyOnceWith(approval, "defaults");
 	});
 
 	it("requests the canonical detailed form for scheduling and model selection", async () => {

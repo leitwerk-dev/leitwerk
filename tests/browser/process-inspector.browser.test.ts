@@ -4,7 +4,7 @@ import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtim
 import type { AppContext } from "@leitwerk-dev/server";
 import { writeProcessSessionSnapshot } from "@leitwerk-dev/server/testing";
 import { createAcceptedLlmTurn } from "../helpers/accepted-llm-turn.ts";
-import { expect, expectNoPageOverflow, test } from "./fixtures.js";
+import { expect, expectNoPageOverflow, test, waitForScrollToSettle } from "./fixtures.js";
 
 test.use({
 	browserServerOptions: {
@@ -170,18 +170,18 @@ for (const width of [1280, 390])
 			page.getByRole("region", { name: "Process timeline", exact: true }),
 		).not.toBeVisible();
 		await expect(inspector.getByText("Inherited conversation", { exact: true })).toBeVisible();
-		await inspector.getByRole("button", { name: "Open exact source boundary" }).click();
+		await inspector.getByRole("button", { name: "Open source boundary", exact: true }).click();
 		await expect(page).toHaveURL(
 			new RegExp(`turnRecordId=${source.id}.*entryId=${source.id}-middle.*boundaryFor=${child.id}`),
 		);
 		await expect(inspector.locator("[data-inspection-boundary]")).toBeVisible();
-		await expect(inspector).toContainText("Later source activity.");
-		await inspector.getByRole("button", { name: "Link to Assistant", exact: true }).last().click();
+		const result = inspector.locator(`[data-inspection-item="entry:${source.id}-result"]`);
+		await expect(result).toContainText("Later source activity.");
+		await waitForScrollToSettle(scroll);
+		await result.getByRole("button", { name: "Link to Assistant", exact: true }).click();
 		await expect(page).toHaveURL(new RegExp(`itemId=entry%3A${source.id}-result`));
 		expect(new URL(page.url()).searchParams.has("boundaryFor")).toBe(false);
-		await expect(
-			inspector.locator(`[data-inspection-item="entry:${source.id}-result"]`),
-		).toBeInViewport();
+		await expect(result).toBeInViewport();
 
 		await inspector.getByRole("button", { name: "Open source boundary", exact: true }).click();
 		await expect(page).toHaveURL(

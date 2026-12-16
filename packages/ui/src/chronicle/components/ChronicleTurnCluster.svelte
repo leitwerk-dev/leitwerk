@@ -169,7 +169,7 @@ function openDetails() {
 			<div id={`result-${cluster.turnRecordId}`}>
 			{#if expanded || compactResult}
 				{#if presentation?.separateSummary}<p class="result-summary">{presentation.separateSummary}</p>{/if}
-				<ChronicleMarkdown markdown={result.markdown} className="turn-result-markdown" />
+				<ChronicleMarkdown firstHeading={5} markdown={result.markdown} className="turn-result-markdown" />
 			{:else}
 				<p class="result-summary">{presentation?.preview}</p>
 				{#if resultHeadings.length}

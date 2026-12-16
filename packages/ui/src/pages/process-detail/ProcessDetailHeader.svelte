@@ -30,10 +30,6 @@ const header = $derived.by(() => {
 		title,
 		processDisplayName: title === processDisplayName ? null : processDisplayName,
 		externalUrl: detail.process.externalUrl,
-		externalLabel:
-			detail.process.externalId && detail.process.externalId !== title
-				? `${title} (${detail.process.externalId})`
-				: title,
 	};
 });
 
@@ -68,7 +64,6 @@ function processStatusMark(status: ProcessLifecycleStatus): string {
 				href={header.externalUrl}
 				label={header.title}
 				resourceType="issue"
-				accessibleLabel={header.externalLabel}
 			/>
 		{:else}
 			<span>{header.title}</span>

@@ -158,10 +158,15 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 	let observedViewportLayout: {
 		viewport: HTMLDivElement;
 		width: number;
+		height: number;
 		scrollTop: number;
 	} | null = null;
 	let reflowScrollTop: number | null = null;
 	let isNearBottom = $state(true);
+	let questionVisible = $state(false);
+	const hasOpenQuestion = $derived(
+		args.detail?.questionRequests?.some((request) => request.status === "open"),
+	);
 	let isViewportAboveOpenActionForm = $state(false);
 	let observedProcessId = $state<string | null>(null);
 	let hasObservedManualChronicleScroll = $state(false);
@@ -192,6 +197,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		if (!args.detail || args.projection.timelineItems.length === 0) {
 			return false;
 		}
+		if (hasOpenQuestion && questionVisible) return false;
 		if (args.openActionFormId && !isViewportAboveOpenActionForm) {
 			return false;
 		}
@@ -347,10 +353,9 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		) {
 			return;
 		}
-		if (focusRequest.target.kind === "question_request") {
-			const request = args.detail.questionRequests.find(
-				(candidate) => candidate.id === focusRequest.target.requestId,
-			);
+		const { target } = focusRequest;
+		if (target.kind === "question_request") {
+			const request = args.detail.questionRequests?.find(({ id }) => id === target.requestId);
 			if (!request) return;
 			if (request.status !== "open") {
 				clearPendingProcessToastFocus();
@@ -358,17 +363,16 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			}
 			args.onCloseBlockingDetailOverlays();
 			void tick().then(() => {
-				if (args.projection.liveTail) jumpToAnchor(args.projection.liveTail.anchorId);
 				document
-					.querySelector<HTMLElement>(
-						`#question-request-${request.id} input:not(:disabled), #question-request-${request.id} textarea:not(:disabled)`,
-					)
-					?.focus();
+					.getElementById(`question-request-${request.id}`)
+					?.querySelector<HTMLElement>('[data-unanswered="true"] :is(input, textarea):enabled')
+					?.focus({ preventScroll: true });
+				jumpToLatest();
 				clearPendingProcessToastFocus();
 			});
 			return;
 		}
-		const targetAnchorId = resolveToastFocusAnchorId(focusRequest.target);
+		const targetAnchorId = resolveToastFocusAnchorId(target);
 		if (!targetAnchorId) return;
 		args.onCloseBlockingDetailOverlays();
 		void tick().then(() => {
@@ -460,9 +464,9 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			return;
 		}
 		const stableHeight = initialBottomPinLastScrollHeight === metrics.scrollHeight;
-		const atBottom = isAtChronicleBottom(metrics, 1);
+		const atTarget = Math.abs(metrics.scrollTop - latestScrollTop(args.viewport)) <= 1;
 		initialBottomPinStableFrameCount =
-			stableHeight && atBottom ? initialBottomPinStableFrameCount + 1 : 0;
+			stableHeight && atTarget ? initialBottomPinStableFrameCount + 1 : 0;
 		initialBottomPinLastScrollHeight = metrics.scrollHeight;
 		if (hasObservedManualChronicleScroll || initialBottomPinStableFrameCount >= 2) {
 			stopInitialBottomPin();
@@ -476,6 +480,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		if (isInitializingToBottom) {
 			return true;
 		}
+		if (hasOpenQuestion && hasObservedManualChronicleScroll) return false;
 		if (args.projection.liveTail && (shouldFollowLiveTail || isNearBottom)) {
 			return true;
 		}
@@ -554,13 +559,23 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 
 	function observeViewportLayout(viewport: HTMLDivElement) {
 		const previous = observedViewportLayout;
+		// Hiding the return button after a reflow grows the viewport. The browser
+		// can clamp scrollTop to the new end in a separate scroll event.
+		const clampedAfterGrowth =
+			previous &&
+			previous.height < viewport.clientHeight &&
+			previous.scrollTop > viewport.scrollTop &&
+			viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1;
 		if (
 			previous?.viewport === viewport &&
-			previous.width !== viewport.clientWidth &&
+			(previous.width !== viewport.clientWidth || clampedAfterGrowth) &&
 			!isInitializingToBottom &&
 			!shouldFollowLiveTail
 		) {
-			activeAnchorOverrideId ??= activeAnchorId;
+			// A manual scroll to the end can hide the return button before the
+			// next anchor sync. Preserve an existing selection on that height
+			// change, but never restore the item the reader just scrolled past.
+			if (previous.width !== viewport.clientWidth) activeAnchorOverrideId ??= activeAnchorId;
 			// Ignore only the scroll caused by reflow, not the next manual scroll after a resize.
 			reflowScrollTop = previous.scrollTop !== viewport.scrollTop ? viewport.scrollTop : null;
 		} else if (previous?.viewport !== viewport) {
@@ -569,6 +584,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		observedViewportLayout = {
 			viewport,
 			width: viewport.clientWidth,
+			height: viewport.clientHeight,
 			scrollTop: viewport.scrollTop,
 		};
 	}
@@ -587,6 +603,12 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			scrollHeight: viewport.scrollHeight,
 		};
 		const nextAnchorLayouts = collectAnchorLayouts(viewport);
+		const question = firstUnansweredQuestion(viewport);
+		questionVisible = Boolean(
+			question &&
+				question.top >= viewport.scrollTop - 1 &&
+				question.top + question.height <= viewport.scrollTop + viewport.clientHeight + 1,
+		);
 		isNearBottom = isNearChronicleBottom(viewportMetrics);
 		updateOpenActionFormViewportPosition(viewportMetrics);
 		const viewportActiveAnchorId = resolveActiveAnchorIdFromViewport(
@@ -616,17 +638,34 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		if (!args.viewport) {
 			return;
 		}
-		scrollChronicleToBottom("auto");
+		scrollToLatest();
 		isNearBottom = true;
 		syncActiveAnchorFromViewportNow();
 	}
 
-	function scrollChronicleToBottom(behavior: ScrollBehavior = "auto") {
+	function firstUnansweredQuestion(viewport: HTMLElement) {
+		if (!hasOpenQuestion) return null;
+		// A toast can focus a later request. Keep its question in view during layout changes.
+		const legend =
+			viewport.querySelector<HTMLElement>('[data-unanswered="true"]:focus-within legend') ??
+			viewport.querySelector<HTMLElement>('[data-unanswered="true"] legend');
+		return legend && readScrollableElementLayout(viewport, legend);
+	}
+
+	// A tall form can put its submit button a whole screen below its question.
+	// Keep the end of the Chronicle in view whenever both fit.
+	function latestScrollTop(viewport: HTMLElement) {
+		const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+		const question = firstUnansweredQuestion(viewport);
+		return question ? Math.min(bottom, Math.max(0, question.top - 8)) : bottom;
+	}
+
+	function scrollToLatest(behavior: ScrollBehavior = "auto") {
 		const viewport = args.viewport;
 		if (!viewport) {
 			return false;
 		}
-		const targetTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+		const targetTop = latestScrollTop(viewport);
 		const shouldScroll = Math.abs(viewport.scrollTop - targetTop) > 1;
 		if (shouldScroll) {
 			markProgrammaticChronicleScroll(targetTop);
@@ -643,7 +682,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		shouldFollowLiveTail = args.projection.liveTail !== null;
 		hasObservedManualChronicleScroll = false;
 		startInitialBottomPin();
-		scrollChronicleToBottom("auto");
+		scrollToLatest();
 		isNearBottom = true;
 		syncActiveAnchorFromViewportNow();
 		scheduleActiveAnchorSync({ force: true });
@@ -727,7 +766,8 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
 			ancestor = ancestor.parentElement;
 		}
-		scrollToAnchor(targetAnchorId, "auto");
+		if (shouldFollowLiveTail && hasOpenQuestion) scrollToLatest();
+		else scrollToAnchor(targetAnchorId, "auto");
 		syncActiveAnchorFromViewportNow();
 		scheduleActiveAnchorSync({ force: true });
 	}

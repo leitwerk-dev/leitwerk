@@ -4,6 +4,7 @@ import type {
 	ProcessActionFieldDefinition,
 	ProcessActionSummary,
 	ProcessExternalTriggerSummary,
+	ProcessLaunchConfigurationProjectView,
 	ProcessModelConfigurationView,
 	ProcessSelectedTurnSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
@@ -15,6 +16,7 @@ import { type ActionSectionController, actionPresentation } from "../lib/action-
 import { buildActionModelDisplay } from "../lib/action-model-display.js";
 import { describeActionPreview as describeSharedActionPreview } from "../lib/chronicle-view-model.js";
 import ActionConfirmation from "./ActionConfirmation.svelte";
+import ActionOptionsButton from "./ActionOptionsButton.svelte";
 import ModelPolicyDetails from "./ModelPolicyDetails.svelte";
 import ModelProfileOptions from "./ModelProfileOptions.svelte";
 
@@ -26,6 +28,7 @@ interface Props {
 	externalTriggerSignals: readonly ProcessExternalTriggerSignal[];
 	selectedTurn?: ProcessSelectedTurnSummary | null;
 	modelConfiguration: ProcessModelConfigurationView;
+	projects?: readonly ProcessLaunchConfigurationProjectView[];
 	embedded?: boolean;
 }
 
@@ -37,6 +40,7 @@ let {
 	externalTriggerSignals = [],
 	selectedTurn = null,
 	modelConfiguration,
+	projects = [],
 	embedded = false,
 }: Props = $props();
 
@@ -52,8 +56,23 @@ const actions = $derived(actionBindings.actionSectionActions);
 const openAction = $derived(
 	actions.find((action) => action.id === actionBindings.openActionFormId) ?? null,
 );
-const hasSplitAction = $derived(actions.some(isSplitAction));
-const splitOptionsOpen = $derived(Boolean(openAction && isSplitAction(openAction)));
+const splitActions = $derived(actions.filter((action) => presentationFor(action) === "split"));
+const hasSplitAction = $derived(splitActions.length > 0);
+const nextTurn = $derived.by(() => {
+	const next = splitActions.length === 1 ? splitActions[0].preview : null;
+	return next?.turnKind === "llm"
+		? modelConfiguration.turns.find((turn) => turn.turnId === next.turnId)
+		: undefined;
+});
+
+function repositoryName(project: ProcessLaunchConfigurationProjectView) {
+	const path = project.repoLocator
+		.split(/[?#]/)[0]
+		.replace(/\/+$/, "")
+		.replace(/\.git$/, "");
+	return path.split("/").pop() || project.key;
+}
+const splitOptionsOpen = $derived(Boolean(openAction && splitActions.includes(openAction)));
 const sectionTitle = $derived.by(() => {
 	if (openAction && !hasSplitAction) {
 		return openAction.label;
@@ -246,10 +265,6 @@ function presentationFor(action: ProcessActionSummary) {
 	return actionPresentation(action, Boolean(actionBindings.editingScheduledActionId));
 }
 
-function isSplitAction(action: ProcessActionSummary): boolean {
-	return presentationFor(action) === "split";
-}
-
 function optionsPanelId(action: ProcessActionSummary): string {
 	return actionBindings.actionFieldDomId(action.id, "action-options");
 }
@@ -350,6 +365,16 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		<div class="action-header-copy">
 			<h3>{sectionTitle}</h3>
 			<p class="action-description">{sectionDescription}</p>
+			{#if hasSplitAction}
+				<div class="action-scope">
+					{#each projects as project (project.key)}
+						<span>{repositoryName(project)} → {project.baseBranch}</span>
+					{/each}
+					{#if nextTurn?.effectiveModelProfileId}
+						<span>{nextTurn.description} · {nextTurn.effectiveModelProfileId}</span>
+					{/if}
+				</div>
+			{/if}
 		</div>
 		{#if openAction && !hasSplitAction}
 			<div class="action-header-controls">{@render hideFormButton()}</div>
@@ -367,53 +392,38 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	{#if actions.length > 0}
 		<div class="action-row" class:has-split={hasSplitAction} role="group" aria-label="Available actions">
 			{#each actions as action, actionIndex (action.id)}
-				{@const primary = isSplitAction(action) || (!hasSplitAction && actions.length > 1 && actionIndex === 0)}
-				{#if isSplitAction(action)}
-					<div class="split-action">
-						<button type="button" class="is-primary-choice run-defaults" data-action-id={action.id}
-							data-action-priority="primary" data-pressable="true"
-							data-supports-scheduling={action.supportsScheduling ? "true" : undefined}
-							data-supports-next-turn-model={action.supportsNextTurnModelOverride ? "true" : undefined}
+				{@const split = splitActions.includes(action)}
+				{@const primary = split || (!hasSplitAction && actions.length > 1 && actionIndex === 0)}
+				{@const running = actionBindings.actionBusyId === action.id && (split ? actionBindings.actionSubmissionMode === "defaults" : presentationFor(action) === "immediate")}
+				<div class="action-choice" class:split>
+					<button
+						type="button" class="ui-button" data-variant={primary ? "primary" : undefined}
+						class:active={!split && actionBindings.selectedActionId === action.id}
+						disabled={actionBindings.actionBusyId !== null}
+						data-action-id={action.id} data-action-priority={primary ? "primary" : "secondary"}
+						data-supports-scheduling={action.supportsScheduling || undefined}
+						data-supports-next-turn-model={action.supportsNextTurnModelOverride || undefined}
+						data-pressable="true"
+						onclick={() => split ? actionBindings.submitActionDecision(action, "defaults") : handleActionClick(action)}
+					>{running ? "Running action…" : action.label}</button>
+					{#if split}
+						{@const expanded = openAction?.id === action.id}
+						<ActionOptionsButton
+							actionLabel={action.label} panelId={optionsPanelId(action)} {expanded}
 							disabled={actionBindings.actionBusyId !== null}
-							onclick={() => actionBindings.submitActionDecision(action, "defaults")}
-						>{actionBindings.actionBusyId === action.id && actionBindings.actionSubmissionMode === "defaults" ? "Running action…" : action.label}</button>
-						<button type="button" class="is-primary-choice options-caret"
-							id={`${optionsPanelId(action)}-toggle`}
-							aria-label={`Options for ${action.label}`} aria-expanded={openAction?.id === action.id}
-							aria-controls={optionsPanelId(action)} disabled={actionBindings.actionBusyId !== null}
-							onclick={() => openAction?.id === action.id ? actionBindings.collapseActionForm() : actionBindings.expandActionForm(action.id)}
-						><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></button>
-					</div>
-				{:else}
-				<button
-					type="button"
-					class:is-primary-choice={primary}
-					class:active={actionBindings.selectedActionId === action.id}
-					class:busy={actionBindings.actionBusyId === action.id}
-					disabled={actionBindings.actionBusyId !== null}
-					data-action-id={action.id}
-					data-action-priority={primary ? "primary" : "secondary"}
-					data-supports-scheduling={action.supportsScheduling ? "true" : undefined}
-					data-supports-next-turn-model={
-						action.supportsNextTurnModelOverride ? "true" : undefined
-					}
-					data-pressable="true"
-					onclick={() => handleActionClick(action)}
-				>
-					{actionBindings.actionBusyId === action.id && presentationFor(action) === "immediate" ? "Running action…" : action.label}
-				</button>
-				{/if}
+							onclick={() => expanded ? actionBindings.collapseActionForm() : actionBindings.expandActionForm(action.id)}
+						/>
+					{/if}
+				</div>
 			{/each}
 		</div>
 	{/if}
 
-	{#if hasSplitAction}
-		{#each actions.filter(isSplitAction) as action (action.id)}
-			<div id={optionsPanelId(action)} hidden={openAction?.id !== action.id}>
-				{#if openAction?.id === action.id}{@render actionForm(openAction, true)}{/if}
-			</div>
-		{/each}
-	{/if}
+	{#each splitActions as action (action.id)}
+		<div id={optionsPanelId(action)} hidden={openAction?.id !== action.id}>
+			{#if openAction?.id === action.id}{@render actionForm(openAction, true)}{/if}
+		</div>
+	{/each}
 
 	{#if actionBindings.actionError}
 		<p class="action-error" role="alert">{actionBindings.actionError}</p>
@@ -515,7 +525,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 								)}
 						>
 							<option value="">
-								{actionModelDisplay?.blankOptionLabel ?? "Use selected/default model"}
+								{actionModelDisplay?.blankOptionLabel ?? "Default model"}
 							</option>
 							<ModelProfileOptions profiles={modelConfiguration.profilesByTurn?.[actionBindings.openActionModelPreview?.turnId ?? ""] ?? modelConfiguration.availableProfiles} selectedId={actionBindings.getActionModelOverrideValue(openAction.id)} />
 						</select>
@@ -644,6 +654,8 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	.action-section[data-action-state="required"] {
 		border-color: #c3cedd;
 		background: #f6f8fc;
+		padding: 18px;
+		gap: var(--space-sm);
 	}
 
 	.action-section.is-focused:focus-visible {
@@ -699,6 +711,17 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		color: var(--chronicle-text);
 	}
 
+	.action-scope {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2xs) var(--space-md);
+		font-size: var(--type-body-sm);
+		font-weight: 600;
+		overflow-wrap: anywhere;
+	}
+
+	.action-scope:empty { display: none; }
+
 	.action-row {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
@@ -711,16 +734,9 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		flex-wrap: wrap;
 	}
 
-	.split-action { display: inline-flex; }
-	.action-row .run-defaults { border-start-end-radius: 0; border-end-end-radius: 0; }
-	.action-row .options-caret {
-		width: 44px;
-		padding: 0;
-		border-start-start-radius: 0;
-		border-end-start-radius: 0;
-		border-inline-start-color: color-mix(in srgb, currentColor 35%, transparent);
-	}
-	.options-caret[aria-expanded="true"] svg { transform: rotate(180deg); }
+	.action-choice { display: flex; max-width: 100%; }
+	.action-choice button { flex: auto; font-size: var(--type-body); overflow-wrap: anywhere; }
+	.action-choice.split button { border-start-end-radius: 0; border-end-end-radius: 0; }
 
 	.action-section.is-embedded { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; gap: 0; }
 	.action-section.has-confirmation { padding: 0; border: 0; background: transparent; }
@@ -744,7 +760,6 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	.external-trigger-description { margin: 0; font-size: var(--type-body-sm); line-height: 1.5; color: var(--chronicle-text-muted); overflow-wrap: anywhere; }
 	.external-trigger-signal-detail { margin: 0; font-size: 12px; line-height: 1.5; color: var(--chronicle-text-muted); overflow-wrap: anywhere; }
 
-	.action-row button,
 	.primary-button,
 	.secondary-button,
 	.action-field-group input,
@@ -752,7 +767,6 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		font: inherit;
 	}
 
-	.action-row button,
 	.primary-button,
 	.secondary-button {
 		border-radius: 999px;
@@ -762,42 +776,20 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		cursor: pointer;
 	}
 
-	.action-row button {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		gap: var(--space-2xs);
-		min-height: 44px;
-		padding: 8px var(--space-md);
-		font-size: var(--type-body);
-		font-weight: 640;
-		line-height: 1.2;
-		text-align: center;
-	}
-
-	.action-row button.active {
+	.action-row button.active:not([data-variant="primary"]) {
 		border-color: color-mix(in srgb, var(--chronicle-accent) 26%, var(--chronicle-border-strong) 74%);
 		background: color-mix(in srgb, white 92%, var(--chronicle-accent-soft) 8%);
 	}
 
-	.action-row button.is-primary-choice {
-		border-color: color-mix(in srgb, var(--chronicle-accent) 36%, var(--chronicle-text) 64%);
-		background: color-mix(in srgb, var(--chronicle-text) 88%, var(--chronicle-accent) 12%);
-		color: var(--chronicle-text-on-accent);
-		box-shadow: 0 6px 14px color-mix(in srgb, var(--chronicle-accent) 8%, transparent 92%);
-	}
-
-	.action-row button.is-primary-choice.active {
+	.action-row button.active[data-variant="primary"] {
 		background: color-mix(in srgb, var(--chronicle-text) 82%, var(--chronicle-accent) 18%);
 	}
 
-	.action-row button:hover,
 	.secondary-button:hover,
 	.primary-button:hover {
 		transform: translateY(-1px);
 	}
 
-	.action-row button:disabled,
 	.primary-button:disabled,
 	.secondary-button:disabled {
 		opacity: 0.62;
@@ -923,8 +915,29 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 
 	@media (max-width: 720px) {
 		.external-trigger-heading { min-height: 44px; }
-		.action-section {
-			padding: var(--space-lg);
+		.action-section:not(.is-embedded) {
+			padding: 14px;
+		}
+
+		.action-row.has-split {
+			gap: var(--space-xs);
+		}
+
+		.action-row.has-split button {
+			padding-inline: var(--space-sm);
+		}
+
+		.action-form {
+			padding: var(--space-sm);
+		}
+
+		.action-form-footer {
+			flex-wrap: wrap;
+		}
+
+		.action-form-footer button {
+			flex: 1 1 auto;
+			width: auto;
 		}
 
 		.action-header {

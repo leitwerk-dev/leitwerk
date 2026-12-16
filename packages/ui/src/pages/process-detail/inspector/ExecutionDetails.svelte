@@ -110,6 +110,9 @@ function follow() {
 	const el = scroller();
 	if (el) el.scrollTop = el.scrollHeight;
 }
+const conversation = $derived(context?.origin.conversation ?? data.summary?.origin.conversation);
+const origin = $derived(conversation?.state === "recorded" ? conversation.value : null);
+
 function source(turnRecordId: string, entryId: string, boundaryFor?: string) {
 	onNavigate({
 		scope: "execution",
@@ -133,7 +136,13 @@ function eventLabel(event: ProcessEvent) {
 }
 </script>
 <div class="execution-details" class:live-trace={trace?.state === "live"} bind:this={root} use:observe>
-  {#if data.summary?.execution}<button class="text-link chronicle-link" data-action="show-in-chronicle" onclick={onChronicle}>Show in chronicle</button>{/if}
+  <div class="execution-links">
+    {#if data.summary?.execution}<button class="text-link" data-action="show-in-chronicle" onclick={onChronicle}>Show in chronicle</button>{/if}
+    {#if origin?.turnRecordId}
+      <button class="text-link" onclick={() => origin?.turnRecordId && source(origin.turnRecordId, origin.entryId, target.turnRecordId)}>Open source boundary</button>
+    {/if}
+    <button class="text-link" onclick={() => onNavigate({scope:"process", section:"context-map", turnRecordId:target.turnRecordId})}>View in context map</button>
+  </div>
   {#if data.error}<div role="status" class="load-error" data-section="inspection-load-error"><p>{data.error}</p><button class="ui-button" onclick={data.retry}>Retry</button></div>{/if}
   {#if data.loading && !data.expanded[target.section]}<p class="loading" role="status">Loading {target.section}…</p>{/if}
   {#if target.section === "trace" && trace}
@@ -157,10 +166,6 @@ function eventLabel(event: ProcessEvent) {
     {#if trace.output}<section class="section" data-inspection-item="output"><h2>Execution output</h2><ChronicleMarkdown markdown={trace.output} /></section>{/if}
   {:else if target.section === "context" && context}
     <section class="section"><h2>Inherited conversation</h2><p>{context.origin.summary}</p>
-      {#if context.origin.conversation.state === "recorded" && context.origin.conversation.value?.turnRecordId}
-        {@const boundary = context.origin.conversation.value}
-        <button class="ui-button" onclick={() => source(boundary.turnRecordId ?? "", boundary.entryId, target.turnRecordId)}>Open exact source boundary</button>
-      {/if}
       <div class="facts"><InspectionEvidence label="Authored context mode" evidence={context.origin.authoredMode} /><InspectionEvidence label="Resolved start" evidence={context.origin.startTarget} /></div>
       {#if context.ancestry.length}<ol class="ancestry">{#each context.ancestry as ancestor, ancestorIndex (ancestor.turnRecordId)}<li><button class="text-link" onclick={() => source(ancestor.turnRecordId, ancestor.boundaryEntryId, ancestorIndex === 0 ? target.turnRecordId : context.ancestry[ancestorIndex - 1].turnRecordId)}>{ancestor.turnId}</button><span> through {ancestor.boundaryEntryId}</span></li>{/each}</ol>{/if}
     </section>
@@ -204,7 +209,8 @@ function eventLabel(event: ProcessEvent) {
 </div>
 <style>
 .execution-details {max-width:960px; margin:0 auto; min-width:0; overflow-wrap:anywhere; display:grid; gap:var(--space-md);}
-.chronicle-link {justify-self:start; min-height:44px;}
+.execution-links {display:flex; flex-wrap:wrap; gap:0 var(--space-md);}
+.execution-links button {min-height:44px;}
 .section {display:grid; gap:var(--space-sm); padding:var(--space-sm) 0; min-width:0;} h2 {margin:0; font-size:var(--type-title-sm); font-weight:650;} p {margin:0; font-size:var(--type-body-sm); line-height:1.65;} .note {color:var(--chronicle-text-muted);}
 .section > button {justify-self:start;} .facts {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-sm); margin-top:var(--space-sm);}
 .boundary {padding:var(--space-md); background:var(--chronicle-accent-soft); color:var(--chronicle-accent); font-weight:650; border:1px solid var(--chronicle-border); border-radius:var(--radius-sm);} .boundary span {display:block; font-weight:400; color:var(--chronicle-text-muted);}

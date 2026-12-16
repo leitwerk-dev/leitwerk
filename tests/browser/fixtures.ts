@@ -113,6 +113,31 @@ export async function box(locator: Locator) {
 	return bounds;
 }
 
+export async function getScrollMetrics(locator: Locator) {
+	return locator.evaluate((el) => ({
+		scrollTop: el.scrollTop,
+		scrollHeight: el.scrollHeight,
+		clientHeight: el.clientHeight,
+	}));
+}
+
+export async function waitForScrollToSettle(locator: Locator) {
+	let previous = (await getScrollMetrics(locator)).scrollTop;
+	let stableSamples = 0;
+	await expect
+		.poll(
+			async () => {
+				const current = (await getScrollMetrics(locator)).scrollTop;
+				stableSamples = Math.abs(current - previous) < 1 ? stableSamples + 1 : 0;
+				previous = current;
+				return stableSamples;
+			},
+			{ timeout: 5_000, intervals: [100] },
+		)
+		.toBeGreaterThanOrEqual(3);
+	return getScrollMetrics(locator);
+}
+
 export async function expectNoPageOverflow(page: Page) {
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
 		true,

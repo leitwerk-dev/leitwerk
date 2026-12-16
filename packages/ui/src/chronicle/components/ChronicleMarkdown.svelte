@@ -5,13 +5,14 @@ import { enhanceRichMarkdown } from "../../lib/rich-markdown-elements.js";
 interface Props {
 	markdown: string;
 	className?: string;
+	firstHeading?: 3 | 4 | 5;
 }
 
-let { markdown, className = "" }: Props = $props();
+let { markdown, className = "", firstHeading = 3 }: Props = $props();
 </script>
 
 <div class={`chronicle-markdown ${className}`.trim()} use:enhanceRichMarkdown={markdown}>
-	{@html renderRichMarkdownToHtml(markdown)}
+	{@html renderRichMarkdownToHtml(markdown, firstHeading)}
 </div>
 
 <style>
@@ -36,16 +37,16 @@ let { markdown, className = "" }: Props = $props();
 		color: var(--chronicle-text);
 	}
 
-	.chronicle-markdown :global(h1) {
-		font-size: 18px;
+	.chronicle-markdown :global([data-depth="0"]) {
+		font-size: var(--type-title-sm);
 	}
 
-	.chronicle-markdown :global(h2) {
-		font-size: 16px;
+	.chronicle-markdown :global([data-depth="1"]) {
+		font-size: 1rem;
 	}
 
-	.chronicle-markdown :global(h3) {
-		font-size: 15px;
+	.chronicle-markdown :global([data-depth]:not([data-depth="0"], [data-depth="1"])) {
+		font-size: var(--type-body-lg);
 	}
 
 	.chronicle-markdown :global(p),

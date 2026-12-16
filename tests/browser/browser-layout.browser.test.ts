@@ -1,5 +1,5 @@
 import { createAcceptedLlmTurn } from "../helpers/accepted-llm-turn.ts";
-import { box, expect, test } from "./fixtures.js";
+import { box, expect, test, waitForScrollToSettle } from "./fixtures.js";
 import { createShowcaseModelCatalog, fixtureModelProfile } from "./showcase-model-fixture.js";
 
 test.use({
@@ -61,8 +61,9 @@ for (const viewport of [
 		await expect(page.locator('[data-section="leaf-outcome-actions"]')).toBeVisible();
 		await page.evaluate(() => document.fonts.ready);
 		const scroll = page.locator('[data-role="chronicle-scroll"]');
-		// Establish the layout fixture without wheel hit-testing or smooth scrolling.
-		// Native wheel behavior is covered by chronicle-scroll.browser.test.ts.
+		// Let the initial scroll to the decision finish before moving into history.
+		await expect(page.getByRole("region", { name: "Process decision" })).toBeInViewport();
+		await waitForScrollToSettle(scroll);
 		await scroll.evaluate((element) => {
 			element.scrollTo({ top: 0, behavior: "instant" });
 		});

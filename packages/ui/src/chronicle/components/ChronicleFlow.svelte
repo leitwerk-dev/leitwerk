@@ -1,6 +1,5 @@
 <script lang="ts">
 import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
-import { SvelteMap } from "svelte/reactivity";
 import type { ProcessDetailData } from "../../lib/api.js";
 import type { ProcessDetailActions } from "../../pages/process-detail/process-detail-actions.svelte.js";
 import type { ChronicleNavigation } from "../../pages/process-detail/process-detail-view-model.js";
@@ -94,23 +93,14 @@ const latestResultItem = $derived(
 	),
 );
 const questionRequestsByTurn = $derived.by(() => {
-	const grouped = new SvelteMap<
-		string,
-		{ open: ProcessQuestionRequest | null; closed: ProcessQuestionRequest[] }
-	>();
+	const byTurn = new Map<string, ProcessQuestionRequest[]>();
 	for (const request of detail.questionRequests ?? []) {
-		const requests = grouped.get(request.turnRecordId) ?? { open: null, closed: [] };
-		if (request.status === "open") requests.open = request;
-		else requests.closed.push(request);
-		grouped.set(request.turnRecordId, requests);
+		const requests = byTurn.get(request.turnRecordId);
+		if (requests) requests.push(request);
+		else byTurn.set(request.turnRecordId, [request]);
 	}
-	return grouped;
+	return byTurn;
 });
-
-function questionRequestsForTurn(turnRecordId: string): ProcessQuestionRequest[] {
-	const requests = questionRequestsByTurn.get(turnRecordId);
-	return requests ? [...requests.closed, ...(requests.open ? [requests.open] : [])] : [];
-}
 
 function chronicleItemKey(item: ChronicleTimelineItem, index: number): string {
 	switch (item.kind) {
@@ -249,6 +239,7 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 			anchorId={CHRONICLE_ACTION_SECTION_ANCHOR_ID}
 			isFocused={activeAnchorId === CHRONICLE_ACTION_SECTION_ANCHOR_ID}
 			actionSectionController={actionsController}
+			projects={detail.launchConfiguration.projects}
 			{externalTriggers}
 			externalTriggerSignals={detail.timeline.externalTriggerSignals ?? []}
 			{selectedTurn}
@@ -267,7 +258,7 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 				waitingContent={waitingTurnRecordId === item.turnRecordId ? embeddedWaiting : undefined}
 				isFocused={activeAnchorId === item.anchorId || (waitingTurnRecordId === item.turnRecordId && activeAnchorId === CHRONICLE_ACTION_SECTION_ANCHOR_ID)}
 				compressHistory={item !== latestResultItem}
-				questionRequests={questionRequestsForTurn(item.turnRecordId)}
+				questionRequests={questionRequestsByTurn.get(item.turnRecordId)}
 				onOpenReasoningDetails={onOpenReasoningDetails}
 				onDraftTicket={onDraftTicket}
 			/>
@@ -285,7 +276,7 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 		{:else if item.kind === "live_tail"}
 			<ChronicleLiveTail
 				liveTail={item}
-				questionRequests={questionRequestsForTurn(item.turnRecordId)}
+				questionRequests={questionRequestsByTurn.get(item.turnRecordId)}
 				isFocused={activeAnchorId === item.anchorId}
 				onOpenReasoningDetails={onOpenReasoningDetails}
 				onAbortTurn={item.turnType === "llm" ? actionsController.abortRunningTurn : null}

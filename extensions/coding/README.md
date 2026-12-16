@@ -209,8 +209,10 @@ worker recovery retain their snapshots. Model defaults use the primary repositor
 ## Streamlined coordinated changes
 
 GitLab, GitHub, Forgejo, and Jira GitLab share six planning/implementation turns
-plus four publication/repair turns. Plan decisions support approval and human-comment
-revisions; implementation proceeds automatically to simplification and publication.
+plus four publication/repair turns. **Approve plan** starts implementation in one
+click with the default settings. Use its caret to change settings first.
+Implementation can proceed through simplification and publication without
+another review. **Request revision** sends notes back to planning.
 The optional `workflow` supplies server policies; `variant`, `finalizeLabel`, and
 `finalizeForm` are deprecated and no longer select gates.
 Server-side policies decide plan bypass and simplification routing. Decisions are

@@ -3507,23 +3507,42 @@ describe("ProcessDetailPage", () => {
 		expect(get(toastStore)).toHaveLength(0);
 	});
 
-	it("focuses a question only after the operator opens its toast", async () => {
-		const { target, viewport } = await mountSubject(createQuestionRequestDetail());
-		installViewportMetrics(viewport, { clientHeight: 900, scrollHeight: 2_400 });
+	it("reveals the requested question from a toast and returns to the first unanswered question with .", async () => {
+		const detail = createQuestionRequestDetail();
+		detail.questionRequests = [
+			...detail.questionRequests,
+			createTestQuestionRequest({ id: "qst_2", turnRecordId: "trn_live", toolCallId: "tool_2" }),
+		];
+		const { viewport } = await mountSubject(detail);
+		installViewportMetrics(viewport, { clientHeight: 420, scrollHeight: 2_400 });
 		await flushUi();
-		const request = target.querySelector<HTMLElement>("[data-question-request-id='qst_1']");
-		expect(request).toBeTruthy();
-		if (!request) return;
-		installElementLayoutMetrics(request, { top: 1_700, height: 500, offsetParent: viewport });
+		const legends = viewport.querySelectorAll<HTMLLegendElement>("form legend");
+		expect(legends).toHaveLength(2);
+		const [first, second] = legends;
+		installElementLayoutMetrics(first, { top: 500, height: 40, offsetParent: viewport });
+		installElementLayoutMetrics(second, { top: 1_350, height: 40, offsetParent: viewport });
+		const expectVisible = (legend: HTMLElement) => {
+			expect(viewport.scrollTop).toBeLessThanOrEqual(legend.offsetTop);
+			expect(viewport.scrollTop + viewport.clientHeight).toBeGreaterThanOrEqual(
+				legend.offsetTop + legend.offsetHeight,
+			);
+		};
 
 		queuePendingProcessToastFocus({
 			instanceId: "agt_1",
-			target: { kind: "question_request", requestId: "qst_1" },
+			target: { kind: "question_request", requestId: "qst_2" },
 			queuedAt: "2026-01-01T00:05:00Z",
 		});
 		await flushUi();
+		FakeResizeObserver.triggerAll();
+		await flushUi();
+		expect(second.closest("form")?.contains(document.activeElement)).toBe(true);
+		expectVisible(second);
 
-		expect(request.contains(document.activeElement)).toBe(true);
+		(document.activeElement as HTMLElement).blur();
+		window.dispatchEvent(new KeyboardEvent("keydown", { key: "." }));
+		await flushUi();
+		expectVisible(first);
 	});
 
 	it("focuses the action section when opened from an action-required toast", async () => {
@@ -5631,6 +5650,28 @@ describe("browser-local process summary", () => {
 	}
 	beforeEach(() => window.localStorage.removeItem(preferenceKey));
 	afterEach(() => window.localStorage.removeItem(preferenceKey));
+
+	it("shows progress evidence separately and links to the reporting execution", async () => {
+		const detail = summaryDetail();
+		const turn = detail.timeline.turns[0];
+		const branch = { id: "branch", label: "Work branch", url: "https://example.test/branch" };
+		const mergeRequest = { id: "mr", label: "Review change", url: "https://example.test/merge/2" };
+		turn.resources = [branch];
+		turn.progress = { title: "Delivery", steps: [], links: [branch, mergeRequest] };
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		target.querySelector<HTMLButtonElement>(".process-info-trigger")?.click();
+		await flushUi();
+		const inspector = target.querySelector('[data-section="process-inspector"]');
+		expect(inspector?.querySelectorAll(`a[href="${branch.url}"]`)).toHaveLength(1);
+		const progress = inspector?.querySelector(`a[href="${mergeRequest.url}"]`)?.closest("ul");
+		expect(inspector?.textContent).toContain("Reported in progress");
+		expect(progress?.querySelector(`a[href="${branch.url}"]`)).toBeNull();
+		progress?.querySelector("button")?.click();
+		await flushUi();
+		expect(window.location.search).toContain(`turnRecordId=${turn.id}`);
+		expect(window.location.search).toContain("section=trace");
+	});
 
 	it("dismisses through reload and restores from Process info", async () => {
 		const detail = summaryDetail();
