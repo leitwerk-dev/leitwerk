@@ -129,6 +129,7 @@ async function assembleBundle(
 	const { bundle } = await assemblePiResourceSnapshot({
 		resourceLayers,
 		piContributions: deps.piContributions,
+		providerOwnerExtensionId: provider.ownerExtensionId,
 		model,
 		providerOptions,
 		providerWorkerConfig,

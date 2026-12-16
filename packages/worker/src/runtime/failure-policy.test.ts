@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ProviderStartupFailure } from "../provider-startup-failure.js";
 import { TurnExecutionError } from "../turn-execution-error.js";
 import {
 	extractSecretValuesFromPayload,
@@ -47,6 +48,26 @@ describe("worker runtime", () => {
 				errorClass: "model",
 				errorSummary: "model unavailable",
 			},
+		});
+	});
+
+	it("reserves provider retry metadata for validated managed bootstrap diagnostics", () => {
+		const payload = {
+			bootstrap: { kind: "llm" },
+			processSnapshot: { selectedTurnId: "repair" },
+			treePaths: { primaryTreeFile: "tree" },
+		} as Parameters<typeof extractSecretValuesFromPayload>[0];
+		const report = (error: Error) =>
+			normalizeWorkerFailure({ kind: "bootstrap", error, payload }).terminal;
+		expect(report(new ProviderStartupFailure("unavailable", 1800000000000))).toMatchObject({
+			kind: "worker_failed",
+			payload: { errorCode: "provider_startup_transient", retryAt: 1800000000000 },
+		});
+		expect(
+			report(Object.assign(new Error("other"), { code: "provider_startup_transient" })),
+		).toMatchObject({
+			kind: "worker_failed",
+			payload: { errorCode: "bootstrap_failed" },
 		});
 	});
 

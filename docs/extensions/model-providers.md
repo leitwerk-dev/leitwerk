@@ -67,4 +67,10 @@ Prefer `builtinPiProvider` or `configuredPiProvider` when Pi's built-in APIs suf
 - **Versioned worker config:** Pass `config: defineWorkerConfig({ version, schema, resolve })` to `piWorker(...)` to project non-secret provider config into a versioned JSON payload delivered to `ctx.workerConfig`.
 - **Server entrypoint (`leitwerk.pi.server`):** Exports a default `definePiServerAdapter({ generateText(input) })` for server-only text generation (such as process title generation).
 
+## Temporary worker startup failures
+
+When a dependency remains temporarily unavailable after bounded local retries, a managed Pi worker entrypoint can throw an `Error` with `code` set to `provider_startup_transient`. If the service specifies a minimum delay, set `retryAt` to the earliest safe retry time in Unix milliseconds. Keep the error message short and safe to display. Exclude credentials, account identifiers, URLs and response bodies.
+
+The worker accepts this classification only from the selected provider's managed wrapper when it is the sole fatal load diagnostic. Other errors, mixed diagnostics and invalid deadlines stay blocked. Handle cancellation, invalid configuration and rejected credentials as ordinary failures. Only classify a failure when repeating setup is safe. The [startup recovery policy](launchers-and-readiness.md#automatic-startup-recovery) governs any later start.
+
 See the built-in [models extension](../../extensions/models/README.md) for a complete implementation of standard API-key providers and custom gateways, and [API compatibility](process-sdk.md#api-compatibility) for supported SDK classifications.

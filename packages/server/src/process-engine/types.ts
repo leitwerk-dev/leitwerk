@@ -234,6 +234,7 @@ export interface ProcessEngine {
 		startRecordId: string,
 		opts?: {
 			availabilityCause?: "availability_transition" | "startup_reconciliation";
+			observation?: Pick<ProcessObservationUpdate, "expected" | "projectsJson">;
 		},
 	): Promise<EngineResult<AutomaticStartupRecoverySummary>>;
 	continueFailedTurn(
@@ -254,6 +255,7 @@ export interface ProcessEngine {
 		instanceId: string,
 		payload: {
 			errorCode: string;
+			retryAt?: number;
 			message: string;
 			errorClass?: WorkerErrorClass;
 			workerLeaseId?: string | null;

@@ -437,6 +437,10 @@ export interface ProcessEngineLike {
 	retryStartupAutomatically(
 		instanceId: string,
 		startRecordId: string,
+		options?: {
+			/** Guard maintenance decisions against concurrent process or project edits. @internal */
+			observation?: Pick<ProcessObservationUpdate, "expected" | "projectsJson">;
+		},
 	): Promise<
 		Omit<ProcessEngineResultLike, "data"> & {
 			/** Recovery disposition when the request succeeds. @public */
@@ -675,6 +679,16 @@ export interface ProcessQuestionServiceLike {
 	>;
 }
 
+/** Current unaccepted worker start, with no worker configuration or credentials. @internal */
+export interface CurrentStartupFailureEvidence {
+	/** @internal */ startRecordId: string;
+	/** @internal */ turnId: TurnId;
+	/** @internal */ code: string;
+	/** @internal */ failedAt: string;
+	/** @internal */ episodeStartedAt: string;
+	/** @internal */ automaticRetry: AutomaticStartupRecoverySummary;
+}
+
 /** Server-verified evidence for the current failed LLM attempt before preparation or prompting. @internal */
 export interface CurrentTurnFailureEvidence {
 	/** @internal */ startRecordId: string;
@@ -695,6 +709,14 @@ export interface CoreServerSetupDeps {
 	): Promise<unknown>;
 	/** Inspect server-owned evidence for the currently parked failed turn attempt, if any. @internal */
 	inspectCurrentTurnFailure?(instanceId: string): CurrentTurnFailureEvidence | null;
+	/** Inspect a failed bootstrap before the selected turn was accepted. @internal */
+	inspectCurrentStartupFailure?(instanceId: string): CurrentStartupFailureEvidence | null;
+	/** Enumerate current failures without loading process state or prompts. @internal */
+	listCurrentStartupFailures?(processId: string): Array<{
+		/** @internal */ instanceId: string;
+		/** @internal */ startRecordId: string;
+		/** @internal */ turnId: TurnId;
+	}>;
 	/** @internal */
 	serverBaseUrl: string;
 	/** @internal */

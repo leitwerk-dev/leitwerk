@@ -27,6 +27,7 @@ export {
 	type ActionExecutionResultLike,
 	type AutomaticFailedTurnRetry,
 	type CoreServerSetupDeps,
+	type CurrentStartupFailureEvidence,
 	type CurrentTurnFailureEvidence,
 	coreHostCapabilities,
 	type ExternalObservationInput,

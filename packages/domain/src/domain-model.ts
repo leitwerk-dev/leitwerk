@@ -516,6 +516,7 @@ export type TurnStartPreparationFailureCode =
 /** @internal */
 export function isTransientWorkerStartupCode(code: unknown): boolean {
 	return [
+		"provider_startup_transient",
 		"startup_timeout",
 		"spawn_error",
 		"worker_spawn_failed",
@@ -579,6 +580,8 @@ export type TurnStartRecordState = {
 			start: ResolvedTurnStart;
 			/** @internal */
 			failedWorkerLeaseId: string | null;
+			/** Provider's earliest safe retry in Unix milliseconds. @internal */
+			retryAt?: number;
 			/** @internal */
 			code: string;
 			/** @internal */

@@ -44,6 +44,8 @@ export interface AssemblePiResourceSnapshotInput {
 	readonly resourceLayers?: readonly PiResourceLayer[];
 	/** Catalog dependency order is preserved in generated numeric extension paths. @internal */
 	readonly piContributions: readonly CatalogPiContribution[];
+	/** Only the selected provider may classify its startup failure. @internal */
+	readonly providerOwnerExtensionId?: string;
 	readonly model: PiResourceSnapshotModel;
 	readonly providerOptions: Readonly<Record<string, string>>;
 	readonly providerWorkerConfig: PiResourceSnapshotWorkerConfig | null;
@@ -133,7 +135,10 @@ const PI_CORE_EXTERNALS = ["@earendil-works/pi-ai", "@earendil-works/pi-coding-a
  * bundled so its relative imports survive snapshot materialization; Pi itself stays
  * external so it is shared with the worker image.
  */
-async function buildPiExtensionWrapper(entryPath: string): Promise<Uint8Array> {
+async function buildPiExtensionWrapper(
+	entryPath: string,
+	providerPath: string | null,
+): Promise<Uint8Array> {
 	const result = await build({
 		absWorkingDir: path.dirname(entryPath),
 		bundle: true,
@@ -175,13 +180,25 @@ export default async function leitwerkPiExtension(pi) {
     if (!event || typeof event !== "object" || Array.isArray(event)) throw new Error("Pi worker report must be an object");
     pi.events?.emit?.("leitwerk:provider-report", event);
   };
-  await contribution(pi, {
-    model: { providerId: generated.model.providerId, modelId: generated.model.modelId },
-    options: { ...generated.providerOptions },
-    workerConfig,
-    secrets: credentialBag(generated),
-    report,
-  });
+  try {
+    await contribution(pi, {
+      model: { providerId: generated.model.providerId, modelId: generated.model.modelId },
+      options: { ...generated.providerOptions },
+      workerConfig,
+      secrets: credentialBag(generated),
+      report,
+    });
+  } catch (error) {
+    // Pi converts thrown errors to strings. Preserve only the selected provider's
+    // explicit retry classification before it crosses that boundary.
+    const snapshotPath = ${JSON.stringify(providerPath)};
+    if (snapshotPath && error instanceof Error && error.code === "provider_startup_transient") {
+      pi.events?.emit?.("leitwerk:provider-startup-transient", {
+        snapshotPath, providerId: generated.model.providerId, retryAt: error.retryAt,
+      });
+    }
+    throw error;
+  }
 }
 `,
 			resolveDir: path.dirname(entryPath),
@@ -328,7 +345,10 @@ export async function assemblePiResourceSnapshot(
 			const snapshotPath = extensionSnapshotPath(contribution, index);
 			collector.addBytes(
 				snapshotPath,
-				await buildPiExtensionWrapper(contribution.workerEntryPath),
+				await buildPiExtensionWrapper(
+					contribution.workerEntryPath,
+					contribution.ownerExtensionId === input.providerOwnerExtensionId ? snapshotPath : null,
+				),
 				{ kind: "extension", ...baseOwner },
 			);
 		}

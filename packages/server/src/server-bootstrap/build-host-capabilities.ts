@@ -18,7 +18,10 @@ import {
 	type WatcherCheckReporter,
 } from "@leitwerk-dev/process-sdk";
 import type { LeitwerkConfig } from "../config/index.js";
-import { inspectCurrentTurnFailure } from "../current-turn-failure-evidence.js";
+import {
+	inspectCurrentStartupFailure,
+	inspectCurrentTurnFailure,
+} from "../current-turn-failure-evidence.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { IntegrationToolRegistry } from "../integration-tool-registry.js";
 import type { LaunchCoordinator } from "../launch-coordinator.js";
@@ -83,6 +86,10 @@ export function buildHostCapabilities(input: {
 		},
 		inspectCurrentTurnFailure: (instanceId) =>
 			inspectCurrentTurnFailure(input.baseDeps, instanceId),
+		inspectCurrentStartupFailure: (instanceId) =>
+			inspectCurrentStartupFailure(input.baseDeps, instanceId),
+		listCurrentStartupFailures: (processId) =>
+			input.baseDeps.turnStarts.listCurrentBootstrapFailures(processId),
 		get serverBaseUrl() {
 			return input.config.server.base_url;
 		},

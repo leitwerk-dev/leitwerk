@@ -53,7 +53,7 @@ export interface WorkerIpc {
 	onError(handler: (error: Error) => void): void;
 	onConnect?(handler: () => void): void;
 	start(): void;
-	stop(): void;
+	stop(options?: { waitForPeer?: boolean }): void | Promise<void>;
 }
 
 function toError(error: unknown): Error {
@@ -265,16 +265,29 @@ export function createWebSocketWorkerIpc(input: {
 			};
 			connect();
 		},
-		stop() {
+		stop(options) {
 			if (!started) {
 				return;
 			}
 			started = false;
 			stopping = true;
 			clearReconnectTimer();
-			socket?.close(1000, "worker ipc stopped");
+			const closing = socket;
 			socket = null;
 			outbound.length = 0;
+			if (options?.waitForPeer && closing?.readyState === 1) {
+				// WebSocket close frames follow prior data frames. Give the peer time
+				// to read worker.failed before process exit can mask its classification.
+				return new Promise<void>((resolve) => {
+					const timeout = setTimeout(resolve, 1_000);
+					closing.addEventListener("close", () => {
+						clearTimeout(timeout);
+						resolve();
+					});
+					closing.close(1000, "worker ipc stopped");
+				});
+			}
+			closing?.close(1000, "worker ipc stopped");
 		},
 	};
 }

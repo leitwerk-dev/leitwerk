@@ -63,6 +63,48 @@ comments without closing the issue. Source cancellation aborts waiting delivery;
 terminal PR reconciliation takes precedence. UI-origin processes never need a
 source issue.
 
+## Recovery after a failed repair startup
+
+The server can check a tracked PR after a rebase, review or CI repair failed
+before the worker accepted the turn. This check runs independently of issue
+discovery. Both controls default to `off`. Start in `report` mode to see decisions
+in the server log without scheduling work or changing issues.
+
+```yaml
+extensions:
+  github-repo-change:
+    startup_recovery:
+      terminal: report
+      retry: report
+```
+
+Set `apply_from` to the rollout time as a quoted ISO timestamp with a time zone
+before switching either control to `apply`. Keep that timestamp stable across
+restarts. Earlier startup episodes remain in report mode. Review those cases
+individually. Switch either control back to `report` or `off` to stop its actions.
+
+- `terminal` routes confirmed merges and unmerged closures to Deliver, even if
+  the head changed or startup retries ran out. Deliver checks the PR again before
+  writing to the issue. If it reopened, changed head or changed merge status in
+  the meantime, delivery stops for review. Once the observed outcome is valid,
+  retry Deliver to resume from its existing write receipts without repeating the
+  repair.
+- `retry` covers open PRs for the first 15 minutes of the startup episode. It
+  checks the issue trigger and actor for issue launches. A changed revision,
+  resolved conflict, superseded check or changed review batch returns to normal
+  delivery checks. A current repair can retry only when the server classifies
+  the failure as temporary and its deadline has elapsed. The shared budget allows
+  three starts in total, with waits of at least 30 and 60 seconds.
+
+The profile, bound project, PR URL, branches and `Leitwerk process` line must
+match. Cancellation, missing authorization or unverifiable data leaves the
+process parked for review. The server checks up to ten due starts every 15
+seconds. It logs changes in disposition with the process, start, PR, start
+count and failure age. Failed reads back off with jitter up to 15 minutes.
+Historical open PRs and read-only terminal reports use a 15-minute interval.
+A warning at exhaustion leaves terminal checks active. An accepted repair,
+active work or an operator decision remains untouched.
+
 ## Composition
 
 The default extension requires Docker. Trusted local compositions can use

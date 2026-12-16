@@ -1,14 +1,16 @@
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
 import { type GitHubGitIdentity, githubIntegration } from "@leitwerk-dev/github";
-import type {
-	LaunchPreparationCheck,
-	LeitwerkExtensionModule,
-	ProcessLaunchConfig,
+import {
+	coreHostCapabilities,
+	type LaunchPreparationCheck,
+	type LeitwerkExtensionModule,
+	type ProcessLaunchConfig,
 } from "@leitwerk-dev/process-sdk";
 import { createGitHubRepoChangeLauncher, type LauncherDependencies } from "./launcher.js";
 import type { GitHubRepoChangeParams } from "./params.js";
 import { createGitHubRepoChangeProcess } from "./process.js";
 import { parseProfileBindings } from "./profile-bindings.js";
+import { createStartupRecovery, parseStartupRecovery } from "./startup-recovery.js";
 
 /** @public */
 export const manifest = {
@@ -38,6 +40,17 @@ export function createGitHubRepoChange(options: {
 			const gitSsh = api.require(gitSshIntegration);
 			if (Array.isArray(github) || Array.isArray(gitSsh))
 				throw new Error("Repository delivery integrations must be singular");
+			const recovery = parseStartupRecovery(config);
+			if (recovery.terminal !== "off" || recovery.retry !== "off") {
+				const deps = api.require(coreHostCapabilities.serverSetup);
+				if (
+					Array.isArray(deps) ||
+					!deps.inspectCurrentStartupFailure ||
+					!deps.listCurrentStartupFailures
+				)
+					throw new Error("GitHub startup recovery requires server startup evidence");
+				createStartupRecovery(deps, github, recovery, api.logger);
+			}
 			launcher.configure({
 				github,
 				gitSsh,

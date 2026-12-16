@@ -39,6 +39,7 @@ export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 		if (currentStart?.state.kind === "starting") {
 			if (process.lifecycleStatus !== "active") return accept();
 			const { start } = currentStart.state;
+			const retryAt = errorCode === "provider_startup_transient" ? payload.retryAt : undefined;
 			mutation.write((tx) => {
 				tx.changeStart({
 					id: currentStart.id,
@@ -48,6 +49,7 @@ export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 						start,
 						failedWorkerLeaseId: reportedLease?.id ?? null,
 						code: errorCode,
+						...(retryAt !== undefined ? { retryAt } : {}),
 						safeSummary: message,
 					},
 				});

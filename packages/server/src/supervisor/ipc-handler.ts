@@ -487,6 +487,7 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 						void deps.commands
 							.recordWorkerFailure(instanceId, {
 								errorCode: msg.payload.errorCode,
+								retryAt: msg.payload.retryAt,
 								message: msg.payload.message,
 								errorClass: workerFailureErrorClass,
 								workerLeaseId: activeLease.id,
