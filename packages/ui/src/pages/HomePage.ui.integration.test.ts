@@ -14,6 +14,7 @@ import {
 } from "../lib/api.js";
 import { consumePendingRetryConfig } from "../lib/retry-config.svelte.js";
 import { buildCreateProcessPath, navigate } from "../lib/router.svelte";
+import { deferLaunch } from "../test-support/launcher.js";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import { flushUi as flush, waitForSelector } from "../test-support/wait.js";
 import HomePage from "./HomePage.svelte";
@@ -36,7 +37,7 @@ const launcherModelConfigSchema = {
 	llmTurns: [{ turnId: "draft_plan", description: "Draft plan" }],
 } as const;
 
-const launcherProcessFlow = {
+const launcherProcessFlow: UiLauncherSummary["processFlow"] = {
 	processId: "test-process",
 	entryTurnIds: ["draft_plan"],
 	spine: ["draft_plan", "commit"],
@@ -44,8 +45,8 @@ const launcherProcessFlow = {
 		{
 			turnId: "draft_plan",
 			description: "Draft plan",
-			turnType: "llm" as const,
-			role: "spine" as const,
+			turnType: "llm",
+			role: "spine",
 			spineIndex: 0,
 			anchorTurnId: null,
 			isEntry: true,
@@ -53,8 +54,8 @@ const launcherProcessFlow = {
 		{
 			turnId: "commit",
 			description: "Commit",
-			turnType: "automatic" as const,
-			role: "spine" as const,
+			turnType: "automatic",
+			role: "spine",
 			spineIndex: 1,
 			anchorTurnId: null,
 			isEntry: false,
@@ -65,22 +66,22 @@ const launcherProcessFlow = {
 			from: "draft_plan",
 			to: "commit",
 			lifecycleStatus: null,
-			kind: "forward" as const,
+			kind: "forward",
 			label: "plan_saved",
 		},
 		{
 			from: "commit",
 			to: null,
-			lifecycleStatus: "completed" as const,
-			kind: "terminal" as const,
+			lifecycleStatus: "completed",
+			kind: "terminal",
 			label: null,
 		},
 	],
 	endStates: [
-		{ lifecycleStatus: "aborted" as const, synthetic: true },
-		{ lifecycleStatus: "completed" as const, synthetic: false },
+		{ lifecycleStatus: "aborted", synthetic: true },
+		{ lifecycleStatus: "completed", synthetic: false },
 	],
-} as const;
+};
 
 const launchers: UiLauncherSummary[] = [
 	{
@@ -335,8 +336,7 @@ describe("HomePage", () => {
 	});
 
 	it("retires an unchanged draft in the gallery when its submission finishes after navigation", async () => {
-		const pending = Promise.withResolvers<Awaited<ReturnType<typeof launchLauncher>>>();
-		vi.mocked(launchLauncher).mockReturnValueOnce(pending.promise);
+		const accept = deferLaunch({ kind: "launch_started", launchRunId: "accepted" });
 		const { target } = mountTest(HomePage, {});
 		const card = '[data-process-card-id="launcher-a"]';
 		(await waitForSelector(target, card)).click();
@@ -356,7 +356,7 @@ describe("HomePage", () => {
 		).toBe("Review deployment");
 		(await waitForSelector(target, ".page-header-button")).click();
 		expect((await waitForSelector(target, card)).textContent).toContain("Resume draft");
-		pending.resolve({ kind: "launch_started", launchRunId: "accepted" });
+		accept();
 		await flush();
 		expect((await waitForSelector(target, card)).textContent).not.toContain("Resume draft");
 	});

@@ -20,6 +20,7 @@ import {
 	updateScheduledLaunch,
 	validateLauncher,
 } from "../lib/api.js";
+import { deferLaunch } from "../test-support/launcher.js";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import { flushUi as flush, waitForSelector } from "../test-support/wait.js";
 import GenericLauncher from "./GenericLauncher.svelte";
@@ -127,6 +128,12 @@ vi.mock("../lib/api.js", () => ({
 	validateLauncher: vi.fn(),
 }));
 
+const successfulLaunch = {
+	kind: "success" as const,
+	process: { id: "proc_1" } as ProcessInstance,
+	projects: [],
+};
+
 function resetDefaultMocks() {
 	vi.mocked(validateLauncher).mockResolvedValue([]);
 	vi.mocked(fetchLauncherReadiness).mockReset().mockResolvedValue({ status: "ready", issues: [] });
@@ -146,11 +153,7 @@ function resetDefaultMocks() {
 		status: 500,
 		error: "not implemented in test",
 	});
-	vi.mocked(launchLauncher).mockResolvedValue({
-		kind: "success",
-		process: { id: "proc_1" } as ProcessInstance,
-		projects: [],
-	});
+	vi.mocked(launchLauncher).mockResolvedValue(successfulLaunch);
 }
 
 resetDefaultMocks();
@@ -655,8 +658,7 @@ describe("GenericLauncher", () => {
 	});
 
 	it("keeps newer edits and stays on the current page when an earlier submission succeeds", async () => {
-		const pending = Promise.withResolvers<Awaited<ReturnType<typeof launchLauncher>>>();
-		vi.mocked(launchLauncher).mockReturnValueOnce(pending.promise);
+		const accept = deferLaunch(successfulLaunch);
 		const drafts = createLauncherDrafts();
 		const open = async () => {
 			const form = mountSubject({ drafts });
@@ -676,7 +678,7 @@ describe("GenericLauncher", () => {
 		expect(second.title.value).toBe("First request");
 		setControlValue(second.title, "New request");
 		await flush();
-		pending.resolve({ kind: "success", process: { id: "first" } as ProcessInstance, projects: [] });
+		accept();
 		await flush();
 		await second.dispose();
 		expect((await open()).title.value).toBe("New request");
@@ -1087,6 +1089,7 @@ describe("GenericLauncher", () => {
 	it("focuses the first invalid field and keeps the banner summary short after validation errors", async () => {
 		vi.mocked(launchLauncher).mockResolvedValue({
 			kind: "validation_error",
+			status: 400,
 			errors: [{ code: "required", fieldId: "repoPath", message: "repoPath is required" }],
 		});
 
@@ -1215,8 +1218,7 @@ describe("GenericLauncher", () => {
 
 	it("stores the submitted recent value even if the field changes before the launch resolves", async () => {
 		const launcher = createRecentValuesLauncher();
-		const deferredLaunch = Promise.withResolvers<Awaited<ReturnType<typeof launchLauncher>>>();
-		vi.mocked(launchLauncher).mockReturnValueOnce(deferredLaunch.promise);
+		const accept = deferLaunch(successfulLaunch);
 		const firstMount = mountSubject({ launcher });
 		await flush();
 
@@ -1236,11 +1238,7 @@ describe("GenericLauncher", () => {
 		repoInput.dispatchEvent(new Event("input", { bubbles: true }));
 		await flush();
 
-		deferredLaunch.resolve({
-			kind: "success",
-			process: { id: "proc_1" } as ProcessInstance,
-			projects: [],
-		});
+		accept();
 		await flush();
 		await firstMount.dispose();
 

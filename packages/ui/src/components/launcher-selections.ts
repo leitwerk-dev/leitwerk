@@ -26,10 +26,10 @@ export function initializeLauncherSelections(
 	return Object.fromEntries(
 		fields
 			.filter((field) => field.multiple && field.presetsFrom)
-			.map((field) => [
-				field.id,
+			.map(({ id }) => [
+				id,
 				{
-					initialValue: typeof input[field.id] === "string" ? input[field.id] : undefined,
+					initialValue: typeof input[id] === "string" ? input[id] : undefined,
 					included: [],
 					excluded: [],
 					members: {},

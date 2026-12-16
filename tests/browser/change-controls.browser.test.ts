@@ -2,8 +2,7 @@ import { mkdirSync } from "node:fs";
 import coding from "@leitwerk-dev/coding";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
-import type { GitLabIntegration } from "@leitwerk-dev/gitlab";
-import { setupGitLabIntegration } from "@leitwerk-dev/gitlab/testing";
+import { LocalGitLabAdapter, setupGitLabIntegration } from "@leitwerk-dev/gitlab/testing";
 import { createGitLabRepoChange } from "@leitwerk-dev/gitlab-repo-change";
 import type { LeitwerkExtensionModule } from "@leitwerk-dev/process-sdk";
 import { expect, expectNoPageOverflow, test } from "./fixtures.js";
@@ -41,29 +40,19 @@ const mapping: LeitwerkExtensionModule = {
 test.use({
 	browserServerOptions: {
 		tempPrefix: "leitwerk-change-controls-",
-		createExtensionCatalog: () =>
+		createExtensionCatalog: (_config, tempRoot) =>
 			buildExtensionCatalogFromModules([
 				coding,
 				mapping,
 				{
 					manifest: { id: "gitlab", version: "1.0.0" },
 					setupServer(api) {
+						const gitlab = new LocalGitLabAdapter(tempRoot);
+						gitlab.addProject("team/service", "git@gitlab.test:team/service.git");
 						setupGitLabIntegration(api, {
 							profiles: () => ["team"],
-							client: () => ({
-								baseUrl: "https://gitlab.test",
-								listProjects: async () => [
-									{
-										id: 1,
-										path_with_namespace: "team/service",
-										default_branch: "main",
-										web_url: "https://gitlab.test/team/service",
-										http_url_to_repo: "https://gitlab.test/team/service.git",
-										ssh_url_to_repo: "git@gitlab.test:team/service.git",
-									},
-								],
-							}),
-						} as unknown as GitLabIntegration);
+							client: () => gitlab.client(),
+						});
 					},
 				},
 				{
@@ -159,6 +148,8 @@ test("launcher keeps review choices and the request when switching process types
 	await expect(approval).not.toBeChecked();
 	await expect(simplification).not.toBeChecked();
 	await expect(summary).toContainText("team/service");
+	await expect(summary.getByText(/\b\d+ steps$/)).toBeVisible();
+	await expect(page.getByRole("button", { name: "Start change" })).toBeEnabled();
 	await summary.getByRole("button", { name: "Edit Requested change" }).click();
 	await expect(request).toBeFocused();
 	mkdirSync(".impeccable/review", { recursive: true });

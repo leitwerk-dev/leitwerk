@@ -34,6 +34,8 @@ Add `{ id, label, description, visibility: "ui", ui }` to the `launchers` array 
 
 ### Boolean choices
 
+The `checkbox` and `turnsWhenChecked` fields are internal APIs. Their behavior can change between releases.
+
 A boolean launcher field can supply `checkbox` presentation metadata. Set `label`, `checkedValue`, `checkedDescription` and `uncheckedDescription` to explain the choice in the operator's terms. Use `checkedValue: false` when the selected choice turns off a stored skip flag. The wire value and the field's original label retain their existing meaning.
 
 List step IDs in `turnsWhenChecked` only if clearing the checkbox always skips those steps. The browser excludes their model overrides from validation and submission while keeping the edits in the draft. The process still owns routing and the server still validates submissions.
