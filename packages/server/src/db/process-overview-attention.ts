@@ -16,16 +16,18 @@ function scheduledAction(field: "kind" | "at") {
 
 // Use the same accepted attempt and live lease for the reason and the queue order.
 function currentRequest(field: "kind" | "at") {
-	const question = field === "at" ? sql`max(q.asked_at)` : sql`'question'`;
-	const approval = field === "at" ? sql`max(a.requested_at)` : sql`'tool_approval'`;
 	return sql`(
-		select coalesce(
-			(select ${question} from ${s.processQuestionRequests} q
+		select (
+			select ${sql.identifier(field)} from (
+				select 'question' as kind, q.asked_at as at
+				from ${s.processQuestionRequests} q
 				join ${s.workerLeases} l on l.id = t.accepted_worker_lease_id
 					and l.instance_id = t.instance_id and l.exited_at is null
-				where q.instance_id = t.instance_id and q.turn_record_id = t.id and q.status = 'open'),
-			(select ${approval} from ${s.processToolApprovalRequests} a
-				where a.instance_id = t.instance_id and a.turn_record_id = t.id and a.status = 'open')
+				where q.instance_id = t.instance_id and q.turn_record_id = t.id and q.status = 'open'
+				union all
+				select 'tool_approval', a.requested_at from ${s.processToolApprovalRequests} a
+				where a.instance_id = t.instance_id and a.turn_record_id = t.id and a.status = 'open'
+			) order by at desc, kind limit 1
 		)
 		from ${s.turnStartRecords} r
 		join ${s.turnRecords} t on t.turn_start_record_id = r.id and t.instance_id = r.instance_id

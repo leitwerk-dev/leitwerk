@@ -327,6 +327,20 @@ describe("server-owned process attention", () => {
 			buildProcessBrowse(deps, { status: "needs_attention", limit }).items;
 		expect(first(1)).toMatchObject([{ kind: "future", item: { id: "recent" } }]);
 		expect(first(2)[1]).toMatchObject({ kind: "process", item: { instanceId } });
+
+		// A newer approval on the same attempt takes the row above the blocked launch.
+		const requestedAt = "2026-04-25T11:00:00.000Z";
+		deps.toolApprovalRequests.createIdempotent({
+			instanceId,
+			turnRecordId,
+			toolCallId: "publish",
+			toolName: "create_issue",
+			arguments: {},
+			requestedAt,
+		});
+		expect(first(1)).toMatchObject([
+			{ timelineAt: requestedAt, item: { instanceId, attention: { kind: "tool_approval" } } },
+		]);
 	});
 
 	it("counts only unanswered requests on the accepted attempt and also keeps the process running", () => {
