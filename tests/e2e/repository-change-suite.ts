@@ -918,6 +918,8 @@ export function repositoryChangeTests(provider: Provider) {
 				expect(f.state(id).headSha).not.toBe(developerHead);
 			}, 60000);
 
+		// Three plan revisions, a server restart, and implementation feedback each
+		// have their own bounded waits. Allow time for the whole flow under suite load.
 		if (provider === "github")
 			it("reviews a plan PR and implements the merged plan in the same process", async ({
 				onTestFinished,
@@ -1163,7 +1165,7 @@ export function repositoryChangeTests(provider: Provider) {
 				await f.wait(id, null, "completed");
 				expect(f.repo.issues[0].state).toBe("closed");
 				expect(f.git.run(f.bare, ["show", `main:${approved}`])).toContain("document the behavior");
-			}, 60000);
+			}, 90_000);
 
 		if (provider === "github")
 			it("leaves the issue open and stops when the plan PR closes unmerged", async ({
