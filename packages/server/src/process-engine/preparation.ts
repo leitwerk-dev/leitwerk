@@ -137,6 +137,10 @@ export async function prepareMutation(
 			"Model availability changed repeatedly during start preparation",
 		);
 	if (stable.value) return stable.value;
+	// Keep the original bootstrap failure visible to the integration. A later
+	// model restoration cannot authorize work against an old observation.
+	if (metadata?.requirePreparedStart && mutation.start?.state.kind === "preparation_failed")
+		return reject(mutation.start.state.code, mutation.start.state.safeSummary);
 
 	if (mutation.start)
 		mutation.start.state.automaticRetry = start?.state.automaticRetry ?? {

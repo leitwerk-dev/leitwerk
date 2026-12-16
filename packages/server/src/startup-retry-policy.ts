@@ -1,6 +1,7 @@
 import {
 	type AutomaticStartupRecoverySummary,
 	type DurableModelSelection,
+	isProviderRetryAt,
 	isTransientWorkerStartupCode,
 	type ProcessEvent,
 	type StartupRetryState,
@@ -128,11 +129,7 @@ export function automaticStartupRecovery(
 		start.state.retryAt !== undefined
 			? start.state.retryAt
 			: 0;
-	if (
-		!Number.isSafeInteger(retryAt) ||
-		retryAt < 0 ||
-		!Number.isFinite(new Date(retryAt).getTime())
-	)
+	if (!isProviderRetryAt(retryAt))
 		return summary("blocked", "Invalid provider retry time. Retry manually.");
 	const nextRetryAt =
 		retry.nextRetryAt ??

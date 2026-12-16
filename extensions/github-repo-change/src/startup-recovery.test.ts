@@ -170,10 +170,11 @@ describe("GitHub repair startup recovery", () => {
 		const polling = f.poll();
 		const signal = f.client.getPullRequest.mock.calls[0][3];
 		expect(signal.aborted).toBe(false);
-		expect(f.createClient.mock.calls[0][1]).toBe(signal);
+		expect(f.createClient.mock.calls[0][1]?.aborted).toBe(false);
 		f.shutdown.abort();
 		await expect(polling).resolves.toEqual({ errors: [] });
-		expect(signal?.aborted).toBe(true);
+		expect(signal.aborted).toBe(true);
+		expect(f.createClient.mock.calls[0][1]?.aborted).toBe(true);
 		expect(f.client.getIssue).not.toHaveBeenCalled();
 		expect(f.commands.applyProcessObservation).not.toHaveBeenCalled();
 		expect(f.logger.warn).not.toHaveBeenCalled();
@@ -286,12 +287,57 @@ describe("GitHub repair startup recovery", () => {
 				expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
 				const state = f.commands.applyProcessObservation.mock.calls[0][1].state;
 				expect(readPublicationState(state, "githubRepoChange")).toMatchObject({
-					pipeline: null,
+					pipeline: repair.pipeline ?? null,
 					feedbackIds: [],
 					...(reason === "feedback" ? { conversationCursor: 11 } : {}),
 				});
 			}
 		}
+	});
+
+	it.each([
+		"push",
+		"merge",
+	])("rechecks the PR after a %s during check pagination", async (change) => {
+		const f = fixture();
+		f.open();
+		f.evidence.turnId = f.process.selectedTurnId = "repair_github_checks";
+		const pipeline = { headSha: head, status: "failure", evidenceKey: `${head}:run` };
+		f.process.stateJson = JSON.stringify({
+			extensionState: {
+				githubRepoChange: { ...f.remote, conflict: null, repairReason: "ci", pipeline },
+			},
+		});
+		f.client.getCheckSummary.mockImplementationOnce(async () => {
+			if (change === "push") f.pr.head.sha = next;
+			else {
+				f.pr.state = "closed";
+				f.pr.merged = true;
+			}
+			return { headSha: head, status: "failure", failed: [{ url: "run" }] };
+		});
+		await f.poll();
+		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		const observation = f.commands.applyProcessObservation.mock.calls[0][1];
+		const state = readPublicationState(observation.state, "githubRepoChange");
+		if (change === "push") expect(state).toMatchObject({ headSha: next, pipeline: null });
+		else expect(state.delivery.terminalPullRequest).toMatchObject({ merged: true });
+	});
+
+	it("retains a consumed CI failure when a conflict resolves on the same head", async () => {
+		const f = fixture();
+		f.open();
+		f.pr.mergeable_state = "clean";
+		const pipeline = { headSha: head, status: "failure", evidenceKey: `${head}:run` };
+		f.process.stateJson = JSON.stringify({
+			extensionState: { githubRepoChange: { ...f.remote, pipeline, ciRecoveryCycles: 1 } },
+		});
+		await f.poll();
+		const observation = f.commands.applyProcessObservation.mock.calls[0][1];
+		expect(readPublicationState(observation.state, "githubRepoChange")).toMatchObject({
+			pipeline,
+			ciRecoveryCycles: 1,
+		});
 	});
 
 	it("keeps the consumed CI failure when only the base changes during authorization", async () => {
@@ -420,7 +466,6 @@ describe("GitHub repair startup recovery", () => {
 			"leitwerk-done",
 		);
 		expect(f.client.getCommit).toHaveBeenCalledWith("team", "repo", "main");
-		expect(f.client.getPullRequest).toHaveBeenCalledTimes(2);
 		expect(f.commands.retryStartupAutomatically).toHaveBeenCalledWith("original", "start", {
 			observation: {
 				expected: f.process,

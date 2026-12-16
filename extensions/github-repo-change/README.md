@@ -89,16 +89,18 @@ individually. Switch either control back to `report` or `off` to stop its action
   delivery stops for review. Retrying Deliver reuses the recorded outcome and
   write receipts. Retry only if the PR is closed at the recorded head with the
   same merge status. If the outcome has changed, review the process manually.
-  For an issue launch, also reconcile the source issue. Updating the issue
-  does not replace the outcome stored by the process. A UI launch has no
-  source issue.
+  For an issue launch, also reconcile the source issue. A UI launch has no
+  source issue. For either launch type, changes on GitHub leave the outcome
+  recorded in Leitwerk unchanged.
 - `retry` covers open PRs for the first 15 minutes of the startup episode. It
   checks the issue trigger and actor for issue launches. A changed revision,
   resolved conflict, superseded check or changed review batch returns to normal
   delivery checks even during a provider delay. A current repair can retry
   only when the server classifies the failure as temporary and its deadline
-  has elapsed. The shared budget allows
-  three starts in total, with waits of at least 30 and 60 seconds. The server
+  has elapsed. Recovery checks the PR again after reading repair evidence.
+  If the model is unavailable, the original failure stays under observation
+  and a later poll checks the PR again before retrying. The shared budget
+  allows three starts in total, with waits of at least 30 and 60 seconds. The server
   checks the 15-minute window again under the process lock before reserving a
   retry or returning an open PR to delivery checks.
 

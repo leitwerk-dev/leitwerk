@@ -98,6 +98,7 @@ export {
 	GITHUB_PR_FEEDBACK_KIND,
 	GITHUB_PR_STATE_KIND,
 	GITHUB_PR_TERMINAL_KIND,
+	githubCheckEvidenceKey,
 	githubExternal,
 } from "./external.js";
 export { githubIssueWatcherSource } from "./issue-watcher.js";

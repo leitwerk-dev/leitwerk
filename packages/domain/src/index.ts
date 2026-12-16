@@ -79,6 +79,7 @@ export {
 	formatPathTypeLabel,
 	isProcessSelectedTurnModelSource,
 	isProcessTurnType,
+	isProviderRetryAt,
 	isTransientWorkerStartupCode,
 	isTurnFailureCode,
 	isWaitingTurnType,

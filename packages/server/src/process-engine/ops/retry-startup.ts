@@ -201,6 +201,7 @@ export const AutomaticRetryStartup: OperationSpec<
 		);
 		return accept({
 			mutation,
+			metadata: { requirePreparedStart: !!input.observation },
 			data: {
 				...summary,
 				starts: retry.starts + 1,

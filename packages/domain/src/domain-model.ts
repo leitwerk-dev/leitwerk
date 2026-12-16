@@ -513,6 +513,16 @@ export type TurnStartPreparationFailureCode =
 	| "provider_options_required"
 	| "provider_preflight_failed";
 
+/** Only millisecond timestamps representable by Date can set a startup deadline. @internal */
+export function isProviderRetryAt(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		Number.isSafeInteger(value) &&
+		value >= 0 &&
+		Number.isFinite(new Date(value).getTime())
+	);
+}
+
 /** @internal */
 export function isTransientWorkerStartupCode(code: unknown): boolean {
 	return [

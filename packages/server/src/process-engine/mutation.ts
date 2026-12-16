@@ -51,6 +51,8 @@ export type WorkerIntent =
 
 /** @internal */
 export interface DecisionMetadata {
+	/** An observed retry cannot transfer its authorization to later model recovery. */
+	requirePreparedStart?: boolean;
 	nextTurnModelProfileId?: string | null;
 	providerOptions?: Readonly<Record<string, string>>;
 }

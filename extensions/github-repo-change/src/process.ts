@@ -8,6 +8,7 @@ import {
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
 import {
 	type GitHubPullRequest,
+	githubCheckEvidenceKey,
 	githubExternal,
 	githubIssueWatcherSource,
 } from "@leitwerk-dev/github";
@@ -86,7 +87,7 @@ export function createGitHubRepoChangeProcess(
 						number: 0,
 						status: "failure",
 						...checks,
-						evidenceKey: `${checks.headSha}:${failed.map((run) => object(run).url).join(":")}`,
+						evidenceKey: githubCheckEvidenceKey(current.headSha, failed),
 					},
 				};
 			},

@@ -14,6 +14,7 @@ import {
 	type GitHubClientLike,
 	type GitHubIntegration,
 	type GitHubPullRequest,
+	githubCheckEvidenceKey,
 	resolveGitHubProjectBinding,
 } from "@leitwerk-dev/github";
 import type {
@@ -197,8 +198,9 @@ type Decision =
 
 const freshForMs = 15 * 60_000;
 
-function rearm(t: Tracking, pr: GitHubPullRequest, sameEvidence: boolean): Decision {
+function rearm(t: Tracking, pr: GitHubPullRequest): Decision {
 	const { current } = t;
+	const sameHead = pr.head.sha === current.headSha;
 	// Feedback was consumed when the failed turn was selected. Let the normal
 	// source rebuild its batch from the first still-unanswered item.
 	const cursors = {
@@ -218,10 +220,11 @@ function rearm(t: Tracking, pr: GitHubPullRequest, sameEvidence: boolean): Decis
 			workBaselineSha: current.workBaselineSha ?? current.headSha,
 			lastPublishedHeadSha: current.lastPublishedHeadSha ?? current.headSha,
 			headSha: pr.head.sha,
-			// A base-only change must not consume the same failed CI run twice.
-			pipeline: sameEvidence && current.repairReason === "ci" ? current.pipeline : null,
+			// Preserve consumed evidence from other repairs on this revision.
+			pipeline: sameHead ? current.pipeline : null,
 			conflict: null,
-			lastConflictKey: null,
+			lastConflictKey:
+				sameHead && current.repairReason !== "rebase" ? current.lastConflictKey : null,
 			repairReason: undefined,
 			repairPending: false,
 			pendingEvidence: null,
@@ -252,7 +255,7 @@ async function repairStillNeeded(
 		if (current.repairReason !== "ci" || !current.pipeline?.evidenceKey) return "review";
 		const checks = await client.getCheckSummary(owner, repo, pr.head.sha);
 		if (checks.headSha !== pr.head.sha) return "waiting";
-		const key = `${checks.headSha}:${checks.failed.map((run) => run.url).join(":")}`;
+		const key = githubCheckEvidenceKey(checks.headSha, checks.failed);
 		return checks.status === "failure" && key === current.pipeline.evidenceKey ? "same" : "changed";
 	}
 	if (current.repairReason === "feedback" && current.feedbackIds.length) {
@@ -276,6 +279,15 @@ async function repairStillNeeded(
 		conflict.reason === current.conflict.reason
 		? "same"
 		: "changed";
+}
+
+function revisionChanged(before: GitHubPullRequest, after: GitHubPullRequest, rebase: boolean) {
+	return (
+		before.head.sha !== after.head.sha ||
+		before.base.sha !== after.base.sha ||
+		(rebase &&
+			(before.mergeable !== after.mergeable || before.mergeable_state !== after.mergeable_state))
+	);
 }
 
 async function observeOpen(
@@ -309,20 +321,22 @@ async function observeOpen(
 		)
 			return { action: "review" };
 	}
-	const fresh = await readPullRequest(t);
-	if (fresh.merged || fresh.state !== "open") return terminal(t, fresh);
-	const need = await repairStillNeeded(t, fresh);
+	const authorized = await readPullRequest(t);
+	if (authorized.state === "closed") return terminal(t, authorized);
+	const need = await repairStillNeeded(t, authorized);
 	if (need === "waiting" || need === "review") return { action: need };
+	// Check and feedback pagination can outlive the revision they describe.
+	const fresh = await readPullRequest(t);
+	if (fresh.state === "closed") return terminal(t, fresh);
 	if (Date.now() - Date.parse(start.episodeStartedAt) >= freshForMs)
 		return { action: "historical" };
+	const rebase = current.repairReason === "rebase";
 	if (
 		need === "changed" ||
-		fresh.head.sha !== pr.head.sha ||
-		fresh.base.sha !== pr.base.sha ||
-		(current.repairReason === "rebase" &&
-			(fresh.mergeable !== pr.mergeable || fresh.mergeable_state !== pr.mergeable_state))
+		revisionChanged(pr, authorized, rebase) ||
+		revisionChanged(authorized, fresh, rebase)
 	)
-		return rearm(t, fresh, need === "same");
+		return rearm(t, fresh);
 	// A provider deadline governs retrying the same repair. Delivery can
 	// inspect changed evidence without starting that repair again.
 	return { action: status === "waiting" ? "waiting" : "retry" };
@@ -421,6 +435,7 @@ async function apply(
 					})
 				: null;
 	if (!result || result.ok) return decision.action;
+	if (result.code === "model_unavailable" || result.code === "model_stale") return "waiting";
 	if (result.code === "observation_superseded" || result.code === "stale_turn_start")
 		return "superseded";
 	throw new Error("GitHub recovery was rejected");
