@@ -1,6 +1,6 @@
 # CI, dependency updates, and releases
 
-Every merge to `main` that increments the version publishes a stable release (`X.Y.Z`) across all `@leitwerk-dev/*` npm packages, server and generic-worker container images, and the Helm chart. Non-release changes do not publish artifacts.
+Each release publishes the latest validated `main` tip across all `@leitwerk-dev/*` npm packages, server and generic-worker container images, and the Helm chart. Several merges can ship in one stable release. A range containing only non-release changes publishes nothing.
 
 ## Required pull request checks
 
@@ -26,12 +26,16 @@ GitHub squash-merges PRs using their PR title as the commit subject. Under `rele
 | `fix(scope)!: description` or `BREAKING CHANGE:` footer | minor | major |
 | `docs`, `test` (without breaking marker) | none | none |
 
-`Release-As: X.Y.Z` overrides version selection to an explicit version greater than the previous release. Breaking an `@public` API (including removing support or demoting a `@public` tag) requires release notes and a breaking marker.
+Version selection applies these rules in first-parent order to every unpublished merge, using the policy at each commit. `Release-As: X.Y.Z` sets an explicit version greater than the version calculated so far. Breaking an `@public` API (including removing support or demoting a `@public` tag) requires release notes and a breaking marker.
+
+For example, after `v0.5.34`, two fixes and a documentation update produce one release at the documentation commit with version `v0.5.36`. No `v0.5.35` tag or packages are needed. Both fixes appear in the changelog.
 
 ## Release automation and retries
 
-- Publication runs automatically after `main` push CI passes and via 15-minute scheduled queue drains; there is no manual dispatch or direct tag push trigger.
-- Releases publish serially in `main`'s first-parent order using immutable `vX.Y.Z` tags. `RELEASE_TAG_KEY` in `npm-publish` bypasses `automation-only-release-tags` along with all write-enabled deploy keys (so write-enabled deploy keys must be audited as release infrastructure); `immutable-release-tags` denies tag updates or deletes even for automation. A failed release blocks newer releases until a fix merges to `main`.
+- Publication runs automatically after `main` push CI passes and via a 15-minute schedule. There is no manual dispatch or direct tag push trigger.
+- Before reserving a new tag, the workflow checks successful main push CI for the exact current tip and its publication tooling. Intermediate commits need no individual push runs. If main advances during preparation, the next run reevaluates the tip.
+- A reserved tag is immutable. Interrupted publication resumes from its exact source before a later run combines the remaining changes. Existing tags and their predecessor links must still match history. A release cannot skip an unfinished reservation.
+- `RELEASE_TAG_KEY` in `npm-publish` bypasses `automation-only-release-tags` along with all write-enabled deploy keys. Audit those keys as release infrastructure. `immutable-release-tags` denies tag updates and deletes even for automation.
 - Stable images build verified release-tag application source with `main`'s Dockerfiles so Dockerfile fixes can resume a draft release without changing its tag.
 - All npm packages must be publicly readable before container images or Helm charts publish, and the GitHub Release stays a draft until anonymous reads succeed for every artifact.
 - Retries reuse matching artifacts and reject conflicts: OCI chart files must match (archive timestamps may differ), release assets must match byte-for-byte, duplicate npm transparency-log conflicts retry up to 3 times, and npm registry visibility waits up to 10 minutes. Release commits attach to tags without pushing back to `main`.

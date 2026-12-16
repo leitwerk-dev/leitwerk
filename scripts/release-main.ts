@@ -24,6 +24,8 @@ export interface MainRelease {
 	version: string;
 	source: string;
 	previousTag: string;
+	/** Release-producing commits when the tip includes multiple changes or ends in docs/tests. */
+	changes?: string[];
 }
 
 /** @internal */
@@ -60,6 +62,7 @@ function commitMessage(release: MainRelease): string {
 		"",
 		`Release-Source: ${release.source}`,
 		`Release-Previous: ${release.previousTag}`,
+		...(release.changes ? [`Release-Changes: ${release.changes.length}`] : []),
 		"",
 		`Signed-off-by: ${botName} <${botEmail}>`,
 		"",
@@ -67,12 +70,15 @@ function commitMessage(release: MainRelease): string {
 }
 
 function releaseNotes(root: string, release: MainRelease): string {
-	const message = git(root, ["show", "-s", "--format=%B", release.source]);
-	const notes = message
-		.split("\n")
-		.filter((line) => !/^(?:Signed-off-by|Co-authored-by|Release-As):/iu.test(line))
-		.join("\n")
-		.trim();
+	const notes = (release.changes ?? [release.source])
+		.map((sha) =>
+			git(root, ["show", "-s", "--format=%B", sha])
+				.split("\n")
+				.filter((line) => !/^(?:Signed-off-by|Co-authored-by|Release-As):/iu.test(line))
+				.join("\n")
+				.trim(),
+		)
+		.join("\n\n");
 	return `${notes}\n\nSource: ${release.source}\nPrevious release: ${release.previousTag}\n`;
 }
 
@@ -162,7 +168,12 @@ export function prepareReleaseCommit(root: string, release: MainRelease): string
 	}
 }
 
-function* releaseSequence(root: string, main: string, baselineTag: string): Generator<MainRelease> {
+function* releaseSequence(
+	root: string,
+	main: string,
+	baselineTag: string,
+	reservedSources: Set<string>,
+): Generator<MainRelease> {
 	// The first main commit adding the policy is the cutover. Do not backfill old merges.
 	const activations = lines(
 		git(root, ["log", "--first-parent", "--diff-filter=A", "--format=%H", main, "--", policyPath]),
@@ -180,18 +191,30 @@ function* releaseSequence(root: string, main: string, baselineTag: string): Gene
 		`${activation}^..${main}`,
 	]).split("\0");
 	let previousTag = baselineTag;
+	let version = previousTag.slice(1);
+	let changes: string[] = [];
 	for (let index = 0; index < commits.length - 1; index += 2) {
 		const source = commits[index].trim();
 		// Read the policy at the source commit so upgrades never renumber historical releases.
 		const sourcePolicy = JSON.parse(git(root, ["show", `${source}:${policyPath}`]));
-		const version = calculateConventionalVersion(
-			previousTag.slice(1),
+		const next = calculateConventionalVersion(
+			version,
 			commits[index + 1],
 			sourcePolicy.releaseAllTypes === true,
 		);
-		if (!version) continue;
+		if (next) {
+			version = next;
+			changes.push(source);
+		}
+		// A tag's parent fixes a historical release boundary. Only the current
+		// tip may create a new one, even when the last change was docs-only.
+		if (!changes.length || (source !== main && !reservedSources.has(source))) continue;
 		const tag = `v${version}`;
-		yield { source, tag, version, previousTag };
+		const release: MainRelease = { source, tag, version, previousTag };
+		// Preserve the original commit message and notes for every single-merge release.
+		if (changes.length > 1 || changes[0] !== source) release.changes = changes;
+		yield release;
+		changes = [];
 		previousTag = tag;
 	}
 }
@@ -206,7 +229,7 @@ function validateGitHubRelease(release: GitHubRelease, tag: string) {
 		throw new Error(`Expected an automation-owned stable GitHub Release: ${tag}`);
 }
 
-/** Process the oldest unfinished release; git tags reserve versions across interrupted runs.
+/** Resume an immutable reservation or publish all pending changes at the current main tip.
  * @internal
  */
 export function resolveMainRelease({
@@ -220,7 +243,7 @@ export function resolveMainRelease({
 }): (MainRelease & { sha: string }) | null {
 	git(root, ["fetch", "origin", "main", "--tags"]);
 	const main = git(root, ["rev-parse", "refs/remotes/origin/main"]);
-	const { baselineTag } = readJson(path.join(root, policyPath));
+	const { baselineTag } = readJson<{ baselineTag?: unknown }>(path.join(root, policyPath));
 	if (typeof baselineTag !== "string" || !stableTag.test(baselineTag))
 		throw new Error("Expected a stable baselineTag");
 	// Batch history and tag reads: scanning an old queue must not spawn a process per merge.
@@ -255,12 +278,13 @@ export function resolveMainRelease({
 			throw new Error(`Release has no immutable reservation tag: ${tag}`);
 		}
 	}
-	const sequence = releaseSequence(root, main, baselineTag);
+	const reservedSources = new Set(tags.map((tag) => tagRecords.get(tag)?.parents ?? ""));
+	const sequence = releaseSequence(root, main, baselineTag, reservedSources);
 	let pending: MainRelease | undefined;
 	for (const [index, tag] of tags.entries()) {
 		const expected = sequence.next().value;
 		if (!expected || expected.tag !== tag)
-			throw new Error(`Unexpected release tag or skipped merge: ${tag}`);
+			throw new Error(`Unexpected release tag or source: ${tag}`);
 		const record = tagRecords.get(tag);
 		if (
 			record?.message !== commitMessage(expected).trimEnd() ||
@@ -289,6 +313,9 @@ export function resolveMainRelease({
 			throw new Error(`Release tag contents differ from the verified main source: ${selected.tag}`);
 		}
 	} else {
+		const current = git(root, ["ls-remote", "--refs", "origin", "refs/heads/main"]).split("\t")[0];
+		if (current !== main)
+			throw new Error("main advanced during release preparation. Retry on the new tip.");
 		// Push first: a crash before draft creation is repaired from this immutable reservation.
 		git(root, ["push", "origin", `${sha}:refs/tags/${selected.tag}`]);
 		git(root, ["update-ref", `refs/tags/${selected.tag}`, sha, ""]);

@@ -24,8 +24,8 @@ export function prepareReleaseChart(options: ReleaseChartOptions): void {
 	if (!GIT_SHA_PATTERN.test(options.gitSha)) {
 		throw new Error(`Release Git SHA is invalid: ${options.gitSha}`);
 	}
-	const serverImage = IMAGE_PATTERN.exec(options.serverImage);
-	if (!serverImage?.groups?.repository) {
+	const repository = IMAGE_PATTERN.exec(options.serverImage)?.groups?.repository;
+	if (!repository) {
 		throw new Error(`Server image must be digest-pinned: ${options.serverImage}`);
 	}
 	if (!IMAGE_PATTERN.test(options.workerImage)) {
@@ -53,7 +53,7 @@ export function prepareReleaseChart(options: ReleaseChartOptions): void {
 		);
 	});
 	updateYaml(path.join(options.destinationDir, "values.yaml"), 0, (document) => {
-		document.setIn(["server", "image", "repository"], serverImage.groups.repository);
+		document.setIn(["server", "image", "repository"], repository);
 		document.setIn(["server", "image", "tag"], options.version);
 		document.setIn(["server", "image", "digest"], options.serverImage.split("@")[1]);
 		document.setIn(["workerRuntimeProfiles", "generic", "image"], options.workerImage);
