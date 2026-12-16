@@ -50,17 +50,12 @@ const totalResultCount = $derived(
 );
 const hasActiveFilter = $derived(hasActiveFilters(filters));
 
-function browseRequest(limit = PROCESS_BROWSER_PAGE_SIZE, offset?: number) {
-	return {
-		limit,
-		...(offset === undefined ? {} : { offset }),
-		query,
-		status: statusFilter,
-		processType: processTypeFilter,
-		sortKey: sort.key,
-		sortDirection: sort.direction,
-	};
-}
+const request = $derived({
+	limit: PROCESS_BROWSER_PAGE_SIZE,
+	...filters,
+	sortKey: sort.key,
+	sortDirection: sort.direction,
+});
 
 $effect(() => {
 	writeProcessBrowserView(browserViewStorage, {
@@ -71,8 +66,8 @@ $effect(() => {
 });
 
 $effect(() => {
-	const request = browseRequest();
-	const timer = setTimeout(() => void loadProcessBrowse(request), request.query.trim() ? 180 : 0);
+	const next = request;
+	const timer = setTimeout(() => void loadProcessBrowse(next), next.query.trim() ? 180 : 0);
 	return () => clearTimeout(timer);
 });
 
@@ -114,14 +109,8 @@ function clearFilters() {
 	searchInputRef?.focus();
 }
 
-function showMore() {
-	const pagination = $browseState.pagination;
-	if (!pagination) return;
-	void loadProcessBrowse(browseRequest(pagination.limit, allItems.length), { append: true });
-}
-
 function refreshProcesses() {
-	void loadProcessBrowse(browseRequest());
+	void loadProcessBrowse(request);
 }
 
 function itemHref(item: ProcessBrowserItem): string {
@@ -131,15 +120,8 @@ function itemHref(item: ProcessBrowserItem): string {
 	return buildProcessPath(item.instanceId ?? item.id);
 }
 
-function needsRecovery(item: ProcessBrowserItem): boolean {
-	return (
-		item.lifecycleStatus === "error" ||
-		(item.kind === "future" && item.statusFilter === "needs_attention")
-	);
-}
-
 function statusMark(item: ProcessBrowserItem): string {
-	if (needsRecovery(item)) return "!";
+	if (item.needsRecovery) return "!";
 	switch (item.statusFilter) {
 		case "running":
 			return "R";
@@ -161,7 +143,7 @@ function timestampLabel(item: ProcessBrowserItem): string {
 		return "No timestamp";
 	}
 	const formatted = formatLocalDateTime24Hour(item.sortAt);
-	if (item.kind === "future" && needsRecovery(item)) {
+	if (item.kind === "future" && item.needsRecovery) {
 		return `Scheduled for ${formatted}`;
 	}
 	if (item.statusFilter === "scheduled") {
@@ -317,6 +299,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 			{:else}
 				<div class="process-table" data-section="process-browser-results">
 					{#each allItems as item (item.id)}
+						{@const href = itemHref(item)}
 						<article
 							class="process-browser-row"
 							data-process-browser-row=""
@@ -325,15 +308,15 @@ function handleWindowKeydown(event: KeyboardEvent) {
 							data-status-filter={item.statusFilter}
 						>
 							<a
-								href={itemHref(item)}
+								{href}
 								class="row-main"
 								data-pressable="true"
 								aria-label={rowSummary(item)}
-								onclick={(event) => followLink(event, itemHref(item))}
+								onclick={(event) => followLink(event, href)}
 							>
 								<span
 									class={`status-mark ${item.statusFilter}`}
-									class:needs-recovery={needsRecovery(item)}
+									class:needs-recovery={item.needsRecovery}
 									aria-hidden="true"
 								>
 									{statusMark(item)}
@@ -376,7 +359,13 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 		{#if hasMore}
 			<div class="pagination-row">
-				<button type="button" class="ui-button show-more-button" data-pressable="true" onclick={showMore}>
+				<button
+					type="button"
+					class="ui-button show-more-button"
+					data-pressable="true"
+					disabled={$browseState.loading || !!$browseState.error}
+					onclick={() => void loadProcessBrowse(request, { append: true })}
+				>
 					Show more
 				</button>
 			</div>
@@ -494,19 +483,23 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		background: var(--chronicle-card-surface);
 	}
 
-	.filter-chip {
+	.filter-chip,
+	.column-sort {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		min-height: 34px;
+		min-height: 44px;
+		color: var(--chronicle-text-muted);
+		background: transparent;
+		font-size: var(--type-body-sm);
+		cursor: pointer;
+	}
+
+	.filter-chip {
 		padding: 0 9px;
 		border-radius: 9px;
 		border: 1px solid transparent;
-		background: transparent;
-		color: var(--chronicle-text-muted);
-		font-size: var(--type-body-sm);
 		font-weight: 600;
-		cursor: pointer;
 	}
 
 	.filter-chip:hover {
@@ -575,19 +568,11 @@ function handleWindowKeydown(event: KeyboardEvent) {
 	}
 
 	.column-sort {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		min-height: 34px;
 		padding: 0 8px;
 		margin: 0 -8px;
 		border: 0;
 		border-radius: 8px;
-		background: transparent;
-		color: var(--chronicle-text-muted);
-		font-size: var(--type-body-sm);
 		font-weight: 620;
-		cursor: pointer;
 	}
 
 	.column-sort:hover {
@@ -878,7 +863,6 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		}
 
 		.filter-chip {
-			min-height: 40px;
 			padding: 0 5px;
 			gap: 4px;
 		}
@@ -895,7 +879,6 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		}
 
 		.column-sort {
-			min-height: 40px;
 			gap: 3px;
 		}
 

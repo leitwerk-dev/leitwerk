@@ -80,6 +80,7 @@ interface ProcessBrowserItemBase {
 	processDisplayName: string;
 	statusFilter: Exclude<ProcessBrowserStatusFilter, "all">;
 	statusDetail: string;
+	needsRecovery: boolean;
 	initialPrompt: string | null;
 	createdAt: string | null;
 	updatedAt: string | null;
@@ -129,6 +130,7 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 			processDisplayName: item.processDisplayName?.trim() || formatDefinition(item.processId),
 			statusFilter: statusFilterForProcess(item),
 			statusDetail: statusLine(item),
+			needsRecovery: item.lifecycleStatus === "error",
 			initialPrompt: item.initialPromptPreview,
 			createdAt: item.createdAt,
 			updatedAt: item.updatedAt,
@@ -161,6 +163,7 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 				: formatDefinition(item.processId),
 		statusFilter: blocked ? "needs_attention" : "scheduled",
 		statusDetail: detail,
+		needsRecovery: blocked,
 		initialPrompt: item.initialPromptPreview,
 		createdAt: null,
 		updatedAt: item.nextRunAt,

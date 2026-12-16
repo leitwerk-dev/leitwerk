@@ -240,7 +240,7 @@ Navigation is a persistent operational shell, not a marketing frame.
 
 - **Sidebar:** Soft gray surface with one row per process type and aligned **Err / Wait / Run / Fut** counts. Use tabular numerals, muted zero dashes, and full accessible status labels. Omit totals, icons, and chevrons from type rows.
 - **Collapsed Rail:** Icon controls are standard, compact, and labeled with accessible names. Popovers must remain content-scoped and not clip inside overflow containers.
-- **Instance Popover:** Keep search and status on one line above a single scrolling list. Use text-first rows for title, status, turn, and time. Place the panel next to the sidebar on desktop and inside the navigation drawer on mobile.
+- **Instance Popover:** Keep search and status on one line above a single scrolling list. At 360px and narrower, stack them so both controls fit. Use text-first rows for title, status, turn, and time. Place the panel next to the sidebar on desktop and inside the navigation drawer on mobile.
 - **Identity Footer:** Pin the account icon and name below the scrolling navigation. Its compact popover exposes API tokens and keyboard help in both authentication modes. When authentication is enabled, show the authenticated user's name (falling back to the actor id) and Leitwerk-session logout. When authentication is disabled, show “Anonymous” and omit logout. Preserve accessible names and the same behavior in the collapsed rail.
 - **Mobile:** Under the narrow breakpoint, expose global navigation as a closed-by-default drawer from a sticky shell bar. Preserve the full navigation hierarchy and identity/help footer, and close the drawer after navigation. Process-local overlays must use another edge so navigation layers remain spatially distinct.
 

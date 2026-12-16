@@ -21,7 +21,6 @@ const mocks = await vi.hoisted(async () => {
 			facets: null as null | Record<string, unknown>,
 		}),
 		loadProcessBrowse: vi.fn().mockResolvedValue(undefined),
-		followLink: vi.fn((event: MouseEvent) => event.preventDefault()),
 	};
 });
 
@@ -29,12 +28,6 @@ vi.mock("../lib/processes.svelte", () => ({
 	browseItems: mocks.browseItemsStore,
 	browseState: mocks.browseStateStore,
 	loadProcessBrowse: mocks.loadProcessBrowse,
-}));
-
-vi.mock("../lib/router.svelte", () => ({
-	buildFutureLaunchPath: vi.fn((id: string) => `/future-launches/${id}`),
-	buildProcessPath: vi.fn((id: string) => `/processes/${id}`),
-	followLink: mocks.followLink,
 }));
 
 function makeRow(overrides: Record<string, unknown> = {}) {
@@ -163,8 +156,21 @@ describe("ProcessesPage", () => {
 		);
 		expect(itemIds(target)).toEqual(["agt_title", "agt_prompt", "fut_1"]);
 
-		click(target.querySelector('[data-item-id="agt_title"] a'));
-		expect(mocks.followLink).toHaveBeenCalledWith(expect.any(MouseEvent), "/processes/agt_title");
+		const link = target.querySelector('[data-item-id="agt_title"] a');
+		expect(link?.getAttribute("href")).toBe("/processes/agt_title");
+		// Capture the browser's default action without asking jsdom to open a tab.
+		const openTab = vi.fn((event: Event) => event.preventDefault());
+		window.addEventListener(
+			"click",
+			(event) => {
+				if (!event.defaultPrevented) openTab(event);
+			},
+			{ once: true },
+		);
+		link?.dispatchEvent(
+			new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }),
+		);
+		expect(openTab).toHaveBeenCalledOnce();
 	});
 
 	it("refreshes results on each filter or sort change after the initial load", async () => {
@@ -175,18 +181,14 @@ describe("ProcessesPage", () => {
 			},
 		});
 		const target = mountSubject();
-		await vi.waitFor(() =>
-			expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(
-				expect.objectContaining({ status: "all", processType: "", sortKey: "timeline" }),
-			),
-		);
+		const expectRequest = (fields: object) =>
+			vi.waitFor(() =>
+				expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(expect.objectContaining(fields)),
+			);
+		await expectRequest({ status: "all", processType: "", sortKey: "timeline" });
 
 		click(target.querySelector('[data-filter-status="needs_attention"]'));
-		await vi.waitFor(() =>
-			expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(
-				expect.objectContaining({ status: "needs_attention", processType: "" }),
-			),
-		);
+		await expectRequest({ status: "needs_attention", processType: "" });
 		const select = target.querySelector<HTMLSelectElement>('[data-filter="process-type"]');
 		if (!select) throw new Error("Process type filter missing");
 		select.value = "ticket_issue_process";
@@ -209,22 +211,14 @@ describe("ProcessesPage", () => {
 		});
 
 		click(target.querySelector('[data-sort-key="title"]'));
-		await vi.waitFor(() =>
-			expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(
-				expect.objectContaining({
-					sortKey: "title",
-					sortDirection: "asc",
-					processType: "ticket_issue_process",
-					status: "needs_attention",
-				}),
-			),
-		);
+		await expectRequest({
+			sortKey: "title",
+			sortDirection: "asc",
+			processType: "ticket_issue_process",
+			status: "needs_attention",
+		});
 		click(target.querySelector(".reset-view-button"));
-		await vi.waitFor(() =>
-			expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(
-				expect.objectContaining({ status: "all", processType: "", sortKey: "title" }),
-			),
-		);
+		await expectRequest({ status: "all", processType: "", sortKey: "title" });
 	});
 
 	it("distinguishes blocked launches and errors from waiting decisions", async () => {
