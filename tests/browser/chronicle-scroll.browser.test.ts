@@ -18,7 +18,7 @@ import { fixtureModelProviders, postImmediateLaunch } from "@leitwerk-dev/test-s
 import { createTestQuestion } from "@leitwerk-dev/test-support/fixtures";
 import type { Locator, Page } from "@playwright/test";
 import { createAcceptedLlmTurn as createFixtureAcceptedLlmTurn } from "../helpers/accepted-llm-turn.ts";
-import { expect, test } from "./fixtures.js";
+import { expect, getScrollMetrics, test, waitForScrollToSettle } from "./fixtures.js";
 import { fixtureModelProfile } from "./showcase-model-fixture.js";
 
 let ctx: AppContext | null = null;
@@ -656,14 +656,6 @@ async function relativeBounds(viewport: Locator, selector: string) {
 	}, selector);
 }
 
-async function getScrollMetrics(locator: Locator) {
-	return locator.evaluate((el) => ({
-		scrollTop: el.scrollTop,
-		scrollHeight: el.scrollHeight,
-		clientHeight: el.clientHeight,
-	}));
-}
-
 function bottomGap(metrics: Awaited<ReturnType<typeof getScrollMetrics>>) {
 	return metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop;
 }
@@ -717,23 +709,6 @@ async function wheelToBoundary(
 			{ timeout: 5_000, intervals: [50, 100] },
 		)
 		.toBeLessThanOrEqual(thresholdPx);
-	return getScrollMetrics(locator);
-}
-
-async function waitForScrollToSettle(locator: Locator) {
-	let previous = (await getScrollMetrics(locator)).scrollTop;
-	let stableSamples = 0;
-	await expect
-		.poll(
-			async () => {
-				const current = (await getScrollMetrics(locator)).scrollTop;
-				stableSamples = Math.abs(current - previous) < 1 ? stableSamples + 1 : 0;
-				previous = current;
-				return stableSamples;
-			},
-			{ timeout: 5_000, intervals: [100] },
-		)
-		.toBeGreaterThanOrEqual(3);
 	return getScrollMetrics(locator);
 }
 
