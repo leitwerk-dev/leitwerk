@@ -2,7 +2,6 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
-	isInside,
 	isInstalledPackage,
 	listWorkspacePackageDirs,
 	packageDirectory,
@@ -216,6 +215,16 @@ export function selectSandbox(
 	};
 }
 
+/** Turbo covers only declared checkout workspaces. Installed extensions are already built. @internal */
+export function standalonePackages(packages: ComposedPackage[], checkout?: string) {
+	const core = new Set<string>();
+	if (checkout && existsSync(path.join(checkout, "package.json"))) {
+		core.add(checkout);
+		for (const dir of listWorkspacePackageDirs(checkout)) core.add(realpathSync(dir));
+	}
+	return packages.filter((entry) => !core.has(entry.dir) && !isInstalledPackage(entry));
+}
+
 /** @internal */
 export function loadDevelopmentComposition(
 	manifestPath: string,
@@ -235,11 +244,7 @@ export function loadDevelopmentComposition(
 	return {
 		...composition,
 		leitwerkRoot,
-		// Installed extensions stay in extensionDirs for loading. Only build, lint
-		// and watch external source projects, never a dependency's lifecycle scripts.
-		externalPackages: packages.filter(
-			(entry) => !isInside(leitwerkRoot, entry.dir) && !isInstalledPackage(entry),
-		),
+		externalPackages: standalonePackages(packages, leitwerkRoot),
 	};
 }
 

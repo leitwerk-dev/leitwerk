@@ -90,7 +90,9 @@ export async function exportRevision(
 		blobs.set(sha, bytes);
 		files.set(file, { path: file, size: bytes.length, mode, sha256: sha });
 	};
-	async function pack(pkg: WorkspacePackage, portable: boolean) {
+	async function pack(pkg: WorkspacePackage) {
+		const portable =
+			!isCore(pkg.name) && !sources.has(pkg.name) && workspace.get(pkg.name)?.dir !== pkg.dir;
 		const prefix = `node_modules/${pkg.name}/`;
 		const meta = Object.fromEntries(
 			metadataKeys.filter((k) => Object.hasOwn(pkg, k)).map((k) => [k, pkg[k]]),
@@ -142,11 +144,10 @@ export async function exportRevision(
 				throw new Error(`${pkg.name} needs a built extension entry under dist/`);
 		}
 	}
-	async function visit(pkg: WorkspacePackage, portable = false): Promise<void> {
+	function visit(pkg: WorkspacePackage) {
 		const core = isCore(pkg.name);
 		if ((core && !checkout) || pkg.name.startsWith("@earendil-works/")) return;
 		if (!visitPackage(visited, pkg)) return;
-		await pack(pkg, portable && !core);
 		// All core packages come from the selected checkout or image. The image
 		// also supplies Pi and core's platform-specific dependencies.
 		const dependencies = runtimeDependencies(pkg, (name) => {
@@ -157,20 +158,20 @@ export async function exportRevision(
 		for (const [name, dep] of dependencies) {
 			if (dep.name !== name) throw new Error(`Unsupported package alias ${name}`);
 			if (core && !isCore(name)) platform.push(dep);
-			else await visit(dep, workspace.get(name)?.dir !== dep.dir);
+			else visit(dep);
 		}
 	}
 	for (const source of extensionSources(input)) {
 		if (isCore(source) && !workspace.has(source)) {
 			// A named host source comes from the prepared image or the selected checkout.
 			sources.add(source);
-			if (checkout) await visit(readWorkspacePackage(packageDirectory(source, checkout)));
+			if (checkout) visit(readWorkspacePackage(packageDirectory(source, checkout)));
 			continue;
 		}
 		const entry = resolveSourcePackage(source, workspace, input.workspaceRoot);
 		sources.add(entry.name);
 		if (!isCore(entry.name)) {
-			await visit(entry);
+			visit(entry);
 			continue;
 		}
 		const selected = checkout && readWorkspacePackage(packageDirectory(entry.name, checkout));
@@ -178,11 +179,11 @@ export async function exportRevision(
 			throw new Error(
 				`To patch ${entry.name}, run core:use-local and edit it in the selected checkout`,
 			);
-		if (selected) await visit(selected);
+		if (selected) visit(selected);
 	}
 	if (checkout) {
 		for (const name of ["@leitwerk-dev/server", "@leitwerk-dev/worker", "@leitwerk-dev/ui"]) {
-			await visit(readWorkspacePackage(packageDirectory(name, checkout)));
+			visit(readWorkspacePackage(packageDirectory(name, checkout)));
 		}
 	}
 	// A portable package would shadow the dependency supplied by the image.
@@ -191,6 +192,8 @@ export async function exportRevision(
 		if (uploaded && uploaded.version !== version)
 			throw new Error(`Conflicting installed versions of ${name} in local core and the upload`);
 	}
+	// A dependency can also be an extension source listed later in the configuration.
+	for (const pkg of visited.values()) await pack(pkg);
 	if (!files.size)
 		throw new Error(
 			"No local extensions to upload. Add an extension or run core:use-local to change built-ins.",

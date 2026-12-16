@@ -177,6 +177,32 @@ describe("remote development export", () => {
 		}
 	});
 
+	it("ships only the built files of an installed extension reached first as a dependency", async () => {
+		const { root, json } = testWorkspace();
+		json("package.json", {});
+		json("manifest.yaml", { version: 1, runtime_config: "config.yaml" });
+		json("config.yaml", {});
+		json("a/package.json", { name: "a", dependencies: { b: "*" } });
+		json("a/dist/index.js", "a");
+		json("node_modules/b/package.json", { name: "b", version: "1.0.0" });
+		json("node_modules/b/dist/index.js", "b");
+		json("node_modules/b/src/extra.js", "private");
+		const input = loadWorkspaceComposition(path.join(root, "manifest.yaml"));
+		for (const sources of [
+			["./a", "b"],
+			["b", "./a"],
+		]) {
+			json("config.yaml", { extension_loading: { sources } });
+			const { manifest } = await exportRevision(input, "base");
+			expect(manifest.files.map((file) => file.path)).toEqual([
+				"node_modules/a/dist/index.js",
+				"node_modules/a/package.json",
+				"node_modules/b/dist/index.js",
+				"node_modules/b/package.json",
+			]);
+		}
+	});
+
 	it("packs JavaScript from a dependency that shares a built-in name, excluding sources and maps", async () => {
 		const { root, json } = testWorkspace();
 		json("package.json", {});

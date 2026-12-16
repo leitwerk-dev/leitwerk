@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { run } from "../command.js";
-import { devWatchPaths, loadWorkspaceComposition } from "../composition.js";
+import { devWatchPaths, loadWorkspaceComposition, standalonePackages } from "../composition.js";
 import { coreEnvironment } from "../core-checkout.js";
 import { buildPackages } from "../development.js";
 import {
@@ -11,12 +11,7 @@ import {
 	localComposition,
 	workspaceRoot,
 } from "../selection.js";
-import {
-	findPackageDirectory,
-	isInside,
-	isInstalledPackage,
-	packageDirectory,
-} from "../workspace.js";
+import { findPackageDirectory, packageDirectory } from "../workspace.js";
 import { dependencyBase, exportRevision } from "./export.js";
 
 /** @internal */
@@ -32,9 +27,7 @@ export function remoteWorkspace(options: DevelopmentOptions) {
 			: compositionPath(options);
 	const input = loadWorkspaceComposition(manifest);
 	const checkout = core ? root : selection?.mode === "local" ? selection.checkout : undefined;
-	// Explicit path extensions can be standalone packages outside npm workspaces.
-	// Installed packages are already built and must not run lifecycle scripts.
-	const packages = input.packages.filter((p) => !isInstalledPackage(p));
+	const packages = standalonePackages(input.packages, checkout);
 	return {
 		base: process.env.LEITWERK_DEV_BASE ?? dependencyBase(root),
 		watchPaths: [
@@ -77,9 +70,8 @@ export function remoteWorkspace(options: DevelopmentOptions) {
 				await buildPackages(packages);
 			}
 			const projects = packages.map((p) => p.dir);
-			if (!projects.length) projects.push(input.workspaceRoot);
+			if (!projects.length && input.workspaceRoot !== checkout) projects.push(input.workspaceRoot);
 			for (const dir of projects) {
-				if (checkout && isInside(checkout, dir)) continue;
 				if (!existsSync(path.join(dir, "tsconfig.json"))) continue;
 				// Standalone extensions can share the checkout's compiler and use
 				// noCheck for their build. The upload still requires a semantic check.
