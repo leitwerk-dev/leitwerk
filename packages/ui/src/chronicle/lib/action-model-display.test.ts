@@ -1,3 +1,4 @@
+import type { ProcessActionModelPreview } from "@leitwerk-dev/protocol/http-contracts";
 import { describe, expect, it } from "vitest";
 import { buildActionModelDisplay } from "./action-model-display.js";
 
@@ -35,7 +36,7 @@ const warmPromptCache = {
 	expiresAt: "2099-01-01T00:00:00.000Z",
 };
 
-function preview(overrides: Record<string, unknown> = {}) {
+function preview(overrides: Partial<ProcessActionModelPreview> = {}) {
 	return {
 		kind: "llm_turn" as const,
 		turnId: "implement_fix",
@@ -56,6 +57,17 @@ describe("buildActionModelDisplay", () => {
 		expect(display?.blankOptionLabel).toContain("claude-sonnet-4");
 		expect(display?.helperText).toContain("config-file default");
 		expect(display?.switchCostWarningText).toBeNull();
+	});
+
+	it("explains automatic selection and omits the explanation when the source is missing", () => {
+		const display = (source: "automatic" | null) =>
+			buildActionModelDisplay({
+				modelPreview: preview({ resolvedModel: { ...resolvedModel, source } }),
+				availableProfiles,
+				selectedModelOverrideValue: null,
+			});
+		expect(display("automatic")?.helperText).toContain("automatic selection");
+		expect(display(null)?.helperText).toBeNull();
 	});
 
 	it("compares the resolved default with the previous model", () => {
