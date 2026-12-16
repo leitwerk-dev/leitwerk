@@ -39,7 +39,7 @@ import {
 	formatBranchText,
 	StubPiTreeHandleFactory,
 } from "@leitwerk-dev/test-support/worker-testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 type Provider = "github" | "gitlab";
 async function fixture(
@@ -746,34 +746,46 @@ export function repositoryChangeTests(provider: Provider) {
 					// The empty base commit rebases cleanly during preparation. The
 					// scripted model only needs to verify it, without editing README.
 					f.setRepair("none");
-					const realNow = Date.now;
-					const elapsed = scenario === "updated during backoff" ? 0 : 31_000;
-					const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + elapsed);
-					try {
-						await f.restart();
-						await f.waitForProcess(
-							id,
-							(p) => p.currentExecution?.id !== failure()?.id,
-							"recovery decision",
-							6000,
-							true,
-						);
-						await f.wait(id, "deliver_change", "waiting", 10000);
-						await f.armed(id);
-						expect(f.state(id).conflict).toBeNull();
-						if (changed) {
-							expect(f.state(id).headSha).toBe(updated);
-							expect(records()).toEqual(prior);
-						} else {
-							expect(records().slice(prior.length)).toEqual([
-								"revise_from_pull_request_feedback",
-								"deliver_change",
-							]);
-						}
-						expect(f.repo.issues[0].state).toBe("open");
-					} finally {
-						clock.mockRestore();
+					// Make only this retry due. Advancing Date.now also expires live worker
+					// heartbeats, which use timestamps from the real clock.
+					if (scenario !== "updated during backoff") {
+						const start = failure();
+						if (start?.state.kind !== "bootstrap_failed" || !start.state.automaticRetry)
+							throw new Error("Missing failed repair retry state");
+						const due = f.harness.ctx.deps.turnStarts.compareAndSetState({
+							id: start.id,
+							expectedKind: "bootstrap_failed",
+							state: {
+								...start.state,
+								automaticRetry: {
+									...start.state.automaticRetry,
+									nextRetryAt: new Date().toISOString(),
+								},
+							},
+						});
+						expect(due).not.toBeNull();
 					}
+					await f.restart();
+					await f.waitForProcess(
+						id,
+						(p) => p.currentExecution?.id !== failure()?.id,
+						"recovery decision",
+						6000,
+						true,
+					);
+					await f.wait(id, "deliver_change", "waiting", 10000);
+					await f.armed(id);
+					expect(f.state(id).conflict).toBeNull();
+					if (changed) {
+						expect(f.state(id).headSha).toBe(updated);
+						expect(records()).toEqual(prior);
+					} else {
+						expect(records().slice(prior.length)).toEqual([
+							"revise_from_pull_request_feedback",
+							"deliver_change",
+						]);
+					}
+					expect(f.repo.issues[0].state).toBe("open");
 				},
 				45000,
 			);
