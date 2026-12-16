@@ -3,6 +3,7 @@ import type { Actor } from "@leitwerk-dev/domain";
 import { tick } from "svelte";
 import BrowserUiExtensionIndicatorHost from "../components/BrowserUiExtensionIndicatorHost.svelte";
 import KeyboardShortcutsModal from "../components/KeyboardShortcutsModal.svelte";
+import { createLauncherDrafts } from "../components/launcher-drafts.js";
 import { isPlainShortcut, isTextEntryTarget, trapTabFocus } from "../lib/keyboard.js";
 import {
 	closeKeyboardShortcutHelp,
@@ -52,6 +53,7 @@ const processShortcutItems: readonly KeyboardShortcutItem[] = [
 ];
 
 let { route, authEnabled, actor, userInformationAvailable = false }: Props = $props();
+const launcherDrafts = createLauncherDrafts();
 
 const mobileSidebarQuery = "(max-width: 960px)";
 const homePath = buildHomePath();
@@ -286,7 +288,7 @@ $effect(() => {
 		{:else if route.page === "home"}
 			<RouteLoadBoundary
 				load={import("../pages/HomePage.svelte")}
-				props={{ launcherId: route.params.launcher ?? null }}
+				props={{ launcherId: route.params.launcher ?? null, launcherDrafts }}
 			/>
 		{:else if route.page === "wiki"}
 			<RouteLoadBoundary load={import("../pages/WikiPage.svelte")} props={{ topicId: route.params.topicId ?? "", pageId: route.params.pageId ?? "" }} />

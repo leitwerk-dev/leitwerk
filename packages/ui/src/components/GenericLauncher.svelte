@@ -3,7 +3,6 @@ import type {
 	FutureLaunchSummary,
 	LauncherModelConfigDefaults,
 	LauncherModelConfigPreview,
-	LauncherTurnModelConfigPreview,
 	ProcessRetryConfig,
 	ScheduleConfigInput,
 	UiLauncherSummary,
@@ -14,6 +13,7 @@ import type {
 	LauncherReadiness,
 	LauncherValidationError,
 } from "@leitwerk-dev/protocol/launcher-contract";
+import { onDestroy } from "svelte";
 import ModelPolicyDetails from "../chronicle/components/ModelPolicyDetails.svelte";
 import ModelProfileOptions from "../chronicle/components/ModelProfileOptions.svelte";
 import {
@@ -35,10 +35,13 @@ import {
 	readLauncherRecentValues,
 	writeLauncherRecentValue,
 } from "../lib/launcher-recent-values.js";
+import { followLink } from "../lib/router.svelte.js";
 import { onSettingsChanged } from "../lib/settings.js";
 import FormFieldRenderer from "./FormFieldRenderer.svelte";
 import LaunchChecklist from "./LaunchChecklist.svelte";
 import LauncherReadinessNotice from "./LauncherReadinessNotice.svelte";
+import LaunchSummary from "./LaunchSummary.svelte";
+import type { LauncherDrafts } from "./launcher-drafts.js";
 import {
 	buildLauncherDefaultsNotice,
 	getFirstLauncherFieldIdWithErrors,
@@ -46,10 +49,11 @@ import {
 } from "./launcher-form-copy.js";
 import {
 	buildLauncherModelSummaryView,
+	countTurnModelOverrides,
 	describeDefaultModelDisplayLine,
-	describeTurnModelDisplayLine,
 	getDefaultModelBlankOptionLabel,
 	getLauncherModelCustomizationState,
+	summarizeLauncherModels,
 } from "./launcher-model-config.js";
 import {
 	localScheduleDateTime,
@@ -70,6 +74,7 @@ type LauncherFieldInputValue = boolean | string;
 
 interface Props {
 	launcher: UiLauncherSummary;
+	drafts?: LauncherDrafts;
 	initialRelaunchDraft?: ProcessRetryConfig | null;
 	initialTitle?: string | null;
 	initialValues?: Record<string, unknown> | null;
@@ -83,6 +88,7 @@ interface Props {
 
 let {
 	launcher,
+	drafts,
 	initialRelaunchDraft = null,
 	initialTitle = undefined,
 	initialValues = null,
@@ -99,7 +105,7 @@ let selectedSkillIds = $state<string[]>([]);
 let fieldInputValues = $state<Record<string, LauncherFieldInputValue>>({});
 let fieldOptionsById = $state<Record<string, readonly LauncherFieldOptionDefinition[]>>({});
 let knownFieldOptionsById = $state<Record<string, readonly LauncherFieldOptionDefinition[]>>({});
-let launcherSelections: LauncherSelections = {};
+let launcherSelections = $state.raw<LauncherSelections>({});
 let recentFieldValuesById = $state<Record<string, readonly string[]>>({});
 let defaultModelProfileId = $state("");
 let turnModelProfileIds = $state<Record<string, string>>({});
@@ -139,9 +145,9 @@ $effect(() => {
 	);
 });
 
-let submitBusy = $state(false);
+const submission = new LatestRequest("We couldn't start this process");
+onDestroy(() => submission.invalidate());
 let activeLaunchRunId = $state<string | null>(null);
-let submitError = $state<string | null>(null);
 let submitSuccess = $state<string | null>(null);
 let formErrors = $state<string[]>([]);
 let fieldErrors = $state<Record<string, string[]>>({});
@@ -158,13 +164,43 @@ const scheduledRunAtIso = $derived(scheduleDateTimeToIso(scheduledAt));
 let cronExpression = $state("");
 let cronPreviewAt = $state<string | null>(null);
 const cronPreview = new LatestRequest("Couldn't preview this cron");
+
+const draft = $derived({
+	title: titleInputValue,
+	fields: { ...fieldInputValues },
+	selections: launcherSelections,
+	skillIds: [...selectedSkillIds],
+	defaultModelProfileId,
+	turnModelProfileIds: { ...turnModelProfileIds },
+	scheduleMode,
+	scheduledAt: { ...scheduledAt },
+	cronExpression,
+});
+let initialDraft = $state.raw<{ key: string; saved?: typeof draft } | null>(null);
+const hasDraft = $derived(drafts?.has(launcher.id));
+
+$effect(() => {
+	if (!drafts || !initialDraft) return;
+	// Reopening an unchanged draft keeps the submitted revision until the first edit.
+	const next = JSON.stringify(draft) === initialDraft.key ? initialDraft.saved : draft;
+	if (next) drafts.set(launcher.id, next);
+	else drafts.delete(launcher.id);
+});
+
+function discardDraft() {
+	drafts?.delete(launcher.id);
+	void loadDefaults();
+}
+
 $effect(() =>
 	onSettingsChanged(() => {
 		settingsRevision += 1;
 		void loadModelConfigPreview(fieldInputValues, buildLaunchModelConfig());
 	}, true),
 );
-let deferredDependentRefreshValues: Record<string, LauncherFieldInputValue> | null = null;
+let deferredDependentRefreshValues = $state.raw<Record<string, LauncherFieldInputValue> | null>(
+	null,
+);
 
 const launcherSkills = $derived(launcher.skills ?? []);
 const recentValueFields = $derived(
@@ -172,15 +208,53 @@ const recentValueFields = $derived(
 		(field) => field.kind === "text" && field.rememberRecentValues === true,
 	),
 );
+// The same transformation maps a stored skip flag to its checkbox and back.
+function fieldValue(field: LauncherFieldDefinition, value: string | number | boolean) {
+	if (field.kind !== "boolean") return String(value ?? "");
+	return field.checkbox?.checkedValue === false ? !value : value === true;
+}
+
+const fields = $derived(
+	launcher.launchConfigSchema.fields.map((field) => {
+		const value = fieldValue(field, fieldInputValues[field.id]);
+		const presentation = field.kind === "boolean" && field.checkbox;
+		if (!presentation) return { ...field, value };
+		return {
+			...field,
+			value,
+			label: presentation.label,
+			description: value ? presentation.checkedDescription : presentation.uncheckedDescription,
+		};
+	}),
+);
+const inactiveSteps = $derived(
+	new Set(
+		fields.flatMap((field) =>
+			field.kind === "boolean" && !field.value ? (field.checkbox?.turnsWhenChecked ?? []) : [],
+		),
+	),
+);
+const activeOverrides = $derived(
+	Object.fromEntries(Object.entries(turnModelProfileIds).filter(([id]) => !inactiveSteps.has(id))),
+);
 const modelCustomizationState = $derived(
-	getLauncherModelCustomizationState({ defaultModelProfileId, turnModelProfileIds }),
+	getLauncherModelCustomizationState({
+		defaultModelProfileId,
+		turnModelProfileIds: activeOverrides,
+	}),
+);
+const activePreview = $derived(
+	modelConfigPreview && {
+		...modelConfigPreview,
+		turns: modelConfigPreview.turns.filter((turn) => !inactiveSteps.has(turn.turnId)),
+	},
 );
 const defaultModelDisplayLine = $derived(
 	describeDefaultModelDisplayLine(modelConfigPreview?.defaultModel ?? null),
 );
 const modelSummaryView = $derived(
 	buildLauncherModelSummaryView({
-		preview: modelConfigPreview,
+		preview: activePreview,
 		hasCustomizations: modelCustomizationState.hasCustomizations,
 	}),
 );
@@ -214,7 +288,7 @@ const titleField: LauncherFieldDefinition = {
 	description: "Leave blank to generate a title later.",
 };
 const validationFields = $derived([
-	...launcher.launchConfigSchema.fields,
+	...fields,
 	titleField,
 	{ id: "model-config", label: "Model setup", kind: "text" as const },
 	{ id: "skills", label: "Skills", kind: "text" as const },
@@ -235,11 +309,12 @@ const validationKey = $derived(
 const validationPending = $derived(
 	defaultsRequest.loading ||
 		optionsRequest.loading ||
+		deferredDependentRefreshValues !== null ||
 		validationCheck.loading ||
 		validationCheck.key !== validationKey,
 );
 const submitDisabled = $derived(
-	submitBusy ||
+	submission.loading ||
 		readinessPending ||
 		readinessError ||
 		(Boolean(launcher.readiness) && readiness?.status !== "ready") ||
@@ -249,9 +324,84 @@ const submitDisabled = $derived(
 		fieldErrorCount > 0 ||
 		formErrors.length > 0,
 );
-const invalidFieldLabels = $derived(
-	validationFields.filter((field) => fieldErrors[field.id]?.length).map((field) => field.label),
+const invalidFields = $derived(validationFields.filter((field) => fieldErrors[field.id]?.length));
+const modelSummary = $derived(
+	modelPreviewRequest.error
+		? "Preview unavailable"
+		: modelPreviewRequest.loading
+			? "Checking models…"
+			: summarizeLauncherModels(modelSummaryView.turns) ||
+				defaultModelDisplayLine.modelName ||
+				"Automatic",
 );
+const timingFieldId = $props.id();
+const timing = $derived.by(() => {
+	if (scheduleMode === "now") return "Start now";
+	if (scheduleMode === "once")
+		return scheduledRunAtIso
+			? `${formatLocalDateTime24Hour(scheduledRunAtIso)} local · ${formatUtcDateTime24Hour(scheduledRunAtIso)}`
+			: "Choose a start time";
+	if (!cronExpression.trim()) return "Enter a cron expression";
+	return [
+		`${cronExpression} UTC`,
+		cronPreviewAt
+			? `Next run · ${formatLocalDateTime24Hour(cronPreviewAt)} local · ${formatUtcDateTime24Hour(cronPreviewAt)}`
+			: cronPreview.loading
+				? "Checking the next run…"
+				: "Next run unavailable",
+	].join("\n");
+});
+const summaryItems = $derived.by(() => {
+	const entries: { fieldId: string; label: string; value: string; attention?: boolean }[] = [];
+	for (const field of fields) {
+		const { id: fieldId, label } = field;
+		if (field.kind === "boolean") {
+			const checked = field.value;
+			entries.push({
+				fieldId,
+				label,
+				value: checked ? "Yes" : (field.checkbox?.uncheckedDescription ?? "No"),
+				attention: !checked && Boolean(field.checkbox),
+			});
+			continue;
+		}
+		const raw = getStringValue(fieldId).trim();
+		if (!field.required && !raw) continue;
+		const selected = new Set(field.kind === "select" ? selectionValues(raw) : []);
+		const value =
+			field.kind === "select"
+				? getFieldOptions(field)
+						.filter((option) => selected.has(option.value))
+						.map((option) => option.label)
+						.join(", ")
+				: raw;
+		entries.push({ fieldId, label, value: value || raw || "Required", attention: !raw });
+	}
+	if (titleInputValue.trim())
+		entries.push({
+			fieldId: titleField.id,
+			label: titleField.label,
+			value: titleInputValue.trim(),
+		});
+	if (selectedSkillIds.length)
+		entries.push({
+			fieldId: "skills",
+			label: "Skills",
+			value: selectedSkillIds
+				.map((id) => launcherSkills.find((skill) => skill.id === id)?.label ?? id)
+				.join(", "),
+		});
+	if (hasModelConfigFields())
+		entries.push({ fieldId: "model-config", label: "Models", value: modelSummary });
+	entries.push({ fieldId: timingFieldId, label: "When to run", value: timing });
+	return entries;
+});
+
+function editField(fieldId: string) {
+	if (fieldId === "model-config" && !advancedModelConfigOpen) openModelConfigEditor();
+	revealedFields = { ...revealedFields, [fieldId]: true };
+	focusLauncherField(fieldId);
+}
 
 function touchField(fieldId: string, delay = 0) {
 	touchedFields = { ...touchedFields, [fieldId]: true };
@@ -272,6 +422,15 @@ function retryValidation() {
 }
 
 $effect(() => {
+	// Settle dependent choices before enabling the launch and correction buttons.
+	// Starting an options request on blur would remove the button between press and click.
+	if (deferredDependentRefreshValues) {
+		const timer = setTimeout(() => {
+			validationDelay = 0;
+			flushDeferredDependentRefresh();
+		}, validationDelay);
+		return () => clearTimeout(timer);
+	}
 	const key = validationKey;
 	const request = validationRequest;
 	const launcherId = launcher.id;
@@ -360,10 +519,13 @@ function createDefaultModelProfileId(modelConfig: LauncherModelConfigDefaults): 
 
 function createTurnModelProfileIds(
 	modelConfig: LauncherModelConfigDefaults,
+	saved?: Record<string, string>,
 ): Record<string, string> {
 	const nextValues: Record<string, string> = {};
 	for (const turn of launcher.modelConfigSchema?.llmTurns ?? []) {
-		const configuredValue = modelConfig.turnConfigs?.[turn.turnId]?.modelProfileId;
+		const configuredValue = saved
+			? saved[turn.turnId]
+			: modelConfig.turnConfigs?.[turn.turnId]?.modelProfileId;
 		nextValues[turn.turnId] = typeof configuredValue === "string" ? configuredValue : "";
 	}
 	return nextValues;
@@ -483,55 +645,23 @@ function buildSubmittedTitle(): string | null {
 	return titleInputValue.trim() === "" ? null : titleInputValue;
 }
 
-function buildLaunchModelConfigFromValues(input: {
-	defaultModelProfileId: string;
-	turnModelProfileIds: Record<string, string>;
-}): LauncherModelConfigDefaults {
+function buildLaunchModelConfig(): LauncherModelConfigDefaults {
 	const turnConfigs = Object.fromEntries(
-		Object.entries(input.turnModelProfileIds)
+		Object.entries(activeOverrides)
 			.filter(([, value]) => value.trim() !== "")
 			.map(([turnId, modelProfileId]) => [turnId, { modelProfileId }]),
 	);
 	return {
-		...(input.defaultModelProfileId.trim() !== ""
-			? { defaultModelProfileId: input.defaultModelProfileId.trim() }
+		...(defaultModelProfileId.trim()
+			? { defaultModelProfileId: defaultModelProfileId.trim() }
 			: {}),
 		...(Object.keys(turnConfigs).length > 0 ? { turnConfigs } : {}),
 	};
 }
 
-function buildLaunchModelConfig(): LauncherModelConfigDefaults {
-	return buildLaunchModelConfigFromValues({
-		defaultModelProfileId,
-		turnModelProfileIds,
-	});
-}
-
-function shouldAutoOpenAdvancedModelConfig(modelConfig: LauncherModelConfigDefaults): boolean {
-	return (
-		getLauncherModelCustomizationState({
-			defaultModelProfileId: createDefaultModelProfileId(modelConfig),
-			turnModelProfileIds: createTurnModelProfileIds(modelConfig),
-		}).turnOverrideCount > 0
-	);
-}
-
 function clearSubmissionState() {
-	submitError = null;
+	submission.error = null;
 	submitSuccess = null;
-}
-
-function getTurnModelPreview(turnId: string): LauncherTurnModelConfigPreview["effective"] | null {
-	return modelConfigPreview?.turns.find((turn) => turn.turnId === turnId)?.effective ?? null;
-}
-
-function getTurnModelDisplayLine(turnId: string, description: string) {
-	return describeTurnModelDisplayLine({
-		turnId,
-		description,
-		effective: getTurnModelPreview(turnId),
-		defaultLine: defaultModelDisplayLine,
-	});
 }
 
 function getRememberedRecentValues(field: LauncherFieldDefinition): readonly string[] {
@@ -616,6 +746,7 @@ function scheduleDependentLauncherRefresh(
 }
 
 async function loadDefaults() {
+	initialDraft = null;
 	clearDeferredDependentRefresh();
 	optionsRequest.loading = false;
 	validationCheck.key = null;
@@ -651,35 +782,40 @@ async function loadDefaults() {
 		const { defaults, title, modelConfig, warnings } = await fetchLauncherDefaults(launcher.id);
 		if (!isCurrent()) return;
 		const relaunchDraft = initialRelaunchDraft;
-		const draftValues = relaunchDraft?.launcherInput ?? initialValues;
+		const saved = drafts?.get(launcher.id);
+		const draftValues = saved?.fields ?? relaunchDraft?.launcherInput ?? initialValues;
 		const mergedDefaults = draftValues ? { ...defaults, ...draftValues } : defaults;
 		const draftTitle = relaunchDraft ? relaunchDraft.title : initialTitle;
-		const mergedTitle = draftTitle !== undefined ? (draftTitle ?? "") : (title ?? "");
+		const mergedTitle =
+			saved?.title ?? (draftTitle !== undefined ? (draftTitle ?? "") : (title ?? ""));
 		const mergedModelConfig = relaunchDraft?.modelConfig ?? initialModelConfig ?? modelConfig;
 		defaultsWarnings = warnings ?? [];
 		const nextValues = createFieldInputValues(mergedDefaults);
-		launcherSelections = initializeLauncherSelections(
-			launcher.launchConfigSchema.fields,
-			draftValues ?? defaults,
-		);
+		launcherSelections =
+			saved?.selections ??
+			initializeLauncherSelections(launcher.launchConfigSchema.fields, draftValues ?? defaults);
 		titleInputValue = mergedTitle;
-		selectedSkillIds = [...(relaunchDraft?.skillIds ?? initialSkillIds ?? [])];
+		selectedSkillIds = [...(saved?.skillIds ?? relaunchDraft?.skillIds ?? initialSkillIds ?? [])];
 		fieldInputValues = nextValues;
 		recentFieldValuesById = await loadRecentFieldValues();
 		if (!isCurrent()) return;
-		defaultModelProfileId = createDefaultModelProfileId(mergedModelConfig);
-		turnModelProfileIds = createTurnModelProfileIds(mergedModelConfig);
-		advancedModelConfigOpen = shouldAutoOpenAdvancedModelConfig(mergedModelConfig);
-		turnModelProfileIdsBeforeEditing = advancedModelConfigOpen
-			? createTurnModelProfileIds(mergedModelConfig)
-			: null;
-		scheduleMode = initialSchedule?.mode ?? "now";
-		if (initialSchedule?.mode === "once" && initialSchedule.runAt) {
-			scheduledAt = localScheduleDateTime(initialSchedule.runAt);
-		}
-		if (initialSchedule?.mode === "cron") cronExpression = initialSchedule.cronExpression ?? "";
-		void loadModelConfigPreview(nextValues, mergedModelConfig);
+		defaultModelProfileId =
+			saved?.defaultModelProfileId ?? createDefaultModelProfileId(mergedModelConfig);
+		turnModelProfileIds = createTurnModelProfileIds(mergedModelConfig, saved?.turnModelProfileIds);
+		if (!saved && countTurnModelOverrides(turnModelProfileIds)) openModelConfigEditor();
+		scheduleMode = saved?.scheduleMode ?? initialSchedule?.mode ?? "now";
+		scheduledAt =
+			saved?.scheduledAt ??
+			localScheduleDateTime(
+				initialSchedule?.mode === "once" ? (initialSchedule.runAt ?? undefined) : undefined,
+			);
+		cronExpression =
+			saved?.cronExpression ??
+			(initialSchedule?.mode === "cron" ? (initialSchedule.cronExpression ?? "") : "");
+		void loadModelConfigPreview(nextValues, buildLaunchModelConfig());
 		await loadOptions(nextValues);
+		if (isCurrent() && drafts)
+			initialDraft = { key: JSON.stringify(draft), saved: drafts.get(launcher.id) };
 	});
 }
 
@@ -704,10 +840,6 @@ $effect(() => {
 function getStringValue(fieldId: string): string {
 	const value = fieldInputValues[fieldId];
 	return typeof value === "string" ? value : "";
-}
-
-function getBooleanValue(fieldId: string): boolean {
-	return fieldInputValues[fieldId] === true;
 }
 
 function getFieldErrors(fieldId: string): string[] {
@@ -800,7 +932,7 @@ function setFieldValue(
 		field.id,
 		field.kind === "text" || field.kind === "textarea" || field.kind === "number" ? 300 : 0,
 	);
-	submitError = null;
+	submission.error = null;
 	scheduleDependentLauncherRefresh(
 		nextValues,
 		options.dependentRefresh ?? getFieldDependentRefreshMode(field),
@@ -809,7 +941,7 @@ function setFieldValue(
 
 function refreshEditedModelConfig() {
 	touchField("model-config");
-	submitError = null;
+	submission.error = null;
 	clearDeferredDependentRefresh();
 	void loadModelConfigPreview(fieldInputValues, buildLaunchModelConfig());
 }
@@ -905,7 +1037,7 @@ function applyValidationErrors(errors: readonly LauncherValidationError[], focus
 	if (!focus) return;
 	revealAllErrors = true;
 	const firstInvalidFieldId = getFirstLauncherFieldIdWithErrors(
-		launcher.launchConfigSchema.fields,
+		validationFields,
 		normalized.fieldErrors,
 	);
 	if (firstInvalidFieldId) {
@@ -928,14 +1060,9 @@ function getFieldDescribedBy(field: LauncherFieldDefinition): string | undefined
 }
 
 function submitButtonLabel(): string {
-	if (submitBusy) {
-		return editingFutureLaunch
-			? scheduleMode === "now"
-				? "Running now…"
-				: "Saving schedule…"
-			: scheduleMode === "now"
-				? "Starting process…"
-				: "Saving schedule…";
+	if (submission.loading) {
+		if (scheduleMode !== "now") return "Saving schedule…";
+		return editingFutureLaunch ? "Running now…" : "Starting process…";
 	}
 	if (editingFutureLaunch) {
 		return scheduleMode === "now" ? "Run now" : "Save schedule";
@@ -957,51 +1084,47 @@ async function handleSubmit(event: SubmitEvent) {
 		return;
 	}
 	clearDeferredDependentRefresh();
-	clearSubmissionState();
-	submitBusy = true;
-
-	try {
+	submitSuccess = null;
+	return submission.run(async (isCurrent) => {
+		const id = launcher.id;
+		const store = drafts;
+		const submitted = store?.get(id);
 		const { title, launcherInput, modelConfig, schedule, skillIds } = validationRequest;
 		const submit = editingFutureLaunch ? updateScheduledLaunch : launchLauncher;
 		const result = await submit(
-			editingFutureLaunch?.id ?? launcher.id,
+			editingFutureLaunch?.id ?? id,
 			title,
 			launcherInput,
 			modelConfig,
 			schedule,
 			skillIds,
 		);
-		switch (result.kind) {
-			case "launch_started":
-				activeLaunchRunId = result.launchRunId;
-				return;
-			case "success":
-				rememberSuccessfulLauncherFieldValues(launcherInput);
-				onLaunched(result.process.id);
-				return;
-			case "scheduled":
-				rememberSuccessfulLauncherFieldValues(launcherInput);
-				if (onScheduled) {
-					onScheduled(result.futureExecution);
-					return;
-				}
-				submitSuccess =
-					result.futureExecution.scheduleKind === "cron"
-						? `Saved cron schedule. Next run: ${formatLocalDateTime24Hour(result.futureExecution.nextRunAt)}.`
-						: `Scheduled for ${formatLocalDateTime24Hour(result.futureExecution.nextRunAt)}.`;
-				return;
-			case "validation_error":
-				applyValidationErrors(result.errors, true);
-				return;
-			case "failure":
-				submitError = result.error;
-				return;
+		if (result.kind === "failure") {
+			if (isCurrent()) submission.error = result.error;
+			return;
 		}
-	} catch (error) {
-		submitError = error instanceof Error ? error.message : "We couldn't start this process";
-	} finally {
-		submitBusy = false;
-	}
+		if (result.kind === "validation_error") {
+			if (isCurrent()) applyValidationErrors(result.errors, true);
+			return;
+		}
+		// The operator may have left this form and edited a new draft while we waited.
+		if (submitted && store?.get(id) === submitted) store.delete(id);
+		if (!isCurrent()) return;
+		if (result.kind === "launch_started") {
+			activeLaunchRunId = result.launchRunId;
+			return;
+		}
+		rememberSuccessfulLauncherFieldValues(launcherInput);
+		if (result.kind === "success") onLaunched(result.process.id);
+		else if (onScheduled) onScheduled(result.futureExecution);
+		else {
+			const nextRun = formatLocalDateTime24Hour(result.futureExecution.nextRunAt);
+			submitSuccess =
+				result.futureExecution.scheduleKind === "cron"
+					? `Saved cron schedule. Next run: ${nextRun}.`
+					: `Scheduled for ${nextRun}.`;
+		}
+	});
 }
 </script>
 
@@ -1013,7 +1136,7 @@ async function handleSubmit(event: SubmitEvent) {
 	{/if}
 {/snippet}
 
-<div class="launcher-form" data-launcher-id={launcher.id} aria-busy={submitBusy || defaultsRequest.loading}>
+<div class="launcher-form" data-launcher-id={launcher.id} aria-busy={submission.loading || defaultsRequest.loading}>
 	{#if launcher.readiness}
 		{#if readinessError}
 			<div role="status">
@@ -1080,7 +1203,7 @@ async function handleSubmit(event: SubmitEvent) {
 			</div>
 		{/if}
 
-		{#if submitError || formErrors.length > 0 || (revealAllErrors && fieldErrorCount > 0)}
+		{#if submission.error || formErrors.length > 0 || (revealAllErrors && fieldErrorCount > 0)}
 			<div
 				class="form-error-banner"
 				data-section="launcher-form-error-banner"
@@ -1094,8 +1217,8 @@ async function handleSubmit(event: SubmitEvent) {
 				{#if fieldErrorCount > 0}
 					<p>Review the highlighted details before continuing.</p>
 				{/if}
-				{#if submitError}
-					<p>{submitError}</p>
+				{#if submission.error}
+					<p>{submission.error}</p>
 				{/if}
 				{#if formErrors.length > 0}
 					<ul>
@@ -1117,326 +1240,327 @@ async function handleSubmit(event: SubmitEvent) {
 		{/if}
 
 		<form class="launcher-fields" novalidate onsubmit={handleSubmit}>
-			<div class="field-group">
-				<FormFieldRenderer
-					field={titleField}
-					id={buildFieldDomId(titleField.id)}
-					value={titleInputValue}
-					maxLength={MAX_PROCESS_TITLE_LENGTH}
-					errors={getFieldErrors(titleField.id)}
-					descriptionId={fieldDescriptionDomId(titleField.id)}
-					errorId={fieldErrorsDomId(titleField.id)}
-					describedBy={getFieldDescribedBy(titleField)}
-					layout="split"
-					onTextBlur={() => blurField(titleField.id)}
-					onValueChange={(_, value) => {
-						titleInputValue = String(value);
-						touchField(titleField.id, 300);
-						clearSubmissionState();
-					}}
-				/>
-			</div>
-			{#each launcher.launchConfigSchema.fields as field (field.id)}
-				<FormFieldRenderer
-					{field}
-					id={buildFieldDomId(field.id)}
-					value={field.kind === "boolean" ? getBooleanValue(field.id) : getStringValue(field.id)}
-					errors={getFieldErrors(field.id)}
-					descriptionId={fieldDescriptionDomId(field.id)}
-					errorId={fieldErrorsDomId(field.id)}
-					describedBy={getFieldDescribedBy(field)}
-					marker="launcher"
-					textareaRows={5}
-					options={getFieldOptions(field)}
-					optionDetails={getSelectionDetails(field)}
-					selectedOptionDescription={getSelectedFieldOption(field)?.description ?? null}
-					selectedOptionDescriptionId={fieldOptionDescriptionDomId(field.id)}
-					recentValues={getRememberedRecentValues(field)}
-					layout="split"
-					onValueChange={(changedField, value) => setFieldValue(changedField, value)}
-					onTextBlur={() => blurField(field.id)}
-					onRecentValue={(changedField, value) =>
-						setFieldValue(changedField, value, { dependentRefresh: "immediate" })}
-				/>
-			{/each}
-
-			{#if launcherSkills.length > 0}
-				<SkillSelector skills={launcherSkills} bind:selectedIds={selectedSkillIds}
-					id={buildFieldDomId("skills")}
-					invalid={getFieldErrors("skills").length > 0}
-					describedBy={getFieldErrors("skills").length ? fieldErrorsDomId("skills") : undefined}
-					onSelectionChange={() => touchField("skills")} />
-				{@render validationMessages("skills")}
-			{/if}
-
-			{#if hasModelConfigFields()}
-				<section class="field-group model-config-group" data-section="launcher-model-config"
-					id={buildFieldDomId("model-config")} tabindex="-1" role="group" aria-label="Model setup"
-					data-invalid={getFieldErrors("model-config").length > 0}
-					aria-describedby={getFieldErrors("model-config").length ? fieldErrorsDomId("model-config") : undefined}>
-					{@render validationMessages("model-config")}
-					<a href={`/settings?scope=${encodeURIComponent(modelConfigPreview?.settingsSubjectId ?? "instance")}`}>Repository and instance defaults</a>
-					{#each modelConfigPreview?.settingsExplanations ?? [] as explanation}<p>{explanation}</p>{/each}
-					{#each modelConfigPreview?.turns ?? [] as turn}{#if turn.effective.error}<p role="alert">{turn.description}: {turn.effective.error}</p>{:else if turn.effective.explanation}<p class="field-description">{turn.description}: {turn.effective.explanation}</p>{/if}{/each}
-					<div class="model-config-intro">
-						<p class="field-label">Model setup</p>
-						<p class="field-description">
-							{#if modelConfigPreview?.turns.some((turn) => turn.effective.error)}
-								Resolve the model issues above before launching. Your choices are retained.
-							{:else}
-								Models are selected automatically for each step. Change the process preference here, or customize individual steps when needed.
-							{/if}
-						</p>
-					</div>
-
-					<div
-						class="field-group model-config-default-group"
-						data-section="launcher-model-config-default"
-						data-effective-source={modelConfigPreview?.defaultModel.source ?? "none"}
-						data-effective-profile-id={defaultModelDisplayLine.profile?.id ?? ""}
-						data-model-state={defaultModelDisplayLine.state}
-					>
-						<div class="model-config-default-row">
-							<label class="field-label model-step-title" for={`${launcher.launchConfigSchema.id}-default-model-profile`}>
-								Default model
-							</label>
-							<div class="model-config-choice">
-							<select
-								id={`${launcher.launchConfigSchema.id}-default-model-profile`}
-								class="model-config-default-select"
-								aria-invalid={getFieldErrors("model-config").length > 0}
-								aria-describedby={getFieldErrors("model-config").length ? fieldErrorsDomId("model-config") : undefined}
-								value={defaultModelProfileId}
-								onchange={(event) =>
-									setDefaultModelProfileValue((event.currentTarget as HTMLSelectElement).value)}
-							>
-								<option value="">{defaultModelBlankOptionLabel}</option>
-								<ModelProfileOptions profiles={defaultModelSelectableProfiles} selectedId={defaultModelProfileId} />
-							</select>
-							<ModelPolicyDetails profiles={defaultModelSelectableProfiles} excluded={launcher.modelConfigSchema?.excludedProfiles?.[""]} selectedId={defaultModelProfileId} />
-							</div>
-						</div>
-						{#if modelPreviewRequest.loading && modelConfigPreview === null}
-							<p class="field-description model-config-status-note">Refreshing the current recommendation…</p>
+			<div class="launcher-editor" hidden={activeLaunchRunId !== null}>
+				{#if drafts}
+					<div class="draft-controls">
+						<span>{hasDraft ? "Draft saved in this tab" : "Edits stay in this tab until you reload or sign out."}</span>
+						{#if hasDraft}
+							<button type="button" class="field-link" disabled={submission.loading} onclick={discardDraft}>Discard draft</button>
 						{/if}
 					</div>
+				{/if}
+				{#each fields as field (field.id)}
+					<FormFieldRenderer
+						{field}
+						id={buildFieldDomId(field.id)}
+						value={field.value}
+						errors={getFieldErrors(field.id)}
+						descriptionId={fieldDescriptionDomId(field.id)}
+						errorId={fieldErrorsDomId(field.id)}
+						describedBy={getFieldDescribedBy(field)}
+						marker="launcher"
+						textareaRows={4}
+						options={getFieldOptions(field)}
+						optionDetails={getSelectionDetails(field)}
+						selectedOptionDescription={getSelectedFieldOption(field)?.description ?? null}
+						selectedOptionDescriptionId={fieldOptionDescriptionDomId(field.id)}
+						recentValues={getRememberedRecentValues(field)}
+						layout="split"
+						onValueChange={(_, value) => setFieldValue(field, fieldValue(field, value))}
+						onTextBlur={() => blurField(field.id)}
+						onRecentValue={(changedField, value) =>
+							setFieldValue(changedField, value, { dependentRefresh: "immediate" })}
+					/>
+				{/each}
 
-					<div class="model-config-status-row">
+				<div class="field-group title-field">
+					<FormFieldRenderer
+						field={titleField}
+						id={buildFieldDomId(titleField.id)}
+						value={titleInputValue}
+						maxLength={MAX_PROCESS_TITLE_LENGTH}
+						errors={getFieldErrors(titleField.id)}
+						descriptionId={fieldDescriptionDomId(titleField.id)}
+						errorId={fieldErrorsDomId(titleField.id)}
+						describedBy={getFieldDescribedBy(titleField)}
+						layout="split"
+						onTextBlur={() => blurField(titleField.id)}
+						onValueChange={(_, value) => {
+							titleInputValue = String(value);
+							touchField(titleField.id, 300);
+							clearSubmissionState();
+						}}
+					/>
+				</div>
+				{#if launcherSkills.length > 0}
+					<SkillSelector skills={launcherSkills} bind:selectedIds={selectedSkillIds}
+						id={buildFieldDomId("skills")}
+						invalid={getFieldErrors("skills").length > 0}
+						describedBy={getFieldErrors("skills").length ? fieldErrorsDomId("skills") : undefined}
+						onSelectionChange={() => touchField("skills")} />
+					{@render validationMessages("skills")}
+				{/if}
+
+				{#if hasModelConfigFields()}
+					<section class="field-group model-config-group" data-section="launcher-model-config"
+						id={buildFieldDomId("model-config")} tabindex="-1" role="group" aria-label="Model setup"
+						data-invalid={getFieldErrors("model-config").length > 0}
+						aria-describedby={getFieldErrors("model-config").length ? fieldErrorsDomId("model-config") : undefined}>
+						{@render validationMessages("model-config")}
+						{#each modelConfigPreview?.settingsExplanations ?? [] as explanation}<p>{explanation}</p>{/each}
+						{#each activePreview?.turns ?? [] as turn}
+							{#if turn.effective.error}<p role="alert">{turn.description}: {turn.effective.error}</p>{/if}
+						{/each}
+						<div class="model-config-intro">
+							<div class="model-heading">
+								<p class="field-label">Model setup</p>
+								<a href={`/settings?scope=${encodeURIComponent(modelConfigPreview?.settingsSubjectId ?? "instance")}`}
+									onclick={(event) => followLink(event, event.currentTarget.pathname + event.currentTarget.search)}
+								>Repository and instance defaults</a>
+							</div>
+							<p class="field-description">
+								{#if activePreview?.turns.some((turn) => turn.effective.error)}
+									Resolve the model issues above before launching. Your choices are retained.
+								{:else}
+									Steps use the default model unless a step has its own setting.
+								{/if}
+							</p>
+						</div>
+
 						<div
-							class="model-config-status"
-							data-section="launcher-model-config-summary"
-							data-summary-mode={modelSummaryView.mode}
-							data-customization-mode={modelCustomizationState.mode}
-							data-customization-count={modelCustomizationState.totalCustomizedChoices}
-							data-preview-loading={modelPreviewRequest.loading}
-							data-editing={advancedModelConfigOpen ? "true" : "false"}
-							data-override-count={modelCustomizationState.turnOverrideCount}
-							role="status"
-							aria-live="polite"
+							class="field-group model-config-default-group"
+							data-section="launcher-model-config-default"
+							data-effective-source={modelConfigPreview?.defaultModel.source ?? "none"}
+							data-effective-profile-id={defaultModelDisplayLine.profile?.id ?? ""}
+							data-model-state={defaultModelDisplayLine.state}
 						>
-							<div class="model-config-summary-header">
-								<p class="field-label model-config-summary-title" data-section="launcher-model-config-summary-copy">
-									Models Per Step
-								</p>
-								<div class="model-config-actions-row">
-									<button
-										type="button"
-										class="model-config-link-button"
-										data-action="toggle-model-config-editor"
-										aria-expanded={advancedModelConfigOpen}
-										onclick={() => {
-											if (advancedModelConfigOpen) {
-												closeModelConfigEditor();
-												return;
-											}
-											openModelConfigEditor();
-										}}
-									>
-										{advancedModelConfigOpen ? "(done)" : "(edit)"}
-									</button>
-									{#if advancedModelConfigOpen}
+							<div class="model-config-default-row">
+								<label class="field-label model-step-title" for={`${launcher.launchConfigSchema.id}-default-model-profile`}>
+									Default model
+								</label>
+								<div class="model-config-choice">
+								<select
+									id={`${launcher.launchConfigSchema.id}-default-model-profile`}
+									class="model-config-default-select"
+									aria-invalid={getFieldErrors("model-config").length > 0}
+									aria-describedby={getFieldErrors("model-config").length ? fieldErrorsDomId("model-config") : undefined}
+									value={defaultModelProfileId}
+									onchange={(event) =>
+										setDefaultModelProfileValue((event.currentTarget as HTMLSelectElement).value)}
+								>
+									<option value="">{defaultModelBlankOptionLabel}</option>
+									<ModelProfileOptions profiles={defaultModelSelectableProfiles} selectedId={defaultModelProfileId} />
+								</select>
+								<ModelPolicyDetails profiles={defaultModelSelectableProfiles} excluded={launcher.modelConfigSchema?.excludedProfiles?.[""]} selectedId={defaultModelProfileId} />
+								</div>
+							</div>
+							{#if modelPreviewRequest.loading && modelConfigPreview === null}
+								<p class="field-description model-config-status-note">Refreshing the current recommendation…</p>
+							{/if}
+						</div>
+
+						<div class="model-config-status-row">
+							<div
+								class="model-config-status"
+								data-section="launcher-model-config-summary"
+								data-summary-mode={modelSummaryView.mode}
+								data-customization-mode={modelCustomizationState.mode}
+								data-customization-count={modelCustomizationState.totalCustomizedChoices}
+								data-preview-loading={modelPreviewRequest.loading}
+								data-editing={advancedModelConfigOpen ? "true" : "false"}
+								data-override-count={modelCustomizationState.turnOverrideCount}
+								role="status"
+								aria-live="polite"
+							>
+								<div class="model-config-summary-header">
+									<p class="field-label model-config-summary-title" data-section="launcher-model-config-summary-copy">
+										Models per step
+									</p>
+									<div class="model-config-actions-row">
 										<button
 											type="button"
 											class="model-config-link-button"
-											data-action="cancel-model-config-editor"
-											onclick={cancelModelConfigEditing}
+											data-action="toggle-model-config-editor"
+											aria-controls={buildFieldDomId("step-models")}
+											aria-expanded={advancedModelConfigOpen}
+											onclick={advancedModelConfigOpen ? closeModelConfigEditor : openModelConfigEditor}
 										>
-											(cancel)
+											{advancedModelConfigOpen ? "Done" : "Edit step models"}
 										</button>
-									{/if}
-									{#if !advancedModelConfigOpen && modelCustomizationState.turnOverrideCount > 0}
-										<button
-											type="button"
-											class="model-config-link-button model-config-reset-link"
-											data-action="reset-model-config"
-											onclick={resetModelConfigToRecommended}
-										>
-											(reset)
-										</button>
-									{/if}
+										{#if advancedModelConfigOpen}
+											<button
+												type="button"
+												class="model-config-link-button"
+												data-action="cancel-model-config-editor"
+												onclick={cancelModelConfigEditing}
+											>
+												Cancel
+											</button>
+										{/if}
+										{#if !advancedModelConfigOpen && modelCustomizationState.turnOverrideCount > 0}
+											<button
+												type="button"
+												class="model-config-link-button model-config-reset-link"
+												data-action="reset-model-config"
+												onclick={resetModelConfigToRecommended}
+											>
+												Reset overrides
+											</button>
+										{/if}
+									</div>
 								</div>
-							</div>
-							{#if modelSummaryView.turns.length > 0}
-								<div
-									class="model-config-turn-list-shell"
-									data-section="launcher-model-config-turn-list"
-									data-open={advancedModelConfigOpen ? "true" : "false"}
-									data-customization-mode={modelCustomizationState.mode}
-									data-override-count={modelCustomizationState.turnOverrideCount}
-								>
+								{#if advancedModelConfigOpen}
 									<ul
+										id={buildFieldDomId("step-models")}
 										class="model-config-summary-turn-list"
-										data-section="launcher-model-config-summary-turn-list"
+										data-section="launcher-model-config-turn-list"
+										data-customization-mode={modelCustomizationState.mode}
+										data-override-count={modelCustomizationState.turnOverrideCount}
 									>
-										{#each modelSummaryView.turns as turn, index (turn.turnId)}
-											{@const turnDisplayLine = getTurnModelDisplayLine(turn.turnId, turn.label)}
+										{#each modelSummaryView.turns as turn (turn.turnId)}
+											{@const profiles = launcher.modelConfigSchema?.profilesByTurn?.[turn.turnId] ?? defaultModelSelectableProfiles}
+											{@const selectedId = turnModelProfileIds[turn.turnId] ?? ""}
+											{@const id = `${launcher.launchConfigSchema.id}-${turn.turnId}-model-profile`}
 											<li
 												class="model-config-summary-turn"
-												role="listitem"
 												data-turn-id={turn.turnId}
-												data-turn-index={index + 1}
-												data-model-state={turnDisplayLine.state}
+												data-model-state={turn.state}
 												data-effective-source={turn.source}
 												data-effective-profile-id={turn.profile?.id ?? ""}
-												data-model-name={turn.modelName ?? ""}
-												data-adjusted={turn.isAdjusted ? "true" : "false"}
-												data-editing={advancedModelConfigOpen ? "true" : "false"}
+												data-adjusted={turn.isAdjusted}
 											>
-												<span class="model-config-summary-turn-label">{turn.label}</span>
-												{#if advancedModelConfigOpen}
-													<div class="model-config-choice">
+												<label class="model-config-summary-turn-label" for={id}>{turn.label}</label>
+												<div class="model-config-choice">
 													<select
-														id={`${launcher.launchConfigSchema.id}-${turn.turnId}-model-profile`}
+														{id}
 														class="model-config-summary-turn-select"
 														aria-label={`${turn.label} model`}
-								aria-invalid={getFieldErrors("model-config").length > 0}
-								aria-describedby={getFieldErrors("model-config").length ? fieldErrorsDomId("model-config") : undefined}
-														value={turnModelProfileIds[turn.turnId] ?? ""}
-														onchange={(event) =>
-															setTurnModelProfileValue(
-																turn.turnId,
-																(event.currentTarget as HTMLSelectElement).value,
-															)}
+														aria-invalid={getFieldErrors("model-config").length > 0}
+														aria-describedby={getFieldErrors("model-config").length ? fieldErrorsDomId("model-config") : undefined}
+														value={selectedId}
+														onchange={(event) => setTurnModelProfileValue(turn.turnId, event.currentTarget.value)}
 													>
 														<option value="">Use automatic selection</option>
-												<ModelProfileOptions profiles={launcher.modelConfigSchema?.profilesByTurn?.[turn.turnId] ?? launcher.modelConfigSchema?.availableProfiles ?? []} selectedId={turnModelProfileIds[turn.turnId] ?? ""} />
+														<ModelProfileOptions {profiles} {selectedId} />
 													</select>
-													<ModelPolicyDetails profiles={launcher.modelConfigSchema?.profilesByTurn?.[turn.turnId] ?? launcher.modelConfigSchema?.availableProfiles ?? []} excluded={launcher.modelConfigSchema?.excludedProfiles?.[turn.turnId]} selectedId={turnModelProfileIds[turn.turnId] ?? ""} />
-													</div>
-												{:else}
-													<span class="model-config-summary-turn-model">
-														{turn.modelName ?? "No model available"}
-													</span>
-												{/if}
+													<ModelPolicyDetails {profiles} excluded={launcher.modelConfigSchema?.excludedProfiles?.[turn.turnId]} {selectedId} />
+													{#if turn.explanation}<p class="field-description">{turn.explanation}</p>{/if}
+												</div>
 												<div class="model-config-summary-turn-side">
-													{#if turn.isAdjusted}
-														<span class="model-config-summary-turn-adjusted">Adjusted</span>
-													{/if}
+													{#if turn.isAdjusted}<span class="model-config-summary-turn-adjusted">Adjusted</span>{/if}
 												</div>
 											</li>
 										{/each}
 									</ul>
-								</div>
+								{:else}
+									<p id={buildFieldDomId("step-models")} class="field-description model-summary">{modelSummary}</p>
+								{/if}
+							</div>
+						</div>
+					</section>
+				{/if}
+
+				<section class="field-group schedule-group" data-section="launcher-schedule-config">
+					<div class="model-config-header">
+						<div>
+							<p class="field-label">When to run</p>
+							<p class="field-description">
+								Choose a local start time or set a repeating schedule in UTC.
+							</p>
+						</div>
+					</div>
+
+					<div class="schedule-mode-grid" role="radiogroup" aria-label="When to run">
+						{#each scheduleModes as option (option.mode)}
+							<label class="schedule-choice" data-selected={scheduleMode === option.mode}>
+								<input
+									type="radio"
+									id={scheduleMode === option.mode ? buildFieldDomId(timingFieldId) : undefined}
+									name={`${launcher.launchConfigSchema.id}-schedule-mode`}
+									value={option.mode}
+									checked={scheduleMode === option.mode}
+									onchange={() => setScheduleMode(option.mode)}
+								/>
+								<span>{option.label}</span>
+							</label>
+						{/each}
+					</div>
+
+					{#if scheduleMode === "once"}
+						<div class="field-group nested-field-group schedule-date-time-group">
+							<label class="field-label" for={`${launcher.launchConfigSchema.id}-schedule-date`}>
+								Start at
+							</label>
+							<ScheduleDateTimePicker
+								dateId={`${launcher.launchConfigSchema.id}-schedule-date`}
+								hourId={`${launcher.launchConfigSchema.id}-schedule-hour`}
+								minuteId={`${launcher.launchConfigSchema.id}-schedule-minute`}
+								value={scheduledAt}
+								dataSection="launcher-schedule-once-picker"
+								invalid={getFieldErrors("schedule-date").length > 0}
+								describedBy={getFieldErrors("schedule-date").length ? fieldErrorsDomId("schedule-date") : undefined}
+								onChange={(value) => {
+									scheduledAt = value;
+									touchField("schedule-date");
+									clearSubmissionState();
+								}}
+							/>
+							{@render validationMessages("schedule-date")}
+							{#if scheduledRunAtIso}
+								<p class="field-description">
+									Runs at {formatLocalDateTime24Hour(scheduledRunAtIso)} · {formatUtcDateTime24Hour(scheduledRunAtIso)}
+								</p>
+							{/if}
+							<p class="field-description">The server stores this in UTC and catches it up after a restart.</p>
+						</div>
+					{:else if scheduleMode === "cron"}
+						<div class="field-group nested-field-group">
+							<label class="field-label" for={`${launcher.launchConfigSchema.id}-schedule-cron`}>
+								Cron expression
+							</label>
+							<input
+								id={`${launcher.launchConfigSchema.id}-schedule-cron`}
+								aria-invalid={getFieldErrors("schedule-cron").length > 0}
+								aria-describedby={getFieldErrors("schedule-cron").length ? fieldErrorsDomId("schedule-cron") : undefined}
+								onblur={() => blurField("schedule-cron")}
+								type="text"
+								placeholder="0 9 * * 1-5"
+								value={cronExpression}
+								oninput={(event) => setCronExpression(event.currentTarget.value, 300)}
+							/>
+							{@render validationMessages("schedule-cron")}
+							<p class="field-description">Cron uses 5 fields and runs in UTC.</p>
+							<div class="cron-example-list" data-section="launcher-cron-examples">
+								{#each cronExamples as example (example.expression)}
+									<button
+										type="button"
+										class="cron-example-chip"
+										data-cron-example={example.expression}
+										onclick={() => setCronExpression(example.expression)}
+									>
+										<span class="cron-example-expression">{example.expression}</span>
+										<span class="cron-example-label">{example.label}</span>
+									</button>
+								{/each}
+							</div>
+							{#if cronPreview.loading}
+								<p class="field-description">Checking the next run…</p>
+							{:else if cronPreviewAt}
+								<p class="field-description">
+									Next run: {formatLocalDateTime24Hour(cronPreviewAt)} · {formatUtcDateTime24Hour(cronPreviewAt)}
+								</p>
+							{:else if cronPreview.error && getFieldErrors("schedule-cron").length === 0}
+								<p class="field-description schedule-error">{cronPreview.error}</p>
 							{/if}
 						</div>
-					</div>
+					{/if}
 				</section>
-			{/if}
 
-			<section class="field-group schedule-group" data-section="launcher-schedule-config">
-				<div class="model-config-header">
-					<div>
-						<p class="field-label">When to run</p>
-						<p class="field-description">
-							Store schedules in UTC, while this form shows times in your local timezone.
-						</p>
-					</div>
-				</div>
-
-				<div class="schedule-mode-grid" role="radiogroup" aria-label="When to run">
-					{#each scheduleModes as option (option.mode)}
-						<label class="schedule-choice" data-selected={scheduleMode === option.mode}>
-							<input
-								type="radio"
-								name={`${launcher.launchConfigSchema.id}-schedule-mode`}
-								checked={scheduleMode === option.mode}
-								onchange={() => setScheduleMode(option.mode)}
-							/>
-							<span>{option.label}</span>
-						</label>
-					{/each}
-				</div>
-
-				{#if scheduleMode === "once"}
-					<div class="field-group nested-field-group schedule-date-time-group">
-						<label class="field-label" for={`${launcher.launchConfigSchema.id}-schedule-date`}>
-							Start at
-						</label>
-						<ScheduleDateTimePicker
-							dateId={`${launcher.launchConfigSchema.id}-schedule-date`}
-							hourId={`${launcher.launchConfigSchema.id}-schedule-hour`}
-							minuteId={`${launcher.launchConfigSchema.id}-schedule-minute`}
-							value={scheduledAt}
-							dataSection="launcher-schedule-once-picker"
-							invalid={getFieldErrors("schedule-date").length > 0}
-							describedBy={getFieldErrors("schedule-date").length ? fieldErrorsDomId("schedule-date") : undefined}
-							onChange={(value) => {
-								scheduledAt = value;
-								touchField("schedule-date");
-								clearSubmissionState();
-							}}
-						/>
-						{@render validationMessages("schedule-date")}
-						{#if scheduledRunAtIso}
-							<p class="field-description">
-								Runs at {formatLocalDateTime24Hour(scheduledRunAtIso)} · {formatUtcDateTime24Hour(scheduledRunAtIso)}
-							</p>
-						{/if}
-						<p class="field-description">The server stores this in UTC and catches it up after a restart.</p>
-					</div>
-				{:else if scheduleMode === "cron"}
-					<div class="field-group nested-field-group">
-						<label class="field-label" for={`${launcher.launchConfigSchema.id}-schedule-cron`}>
-							Cron expression
-						</label>
-						<input
-							id={`${launcher.launchConfigSchema.id}-schedule-cron`}
-							aria-invalid={getFieldErrors("schedule-cron").length > 0}
-							aria-describedby={getFieldErrors("schedule-cron").length ? fieldErrorsDomId("schedule-cron") : undefined}
-							onblur={() => blurField("schedule-cron")}
-							type="text"
-							placeholder="0 9 * * 1-5"
-							value={cronExpression}
-							oninput={(event) => setCronExpression(event.currentTarget.value, 300)}
-						/>
-						{@render validationMessages("schedule-cron")}
-						<p class="field-description">Cron uses 5 fields and runs in UTC.</p>
-						<div class="cron-example-list" data-section="launcher-cron-examples">
-							{#each cronExamples as example (example.expression)}
-								<button
-									type="button"
-									class="cron-example-chip"
-									data-cron-example={example.expression}
-									onclick={() => setCronExpression(example.expression)}
-								>
-									<span class="cron-example-expression">{example.expression}</span>
-									<span class="cron-example-label">{example.label}</span>
-								</button>
-							{/each}
-						</div>
-						{#if cronPreview.loading}
-							<p class="field-description">Checking the next run…</p>
-						{:else if cronPreviewAt}
-							<p class="field-description">
-								Next run: {formatLocalDateTime24Hour(cronPreviewAt)} · {formatUtcDateTime24Hour(cronPreviewAt)}
-							</p>
-						{:else if cronPreview.error && getFieldErrors("schedule-cron").length === 0}
-							<p class="field-description schedule-error">{cronPreview.error}</p>
-						{/if}
-					</div>
+			</div>
+			<div class="launch-review">
+				{#if !activeLaunchRunId}
+					<LaunchSummary items={summaryItems} onEdit={editField} />
 				{/if}
-			</section>
-
 				<div class="form-footer">
 				{#if activeLaunchRunId}
 					<div class="active-launch-checklist">
@@ -1447,8 +1571,8 @@ async function handleSubmit(event: SubmitEvent) {
 							onLaunched(instanceId);
 						}}
 						onTryAgain={() => {
+							drafts?.set(launcher.id, draft);
 							activeLaunchRunId = null;
-							submitBusy = false;
 						}}
 					/>
 					</div>
@@ -1461,7 +1585,11 @@ async function handleSubmit(event: SubmitEvent) {
 					{:else if validationCheck.error}
 						<span class="schedule-error">{validationCheck.error}</span>
 						<button type="button" class="secondary-button" onclick={retryValidation}>Retry validation</button>
-					{:else if invalidFieldLabels.length > 0}Check: {invalidFieldLabels.join(", ")}.
+					{:else if invalidFields.length > 0}
+						Check
+						{#each invalidFields as field, index (field.id)}
+							{#if index > 0} · {/if}<button type="button" class="field-link" onclick={() => editField(field.id)}>{field.label}</button>
+						{/each}
 					{:else if formErrors.length > 0}Resolve the validation errors above to continue.
 					{/if}
 				</div>
@@ -1475,6 +1603,7 @@ async function handleSubmit(event: SubmitEvent) {
 					{submitButtonLabel()}
 				</button>
 				{/if}
+			</div>
 			</div>
 		</form>
 	{/if}
@@ -1512,7 +1641,7 @@ async function handleSubmit(event: SubmitEvent) {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-lg);
-		width: min(100%, 920px);
+		width: 100%;
 	}
 
 	.launcher-fields {
@@ -1521,8 +1650,57 @@ async function handleSubmit(event: SubmitEvent) {
 		gap: 0;
 	}
 
-	.launcher-fields:has(.active-launch-checklist) > :not(.form-footer) {
-		display: none;
+	.launcher-editor, .launch-review {
+		min-width: 0;
+		container-type: inline-size;
+	}
+
+	.draft-controls {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: 4px 12px;
+		font-size: var(--type-body-sm);
+		color: var(--chronicle-text-muted);
+		min-height: 44px;
+		margin-bottom: 12px;
+	}
+
+	.field-link {
+		padding: 0;
+		min-width: 44px;
+		min-height: 44px;
+		border: 0;
+		color: var(--chronicle-accent);
+		background: transparent;
+		font: inherit;
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.field-link:hover { text-decoration: underline; }
+	.launcher-editor > :global(.form-field-group + .form-field-group) { margin-top: 16px; }
+	.launch-review:not(:has(.active-launch-checklist)) {
+		padding: 18px;
+		margin-top: var(--space-sm);
+		border: 1px solid var(--chronicle-border);
+		border-radius: 14px;
+		align-self: stretch;
+	}
+	@container (min-width: 935px) {
+		.launcher-fields:not(:has(.active-launch-checklist)) {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) clamp(295px, 30%, 352px);
+			column-gap: var(--space-xl);
+		}
+		.launch-review:not(:has(.active-launch-checklist)) {
+			position: sticky;
+			top: var(--space-md);
+			align-self: start;
+			margin: 0;
+			max-height: calc(100dvh - 2 * var(--space-xl));
+			overflow-y: auto;
+		}
 	}
 
 	.field-group {
@@ -1536,26 +1714,23 @@ async function handleSubmit(event: SubmitEvent) {
 	.model-config-group,
 	.schedule-group {
 		margin-top: var(--space-sm);
-		padding: var(--space-lg);
+		padding: 16px 18px;
 		border: 1px solid color-mix(in srgb, var(--chronicle-border) 86%, white 14%);
-		border-radius: var(--radius-lg);
+		border-radius: 14px;
 		background: color-mix(in srgb, var(--chronicle-panel-muted) 42%, transparent 58%);
 	}
 
 	.model-config-group {
-		gap: var(--space-md);
+		gap: var(--space-xs);
 	}
+	.model-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; justify-content: space-between; }
+	.model-heading a { display: inline-flex; min-height: 44px; align-items: center; color: var(--chronicle-accent); font-size: var(--type-body-sm); }
 
 	.schedule-group {
 		gap: var(--space-sm);
 	}
 
 	.model-config-intro,
-	.model-config-turn-list-shell {
-		display: grid;
-		gap: 8px;
-	}
-
 	.model-config-status-row {
 		display: grid;
 		gap: 8px;
@@ -1579,10 +1754,7 @@ async function handleSubmit(event: SubmitEvent) {
 		margin: 0;
 	}
 
-	.model-config-turn-list-shell {
-		display: grid;
-		gap: 0;
-	}
+	.model-summary { white-space: pre-line; overflow-wrap: anywhere; }
 
 	.model-config-summary-turn-list {
 		margin: 0;
@@ -1594,7 +1766,7 @@ async function handleSubmit(event: SubmitEvent) {
 
 	.model-config-summary-turn {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(240px, 320px) auto;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
 		align-items: center;
 		gap: 12px 16px;
 		min-height: 52px;
@@ -1609,11 +1781,6 @@ async function handleSubmit(event: SubmitEvent) {
 	.model-config-summary-turn-label {
 		min-width: 0;
 		font-weight: 620;
-	}
-
-	.model-config-summary-turn-model {
-		min-width: 0;
-		color: var(--chronicle-text-muted);
 	}
 
 	.model-config-choice {
@@ -1640,8 +1807,7 @@ async function handleSubmit(event: SubmitEvent) {
 		line-height: 1.4;
 	}
 
-	.model-config-summary-turn[data-adjusted="true"] .model-config-summary-turn-label,
-	.model-config-summary-turn[data-adjusted="true"] .model-config-summary-turn-model {
+	.model-config-summary-turn[data-adjusted="true"] .model-config-summary-turn-label {
 		color: color-mix(in srgb, var(--chronicle-accent) 74%, var(--chronicle-text) 26%);
 	}
 
@@ -1657,6 +1823,8 @@ async function handleSubmit(event: SubmitEvent) {
 	}
 
 	.model-config-link-button {
+		min-width: 44px;
+		min-height: 44px;
 		padding: 0;
 		border: 0;
 		background: transparent;
@@ -1682,7 +1850,7 @@ async function handleSubmit(event: SubmitEvent) {
 	.model-config-default-group {
 		display: grid;
 		gap: 10px;
-		padding: 14px 0;
+		padding: 4px 0;
 		border-top: 0;
 		background: transparent;
 	}
@@ -1702,10 +1870,7 @@ async function handleSubmit(event: SubmitEvent) {
 		display: block;
 	}
 
-	.launcher-fields > .field-group:first-child {
-		padding-top: 0;
-		border-top: 0;
-	}
+	.title-field { margin-top: 16px; padding-block: 16px 8px; }
 
 	.field-label {
 		margin: 0;
@@ -1751,6 +1916,7 @@ async function handleSubmit(event: SubmitEvent) {
 	input:focus-visible,
 	select:focus-visible,
 	.cron-example-chip:focus-visible,
+	.field-link:focus-visible,
 	.secondary-button:focus-visible,
 	.model-config-link-button:focus-visible,
 	.submit-button:focus-visible {
@@ -1760,11 +1926,10 @@ async function handleSubmit(event: SubmitEvent) {
 
 
 	.cron-example-chip {
+		min-height: 44px;
 		border: 1px solid color-mix(in srgb, var(--chronicle-border-strong) 82%, white 18%);
 		background: color-mix(in srgb, var(--chronicle-card-surface) 95%, white 5%);
 		color: var(--chronicle-text);
-		border-radius: 999px;
-		padding: 6px 12px;
 		font: inherit;
 		cursor: pointer;
 		transition:
@@ -1865,8 +2030,24 @@ async function handleSubmit(event: SubmitEvent) {
 
 	.schedule-mode-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: var(--space-sm);
+	}
+
+	.schedule-choice {
+		min-height: 44px;
+		padding: 8px 10px;
+		border-radius: 10px;
+	}
+	.schedule-choice[data-selected="true"] {
+		border-color: var(--chronicle-accent);
+		background: var(--chronicle-accent-soft);
+	}
+	@container (max-width: 470px) {
+		.schedule-mode-grid {
+			grid-template-columns: 1fr;
+			gap: 6px;
+		}
 	}
 
 	.schedule-date-time-group {
@@ -1906,13 +2087,14 @@ async function handleSubmit(event: SubmitEvent) {
 		align-items: center;
 		justify-content: flex-end;
 		gap: var(--space-sm);
-		margin-top: var(--space-lg);
-		padding-top: var(--space-lg);
+		margin-top: 16px;
+		padding-top: 12px;
 		border-top: 1px solid color-mix(in srgb, var(--chronicle-border) 84%, white 16%);
 	}
 
 	.secondary-button,
 	.submit-button {
+		width: 100%;
 		min-height: 46px;
 		padding: 0 16px;
 		border-radius: 999px;
@@ -1936,7 +2118,7 @@ async function handleSubmit(event: SubmitEvent) {
 		border: 1px solid color-mix(in srgb, var(--chronicle-accent) 72%, var(--chronicle-text) 28%);
 		background: var(--chronicle-accent);
 		color: var(--chronicle-text-on-accent);
-		box-shadow: 0 8px 18px color-mix(in srgb, var(--chronicle-accent) 28%, transparent 72%);
+		box-shadow: none;
 	}
 
 	.secondary-button:hover,
@@ -1953,9 +2135,10 @@ async function handleSubmit(event: SubmitEvent) {
 	}
 
 	@container (max-width: 600px) {
-		.model-config-default-row {
-			grid-template-columns: 1fr;
-		}
+		.model-config-default-row, .model-config-summary-turn { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+		.model-config-summary-turn-side:empty { display: none; }
+		.model-config-group, .schedule-group { padding: 12px; }
+		.model-config-summary-turn-side { justify-content: flex-start; }
 	}
 
 	@media (max-width: 860px) {

@@ -5,6 +5,7 @@ import type {
 	UiLauncherSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
 import GenericLauncher from "../components/GenericLauncher.svelte";
+import { createLauncherDrafts, type LauncherDrafts } from "../components/launcher-drafts.js";
 import PageHeader from "../components/PageHeader.svelte";
 import { fetchLaunchers } from "../lib/api.js";
 import { isInteractiveTarget, isPlainShortcut, isTextEntryTarget } from "../lib/keyboard.js";
@@ -24,9 +25,10 @@ import ProcessGallery from "./ProcessGallery.svelte";
 
 interface Props {
 	launcherId?: string | null;
+	launcherDrafts?: LauncherDrafts;
 }
 
-let { launcherId = undefined }: Props = $props();
+let { launcherId = undefined, launcherDrafts = createLauncherDrafts() }: Props = $props();
 
 let launchers = $state<UiLauncherSummary[]>([]);
 let launchersLoading = $state(false);
@@ -128,6 +130,12 @@ $effect(() => {
 			return;
 		}
 
+		if (event.key === "/") {
+			event.preventDefault();
+			document.getElementById("process-type-search")?.focus();
+			return;
+		}
+
 		if (
 			event.key === "ArrowDown" ||
 			event.key === "ArrowRight" ||
@@ -170,7 +178,7 @@ async function loadLaunchers() {
 			if (!routeLauncherId) {
 				navigate(buildCreateProcessPath(pendingRetry.launcherId), { replace: true });
 			}
-		} else {
+		} else if (pendingRetry || !retryInitialDraft) {
 			retryLauncherId = null;
 			retryInitialDraft = null;
 			if (pendingRetry) {
@@ -252,7 +260,8 @@ function handleScheduled(futureExecution: FutureLaunchSummary) {
 				{#key selectedLauncher.id}
 					<GenericLauncher
 						launcher={selectedLauncher}
-						initialRelaunchDraft={retryInitialDraft}
+						initialRelaunchDraft={retryLauncherId === selectedLauncher.id ? retryInitialDraft : null}
+						drafts={retryInitialDraft && retryLauncherId === selectedLauncher.id ? undefined : launcherDrafts}
 						onLaunched={handleLaunched}
 						onScheduled={handleScheduled}
 					/>
@@ -262,6 +271,7 @@ function handleScheduled(futureExecution: FutureLaunchSummary) {
 	{:else}
 		<ProcessGallery
 			{launchers}
+			draftIds={new Set(launcherDrafts.keys())}
 			loading={launchersLoading}
 			error={launchersError}
 			{unavailableLauncherId}
@@ -291,13 +301,13 @@ function handleScheduled(futureExecution: FutureLaunchSummary) {
 	.setup-header {
 		display: grid;
 		gap: var(--space-sm);
-		max-width: 860px;
+		max-width: 1180px;
 	}
 
 	.home-launcher-shell {
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
-		max-width: 980px;
+		max-width: 1180px;
 	}
 </style>

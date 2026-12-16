@@ -210,7 +210,7 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 						to: "implement",
 						label: "Skip plan approval",
 						description:
-							"When the process policy skips plan approval, for example through the Skip plan approval launcher option.",
+							"When the process policy skips plan approval, for example when plan review is turned off at launch.",
 					},
 				},
 				choose: ({ ctx }) => (ctx.state.routing?.plan?.skip ? "bypass" : "approval"),
@@ -343,7 +343,7 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 						to: "generate_commit_message",
 						label: "Skip simplification",
 						description:
-							"When simplification is skipped, for example through the Skip simplification launcher option or the leitwerk-skip-simplification source label.",
+							"When simplification is turned off at launch or skipped through the leitwerk-skip-simplification source label.",
 					},
 				},
 				choose: ({ ctx }) => (ctx.state.routing?.simplification?.skip ? "skip" : "simplify"),

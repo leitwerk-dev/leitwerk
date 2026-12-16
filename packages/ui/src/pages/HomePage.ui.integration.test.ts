@@ -14,6 +14,7 @@ import {
 } from "../lib/api.js";
 import { consumePendingRetryConfig } from "../lib/retry-config.svelte.js";
 import { buildCreateProcessPath, navigate } from "../lib/router.svelte";
+import { deferLaunch } from "../test-support/launcher.js";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import { flushUi as flush, waitForSelector } from "../test-support/wait.js";
 import HomePage from "./HomePage.svelte";
@@ -36,7 +37,7 @@ const launcherModelConfigSchema = {
 	llmTurns: [{ turnId: "draft_plan", description: "Draft plan" }],
 } as const;
 
-const launcherProcessFlow = {
+const launcherProcessFlow: UiLauncherSummary["processFlow"] = {
 	processId: "test-process",
 	entryTurnIds: ["draft_plan"],
 	spine: ["draft_plan", "commit"],
@@ -44,8 +45,8 @@ const launcherProcessFlow = {
 		{
 			turnId: "draft_plan",
 			description: "Draft plan",
-			turnType: "llm" as const,
-			role: "spine" as const,
+			turnType: "llm",
+			role: "spine",
 			spineIndex: 0,
 			anchorTurnId: null,
 			isEntry: true,
@@ -53,8 +54,8 @@ const launcherProcessFlow = {
 		{
 			turnId: "commit",
 			description: "Commit",
-			turnType: "automatic" as const,
-			role: "spine" as const,
+			turnType: "automatic",
+			role: "spine",
 			spineIndex: 1,
 			anchorTurnId: null,
 			isEntry: false,
@@ -65,22 +66,22 @@ const launcherProcessFlow = {
 			from: "draft_plan",
 			to: "commit",
 			lifecycleStatus: null,
-			kind: "forward" as const,
+			kind: "forward",
 			label: "plan_saved",
 		},
 		{
 			from: "commit",
 			to: null,
-			lifecycleStatus: "completed" as const,
-			kind: "terminal" as const,
+			lifecycleStatus: "completed",
+			kind: "terminal",
 			label: null,
 		},
 	],
 	endStates: [
-		{ lifecycleStatus: "aborted" as const, synthetic: true },
-		{ lifecycleStatus: "completed" as const, synthetic: false },
+		{ lifecycleStatus: "aborted", synthetic: true },
+		{ lifecycleStatus: "completed", synthetic: false },
 	],
-} as const;
+};
 
 const launchers: UiLauncherSummary[] = [
 	{
@@ -123,6 +124,7 @@ vi.mock("../lib/api.js", () => ({
 	fetchLauncherModelConfigPreview: vi.fn(),
 	fetchLauncherOptions: vi.fn(),
 	launchLauncher: vi.fn(),
+	fetchLaunchRun: vi.fn().mockResolvedValue({ status: "preparing", steps: [] }),
 	previewCronExpression: vi.fn(),
 	updateScheduledLaunch: vi.fn(),
 	validateLauncher: vi.fn().mockResolvedValue([]),
@@ -308,13 +310,7 @@ describe("HomePage", () => {
 			(await waitForSelector(target, "#launcher-a-form-repoPath")) as HTMLInputElement,
 			"/work/repo",
 		);
-		const scheduleModeInputs = target.querySelectorAll<HTMLInputElement>(
-			'input[name="launcher-a-form-schedule-mode"]',
-		);
-		const laterRadio = scheduleModeInputs[1];
-		expect(laterRadio).toBeInstanceOf(HTMLInputElement);
-		laterRadio.checked = true;
-		laterRadio.dispatchEvent(new Event("change", { bubbles: true }));
+		(await waitForSelector(target, 'input[type="radio"][value="once"]')).click();
 		await flush();
 		setInputValue(
 			(await waitForSelector(target, "#launcher-a-form-schedule-date")) as HTMLInputElement,
@@ -337,6 +333,89 @@ describe("HomePage", () => {
 
 		expect(fetchProcessSidebar).toHaveBeenCalledOnce();
 		expect(navigate).toHaveBeenCalledWith("/future-launches/fut_scheduled_1");
+	});
+
+	it("retires an unchanged draft in the gallery when its submission finishes after navigation", async () => {
+		const accept = deferLaunch({ kind: "launch_started", launchRunId: "accepted" });
+		const { target } = mountTest(HomePage, {});
+		const card = '[data-process-card-id="launcher-a"]';
+		(await waitForSelector(target, card)).click();
+		const title = (await waitForSelector(
+			target,
+			"#launcher-a-form-process-title",
+		)) as HTMLInputElement;
+		setInputValue(title, "Review deployment");
+		title.dispatchEvent(new Event("blur"));
+		await flush();
+		(await waitForSelector(target, 'button[type="submit"]:enabled')).click();
+		expect(launchLauncher).toHaveBeenCalledOnce();
+		(await waitForSelector(target, ".page-header-button")).click();
+		(await waitForSelector(target, card)).click();
+		expect(
+			((await waitForSelector(target, "#launcher-a-form-process-title")) as HTMLInputElement).value,
+		).toBe("Review deployment");
+		(await waitForSelector(target, ".page-header-button")).click();
+		expect((await waitForSelector(target, card)).textContent).toContain("Resume draft");
+		accept();
+		await flush();
+		expect((await waitForSelector(target, card)).textContent).not.toContain("Resume draft");
+	});
+
+	it("resumes a separate draft for each launcher and clears only an accepted draft", async () => {
+		const { target } = mountTest(HomePage, {});
+		const click = async (selector: string) => {
+			((await waitForSelector(target, selector)) as HTMLButtonElement).click();
+			await flush();
+		};
+		const input = async (id: string) =>
+			(await waitForSelector(target, `#launcher-a-form-${id}`)) as HTMLInputElement;
+		await click('[data-process-card-id="launcher-a"]');
+		setInputValue(await input("repoPath"), "/work/repo");
+		setInputValue(await input("process-title"), "Release notes");
+		await click('[data-section="launcher-skills"] input[value="review"]');
+		await click('[data-action="toggle-model-config-editor"]');
+		setSelectValue(
+			(await waitForSelector(
+				target,
+				"#launcher-a-form-draft_plan-model-profile",
+			)) as HTMLSelectElement,
+			"local_qwen",
+		);
+		await click('input[type="radio"][value="cron"]');
+		setInputValue(await input("schedule-cron"), "0 6 * * 2");
+		await click(".page-header-button");
+		await click('[data-process-card-id="launcher-b"]');
+		const other = (await waitForSelector(target, "#launcher-b-form-repoPath")) as HTMLInputElement;
+		expect(other.value).toBe("/default/b");
+		setInputValue(other, "/work/another");
+		await click(".page-header-button");
+		await click('[data-process-card-id="launcher-a"]');
+		expect((await input("repoPath")).value).toBe("/work/repo");
+		expect((await input("process-title")).value).toBe("Release notes");
+		expect((await input("schedule-cron")).value).toBe("0 6 * * 2");
+		expect(target.querySelector<HTMLInputElement>('[value="review"]')?.checked).toBe(true);
+		await click('[data-action="toggle-model-config-editor"]');
+		expect((await input("draft_plan-model-profile")).value).toBe("local_qwen");
+		await click('button[type="submit"]:enabled');
+		expect(target.textContent).toContain("not implemented in test");
+		await click(".page-header-button");
+		expect(target.querySelector('[data-process-card-id="launcher-a"]')?.textContent).toContain(
+			"Resume draft",
+		);
+		await click('[data-process-card-id="launcher-a"]');
+		await click('input[type="radio"][value="now"]');
+		vi.mocked(launchLauncher).mockResolvedValueOnce({
+			kind: "launch_started",
+			launchRunId: "launch-accepted",
+		});
+		await click('button[type="submit"]:enabled');
+		await click(".page-header-button");
+		expect(target.querySelector('[data-process-card-id="launcher-a"]')?.textContent).not.toContain(
+			"Resume draft",
+		);
+		expect(target.querySelector('[data-process-card-id="launcher-b"]')?.textContent).toContain(
+			"Resume draft",
+		);
 	});
 
 	it("clears retry prefill state when backing out and choosing another launcher", async () => {
@@ -470,7 +549,7 @@ describe("HomePage", () => {
 				target,
 				'[data-section="launcher-model-config-turn-list"]',
 			);
-			expect(turnList.dataset.open).toBe("true");
+			expect(turnList.querySelector('[aria-label="Draft plan model"]')).not.toBeNull();
 			expect(turnList.dataset.overrideCount).toBe("1");
 		} else expect(summaryCard.dataset.customizationMode).toBe("default_only");
 	});

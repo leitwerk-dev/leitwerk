@@ -20,9 +20,11 @@ import {
 	updateScheduledLaunch,
 	validateLauncher,
 } from "../lib/api.js";
+import { deferLaunch } from "../test-support/launcher.js";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import { flushUi as flush, waitForSelector } from "../test-support/wait.js";
 import GenericLauncher from "./GenericLauncher.svelte";
+import { createLauncherDrafts, type LauncherDrafts } from "./launcher-drafts.js";
 
 const serverDefaultProfile = {
 	id: "claude_fast",
@@ -126,6 +128,12 @@ vi.mock("../lib/api.js", () => ({
 	validateLauncher: vi.fn(),
 }));
 
+const successfulLaunch = {
+	kind: "success" as const,
+	process: { id: "proc_1" } as ProcessInstance,
+	projects: [],
+};
+
 function resetDefaultMocks() {
 	vi.mocked(validateLauncher).mockResolvedValue([]);
 	vi.mocked(fetchLauncherReadiness).mockReset().mockResolvedValue({ status: "ready", issues: [] });
@@ -145,11 +153,7 @@ function resetDefaultMocks() {
 		status: 500,
 		error: "not implemented in test",
 	});
-	vi.mocked(launchLauncher).mockResolvedValue({
-		kind: "success",
-		process: { id: "proc_1" } as ProcessInstance,
-		projects: [],
-	});
+	vi.mocked(launchLauncher).mockResolvedValue(successfulLaunch);
 }
 
 resetDefaultMocks();
@@ -164,10 +168,7 @@ async function waitForValidation(target: HTMLElement) {
 }
 
 async function selectScheduleMode(target: HTMLElement, mode: ScheduleConfigInput["mode"]) {
-	const radios = target.querySelectorAll<HTMLInputElement>(
-		'input[name="test-launcher-form-schedule-mode"]',
-	);
-	radios[["now", "once", "cron"].indexOf(mode)]?.click();
+	(await waitForSelector(target, `input[type="radio"][value="${mode}"]`)).click();
 	await flush();
 }
 
@@ -190,6 +191,7 @@ function setControlValue(control: HTMLInputElement | HTMLSelectElement, value: s
 function mountSubject(
 	options: {
 		launcher?: UiLauncherSummary;
+		drafts?: LauncherDrafts;
 		initialTitle?: string | null;
 		initialValues?: Record<string, unknown> | null;
 		initialSkillIds?: readonly string[] | null;
@@ -222,13 +224,6 @@ async function getModelSelect(target: HTMLElement, turnId = "default") {
 		target,
 		`#test-launcher-form-${turnId}-model-profile`,
 	)) as HTMLSelectElement;
-}
-
-function getSummaryTurn(target: HTMLElement, turnId: string) {
-	return waitForSelector(
-		target,
-		`[data-section="launcher-model-config-summary-turn-list"] [data-turn-id="${turnId}"]`,
-	);
 }
 
 function getAdvancedEditor(target: HTMLElement): Promise<HTMLElement> {
@@ -363,8 +358,6 @@ describe("GenericLauncher", () => {
 		await flush();
 
 		const summary = await getModelSummary(target);
-		const draftPlanSummaryTurn = await getSummaryTurn(target, "draft_plan");
-		const implementChangeSummaryTurn = await getSummaryTurn(target, "implement_change");
 
 		expect(vi.mocked(fetchLauncherModelConfigPreview)).toHaveBeenCalledWith(
 			"test-launcher",
@@ -373,12 +366,8 @@ describe("GenericLauncher", () => {
 		);
 		expect(summary.dataset.summaryMode).toBe("recommended");
 		expect(summary.dataset.customizationMode).toBe("recommended");
-		expect(draftPlanSummaryTurn.dataset.effectiveSource).toBe("process_config_turn");
-		expect(draftPlanSummaryTurn.dataset.effectiveProfileId).toBe("local_qwen");
-		expect(draftPlanSummaryTurn.dataset.modelName).toBe("local_qwen");
-		expect(implementChangeSummaryTurn.dataset.effectiveSource).toBe("catalog_default");
-		expect(implementChangeSummaryTurn.dataset.effectiveProfileId).toBe("claude_fast");
-		expect(implementChangeSummaryTurn.dataset.modelName).toBe("claude_fast");
+		expect(summary.textContent).toContain("local_qwen · Draft plan");
+		expect(summary.textContent).toContain("claude_fast · Implement change");
 		expect(summary.dataset.editing).toBe("false");
 		expect(target.querySelector("#test-launcher-form-draft_plan-model-profile")).toBeNull();
 	});
@@ -445,6 +434,59 @@ describe("GenericLauncher", () => {
 			{ mode: "now" },
 			["review"],
 		);
+	});
+
+	it("keeps manual additions and exclusions when changing presets after resuming a draft", async () => {
+		const launcher = createLauncher({
+			fields: [
+				{ id: "groups", label: "Groups", kind: "select", multiple: true },
+				{
+					id: "repos",
+					label: "Repositories",
+					kind: "select",
+					multiple: true,
+					presetsFrom: "groups",
+				},
+			],
+		});
+		vi.mocked(fetchLauncherOptions).mockResolvedValue({
+			groups: [
+				{ value: "services", label: "Services", selectionValues: ["api"] },
+				{ value: "clients", label: "Clients", selectionValues: ["web"] },
+			],
+			repos: [
+				{ value: "api", label: "API" },
+				{ value: "web", label: "Web" },
+			],
+		});
+		const drafts = createLauncherDrafts();
+		const open = async () => {
+			const { target, dispose } = mountSubject({ launcher, drafts });
+			await flush();
+			const choice = (label: string) => {
+				const name = [...target.querySelectorAll(".selection-name")].find(
+					(item) => item.textContent === label,
+				);
+				const input = name?.closest("label")?.querySelector("input");
+				if (!input) throw new Error(`Missing choice ${label}`);
+				return input;
+			};
+			return { choice, dispose };
+		};
+		const first = await open();
+		for (const label of ["API", "Services", "Clients", "Web", "Clients"]) {
+			first.choice(label).click();
+			await flush();
+		}
+		await first.dispose();
+		const resumed = await open();
+		expect(resumed.choice("Services").checked).toBe(true);
+		resumed.choice("Services").click();
+		await flush();
+		resumed.choice("Clients").click();
+		await flush();
+		expect(resumed.choice("API").checked).toBe(true);
+		expect(resumed.choice("Web").checked).toBe(false);
 	});
 
 	it("submits multiple selections and retains unavailable values when options fail to refresh", async () => {
@@ -560,6 +602,89 @@ describe("GenericLauncher", () => {
 		);
 	});
 
+	it("keeps an override while a step is off and omits it from launch until reenabled", async () => {
+		const launcher = createLauncher({
+			fields: [
+				{
+					id: "skipDraft",
+					label: "Skip draft",
+					kind: "boolean",
+					checkbox: {
+						label: "Draft a plan",
+						checkedValue: false,
+						checkedDescription: "Start with a draft.",
+						uncheckedDescription: "Start with implementation.",
+						turnsWhenChecked: ["draft_plan"],
+					},
+				},
+			],
+		});
+		const { target } = mountSubject({
+			launcher,
+			initialModelConfig: {
+				turnConfigs: { draft_plan: { modelProfileId: "local_qwen" } },
+			},
+		});
+		await flush();
+		const checkbox = (await waitForSelector(
+			target,
+			"#test-launcher-form-skipDraft",
+		)) as HTMLInputElement;
+		expect(checkbox.checked).toBe(true);
+		checkbox.click();
+		await waitForValidation(target);
+		expect(target.querySelector('[aria-label="Launch summary"]')?.textContent).toContain(
+			"Start with implementation.",
+		);
+		expect(target.querySelector('[aria-label="Draft plan model"]')).toBeNull();
+		expect(vi.mocked(validateLauncher).mock.calls.at(-1)?.[1]).toMatchObject({
+			launcherInput: { skipDraft: true },
+		});
+		checkbox.click();
+		await waitForValidation(target);
+		expect((await getModelSelect(target, "draft_plan")).value).toBe("local_qwen");
+		checkbox.click();
+		await waitForValidation(target);
+		((await waitForSelector(target, 'button[type="submit"]')) as HTMLButtonElement).click();
+		await flush();
+		expect(launchLauncher).toHaveBeenCalledWith(
+			"test-launcher",
+			null,
+			{ skipDraft: true },
+			{},
+			{ mode: "now" },
+			[],
+		);
+	});
+
+	it("keeps newer edits and stays on the current page when an earlier submission succeeds", async () => {
+		const accept = deferLaunch(successfulLaunch);
+		const drafts = createLauncherDrafts();
+		const open = async () => {
+			const form = mountSubject({ drafts });
+			const title = (await waitForSelector(
+				form.target,
+				"#test-launcher-form-process-title",
+			)) as HTMLInputElement;
+			return { ...form, title };
+		};
+		const first = await open();
+		setControlValue(first.title, "First request");
+		await waitForValidation(first.target);
+		first.target.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+		expect(launchLauncher).toHaveBeenCalledOnce();
+		await first.dispose();
+		const second = await open();
+		expect(second.title.value).toBe("First request");
+		setControlValue(second.title, "New request");
+		await flush();
+		accept();
+		await flush();
+		await second.dispose();
+		expect((await open()).title.value).toBe("New request");
+		expect(first.onLaunched).not.toHaveBeenCalled();
+	});
+
 	it("preserves same-model step recommendations in the summary and full editor", async () => {
 		vi.mocked(fetchLauncherModelConfigPreview).mockResolvedValue(
 			createPreview({
@@ -572,15 +697,14 @@ describe("GenericLauncher", () => {
 		const { target } = mountSubject();
 		await flush();
 
-		const summaryTurn = await getSummaryTurn(target, "draft_plan");
+		expect((await getModelSummary(target)).textContent).toContain("local_qwen · 2 steps");
 		await ensureAdvancedEditorOpen(target);
 		const draftPlanTurnGroup = (await waitForSelector(
 			target,
 			'[data-section="launcher-model-config-turn-list"] [data-turn-id="draft_plan"]',
 		)) as HTMLElement;
 
-		expect(summaryTurn.dataset.effectiveSource).toBe("process_config_turn");
-		expect(summaryTurn.dataset.modelName).toBe("local_qwen");
+		expect(draftPlanTurnGroup.dataset.effectiveProfileId).toBe("local_qwen");
 		expect(draftPlanTurnGroup.dataset.modelState).toBe("recommended");
 		expect(draftPlanTurnGroup.dataset.effectiveSource).toBe("process_config_turn");
 	});
@@ -725,16 +849,14 @@ describe("GenericLauncher", () => {
 
 		const summary = await getModelSummary(target);
 		const defaultModelGroup = await getDefaultModelGroup(target);
-		const draftPlanSummaryTurn = await getSummaryTurn(target, "draft_plan");
-		const implementChangeSummaryTurn = await getSummaryTurn(target, "implement_change");
 
 		expect(summary.dataset.summaryMode).toBe("adjusted");
 		expect(summary.dataset.customizationMode).toBe("default_only");
 		expect(defaultModelGroup.dataset.effectiveSource).toBe("instance_default");
 		expect(defaultModelGroup.dataset.effectiveProfileId).toBe("local_qwen");
 		expect(defaultModelGroup.dataset.modelState).toBe("custom");
-		expect(draftPlanSummaryTurn.dataset.adjusted).toBe("false");
-		expect(implementChangeSummaryTurn.dataset.adjusted).toBe("false");
+		expect(summary.textContent).toContain("local_qwen · 2 steps");
+		expect(target.querySelector('[aria-label="Draft plan model"]')).toBeNull();
 		expect(vi.mocked(fetchLauncherModelConfigPreview)).toHaveBeenLastCalledWith(
 			"test-launcher",
 			{ repoPath: "/tmp/default-repo" },
@@ -814,12 +936,13 @@ describe("GenericLauncher", () => {
 		await flush();
 
 		const summary = await getModelSummary(target);
-		const draftPlanSummaryTurn = await getSummaryTurn(target, "draft_plan");
 
 		expect(summary.dataset.editing).toBe("false");
 		expect(target.querySelector("#test-launcher-form-draft_plan-model-profile")).toBeNull();
-		expect(draftPlanSummaryTurn.dataset.effectiveProfileId).toBe("local_qwen");
-		expect(draftPlanSummaryTurn.dataset.adjusted).toBe("true");
+		expect(summary.textContent).toContain("local_qwen · Draft plan");
+		await toggleAdvancedEditor(target);
+		expect((await getModelSelect(target, "draft_plan")).value).toBe("local_qwen");
+		expect(summary.textContent).toContain("Adjusted");
 	});
 
 	it("resetting per-step model changes keeps the selected default model", async () => {
@@ -966,6 +1089,7 @@ describe("GenericLauncher", () => {
 	it("focuses the first invalid field and keeps the banner summary short after validation errors", async () => {
 		vi.mocked(launchLauncher).mockResolvedValue({
 			kind: "validation_error",
+			status: 400,
 			errors: [{ code: "required", fieldId: "repoPath", message: "repoPath is required" }],
 		});
 
@@ -1094,8 +1218,7 @@ describe("GenericLauncher", () => {
 
 	it("stores the submitted recent value even if the field changes before the launch resolves", async () => {
 		const launcher = createRecentValuesLauncher();
-		const deferredLaunch = Promise.withResolvers<Awaited<ReturnType<typeof launchLauncher>>>();
-		vi.mocked(launchLauncher).mockReturnValueOnce(deferredLaunch.promise);
+		const accept = deferLaunch(successfulLaunch);
 		const firstMount = mountSubject({ launcher });
 		await flush();
 
@@ -1115,11 +1238,7 @@ describe("GenericLauncher", () => {
 		repoInput.dispatchEvent(new Event("input", { bubbles: true }));
 		await flush();
 
-		deferredLaunch.resolve({
-			kind: "success",
-			process: { id: "proc_1" } as ProcessInstance,
-			projects: [],
-		});
+		accept();
 		await flush();
 		await firstMount.dispose();
 
@@ -1670,12 +1789,7 @@ describe("launcher validation while editing", () => {
 		expect(target.querySelector("#test-launcher-form-model-config-errors")?.textContent).toContain(
 			"This model is unavailable",
 		);
-		required(
-			target.querySelectorAll<HTMLInputElement>(
-				'input[name="test-launcher-form-schedule-mode"]',
-			)[2],
-		).click();
-		await flush();
+		await selectScheduleMode(target, "cron");
 		expect(input(target, "schedule-cron").getAttribute("aria-invalid")).toBe("true");
 		expect(target.querySelector("#test-launcher-form-schedule-cron-errors")?.textContent).toContain(
 			"Enter a valid cron expression",

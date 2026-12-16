@@ -213,6 +213,13 @@ plus four publication/repair turns. **Approve plan** starts implementation in on
 click with the default settings. Use its caret to change settings first.
 Implementation can proceed through simplification and publication without
 another review. **Request revision** sends notes back to planning.
+
+The repository launchers select **Review the plan before implementation** and
+**Simplify the changes before publication** by default. Clearing either option
+sets its existing `skipPlanDecision` or `skipSimplification` input to true.
+When simplification is off, the launch form omits model overrides for
+`simplify_implementation` and `apply_simplification`.
+
 The optional `workflow` supplies server policies; `variant`, `finalizeLabel`, and
 `finalizeForm` are deprecated and no longer select gates.
 Server-side policies decide plan bypass and simplification routing. Decisions are

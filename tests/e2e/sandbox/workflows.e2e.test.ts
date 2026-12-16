@@ -29,6 +29,9 @@ test("three human revisions lead to a question and the approved choice reaches t
 		.listByInstance(id)
 		.filter((t) => t.turnId === "generate_plan");
 	expect(plans.at(-1)?.turnResultMarkdown).toMatch(/workshop/i);
+	expect(plans.at(-1)?.turnResultMarkdown).toContain(
+		"Include the tools used for the weekly review.",
+	);
 	await f.restart();
 	await f.action(id, "approve_plan");
 	await f.wait(id, null, "completed");

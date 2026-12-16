@@ -56,13 +56,18 @@ If your installation has ticket creation enabled, use **Create issue** on a comp
 
 ## Launch or schedule a process
 
-1. Open **Start a process** and choose the workflow you want. Fill in the requested inputs and add a title if it will help you find the run later. If the form offers **Skills**, you can [choose instructions for this run](skills.md#use-a-skill-on-a-new-run).
-2. Review any warnings before submitting. **Configuration required** and **Some selections need configuration** mean you need to fix the listed issues or change your selection.
-3. Under **When to run**, choose when the work should begin.
+1. Open **Start a process**. Press **/** to search by task, repository or step. Press **Enter** to open a single match, or use the arrow keys to select a process type.
+2. Fill in the requested inputs and add an optional title. Until the run has a title or source ID, the Chronicle and **All processes** show an excerpt of the request when available. If the form offers **Skills**, you can [choose instructions for this run](skills.md#use-a-skill-on-a-new-run).
+3. Check **Launch summary**. Choose a field name to edit its value. **Configuration required** and **Some selections need configuration** mean you need to fix the listed issues or change your selection.
+4. Under **When to run**, choose when the work should begin.
 
    - **Start now** runs the process when you submit the form. The submit button is named for the workflow, such as **Run Prompt**.
    - **Start later** schedules a single run. Set **Start at** in your local time and click **Schedule process**.
    - **Run on cron** repeats a run. Choose an example or enter a five-field cron expression in UTC, check the previewed **Next run**, and click **Save cron schedule**.
+
+The main button submits your choices immediately. You can return to **Process types** and choose **Resume draft** to continue an unfinished launch. Drafts are separate for each process type and stay in memory in this tab. The draft clears when the server accepts the launch or schedule, when you choose **Discard draft**, or when you reload or sign out. A retry or schedule edit uses its own initial values and leaves a new launch draft alone.
+
+If you edit a draft while an earlier submission is pending, the new edits stay in the draft when the server accepts that submission. For grouped selections, resuming a draft preserves the items you added or excluded manually, even if you later change groups.
 
 For a walkthrough of an immediate run, see [Run your first process](index.md#run-your-first-process).
 
@@ -80,7 +85,7 @@ If the schedule is marked **Blocked**, read the reason on the schedule page and 
 
 ## Change the model for a process
 
-- Before submitting a launch, use **Model setup** to choose a **Default model**. To set a model for a particular step, choose **(edit)** under **Models Per Step**.
+- Before submitting a launch, use **Model setup** to choose a **Default model**. Choose **Edit step models** to change individual steps. **Done** collapses the list. **Cancel** restores your previous step choices. When a launch option disables a step, its override stays in the draft and is left out of the launch. Turn the step back on to restore its override.
 - For an ongoing process, open **Inspect process**, select **Inputs & configuration**, and choose **Edit models** under **Model defaults and overrides**. Choose the models and click **Save changes**. Your changes apply to future steps. An AI response already in progress continues with its current model.
 - For a failed step, expand **Retry options** if offered and choose a model before continuing or retrying. A step with a fixed model only offers that model. **Advanced provider options** shows the saved values for the same provider. Switching providers clears your edits and shows the new provider’s defaults. Opening the panel leaves automatic choices in effect until you edit a field.
 

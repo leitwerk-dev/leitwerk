@@ -80,20 +80,20 @@ const visibleOptions = $derived(
 	if (!event.currentTarget.contains(event.relatedTarget as Node | null) && field.kind !== "text" && field.kind !== "number" && field.kind !== "textarea") onTextBlur?.();
 }} class:multi-select={field.kind === "select" && field.multiple} class:is-split={layout === "split" && field.kind !== "boolean"}>
 	{#if field.kind === "boolean"}
-		<div class="checkbox-row">
+		<label class="checkbox-row checkbox-label" for={id}>
 			<input
 				{...controlAttrs}
 				type="checkbox"
 				checked={booleanValue}
 				onchange={(event) => onValueChange(field, (event.currentTarget as HTMLInputElement).checked)}
 			/>
-			<label for={id} class="checkbox-label">
+			<span>
 				{field.label}
 				{#if field.required}
 					<span class="required-marker" title="This field is required" aria-hidden="true">*</span>
 				{/if}
-			</label>
-		</div>
+			</span>
+		</label>
 	{:else if field.kind === "select" && field.multiple}
 		<div class="multi-select-label">
 			<div class="field-label" id={`${id}-label`}>
@@ -476,6 +476,8 @@ const visibleOptions = $derived(
 	}
 
 	.field-recent-chip {
+		min-width: 44px;
+		min-height: 44px;
 		border: 1px solid color-mix(in srgb, var(--chronicle-border-strong) 82%, white 18%);
 		border-radius: 999px;
 		padding: 6px 12px;
@@ -496,10 +498,26 @@ const visibleOptions = $derived(
 		background: color-mix(in srgb, white 94%, var(--chronicle-accent-soft) 6%);
 	}
 
-	@container (max-width: 760px) {
+	.form-field-group.is-split :is(input:not([type="checkbox"]), select, textarea) {
+		min-width: 0;
+		min-height: 44px;
+		border-radius: 10px;
+		padding: 9px 12px;
+	}
+
+	.form-field-group:has(> .checkbox-row [data-launcher-form-field]) {
+		gap: 2px;
+	}
+	.form-field-group:has(> .checkbox-row [data-launcher-form-field]) .field-description {
+		margin-inline-start: 32px;
+	}
+	.checkbox-label { min-height: 44px; align-items: center; cursor: pointer; }
+
+	@container (max-width: 590px) {
+		.form-field-group.is-split .field-description { max-width: none; }
 		.form-field-group.is-split {
-			grid-template-columns: 1fr;
-			gap: var(--space-xs);
+			grid-template-columns: minmax(0, 1fr);
+			gap: 6px;
 		}
 
 		.form-field-group.is-split .field-label,

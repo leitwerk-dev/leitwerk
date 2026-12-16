@@ -23,7 +23,8 @@ explains how to check for drift.
 ## Scenarios
 
 The default scenarios launch `sandbox_repository_change_process` through the
-normal launcher API. Review the plan in Leitwerk. Choose **Request revision**
+normal launcher API. Each notebook scenario supplies a task title for the
+Chronicle and dashboard. Review the plan in Leitwerk. Choose **Request revision**
 and enter notes to change it. **Approve plan** starts implementation and can
 publish the change without another approval. The script edits the checkout,
 reviews the change for simplifications, checks whitespace and supplies a commit
@@ -172,6 +173,13 @@ sources** discovers the Forgejo and GitHub repositories. The GitHub seed
 supports discovery and adapter testing. This composition runs the Forgejo
 change process.
 
+In scripted mode a custom Forgejo launcher request becomes a literal entry in
+`notes.txt`. The plan describes that limited change, and the implementation
+reports what was written. Use the named scenes for the weekly garden review.
+The notebook revision scene carries the most recent review instructions into
+the next plan and branch. The long and streaming scenes use a ten-week sample
+garden log with simulated moisture readings and follow-up tasks.
+
 | Scene | Behavior |
 | --- | --- |
 | `forgejo-change` | Approve the plan to implement and publish. Then handle review, CI and PR outcomes. |
@@ -230,8 +238,9 @@ LEITWERK_SANDBOX_COMPOSITION_ENTRY="$PWD/sandbox/jira-gitlab-composition.ts" npm
 ```
 
 It uses scripted models, a persistent local Jira installation, and three Atlas Git
-repositories. The normal GitLab launcher exposes **Skip plan approval** and
-**Skip simplification**. Both start unchecked. In Settings, select **Jira
+repositories. In the GitLab launcher, **Review the plan before implementation** and
+**Simplify the changes before publication** are both selected by default.
+In Settings, select **Jira
 components → ATLAS / Customer experience** to review a searchable mapping with
 two selected repositories. **Delivery API** and **Web checkout** each map to one
 of those repositories. Their union still launches only two checkouts.
@@ -243,6 +252,12 @@ run implementation, simplification analysis and application, and publish two mer
 requests. **Bypass both gates** adds both Jira skip labels before discovery and
 proceeds directly from planning to implementation and publication. Each example
 keeps `use-leitwerk` as its launch trigger.
+
+The Jira issues have task titles. For a direct GitLab launch, enter
+`Clarify the delivery-window contract` to exercise the same staged and unstaged
+edits. Other requests go into `request.txt` as written, along with the latest
+review note. The Chronicle explains the script's limits before approval and
+shows the actual note after implementation.
 
 The implementation scene contains staged README edits, unstaged delivery notes,
 and a new customer-copy file. Simplification removes duplicated wording from the

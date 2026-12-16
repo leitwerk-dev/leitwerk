@@ -5,12 +5,13 @@ import ProcessFlowDiagram from "./ProcessFlowDiagram.svelte";
 
 interface Props {
 	launcher: UiLauncherSummary;
+	hasDraft?: boolean;
 	tabindexValue?: number;
 	onSelect: (launcherId: string) => void;
 	onKeydown?: (event: KeyboardEvent) => void;
 }
 
-let { launcher, tabindexValue = 0, onSelect, onKeydown }: Props = $props();
+let { launcher, hasDraft = false, tabindexValue = 0, onSelect, onKeydown }: Props = $props();
 
 const title = $derived(launcher.card.title ?? launcher.label);
 const description = $derived(launcher.card.description ?? launcher.description);
@@ -28,6 +29,7 @@ const description = $derived(launcher.card.description ?? launcher.description);
 >
 	<span class="card-main">
 		<span class="card-title">{title}</span>
+		{#if hasDraft}<span class="draft">Resume draft</span>{/if}
 		<span class="card-description">{description}</span>
 		{#if launcher.readiness && launcher.readiness.status !== "ready"}
 			<LauncherReadinessNotice readiness={launcher.readiness} />
@@ -44,13 +46,12 @@ const description = $derived(launcher.card.description ?? launcher.description);
 		grid-template-rows: auto 1fr;
 		gap: var(--space-md);
 		width: 100%;
-		min-height: 240px;
-		padding: clamp(18px, 2.4vw, 24px);
+		height: 100%;
+		min-height: 184px;
+		padding: 18px;
 		border: 1px solid color-mix(in srgb, var(--chronicle-border) 78%, transparent 22%);
-		border-radius: 24px;
-		background:
-			linear-gradient(145deg, color-mix(in srgb, var(--chronicle-card-surface) 94%, white 6%), color-mix(in srgb, var(--chronicle-panel-muted) 88%, transparent 12%));
-		box-shadow: 0 18px 42px color-mix(in srgb, var(--chronicle-text) 7%, transparent 93%);
+		border-radius: 14px;
+		background: var(--chronicle-card-surface);
 		color: inherit;
 		font: inherit;
 		text-align: left;
@@ -63,17 +64,16 @@ const description = $derived(launcher.card.description ?? launcher.description);
 
 	.process-card:hover,
 	.process-card:focus-visible {
-		transform: translateY(-2px);
-		border-color: color-mix(in srgb, var(--chronicle-accent) 32%, var(--chronicle-border) 68%);
-		box-shadow: 0 24px 52px color-mix(in srgb, var(--chronicle-accent) 13%, transparent 87%);
-		outline: none;
+		background: var(--chronicle-panel-muted);
+		border-color: var(--chronicle-accent);
 	}
 
 	.process-card:focus-visible {
-		box-shadow:
-			0 0 0 3px color-mix(in srgb, var(--chronicle-accent) 24%, transparent 76%),
-			0 24px 52px color-mix(in srgb, var(--chronicle-accent) 13%, transparent 87%);
+		outline: 2px solid var(--chronicle-accent);
+		outline-offset: 3px;
 	}
+
+	.draft { color: var(--chronicle-accent); font-size: var(--type-body-sm); font-weight: 650; }
 
 	.card-main {
 		display: grid;
@@ -82,15 +82,15 @@ const description = $derived(launcher.card.description ?? launcher.description);
 
 	.card-title {
 		font-family: var(--font-display);
-		font-size: clamp(1.25rem, 1.05rem + 0.55vw, 1.65rem);
+		font-size: var(--type-title-sm);
 		font-weight: 680;
 		line-height: 1.08;
 		color: var(--chronicle-text);
 	}
 
 	.card-description {
-		font-size: 0.95rem;
-		line-height: 1.62;
+		font-size: var(--type-body);
+		line-height: 1.45;
 		color: color-mix(in srgb, var(--chronicle-text-muted) 90%, var(--chronicle-text) 10%);
 	}
 

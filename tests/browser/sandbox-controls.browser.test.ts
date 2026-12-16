@@ -84,7 +84,9 @@ test("provider tickets offer a working start action without delivery or local wr
 	await expect(page.getByRole("checkbox")).toHaveCount(0);
 	await expect(page.getByText(/Forgejo, GitHub, GitLab and Jira/)).toBeVisible();
 	await page.getByRole("button", { name: "Start fresh scenario" }).click();
-	await expect(page.getByRole("link", { name: "Local: ticket" })).toBeVisible({ timeout: 15000 });
+	await expect(
+		page.getByRole("link", { name: "Prepare a follow-up ticket for the weekly review" }),
+	).toBeVisible({ timeout: 15000 });
 	await expect(page.getByText(/plan_decision/)).toBeVisible({ timeout: 15000 });
 });
 
@@ -143,8 +145,10 @@ test("Jira controls link to local issues and the GitLab launcher", async ({
 	const issue = page.locator("#issues").getByRole("link", { name: /ATLAS-1/ });
 	await expect(issue).toBeVisible();
 	await issue.click();
-	await expect(page.getByText(/ATLAS-1.*Review plan/)).toBeVisible();
+	await expect(page.getByText(/ATLAS-1.*Align checkout dates with the delivery API/)).toBeVisible();
 	await page.goBack();
 	await page.getByRole("link", { name: "GitLab launcher" }).click();
-	await expect(page.getByLabel("Skip plan approval", { exact: true })).toBeVisible();
+	await expect(
+		page.getByRole("checkbox", { name: "Review the plan before implementation" }),
+	).toBeChecked();
 });

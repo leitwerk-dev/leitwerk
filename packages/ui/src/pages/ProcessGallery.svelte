@@ -5,6 +5,7 @@ import ProcessCard from "./ProcessCard.svelte";
 
 interface Props {
 	launchers: UiLauncherSummary[];
+	draftIds?: ReadonlySet<string>;
 	loading?: boolean;
 	error?: string | null;
 	unavailableLauncherId?: string | null;
@@ -13,7 +14,8 @@ interface Props {
 }
 
 let {
-	launchers,
+	launchers: catalog,
+	draftIds,
 	loading = false,
 	error = null,
 	unavailableLauncherId = null,
@@ -22,6 +24,35 @@ let {
 }: Props = $props();
 
 let activeLauncherId = $state<string | null>(null);
+let query = $state("");
+const launchers = $derived.by(() => {
+	const terms = query.toLowerCase().trim().split(/\s+/);
+	if (!terms[0]) return catalog;
+	return catalog.filter((launcher) => {
+		const text = [
+			launcher.label,
+			launcher.description,
+			launcher.card.title,
+			launcher.card.description,
+			...launcher.launchConfigSchema.fields.map((field) => field.checkbox?.label ?? field.label),
+			...(launcher.processFlow?.nodes.map((node) => node.description) ?? []),
+		]
+			.join(" ")
+			.toLowerCase();
+		return terms.every((term) => text.includes(term));
+	});
+});
+
+function handleSearchKeydown(event: KeyboardEvent) {
+	if (event.isComposing || !launchers.length) return;
+	if (event.key === "ArrowDown") {
+		event.preventDefault();
+		focusIndex(0);
+	} else if (event.key === "Enter" && launchers.length === 1) {
+		event.preventDefault();
+		onSelect(launchers[0].id);
+	}
+}
 
 $effect(() => {
 	if (launchers.length === 0) {
@@ -112,7 +143,7 @@ function handleGalleryKeydown(event: KeyboardEvent) {
 	<PageHeader
 		title="Start a process"
 		titleId="process-gallery-title"
-		subtitle="Choose the workflow that matches the work. Each card shows the turns the process will guide you through before you open setup."
+		subtitle="Choose a process type to configure a run."
 	/>
 
 	{#if unavailableLauncherId}
@@ -121,9 +152,9 @@ function handleGalleryKeydown(event: KeyboardEvent) {
 		</div>
 	{/if}
 
-	{#if loading && launchers.length === 0}
+	{#if loading && catalog.length === 0}
 		<div class="gallery-state">Loading the process types you can launch…</div>
-	{:else if error && launchers.length === 0}
+	{:else if error && catalog.length === 0}
 		<div class="gallery-state gallery-error">
 			<div>
 				<p class="state-title">We couldn't load the available process types.</p>
@@ -133,7 +164,7 @@ function handleGalleryKeydown(event: KeyboardEvent) {
 				Retry
 			</button>
 		</div>
-	{:else if launchers.length === 0}
+	{:else if catalog.length === 0}
 		<div class="gallery-state">
 			<p class="state-title">No process types are available yet.</p>
 			<p>Check your configured extensions or start the server components that expose launchers.</p>
@@ -144,11 +175,18 @@ function handleGalleryKeydown(event: KeyboardEvent) {
 				We couldn't refresh the launcher list — showing the last process list we loaded.
 			</p>
 		{/if}
+		<div class="type-search">
+			<input id="process-type-search" type="search" aria-label="Search process types"
+				placeholder="Search by task, repository or outcome" bind:value={query}
+				onkeydown={handleSearchKeydown} />
+			<span role="status">{launchers.length} of {catalog.length} process types</span>
+		</div>
 		<ul class="card-grid" data-section="launcher-list">
 			{#each launchers as launcher (launcher.id)}
 				<li>
 					<ProcessCard
 						{launcher}
+						hasDraft={draftIds?.has(launcher.id)}
 						tabindexValue={launcher.id === activeLauncherId ? 0 : -1}
 						onKeydown={handleGalleryKeydown}
 						onSelect={(launcherId) => {
@@ -157,6 +195,11 @@ function handleGalleryKeydown(event: KeyboardEvent) {
 						}}
 					/>
 				</li>
+			{:else}
+				<li class="gallery-state">No matching process types. <button class="secondary-button" type="button" onclick={() => {
+					query = "";
+					document.getElementById("process-type-search")?.focus();
+				}}>Clear search</button></li>
 			{/each}
 		</ul>
 	{/if}
@@ -166,9 +209,31 @@ function handleGalleryKeydown(event: KeyboardEvent) {
 	.process-gallery {
 		display: flex;
 		flex-direction: column;
-		gap: clamp(var(--space-lg), 2.8vw, var(--space-2xl));
+		gap: var(--space-md);
 		min-height: 0;
 		padding: var(--space-2xs) 2px var(--space-xl);
+	}
+
+	.type-search {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 16px;
+		color: var(--chronicle-text-muted);
+		font-size: var(--type-body-sm);
+	}
+	.type-search input {
+		flex: 1 1 22rem;
+		min-width: 0;
+		max-width: 36rem;
+		min-height: 44px;
+		padding: 8px 12px;
+		border: 1px solid var(--chronicle-border-strong);
+		border-radius: 10px;
+		color: var(--chronicle-text);
+		background: var(--chronicle-card-surface);
+		font: inherit;
+		font-size: 1rem;
 	}
 
 	.gallery-state p {
@@ -180,8 +245,8 @@ function handleGalleryKeydown(event: KeyboardEvent) {
 
 	.card-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-		gap: clamp(var(--space-md), 2vw, var(--space-xl));
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+		gap: var(--space-md);
 		padding: 0;
 		margin: 0;
 		list-style: none;

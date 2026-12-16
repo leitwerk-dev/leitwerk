@@ -4,7 +4,7 @@ import ExternalLink from "../../components/ExternalLink.svelte";
 import PageHeader from "../../components/PageHeader.svelte";
 import ProcessActionsMenu from "../../components/ProcessActionsMenu.svelte";
 import type { ProcessDetailData } from "../../lib/api.js";
-import { formatDefinition, formatStatus } from "../../lib/format.js";
+import { formatDefinition, formatStatus, requestExcerpt } from "../../lib/format.js";
 import { followLink } from "../../lib/router.svelte.js";
 
 interface Props {
@@ -23,7 +23,11 @@ const header = $derived.by(() => {
 	if (!detail) {
 		return { title: `Process ${instanceId}`, processDisplayName: null };
 	}
-	const title = detail.process.title ?? detail.process.externalId ?? detail.process.id;
+	const title =
+		detail.process.title ??
+		detail.process.externalId ??
+		requestExcerpt(detail.timeline.prompt.text) ??
+		detail.process.id;
 	const processDisplayName =
 		detail.processDisplayName?.trim() || formatDefinition(detail.process.processId);
 	return {

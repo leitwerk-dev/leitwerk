@@ -1,5 +1,9 @@
 import { parseRepoLocator, trimString } from "@leitwerk-dev/domain";
-import type { Codec, FormDefinition, ProcessLaunchConfig } from "@leitwerk-dev/process-sdk";
+import type {
+	Codec,
+	LauncherFieldDefinition,
+	ProcessLaunchConfig,
+} from "@leitwerk-dev/process-sdk";
 import type { RepositoryChangeWorkflow } from "./repository-change-process.js";
 import { type RepositorySource, repositoryBinding } from "./repository-host/project-binding.js";
 
@@ -10,18 +14,32 @@ export interface RepositoryChangeOptions {
 }
 
 /** @internal */
-export const repositoryChangeOptionFields: FormDefinition["fields"] = [
+export const repositoryChangeOptionFields: readonly LauncherFieldDefinition[] = [
 	{
 		id: "skipPlanDecision",
 		label: "Skip plan approval",
 		kind: "boolean",
 		description: "Generate a plan, then implement and publish automatically.",
+		checkbox: {
+			label: "Review the plan before implementation",
+			checkedValue: false,
+			checkedDescription:
+				"You can approve the plan or request changes before implementation starts.",
+			uncheckedDescription: "Implementation and publication can proceed without your approval.",
+		},
 	},
 	{
 		id: "skipSimplification",
 		label: "Skip simplification",
 		kind: "boolean",
 		description: "Publish after implementation without the simplification pass.",
+		checkbox: {
+			label: "Simplify the changes before publication",
+			checkedValue: false,
+			checkedDescription: "Review and simplify the implementation before publishing it.",
+			uncheckedDescription: "Publish after implementation without a simplification pass.",
+			turnsWhenChecked: ["simplify_implementation", "apply_simplification"],
+		},
 	},
 ];
 

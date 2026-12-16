@@ -323,16 +323,6 @@ async function setUnsafeInputValue(id: string, value: string): Promise<void> {
 	element.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-async function clickElement(selector: string): Promise<HTMLElement> {
-	const element = await waitFor(() => {
-		const found = document.querySelector(selector);
-		expect(found).toBeTruthy();
-		return found as HTMLElement;
-	});
-	element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-	return element;
-}
-
 describe("start view launcher UI", () => {
 	beforeEach(() => {
 		resetLauncherUiTestFixtures();
@@ -481,37 +471,26 @@ describe("start view launcher UI", () => {
 
 			expect(summaryCard.dataset.summaryMode).toBe("recommended");
 			expect(summaryCard.dataset.customizationMode).toBe("recommended");
-			expect(summaryCard.dataset.editing).toBe("false");
+			const toggle = await findButton("Edit step models");
+			expect(toggle.getAttribute("aria-expanded")).toBe("false");
+			toggle.click();
 
-			await clickElement('[data-action="toggle-model-config-editor"]');
-
-			const turnList = await waitFor(() => {
-				const element = document.querySelector('[data-section="launcher-model-config-turn-list"]');
-				expect(element).toBeTruthy();
-				expect((summaryCard as HTMLElement).dataset.editing).toBe("true");
-				return element as HTMLElement;
-			});
-			const defaultModelGroup = await waitFor(() => {
-				const element = document.querySelector('[data-section="launcher-model-config-default"]');
-				expect(element).toBeTruthy();
-				return element as HTMLElement;
-			});
 			const defaultModelSelect = await findInputById<HTMLSelectElement>(
 				"local_repo_flow_form-default-model-profile",
 			);
-
-			expect(turnList.dataset.open).toBe("true");
-			expect(turnList.dataset.overrideCount).toBe("0");
-			expect(defaultModelGroup.dataset.effectiveSource).toBe("catalog_default");
-			expect(defaultModelGroup.dataset.effectiveProfileId).toBe("claude_fast");
 			expect(defaultModelSelect.options[0]?.value).toBe("");
 			await waitFor(() => {
-				const turnGroup = document.querySelector(
-					'[data-turn-id="launcher_entry_turn"]',
-				) as HTMLElement | null;
-				expect(turnGroup).not.toBeNull();
-				expect(turnGroup?.dataset.effectiveSource).toBe("catalog_default");
-				expect(turnGroup?.dataset.effectiveProfileId).toBe("claude_fast");
+				expect(toggle.getAttribute("aria-expanded")).toBe("true");
+				const turnList = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+				expect(turnList?.dataset.overrideCount).toBe("0");
+				const groups = [
+					document.querySelector<HTMLElement>('[data-section="launcher-model-config-default"]'),
+					turnList?.querySelector<HTMLElement>('[data-turn-id="launcher_entry_turn"]'),
+				];
+				for (const group of groups) {
+					expect(group?.dataset.effectiveSource).toBe("catalog_default");
+					expect(group?.dataset.effectiveProfileId).toBe("claude_fast");
+				}
 			});
 		} finally {
 			await teardownMountedUiHarness(harness);

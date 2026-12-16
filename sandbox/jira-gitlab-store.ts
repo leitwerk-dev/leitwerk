@@ -9,6 +9,11 @@ export const jiraComponents = [
 	{ id: "202", name: "Customer experience" },
 ];
 export type JiraScene = "plan" | "delivery" | "bypasses";
+const issueTitles: Record<JiraScene, string> = {
+	plan: "Align checkout dates with the delivery API",
+	delivery: "Simplify the delivery estimate shown at checkout",
+	bypasses: "Document the delivery date range across Atlas",
+};
 interface SceneState {
 	version: number;
 	now: number;
@@ -55,7 +60,7 @@ export class JiraSceneStore {
 			id: String(501 + this.state.issues.length),
 			key: `ATLAS-${this.state.issues.length + 1}`,
 			fields: {
-				summary: `${scene === "plan" ? "Review plan" : scene === "delivery" ? "Simplify and publish" : "Bypass both gates"}: clarify delivery windows`,
+				summary: issueTitles[scene],
 				description:
 					"Show the same delivery window in the API contract and web checkout. Document the customer-facing wording, preserve date semantics, and check both repositories.",
 				project: jiraProject,

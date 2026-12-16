@@ -21,6 +21,8 @@ storage.
 `launch` callback. Use it only in a development composition; SDK definition identity
 and turn semantics are retained. The process's own launchers remain available unless
 `{ ownLaunchers: "replace" }` hides them. Repeated calls replace earlier scenarios.
+The name identifies the launcher. Set `title` in the launch configuration to give
+the resulting process a task name. A blank or omitted title uses `Local: <name>`.
 A scenario may instead set `launcherId` to use an existing launcher.
 
 `POST /__local/scenarios` accepts `{ name, requestId, input? }` and admits the launch
