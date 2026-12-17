@@ -477,6 +477,23 @@ extensions:
 #           plan: use-leitwerk-plan
 #           done: leitwerk-done
 
+# Optional GitLab plan MR review (merge into process_configs):
+#   gitlab_repo_change_process:
+#     watchers:
+#       use_leitwerk:
+#         enabled: true
+#         profile: team
+#         git_ssh_profile: team
+#         poll_interval: 30s
+#         projects:
+#           include: [team/example]
+#         groups:
+#           include: []
+#         labels:
+#           trigger: use-leitwerk
+#           plan: use-leitwerk-plan
+#           done: leitwerk-done
+
 # Optional Jira Data Center profile (merge into extensions, not a duplicate key):
 #   jira:
 #     profiles:

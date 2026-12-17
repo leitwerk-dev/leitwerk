@@ -1,3 +1,13 @@
+import {
+	PlanBranchChangedError,
+	planBranch,
+	planHead,
+	planPath,
+	publishPlanFile,
+	readPlan,
+	syncImplementationCheckout,
+	withPlanGit,
+} from "@leitwerk-dev/coding/plan-review-git";
 import { formatFeedbackReply } from "@leitwerk-dev/coding/repository-change-publication";
 import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-change-state";
 import type { RepositoryIssue, RepositoryPullRequest } from "@leitwerk-dev/coding/repository-host";
@@ -16,16 +26,6 @@ import {
 	requiredString,
 } from "@leitwerk-dev/process-sdk";
 import { type GitHubRepoChangeParams, isIssueOrigin } from "./params.js";
-import {
-	PlanBranchChangedError,
-	planBranch,
-	planHead,
-	planPath,
-	publishPlanFile,
-	readPlan,
-	syncImplementationCheckout,
-	withPlanGit,
-} from "./plan-review-git.js";
 
 type Params = GitHubRepoChangeParams;
 type State = RepositoryChangeState;

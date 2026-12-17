@@ -78,6 +78,7 @@ export function createGitLabRepoChangeLauncher() {
 					issueUrl: issue.issue.web_url,
 					triggerLabel: issue.labels.trigger,
 					doneLabel: issue.labels.done,
+					...(issue.planLabel ? { planLabel: issue.planLabel } : {}),
 				}
 			: {
 					...common,

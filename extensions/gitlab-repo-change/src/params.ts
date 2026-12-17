@@ -28,7 +28,7 @@ export type GitLabRepoChangeParams = RepositoryChangeLaunchParams<
 
 		/** @public */
 		repo: string;
-	} & (RepositoryUiOriginParams | RepositoryIssueOriginParams)
+	} & (RepositoryUiOriginParams | (RepositoryIssueOriginParams & { planLabel?: string }))
 >;
 
 /** @public */
@@ -68,6 +68,9 @@ export const gitlabRepoChangeParamsCodec =
 				r.issueNumber <= 0
 			)
 				throw new Error("GitLab Repo Change requires a valid origin and issueNumber");
+			const planLabel = trimString(r.planLabel);
+			if (planLabel && [text("triggerLabel"), text("doneLabel")].includes(planLabel))
+				throw new Error("Invalid GitLab plan review label");
 			return {
 				...common,
 				origin: "issue",
@@ -75,6 +78,7 @@ export const gitlabRepoChangeParamsCodec =
 				issueUrl: text("issueUrl"),
 				triggerLabel: text("triggerLabel"),
 				doneLabel: text("doneLabel"),
+				...(planLabel ? { planLabel } : {}),
 			};
 		},
 	});

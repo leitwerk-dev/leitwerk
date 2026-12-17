@@ -12,9 +12,14 @@ publication automatically. **Review the plan before implementation** and
 **Simplify the changes before publication** are selected by default. Relaunch
 preserves both choices. Clearing the first option still generates a plan, then
 allows implementation and publication without approval.
+The launcher preserves both choices on relaunch. Clearing approval still
+generates and retains a plan, then allows implementation and publication without
+approval. Issue launches can opt into a GitLab-hosted plan review with the
+watcher’s optional `labels.plan` label.
 
 [Generated process graph](process.mmd). Dashed edges are external triggers; terminal
-outcomes are separate from the ten registered turns.
+outcomes are separate from registered turns. The optional plan-review route adds
+its own turns when an issue launch includes the plan label.
 
 ## Configuration
 
@@ -40,6 +45,7 @@ process_configs:
         labels:
           trigger: use-leitwerk
           done: leitwerk-done
+          # plan: use-leitwerk-plan
 ```
 
 Project and group includes form a union; groups include subgroups, exclusions win,
@@ -48,6 +54,24 @@ is required. Trigger and done labels must differ and contain no comma. The watch
 rechecks that the source issue remains open and eligible before creating a process.
 Issue launches use `leitwerk/issue-N`; their durable identity includes the GitLab
 origin, project ID, and issue IID.
+
+### Review a plan on GitLab
+
+Set `labels.plan` to enable GitLab plan merge requests. Apply that label to an
+eligible issue to select the plan-review route; when both plan and trigger labels
+are present, the plan label takes precedence. Leitwerk publishes
+`docs/plans/pending/N.md` from `leitwerk/plan-N` as a merge request and waits for
+discussion feedback or a terminal MR outcome. Settled discussion feedback is
+applied to the plan and published on the same branch. Merging the plan MR approves
+the Markdown at its recorded merge commit. Leitwerk verifies the merge, imports the
+approved plan onto the issue work branch, and continues the same process into
+implementation. Closing the plan MR without merging or removing the plan label
+stops the process. The final source-issue cleanup removes the plan and trigger
+labels and applies the done label after delivery.
+
+Plan MR creation, feedback replies, and merge verification are server-side GitLab
+operations. API credentials remain on the server. Restarts reconcile the plan MR
+and preserve its feedback cursor and observed revision.
 
 ## Delivery and recovery
 
@@ -87,8 +111,7 @@ allocation or turn records. A no-change repair returns through Deliver to check
 concurrent source updates and retained local work before acknowledging feedback.
 Developer pushes and rebases use the
 [shared reconciliation contract](../coding/README.md#source-branch-reconciliation).
-The workflow retains ten business
-turns; maintenance adds none.
+The shared delivery workflow retains ten business turns; maintenance adds none.
 
 Published MRs receive `leitwerk-active`, retained while CI is green and later
 feedback is awaited. Merge replaces it with `leitwerk-done`. Removing active aborts
@@ -126,6 +149,10 @@ implementation. UI launches use the checkbox. A failed source lookup pauses for
 retry; recovery reuses completed routing decisions. Later labels do not interrupt
 simplification that already started. GitLab source issues do not use the Jira
 plan-bypass label. Neither skip label replaces the watcher launch trigger.
+
+When `labels.plan` is configured and present on an issue, the GitLab repo-change
+extension uses a dedicated plan MR review before implementation. Without that
+label, the shared workflow continues to use Leitwerk's normal plan decision.
 
 Before deployment, finish or abort active instances using the removed plan-review,
 implementation-review, implementation-approval, or simplification-approval turns.

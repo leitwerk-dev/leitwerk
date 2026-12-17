@@ -320,7 +320,7 @@ export function createGitLabProvider(
 							{
 								...observation,
 								...(c.projectKey ? { projectKey: c.projectKey } : {}),
-								...(c.delivery
+								...(c.delivery || c.feedback
 									? {
 											observationKey: observedKey,
 											feedback: feedbackReady ? feedback : [],

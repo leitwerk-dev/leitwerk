@@ -1,6 +1,13 @@
 %% Generated from the registered process with toProcessGraphView.
 flowchart TD
   generate_plan["Plan<br/>llm"]
+  prepare_gitlab_plan_review["Prepare plan MR<br/>automatic"]
+  publish_gitlab_plan_review["Publish plan MR<br/>automatic"]
+  await_gitlab_plan_review["Review plan MR<br/>automatic"]
+  reconcile_gitlab_plan_review["Reconcile plan MR<br/>automatic"]
+  load_gitlab_plan_feedback["Read plan feedback<br/>automatic"]
+  revise_gitlab_plan["Revise plan<br/>llm"]
+  import_approved_gitlab_plan["Import approved plan<br/>automatic"]
   plan_decision{"Review Plan<br/>human"}
   implement["Implement<br/>llm"]
   simplify_implementation["Simplify<br/>llm"]
@@ -14,6 +21,20 @@ flowchart TD
   aborted([Aborted])
   generate_plan -- "approval" --> plan_decision
   generate_plan -- "bypass" --> implement
+  generate_plan -- "externalReview" --> prepare_gitlab_plan_review
+  prepare_gitlab_plan_review -- "ready" --> publish_gitlab_plan_review
+  publish_gitlab_plan_review -- "published" --> await_gitlab_plan_review
+  publish_gitlab_plan_review -- "refresh" --> load_gitlab_plan_feedback
+  await_gitlab_plan_review -. "external:gitlab_plan_updated" .-> reconcile_gitlab_plan_review
+  await_gitlab_plan_review -. "external:gitlab_plan_source_cancelled" .-> aborted
+  reconcile_gitlab_plan_review -- "waiting" --> await_gitlab_plan_review
+  reconcile_gitlab_plan_review -- "feedback" --> load_gitlab_plan_feedback
+  reconcile_gitlab_plan_review -- "merged" --> import_approved_gitlab_plan
+  reconcile_gitlab_plan_review -- "closed" --> aborted
+  load_gitlab_plan_feedback -- "ready" --> revise_gitlab_plan
+  load_gitlab_plan_feedback -- "terminal" --> await_gitlab_plan_review
+  revise_gitlab_plan --> publish_gitlab_plan_review
+  import_approved_gitlab_plan -- "approved" --> implement
   plan_decision -- "approve_plan" --> implement
   plan_decision -- "request_revision" --> generate_plan
   implement -- "simplify" --> simplify_implementation

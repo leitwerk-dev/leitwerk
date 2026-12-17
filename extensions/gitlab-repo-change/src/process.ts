@@ -15,6 +15,7 @@ import {
 } from "@leitwerk-dev/gitlab";
 import type { createGitLabRepoChangeLauncher } from "./launcher.js";
 import { type GitLabRepoChangeParams, gitlabRepoChangeParamsCodec } from "./params.js";
+import { gitlabPlanReview } from "./plan-review.js";
 
 const remote = (state: RepositoryChangeState) => readPublicationState(state, "gitlabRepoChange");
 
@@ -75,6 +76,7 @@ export function gitLabRepoChangeDefinition(
 		paramsCodec: gitlabRepoChangeParamsCodec,
 		launcher: launcher.launcher,
 		workflow: launcher.workflow,
+		planReview: gitlabPlanReview(),
 		repositoryCredentials: ({ params, projects }) =>
 			projects.map((project) => {
 				if (!params.gitSshProfile) throw new Error("Missing Git SSH profile");

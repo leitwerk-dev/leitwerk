@@ -165,7 +165,16 @@ it("debounces comments on unchanged green CI, resets for new arrivals and resume
 	await provider.poll();
 	expect(fire).toHaveBeenCalledTimes(1);
 	expect(fire).toHaveBeenLastCalledWith(
-		expect.objectContaining({ mergeKey: expect.stringContaining(":1,2") }),
+		expect.objectContaining({
+			mergeKey: expect.stringContaining(":1,2"),
+			event: expect.objectContaining({
+				observationKey: expect.any(String),
+				feedback: expect.arrayContaining([
+					expect.objectContaining({ id: 1 }),
+					expect.objectContaining({ id: 2 }),
+				]),
+			}),
+		}),
 	);
 	armed.resolved.feedback.afterId = 2;
 	provider = create();

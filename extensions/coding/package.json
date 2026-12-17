@@ -30,6 +30,11 @@
 			"import": "./dist/finalization-git.js",
 			"types": "./dist/finalization-git.d.ts"
 		},
+		"./plan-review-git": {
+			"source": "./src/plan-review-git.ts",
+			"import": "./dist/plan-review-git.js",
+			"types": "./dist/plan-review-git.d.ts"
+		},
 		"./repository-change-state": {
 			"source": "./src/repository-change-state.ts",
 			"import": "./dist/repository-change-state.js",

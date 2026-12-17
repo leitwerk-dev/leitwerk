@@ -4,6 +4,7 @@ import {
 	type MergeRequestTitleUpdate,
 } from "@leitwerk-dev/coding/repository-change-publication";
 import {
+	type IntegrationToolExecutionContext,
 	numberArg,
 	type ProcessProjectRepoLike,
 	projectParameters,
@@ -14,6 +15,7 @@ import type { GitLabIntegration } from "./capability.js";
 import { assertGitLabBranchBinding, GitLabError } from "./client.js";
 import { mergeRequestBody } from "./merge-request-template.js";
 import {
+	ensureGitLabComment,
 	ensureGitLabSeenReaction,
 	resolveGitLabBinding,
 	resolveGitLabRepositoryBinding,
@@ -29,6 +31,146 @@ export function registerGitLabDeliveryTools(
 	integration: GitLabIntegration,
 	projects: ProcessProjectRepoLike,
 ) {
+	const assertPlanBranches = (
+		ctx: Pick<IntegrationToolExecutionContext, "project" | "process">,
+		head: string,
+		base: string,
+	) => {
+		const project = projects.getByInstanceAndKey(ctx.process.id, ctx.project?.key ?? "");
+		const issueIid = (ctx.project?.metadata?.gitlab as { issueIid?: unknown } | undefined)
+			?.issueIid;
+		if (
+			!project ||
+			typeof issueIid !== "number" ||
+			head !== `leitwerk/plan-${issueIid}` ||
+			base !== project.baseBranch
+		)
+			throw new Error("Plan merge request branches do not match the process issue and repository");
+	};
+	api.tool<Record<string, unknown>>({
+		name: "gitlab_ensure_plan_merge_request",
+		description: "Create or reconcile the plan review merge request",
+		parameters: projectParameters(
+			{
+				title: { type: "string" },
+				body: { type: "string" },
+				head: { type: "string" },
+				base: { type: "string" },
+			},
+			["title", "body", "head", "base"],
+		),
+		async execute(ctx, args) {
+			const binding = resolveGitLabRepositoryBinding(ctx, integration);
+			const client = integration.client(binding.profile);
+			const head = stringArg(args, "head");
+			const base = stringArg(args, "base");
+			assertPlanBranches(ctx, head, base);
+			const marker = `<!-- leitwerk:gitlab:plan:${ctx.process.id} -->`;
+			const find = async () =>
+				(await client.listBranchMergeRequests(binding.projectId, head, base, ctx.signal)).find(
+					(mr) =>
+						mr.source_project_id === binding.projectId &&
+						mr.target_project_id === binding.projectId &&
+						mr.source_branch === head &&
+						mr.target_branch === base &&
+						mr.description?.includes(marker),
+				);
+			return ctx.externalWrites.ensure(
+				{
+					writeType: "gitlab.ensure_plan_mr",
+					dedupKey: `${binding.projectId}:${ctx.process.id}:${head}:${base}`,
+				},
+				{
+					reconcile: async () => (await find()) ?? null,
+					execute: async () =>
+						client.createMergeRequest(
+							binding.projectId,
+							{
+								title: stringArg(args, "title")
+									.replace(/[\r\n\0]/g, " ")
+									.trim()
+									.slice(0, 255),
+								description: `${stringArg(args, "body")}\n\n${marker}`,
+								source_branch: head,
+								target_branch: base,
+							},
+							ctx.signal,
+						),
+					toMetadata: (mr) => ({ iid: mr.iid, url: mr.web_url }),
+				},
+			);
+		},
+	});
+	for (const [name, description, mode] of [
+		["gitlab_get_plan_merge_request", "Read the plan review merge request", "get"],
+		["gitlab_list_plan_merge_request_feedback", "Read plan review discussion feedback", "feedback"],
+	] as const) {
+		api.tool<Record<string, unknown>>({
+			name,
+			description,
+			parameters: projectParameters(
+				{ iid: { type: "integer" }, head: { type: "string" }, base: { type: "string" } },
+				["iid", "head", "base"],
+			),
+			async execute(ctx, args) {
+				const binding = resolveGitLabRepositoryBinding(ctx, integration);
+				const client = integration.client(binding.profile);
+				const iid = numberArg(args, "iid");
+				assertPlanBranches(ctx, stringArg(args, "head"), stringArg(args, "base"));
+				const mr = await client.getMergeRequest(binding.projectId, iid, ctx.signal);
+				if (
+					mr.source_project_id !== binding.projectId ||
+					mr.target_project_id !== binding.projectId ||
+					mr.source_branch !== stringArg(args, "head") ||
+					mr.target_branch !== stringArg(args, "base")
+				)
+					throw new Error("Plan merge request does not match the bound project and branches");
+				return mode === "get"
+					? mr
+					: client.listMergeRequestFeedback(binding.projectId, iid, ctx.signal);
+			},
+		});
+	}
+	api.tool<Record<string, unknown>>({
+		name: "gitlab_reply_plan_feedback",
+		description: "Post a retry-safe reply to plan review feedback",
+		parameters: projectParameters(
+			{
+				iid: { type: "integer" },
+				head: { type: "string" },
+				base: { type: "string" },
+				discussionId: { type: "string" },
+				body: { type: "string" },
+				writeKey: { type: "string" },
+			},
+			["iid", "head", "base", "discussionId", "body", "writeKey"],
+		),
+		async execute(ctx, args) {
+			const binding = resolveGitLabRepositoryBinding(ctx, integration);
+			const client = integration.client(binding.profile);
+			const iid = numberArg(args, "iid");
+			assertPlanBranches(ctx, stringArg(args, "head"), stringArg(args, "base"));
+			const mr = await client.getMergeRequest(binding.projectId, iid, ctx.signal);
+			if (
+				mr.source_project_id !== binding.projectId ||
+				mr.target_project_id !== binding.projectId ||
+				mr.source_branch !== stringArg(args, "head") ||
+				mr.target_branch !== stringArg(args, "base")
+			)
+				throw new Error("Plan merge request does not match the bound project and branches");
+			return ensureGitLabComment({
+				client,
+				writes: ctx.externalWrites,
+				instanceId: ctx.process.id,
+				projectId: binding.projectId,
+				iid,
+				discussionId: stringArg(args, "discussionId"),
+				body: stringArg(args, "body"),
+				writeKey: stringArg(args, "writeKey"),
+				signal: ctx.signal,
+			});
+		},
+	});
 	api.tool<Record<string, unknown>>({
 		name: "gitlab_ensure_merge_request",
 		description: "Create or reconcile and pin the process merge request",
@@ -246,6 +388,7 @@ export function registerGitLabDeliveryTools(
 					writeKey: { type: "string" },
 					merged: { type: "boolean" },
 					triggerLabel: { type: "string" },
+					planLabel: { type: "string" },
 					doneLabel: { type: "string" },
 				},
 				["issueNumber"],
@@ -285,6 +428,7 @@ export function registerGitLabDeliveryTools(
 				const merged = args.merged === true;
 				const trigger = stringArg(args, "triggerLabel");
 				const done = stringArg(args, "doneLabel");
+				const plan = typeof args.planLabel === "string" ? args.planLabel : undefined;
 				if (merged) {
 					await ctx.externalWrites.ensure(
 						{
@@ -306,6 +450,7 @@ export function registerGitLabDeliveryTools(
 						reconcile: async () => {
 							const fresh = await client.getIssue(b.projectId, iid, ctx.signal);
 							return !fresh.labels.includes(trigger) &&
+								(!plan || !fresh.labels.includes(plan)) &&
 								(!merged || (fresh.state === "closed" && fresh.labels.includes(done)))
 								? fresh
 								: null;
@@ -314,7 +459,7 @@ export function registerGitLabDeliveryTools(
 							const issue = await client.getIssue(b.projectId, iid, ctx.signal);
 							const labels = [
 								...new Set([
-									...issue.labels.filter((l) => l !== trigger),
+									...issue.labels.filter((l) => l !== trigger && l !== plan),
 									...(merged ? [done] : []),
 								]),
 							];

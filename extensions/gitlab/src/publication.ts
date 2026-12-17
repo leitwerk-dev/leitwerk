@@ -23,6 +23,8 @@ const HISTORY_REWRITE_AUTHORIZATION = "Leitwerk: allow commit rewrite";
 
 /** @public */
 export interface GitLabPublicationParams extends PublicationParams {
+	/** Optional issue label that selected the plan review route. @internal */
+	planLabel?: string;
 	/** @internal */
 	gitlabProfile: string;
 
@@ -150,6 +152,7 @@ export function createGitLabPublicationAdapter<P extends Partial<GitLabPublicati
 			issueNumber: ctx.params.issueNumber,
 			merged: pr?.merged ?? false,
 			triggerLabel: ctx.params.triggerLabel,
+			planLabel: ctx.params.planLabel,
 			doneLabel: ctx.params.doneLabel,
 			writeKey: `gitlab:${ctx.process.id}:${pr?.merged ? "complete-source-issue" : pr ? "remove-source-trigger" : "no-changes-trigger"}`,
 		});

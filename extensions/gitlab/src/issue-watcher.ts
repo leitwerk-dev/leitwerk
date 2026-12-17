@@ -22,6 +22,8 @@ export interface GitLabIssueWatcherConfig extends GitLabSelection {
 		/** @public */ trigger: string /** @public */;
 		/** @public */
 		done: string;
+		/** @public */
+		plan?: string;
 	};
 }
 /** @public */
@@ -30,10 +32,14 @@ export interface GitLabIssueWatcherEvent {
 	/** @public */ gitSshProfile?: string;
 	repository: GitLabProject;
 	issue: GitLabIssue;
+	/** @internal */
+	planLabel?: string;
 	labels: {
 		/** @public */ trigger: string /** @public */;
 		/** @public */
 		done: string;
+		/** @public */
+		plan?: string;
 	};
 }
 /** @public */
@@ -57,7 +63,13 @@ export const gitlabIssueWatcherSource = defineProcessWatcherSource<
 		const labels = asUnknownRecord(c.labels) ?? {};
 		const trigger = text(labels.trigger, "labels.trigger");
 		const done = text(labels.done, "labels.done");
-		if (trigger === done || trigger.includes(",") || done.includes(","))
+		const plan = labels.plan === undefined ? undefined : text(labels.plan, "labels.plan");
+		if (
+			trigger === done ||
+			trigger.includes(",") ||
+			done.includes(",") ||
+			(plan && (plan === trigger || plan === done || plan.includes(",")))
+		)
 			throw new Error("GitLab trigger/done labels must be distinct and contain no comma");
 		const pollInterval = text(c.poll_interval ?? "30s", "poll_interval");
 		if (parseDurationMs(pollInterval, -1) <= 0) throw new Error("Invalid GitLab polling interval");
@@ -68,7 +80,7 @@ export const gitlabIssueWatcherSource = defineProcessWatcherSource<
 				profile: text(c.profile, "profile"),
 				...(typeof c.git_ssh_profile === "string" ? { gitSshProfile: c.git_ssh_profile } : {}),
 				pollInterval,
-				labels: { trigger, done },
+				labels: { trigger, done, ...(plan ? { plan } : {}) },
 			},
 			launchModelConfig: parseProcessWatcherLaunchModelConfig(c.launch),
 		};
@@ -87,7 +99,7 @@ export const gitlabIssueWatcherSource = defineProcessWatcherSource<
 		];
 		const scope = excluded.length ? `${included} (excluding ${excluded.join(", ")})` : included;
 		return {
-			targetSummary: `Open issues in non-archived ${scope} labeled “${c.labels.trigger}”, without “${c.labels.done}”`,
+			targetSummary: `Open issues in non-archived ${scope} labeled “${c.labels.trigger}”${c.labels.plan ? ` or “${c.labels.plan}” for plan review` : ""}, without “${c.labels.done}”`,
 			pollInterval: c.pollInterval,
 			schedulerTickMs: gitlabPollTickMs,
 			details: [
@@ -95,6 +107,7 @@ export const gitlabIssueWatcherSource = defineProcessWatcherSource<
 				{ label: "Scope", value: `${scope}; non-archived projects only` },
 				{ label: "Trigger label", value: c.labels.trigger },
 				{ label: "Excluded label", value: c.labels.done },
+				...(c.labels.plan ? [{ label: "Plan review label", value: c.labels.plan }] : []),
 				...(c.gitSshProfile ? [{ label: "Git SSH profile", value: c.gitSshProfile }] : []),
 			],
 		};
@@ -115,9 +128,11 @@ export function createGitLabIssueDiscovery(
 			result,
 			async (watcher, check, result) => {
 				const c = watcher.config;
+				const selectedTrigger = (issue: GitLabIssue) =>
+					c.labels.plan && issue.labels.includes(c.labels.plan) ? c.labels.plan : c.labels.trigger;
 				const eligible = (issue: GitLabIssue) =>
 					issue.state === "opened" &&
-					issue.labels.includes(c.labels.trigger) &&
+					issue.labels.includes(selectedTrigger(issue)) &&
 					!issue.labels.includes(c.labels.done);
 				const client = integration.client(c.profile);
 				for (const repository of await selectGitLabProjects(client, c))
@@ -159,6 +174,7 @@ export function createGitLabIssueDiscovery(
 								repository,
 								issue,
 								labels: c.labels,
+								...(selectedTrigger(issue) === c.labels.plan ? { planLabel: c.labels.plan } : {}),
 							},
 							id,
 							() => `${id}:launch_failed`,
