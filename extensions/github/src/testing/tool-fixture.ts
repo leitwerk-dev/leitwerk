@@ -61,8 +61,12 @@ export async function toolFixture() {
 				merged: false,
 				merge_commit_sha: null,
 				html_url: "https://github.invalid/team/one/pull/1",
-				head: { ref: input.head, sha: "feature-sha" },
-				base: { ref: input.base, sha: "base-sha" },
+				head: {
+					ref: input.head,
+					sha: "feature-sha",
+					repo: { id: 1, full_name: `${owner}/${repo}` },
+				},
+				base: { ref: input.base, sha: "base-sha", repo: { id: 1, full_name: `${owner}/${repo}` } },
 			};
 			pulls.push(pr);
 			if (failure.create === "after") throw new Error("response lost");

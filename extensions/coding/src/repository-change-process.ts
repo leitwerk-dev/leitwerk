@@ -73,6 +73,13 @@ export interface RepositoryChangeProcessConfig<TParams extends RepositoryChangeP
 	finalizeLabel?: string;
 	/** @deprecated Publication follows implementation automatically. @public */
 	finalizeForm?: FormDefinition;
+	/** Optional forge-based review of a generated plan. @internal */
+	planReview?: {
+		entryTurnId: string;
+		enabled(params: TParams): boolean;
+		storeDraft(state: RepositoryChangeState, markdown: string): RepositoryChangeState;
+		turns: TurnDefinitionRecord<TParams, RepositoryChangeState>;
+	};
 	publication: {
 		/** @public */
 		entryTurnId: string;
@@ -201,6 +208,12 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 					},
 				},
 				branches: {
+					...(config.planReview && {
+						externalReview: {
+							to: config.planReview.entryTurnId,
+							label: "Review plan on the forge",
+						},
+					}),
 					approval: {
 						to: "plan_decision",
 						label: "Approval required",
@@ -213,7 +226,12 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 							"When the process policy skips plan approval, for example when plan review is turned off at launch.",
 					},
 				},
-				choose: ({ ctx }) => (ctx.state.routing?.plan?.skip ? "bypass" : "approval"),
+				choose: ({ ctx }) =>
+					config.planReview?.enabled(ctx.params)
+						? "externalReview"
+						: ctx.state.routing?.plan?.skip
+							? "bypass"
+							: "approval",
 				effect: async ({ ctx, event }) => {
 					const planRevision = ctx.process.planRevision + 1;
 					const policy = (await config.workflow
@@ -230,7 +248,9 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 						: [];
 					return {
 						state: {
-							...ctx.state,
+							...(config.planReview?.enabled(ctx.params)
+								? config.planReview.storeDraft(ctx.state, event.turnResultMarkdown ?? "")
+								: ctx.state),
 							routing: { ...ctx.state.routing, plan: { ...policy, planRevision } },
 						},
 						processPatch: { planRevision },
@@ -456,6 +476,7 @@ ${ctx.input["simplification-plan"]}`,
 				generate_commit_message: generateCommitMessage,
 			},
 			config.publication.turns,
+			config.planReview?.turns ?? {},
 		),
 		runtime: prepareDependencies
 			? { ...config.runtime, repositorySubmodules: "best_effort" }

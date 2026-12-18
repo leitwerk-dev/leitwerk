@@ -17,7 +17,8 @@ and de-emphasizing common automation, release, and revert subjects. GitLab
 follow-ups sample the local target-branch history again for the active repository.
 Mixed or missing evidence falls back to a plain descriptive subject. The turn uses the `coding.implementation` model purpose and persists normalized
 commit messages in `finalization.commitMessages` and request copy in
-`finalization.pullRequests`, both keyed by project. Deliver commits, pushes, and publishes.
+`finalization.pullRequests`, both keyed by project. The parser accepts plain JSON
+or JSON inside one enclosing Markdown code fence. Deliver commits, pushes, and publishes.
 Resumed processes can still use the legacy `generatedCommitMessage`.
 
 Workspace inspection commands have a 60-second deadline by default. The

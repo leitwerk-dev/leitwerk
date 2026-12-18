@@ -82,6 +82,7 @@ export type {
 export { githubIntegration, githubReviewIntegration } from "./capability.js";
 export type {
 	GitHubCheckSummary,
+	GitHubFeedbackItem,
 	GitHubGitIdentity,
 	GitHubIssue,
 	GitHubPullRequest,
@@ -91,6 +92,8 @@ export {
 	GitHubRepositoryScopeError,
 	GitHubSearchThrottle,
 	GitHubThreadResolutionForbidden,
+	githubFeedbackVersion,
+	matchesGitHubPullRequest,
 } from "./client.js";
 export {
 	GITHUB_CHECKS_KIND,
@@ -101,7 +104,8 @@ export {
 	githubCheckEvidenceKey,
 	githubExternal,
 } from "./external.js";
-export { githubIssueWatcherSource } from "./issue-watcher.js";
+export type { GitHubFeedbackEvent } from "./feedback-batch.js";
+export { type GitHubIssueWatcherEvent, githubIssueWatcherSource } from "./issue-watcher.js";
 export type {
 	GitHubPullRequestCommit,
 	GitHubReview,

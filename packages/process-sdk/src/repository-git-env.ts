@@ -63,6 +63,21 @@ export function repositoryGitSubprocessEnv(
 	return env;
 }
 
+/** Use the commit identity supplied by trusted Git configuration. @internal */
+export function repositoryGitCommitEnv(projectKey: string): NodeJS.ProcessEnv {
+	const env = repositoryGitSubprocessEnv(projectKey, { GIT_TERMINAL_PROMPT: "0" });
+	for (const key of [
+		"GIT_AUTHOR_NAME",
+		"GIT_AUTHOR_EMAIL",
+		"GIT_AUTHOR_DATE",
+		"GIT_COMMITTER_NAME",
+		"GIT_COMMITTER_EMAIL",
+		"GIT_COMMITTER_DATE",
+	])
+		delete env[key];
+	return env;
+}
+
 /** @public */
 export function repositoryGitArgs(args: readonly string[]): string[] {
 	return ["-c", "core.hooksPath=/dev/null", ...args];

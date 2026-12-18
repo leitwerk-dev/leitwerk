@@ -118,12 +118,15 @@ function createConfig(
 	};
 }
 
-function configuredWatcher() {
-	const registry = buildProcessWatcherRegistry({ processes }, createConfig(), {
+function createRegistry() {
+	return buildProcessWatcherRegistry({ processes }, createConfig(), {
 		modelProfiles: defaultModelProfiles,
 		getModelProfilesForProcess: (processId) =>
 			processId === "test_process" ? filteredModelProfiles : [],
 	});
+}
+
+function configuredWatcher(registry = createRegistry()) {
 	const watcher = registry.listBySource(testWatcherSource)[0];
 	if (!watcher) throw new Error("Expected configured test watcher");
 	return watcher;
@@ -139,6 +142,13 @@ describe("buildProcessWatcherRegistry", () => {
 		expect(() => compileProcess({ ...declaration, watchers: [...watchers, ...watchers] })).toThrow(
 			"Process watcher 'ticket_default' is already registered",
 		);
+	});
+
+	it("finds configured watchers when the provider loads another copy of the source", () => {
+		const registry = createRegistry();
+		const providerSource = defineProcessWatcherSource({ ...testWatcherSource });
+		expect(registry.listBySource(providerSource)).toEqual([configuredWatcher(registry)]);
+		expect(registry.listBySource({ ...providerSource, id: "another_source" })).toEqual([]);
 	});
 
 	it("accepts removed watcher model defaults while retaining structural validation", () => {
