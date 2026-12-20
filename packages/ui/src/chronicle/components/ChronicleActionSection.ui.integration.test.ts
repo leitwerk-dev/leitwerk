@@ -96,6 +96,7 @@ function mountSubject(
 		modelPreview?: ProcessActionModelPreview | null;
 		modelPreviewLoading?: boolean;
 		selectedTurn?: ProcessSelectedTurnSummary;
+		runOptionsOpenToken?: number;
 	} = {},
 ) {
 	const values: Record<string, Record<string, string | number | boolean>> = {
@@ -155,6 +156,7 @@ function mountSubject(
 			externalTriggerSignals: [],
 			selectedTurn: input.selectedTurn ?? null,
 			modelConfiguration: input.modelConfiguration ?? createModelConfiguration(),
+			runOptionsOpenToken: input.runOptionsOpenToken ?? 0,
 		},
 		context: new Map(),
 	});
@@ -331,5 +333,45 @@ describe("ChronicleActionSection", () => {
 		await Promise.resolve();
 
 		expect(target.querySelector('[data-section="action-model-loading"]')).toBeTruthy();
+	});
+
+	it("renders form fields before collapsed run options and opens them when triggered or overridden", async () => {
+		const defaultMount = mountSubject();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		const notesField = defaultMount.target.querySelector<HTMLElement>("#request_revision__notes");
+		const runOptions = defaultMount.target.querySelector<HTMLDetailsElement>(
+			'details[data-section="action-run-options"]',
+		);
+
+		expect(notesField).toBeTruthy();
+		expect(runOptions).toBeTruthy();
+		if (notesField && runOptions) {
+			expect(
+				notesField.compareDocumentPosition(runOptions) & Node.DOCUMENT_POSITION_FOLLOWING,
+			).toBeTruthy();
+		}
+		expect(runOptions?.open).toBe(false);
+		expect(runOptions?.querySelector("summary")?.textContent).toContain("Default model");
+		expect(runOptions?.querySelector("summary")?.textContent).toContain("Run now");
+
+		const tokenMount = mountSubject({ runOptionsOpenToken: 1 });
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(
+			tokenMount.target.querySelector<HTMLDetailsElement>(
+				'details[data-section="action-run-options"]',
+			)?.open,
+		).toBe(true);
+
+		const overrideMount = mountSubject({ selectedModelOverrideValue: "gpt-5-mini" });
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(
+			overrideMount.target.querySelector<HTMLDetailsElement>(
+				'details[data-section="action-run-options"]',
+			)?.open,
+		).toBe(true);
 	});
 });

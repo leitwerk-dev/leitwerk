@@ -134,8 +134,8 @@ function expandHistoryOutcome() {
 	}
 
 	.leaf-outcome-shell { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--chronicle-border); border-radius: 10px; background: var(--chronicle-card-surface); }
-	.leaf-outcome-content, .leaf-outcome-summary { padding: 12px; border-radius: 6px; background: color-mix(in srgb, var(--chronicle-accent) 6%, var(--chronicle-card-surface)); }
-	.leaf-outcome-block.is-focused .leaf-outcome-shell { border-color: color-mix(in srgb, var(--chronicle-accent) 40%, var(--chronicle-border)); }
+	.leaf-outcome-content, .leaf-outcome-summary { padding: 12px; border-radius: 8px; background: color-mix(in srgb, var(--chronicle-accent) 6%, var(--chronicle-card-surface)); }
+	.leaf-outcome-block.is-focused .leaf-outcome-shell { border-color: var(--chronicle-border-strong); }
 	.leaf-result-actions { display: flex; justify-content: flex-end; }
 
 	.leaf-outcome-summary {

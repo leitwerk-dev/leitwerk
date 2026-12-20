@@ -69,12 +69,12 @@ const title = $derived(formatUsageSummaryTitle(usage));
 
 	.usage-stats[data-size="sm"] {
 		gap: 6px;
-		font-size: 11px;
+		font-size: var(--type-label);
 	}
 
 	.usage-stats[data-size="md"] {
 		gap: 8px;
-		font-size: 12px;
+		font-size: var(--type-caption);
 	}
 
 	.usage-item {

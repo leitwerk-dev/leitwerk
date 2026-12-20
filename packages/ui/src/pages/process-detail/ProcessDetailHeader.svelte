@@ -37,8 +37,19 @@ const header = $derived.by(() => {
 	};
 });
 
+const hasOpenQuestion = $derived(
+	detail?.questionRequests?.some((request) => request.status === "open") ?? false,
+);
+
 const status = $derived.by(() => {
 	const lifecycleStatus = detail?.process.lifecycleStatus ?? null;
+	if (lifecycleStatus === "active" && hasOpenQuestion) {
+		return {
+			status: "waiting" as const,
+			label: "Waiting for answers",
+			mark: "!",
+		};
+	}
 	return lifecycleStatus
 		? {
 				status: lifecycleStatus,
@@ -73,9 +84,9 @@ function processStatusMark(status: ProcessLifecycleStatus): string {
 			<span>{header.title}</span>
 		{/if}
 	{/snippet}
-	{#snippet titleSuffix()}
+	{#snippet titleSubline()}
 		{#if header.processDisplayName}
-			<span class="page-header-process-name"> · {header.processDisplayName}</span>
+			<p class="page-header-process-name">{header.processDisplayName}</p>
 		{/if}
 	{/snippet}
 
@@ -145,7 +156,7 @@ function processStatusMark(status: ProcessLifecycleStatus): string {
 	}
 
 	.process-header-status[data-process-status="aborted"] {
-		--process-header-status-tone: #8a6044;
+		--process-header-status-tone: var(--chronicle-aborted, #8a6044);
 	}
 
 	.process-header-status[data-process-status="error"] {
@@ -182,8 +193,11 @@ function processStatusMark(status: ProcessLifecycleStatus): string {
 	}
 
 	.page-header-process-name {
+		margin: 0;
+		font-size: var(--type-body-sm);
+		line-height: 1.35;
+		font-weight: 500;
 		color: var(--chronicle-text-muted);
-		font-weight: 520;
 	}
 
 	.desktop-process-controls {

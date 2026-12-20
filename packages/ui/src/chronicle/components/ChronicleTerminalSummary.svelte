@@ -33,7 +33,6 @@ let { status, updatedAt, anchorId = null, isFocused = false }: Props = $props();
 	data-anchor-id={anchorId ?? undefined}
 >
 	<div class="terminal-copy">
-		<p class="terminal-eyebrow">Final state</p>
 		<div class="terminal-heading-row">
 			<span class="terminal-state-mark" aria-hidden="true">{getProcessTerminalIcon(status)}</span>
 			<h3>{getProcessTerminalHeading(status)} · {formatRelativeTime(updatedAt)}</h3>
@@ -44,23 +43,23 @@ let { status, updatedAt, anchorId = null, isFocused = false }: Props = $props();
 
 <style>
 	.terminal-summary {
-		--terminal-aborted: #8a6044;
+		--terminal-aborted: var(--chronicle-aborted, #8a6044);
 		--terminal-tone: var(--chronicle-success);
 
 		position: relative;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-md);
-		padding: var(--space-lg) 0 var(--space-xl);
-		border-top: 1px solid color-mix(in srgb, var(--terminal-tone) 34%, var(--chronicle-border) 66%);
-		border-bottom: 1px solid color-mix(in srgb, var(--terminal-tone) 12%, transparent 88%);
-		background: transparent;
+		margin-top: var(--space-xs);
+		padding: 14px 16px;
+		border: 1px solid color-mix(in srgb, var(--terminal-tone) 24%, var(--chronicle-border));
+		border-radius: var(--radius-sm);
+		background: color-mix(in srgb, white 95%, var(--terminal-tone) 5%);
 		scroll-margin-top: var(--space-xl);
 	}
 
 	.terminal-summary.is-focused {
-		border-top-color: color-mix(in srgb, var(--terminal-tone) 72%, var(--chronicle-accent) 28%);
-		box-shadow: inset 0 1px 0 color-mix(in srgb, var(--chronicle-accent) 14%, transparent 86%);
+		border-color: color-mix(in srgb, var(--terminal-tone) 48%, var(--chronicle-border));
 	}
 
 	.terminal-summary.is-aborted {
@@ -72,16 +71,6 @@ let { status, updatedAt, anchorId = null, isFocused = false }: Props = $props();
 		flex-direction: column;
 		gap: var(--space-2xs);
 		min-width: 0;
-	}
-
-	.terminal-eyebrow {
-		margin: 0;
-		font-size: var(--type-label);
-		font-weight: 700;
-		letter-spacing: var(--tracking-label);
-		line-height: 1.4;
-		text-transform: uppercase;
-		color: color-mix(in srgb, var(--terminal-tone) 72%, var(--chronicle-text) 28%);
 	}
 
 	.terminal-heading-row {
@@ -102,7 +91,7 @@ let { status, updatedAt, anchorId = null, isFocused = false }: Props = $props();
 		border-radius: 999px;
 		background: color-mix(in srgb, white 90%, var(--terminal-tone) 10%);
 		color: color-mix(in srgb, var(--terminal-tone) 78%, var(--chronicle-text) 22%);
-		font-size: 13px;
+		font-size: var(--type-body-sm);
 		font-weight: 700;
 		line-height: 1;
 	}
@@ -119,7 +108,7 @@ let { status, updatedAt, anchorId = null, isFocused = false }: Props = $props();
 
 	.terminal-description {
 		margin: 0;
-		max-width: 66ch;
+		max-width: 62ch;
 		font-size: var(--type-body);
 		line-height: 1.55;
 		color: var(--chronicle-text-muted);

@@ -134,8 +134,12 @@ function openDetails() {
 
 	{#if isFailed && !failureExpanded}<p class="collapsed-failure">Failed</p>{/if}
 	<div class="turn-body" id={`turn-body-${cluster.turnRecordId}`} hidden={isFailed && !failureExpanded}>
-{#each cluster.resources ?? [] as link (link.id)}<a class="reviewed-result" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>{/each}
-	{#if cluster.reviewedTurnRecordId}<a class="reviewed-result" href={`#chronicle-turn-${cluster.reviewedTurnRecordId}`}>Reviewed result</a>{/if}
+	{#if cluster.resources?.length || cluster.reviewedTurnRecordId}
+		<div class="turn-links">
+			{#each cluster.resources ?? [] as link (link.id)}<a class="reviewed-result" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>{/each}
+			{#if cluster.reviewedTurnRecordId}<a class="reviewed-result" href={`#chronicle-turn-${cluster.reviewedTurnRecordId}`}>Reviewed result</a>{/if}
+		</div>
+	{/if}
 
 	{#if !isFailed && (operatorActionLabel || decisionText)}
 		<div class="decision-section" data-section="operator-decision">
@@ -217,9 +221,11 @@ function openDetails() {
 </section>
 
 <style>
-	.reviewed-result { color: var(--chronicle-accent); font-size: var(--type-body-sm); text-underline-offset: 3px; }
+	.turn-links { display: flex; flex-wrap: wrap; gap: 6px 12px; padding-inline-start: 42px; }
+	.reviewed-result { color: var(--chronicle-accent); font-size: var(--type-body-sm); text-decoration: none; text-underline-offset: 3px; }
+	.reviewed-result:hover, .reviewed-result:focus-visible { text-decoration: underline; }
 	.turn-cluster { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--chronicle-border); border-radius: 10px; background: var(--chronicle-card-surface); scroll-margin-top: var(--space-sm); }
-	.turn-cluster.is-focused { border-color: color-mix(in srgb, var(--chronicle-accent) 40%, var(--chronicle-border)); }
+	.turn-cluster.is-focused { border-color: var(--chronicle-border-strong); }
 	.turn-cluster.is-failed { border-color: color-mix(in srgb, var(--chronicle-danger) 50%, var(--chronicle-border)); background: color-mix(in srgb, var(--chronicle-danger) 2%, var(--chronicle-card-surface)); }
 	.turn-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 	.turn-body[hidden], .turn-body:empty { display: none; }
@@ -229,16 +235,16 @@ function openDetails() {
 	.collapsed-failure { margin: 0; padding-left: 42px; color: var(--chronicle-danger-text); font-size: var(--type-body-sm); }
 	.turn-cluster.is-compact { gap: 6px; }
 	.turn-cluster[data-turn-kind="operator_decision"], .turn-cluster[data-turn-kind="external_trigger"], .turn-cluster[data-turn-kind="automatic_turn"] { background: var(--chronicle-card-surface-strong); padding-block: 10px; }
-	.prompt-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 36px; padding: 7px 10px; border: 0; border-radius: 5px; background: var(--chronicle-panel-muted); text-align: left; color: var(--chronicle-text-muted); font: inherit; font-size: var(--type-body-sm); cursor: pointer; }
-	.prompt-row:hover { background: color-mix(in srgb, var(--chronicle-panel-muted) 90%, var(--chronicle-accent)); }
+	.prompt-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 36px; padding: 8px 2px; border: 0; border-top: 1px solid color-mix(in srgb, var(--chronicle-border) 65%, transparent); border-radius: 0; background: transparent; text-align: left; color: var(--chronicle-text-muted); font: inherit; font-size: var(--type-body-sm); cursor: pointer; }
+	.prompt-row:hover { background: var(--chronicle-card-surface-strong); }
 	.prompt-row:focus-visible { outline: 2px solid var(--chronicle-accent); outline-offset: 2px; }
 	.prompt-label { font-weight: 600; }
 	.prompt-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.result-section { display: grid; gap: 6px; padding: 10px 12px; border-radius: 6px; background: color-mix(in srgb, var(--chronicle-accent) 6%, var(--chronicle-card-surface)); }
+	.result-section { display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--chronicle-accent) 6%, var(--chronicle-card-surface)); }
 	.result-section.is-compact { padding: 0 0 0 42px; background: transparent; }
 	.result-header-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 	.result-header-row h4 { margin: 0; font-size: var(--type-body); font-weight: 700; color: var(--chronicle-text); }
-	.result-summary { margin: 0; font-size: var(--type-body); line-height: 1.55; color: var(--chronicle-text); overflow-wrap: anywhere; }
+	.result-summary { margin: 0; max-width: 62ch; font-size: var(--type-body); line-height: 1.55; color: var(--chronicle-text); overflow-wrap: anywhere; }
 	.result-outline { margin-top: 8px; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.5; }
 	.result-outline > span { font-weight: 600; }
 	.result-outline ul { margin: 4px 0 0; padding-inline-start: 18px; }
@@ -258,7 +264,7 @@ function openDetails() {
 		.turn-cluster { padding: 10px; }
 		.result-section { padding: 8px 10px; }
 		.result-header-row, .result-actions { flex-wrap: wrap; }
-		.result-section.is-compact, .decision-section { padding-inline-start: 32px; }
+		.result-section.is-compact, .decision-section, .turn-links { padding-inline-start: 32px; }
 		.cluster-support.has-reasoning { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 		.has-reasoning .footer-actions { grid-row: 1; justify-content: flex-end; flex-wrap: wrap; }
 		.has-reasoning .support-progress { grid-row: 2; }

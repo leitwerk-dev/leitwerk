@@ -18,10 +18,10 @@ let { confirmation }: { confirmation: ActionConfirmation } = $props();
 		align-items: flex-start;
 		gap: var(--space-sm);
 		padding: var(--space-sm) var(--space-md);
-		border: 1px solid #b8d5c3;
+		border: 1px solid color-mix(in srgb, var(--chronicle-success) 28%, var(--chronicle-border));
 		border-radius: 10px;
-		background: #f3faf5;
-		color: #20533a;
+		background: var(--chronicle-success-surface);
+		color: color-mix(in srgb, var(--chronicle-success) 82%, var(--chronicle-text) 18%);
 		font-size: var(--type-body-sm);
 		line-height: 1.5;
 	}

@@ -49,7 +49,12 @@ describe("ChronicleQuestionRequest", () => {
 	it("submits the complete local draft and renders the durable answer", async () => {
 		const target = mountSubject();
 		(target.querySelector("input") as HTMLInputElement).click();
-		const context = target.querySelectorAll("textarea")[1] as HTMLTextAreaElement;
+		const contextDisclosure = target.querySelector(
+			"details.context-disclosure",
+		) as HTMLDetailsElement;
+		contextDisclosure.open = true;
+		await tick();
+		const context = contextDisclosure.querySelector("textarea") as HTMLTextAreaElement;
 		context.value = "Keep the change focused";
 		context.dispatchEvent(new Event("input", { bubbles: true }));
 		(target.querySelector("form") as HTMLFormElement).requestSubmit();
@@ -70,5 +75,48 @@ describe("ChronicleQuestionRequest", () => {
 		expect(target.textContent).toContain("Safe");
 		expect(target.textContent).toContain("Keep the change focused");
 		expect(target.querySelector("form")).toBeNull();
+	});
+
+	it("reveals the custom-answer textarea for Other, clears preset single choice, and submits freeText", async () => {
+		const target = mountSubject();
+		const inputs = target.querySelectorAll<HTMLInputElement>("input[type='radio']");
+		const presetOption = inputs[0];
+		const otherOption = inputs[inputs.length - 1];
+
+		expect(target.querySelector("textarea[aria-label='Write another answer']")).toBeNull();
+		presetOption.click();
+		await tick();
+		expect(presetOption.checked).toBe(true);
+
+		otherOption.click();
+		await tick();
+		await tick();
+
+		expect(presetOption.checked).toBe(false);
+		expect(otherOption.checked).toBe(true);
+
+		const customAnswer = target.querySelector(
+			"textarea[aria-label='Write another answer']",
+		) as HTMLTextAreaElement;
+		expect(customAnswer).toBeTruthy();
+		customAnswer.value = "Use a staged rollout";
+		customAnswer.dispatchEvent(new Event("input", { bubbles: true }));
+		await tick();
+
+		(target.querySelector("form") as HTMLFormElement).requestSubmit();
+		await tick();
+		await tick();
+
+		expect(mockSubmitQuestionAnswers).toHaveBeenCalledWith({
+			instanceId: "process-1",
+			requestId: "request-1",
+			draft: [
+				{
+					selectedOptionIds: [],
+					freeText: "Use a staged rollout",
+					comment: "",
+				},
+			],
+		});
 	});
 });

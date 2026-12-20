@@ -17,7 +17,7 @@ let { markdown, className = "", firstHeading = 3 }: Props = $props();
 
 <style>
 	.chronicle-markdown {
-		max-width: 72ch;
+		max-width: 62ch;
 		color: var(--chronicle-text);
 		font-size: var(--type-body);
 		line-height: 1.6;
@@ -53,7 +53,7 @@ let { markdown, className = "", firstHeading = 3 }: Props = $props();
 	.chronicle-markdown :global(ul),
 	.chronicle-markdown :global(ol),
 	.chronicle-markdown :global(blockquote) {
-		max-width: 72ch;
+		max-width: 62ch;
 	}
 
 	.chronicle-markdown :global(p),
@@ -78,14 +78,14 @@ let { markdown, className = "", firstHeading = 3 }: Props = $props();
 		margin-left: 0;
 		padding: 12px 14px;
 		border: 1px solid color-mix(in srgb, var(--chronicle-border) 84%, white 16%);
-		border-radius: 12px;
+		border-radius: 6px;
 		background: color-mix(in srgb, var(--chronicle-panel-muted) 74%, white 26%);
 		color: var(--chronicle-text-muted);
 	}
 
 	.chronicle-markdown :global(pre) {
 		padding: 12px 14px;
-		border-radius: 12px;
+		border-radius: 6px;
 		border: 1px solid color-mix(in srgb, var(--chronicle-border) 84%, white 16%);
 		background: var(--chronicle-code-surface);
 		white-space: pre-wrap;
@@ -95,7 +95,7 @@ let { markdown, className = "", firstHeading = 3 }: Props = $props();
 
 	.chronicle-markdown :global(code) {
 		font-family: var(--font-mono);
-		font-size: 12px;
+		font-size: var(--type-caption);
 		background: var(--chronicle-code-inline);
 		padding: 0.14em 0.32em;
 		border-radius: 6px;
@@ -134,7 +134,7 @@ let { markdown, className = "", firstHeading = 3 }: Props = $props();
 		max-width: 100%;
 		height: auto;
 		border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-		border-radius: 12px;
+		border-radius: 6px;
 	}
 
 	.chronicle-markdown :global(hr) {

@@ -24,7 +24,7 @@ const scalar = (candidate: unknown) =>
 <style>
 	dt { font-weight: 600; margin-top: .5rem; }
 	dd { margin: .125rem 0 .25rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-	.json-group { border-left: 2px solid var(--border-color, #ddd); padding-left: .75rem; }
+	.json-group { border-left: 1px solid var(--chronicle-border); padding-left: .75rem; }
 	ol { margin: .25rem 0; padding-left: 1.5rem; }
 	.null-value { opacity: .65; font-style: italic; }
 </style>

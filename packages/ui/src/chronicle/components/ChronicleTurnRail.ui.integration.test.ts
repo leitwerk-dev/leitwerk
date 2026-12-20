@@ -16,6 +16,7 @@ function setup(
 	activeAnchorId = "turn-4",
 	currentItem?: ChronicleSelectableItem,
 	outcomes: Record<string, string> = {},
+	questionRequests: ProcessDetailData["questionRequests"] = [],
 ) {
 	const railItems: ChronicleSelectableItem[] = [
 		"Implement",
@@ -48,6 +49,7 @@ function setup(
 			spine: ["Implement", "Review"],
 			nodes: [{ turnId: "Review", description: "Review" }],
 		},
+		questionRequests,
 		timeline: {
 			turns: railItems.map((_, index) => ({
 				id: `record-${index}`,
@@ -234,6 +236,30 @@ describe("turn rail current state", () => {
 		const upcoming = target.querySelector('[data-section="upcoming-turn"]');
 		expect(upcoming?.getAttribute("data-state")).toBe("pending");
 		expect(upcoming?.textContent).toContain("ReviewPending");
+	});
+
+	it("marks an in-progress turn with an open question as waiting for answers", async () => {
+		const { target } = setup("turn-4", undefined, {}, [
+			{
+				id: "question-1",
+				instanceId: "instance-1",
+				turnRecordId: "record-4",
+				toolCallId: "tool-1",
+				questions: [],
+				status: "open",
+				answers: null,
+				askedAt: "2026-09-10T12:05:00Z",
+				answeredAt: null,
+				answeredBy: null,
+				cancelledAt: null,
+			},
+		]);
+		await flush();
+		const current = target.querySelector('[data-rail-anchor-id="turn-4"]');
+		expect(current?.getAttribute("data-state")).toBe("waiting");
+		expect(current?.getAttribute("data-turn-status")).toBe("in_progress");
+		expect(current?.querySelector(".rail-detail")?.textContent).toContain("Waiting for answers");
+		expect(current?.getAttribute("aria-label")).toContain("Waiting for answers");
 	});
 
 	it("lists every mapped item and plans the next item", async () => {

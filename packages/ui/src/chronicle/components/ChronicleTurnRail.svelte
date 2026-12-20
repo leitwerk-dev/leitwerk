@@ -40,6 +40,13 @@ const rows = $derived(buildChronicleRailRows(railItems, detail?.timeline.turns))
 const records = $derived(
 	new Map(detail?.timeline.turns.map((record) => [record.id, record]) ?? []),
 );
+const openQuestionTurnRecordIds = $derived(
+	new Set(
+		(detail?.questionRequests ?? [])
+			.filter((request) => request.status === "open")
+			.map((request) => request.turnRecordId),
+	),
+);
 const upcomingTurn = $derived(
 	railItems.some((item) => item.kind === "turn" && item.status === "in_progress")
 		? (detail?.plannedNextTurn ?? null)
@@ -124,7 +131,12 @@ function handleGroupKeydown(event: KeyboardEvent, group: ChronicleRepeatedTurns)
 
 function itemState(item: ChronicleSelectableItem): string {
 	if (item.kind === "turn") {
-		if (item.status === "waiting") return "waiting";
+		if (
+			item.status === "waiting" ||
+			(item.status === "in_progress" && openQuestionTurnRecordIds.has(item.turnRecordId))
+		) {
+			return "waiting";
+		}
 		return item.status === "in_progress" ? "live" : item.isFailed ? "failed" : "completed";
 	}
 	if (item.kind === "terminal") return item.terminalStatus;
@@ -144,7 +156,14 @@ function itemDetail(item: ChronicleSelectableItem): string | null {
 	const decision =
 		item.tone === "operator_decision" ? formatOperatorDecisionLabel(record?.outcome) : null;
 	const completedLabel = decision ?? "Completed";
-	const label = state === "live" ? "In progress" : state === "failed" ? "Failed" : completedLabel;
+	const label =
+		item.status === "in_progress" && openQuestionTurnRecordIds.has(item.turnRecordId)
+			? "Waiting for answers"
+			: state === "live"
+				? "In progress"
+				: state === "failed"
+					? "Failed"
+					: completedLabel;
 	const { retry } = item;
 	return [
 		item.iteration ? formatChronicleIterationProgress(item.iteration) : null,
@@ -273,7 +292,6 @@ function groupElapsed(group: ChronicleRepeatedTurns): string | null {
 		min-width: 0;
 		min-height: 0;
 		padding: var(--space-xs) var(--space-sm) 0 0;
-		border-right: 1px solid var(--chronicle-border);
 		overflow: hidden;
 	}
 
@@ -385,7 +403,7 @@ function groupElapsed(group: ChronicleRepeatedTurns): string | null {
 
 	.rail-detail, .repeat-sequence, .repeat-meta {
 		color: var(--chronicle-text-muted);
-		font-size: 11px;
+		font-size: var(--type-label);
 		line-height: 1.5;
 	}
 
@@ -436,6 +454,7 @@ function groupElapsed(group: ChronicleRepeatedTurns): string | null {
 
 	.repeated-turns {
 		position: relative;
+		z-index: 2;
 		margin-block: var(--space-2xs);
 		padding-bottom: var(--space-2xs);
 	}
@@ -505,7 +524,7 @@ function groupElapsed(group: ChronicleRepeatedTurns): string | null {
 		padding: var(--space-xs) 0;
 		border-top: 1px solid var(--chronicle-border);
 		color: var(--chronicle-text-muted);
-		font-size: 11px;
+		font-size: var(--type-label);
 	}
 
 	.rail-help kbd {

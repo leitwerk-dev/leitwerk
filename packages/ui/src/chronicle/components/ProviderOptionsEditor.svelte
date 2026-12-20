@@ -119,7 +119,7 @@ $effect(() => {
 
 	input {
 		border: 1px solid var(--chronicle-border);
-		border-radius: 8px;
+		border-radius: var(--radius-sm);
 		padding: 9px 10px;
 		background: var(--chronicle-card-surface);
 		color: inherit;
@@ -128,11 +128,11 @@ $effect(() => {
 	.muted,
 	.error {
 		margin: 10px 0 0;
-		font-size: 0.82rem;
+		font-size: var(--type-body-sm);
 	}
 
 	.muted {
-		color: var(--chronicle-muted);
+		color: var(--chronicle-text-muted);
 	}
 
 	.error {

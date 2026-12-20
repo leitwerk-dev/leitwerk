@@ -2143,10 +2143,10 @@ describe("ProcessDetailPage", () => {
 		const { target } = await mountSubject(detail);
 		await flushUi();
 
-		expect(target.querySelector(".page-header h1")?.textContent).toBe(
-			"Generate Poem: Germany April 2026 or Cloud Software · Poem Creator",
+		expect(target.querySelector(".page-header h1")?.textContent?.trim()).toBe(
+			"Generate Poem: Germany April 2026 or Cloud Software",
 		);
-		expect(target.querySelector(".page-header-process-name")?.textContent).toBe("· Poem Creator");
+		expect(target.querySelector(".page-header-process-name")?.textContent).toBe("Poem Creator");
 	});
 
 	it("renders an issue reference as a shared external link", async () => {
@@ -3375,6 +3375,17 @@ describe("ProcessDetailPage", () => {
 		expect(request?.contains(document.activeElement)).toBe(false);
 	});
 
+	it("shows waiting for answers header status when a question request is open", async () => {
+		const { target } = await mountSubject(createQuestionRequestDetail());
+		await flushUi();
+
+		const status = target.querySelector<HTMLElement>(
+			'[data-section="process-header-status"][data-process-status="waiting"]',
+		);
+		expect(status).toBeTruthy();
+		expect(status?.textContent).toContain("Waiting for answers");
+	});
+
 	it.each([
 		"recorded",
 		"unavailable",
@@ -4148,7 +4159,7 @@ describe("ProcessDetailPage", () => {
 			?.click();
 		await flushUi();
 		Array.from(target.querySelectorAll<HTMLButtonElement>("button"))
-			.find((button) => button.textContent?.trim() === "Hide form")
+			.find((button) => button.textContent?.trim() === "Cancel")
 			?.click();
 		await flushUi();
 
@@ -5214,7 +5225,7 @@ describe("ProcessDetailPage", () => {
 		expect(terminalButton?.textContent).toContain("Completed");
 		expect(terminalCard).toBeTruthy();
 		expect(terminalCard?.id).toBe("chronicle-terminal-completed");
-		expect(terminalCard?.textContent).toContain("Final state");
+		expect(terminalCard?.textContent).toContain("All planned work for this process is finished.");
 		expect(terminalCard?.textContent).toContain("Completed · 1m ago");
 		expect(turnButton?.dataset.active).toBe("false");
 		expect(terminalButton?.dataset.active).toBe("true");

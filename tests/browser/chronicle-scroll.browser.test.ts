@@ -1323,6 +1323,7 @@ test.describe("chronicle scroll behavior", () => {
 			const liveTail = page.locator('[data-section="live-tail"][data-turn-id="review_poem_draft"]');
 			await expect(liveTail).toBeVisible();
 			await wheelToBoundary(page, chronicleScroll, "bottom", 50, "top");
+			await waitForScrollToSettle(chronicleScroll);
 			await expect(liveTail).toBeInViewport();
 			await expect(
 				page.locator('[data-section="live-tail"] [data-section="reasoning-timeline"]'),
