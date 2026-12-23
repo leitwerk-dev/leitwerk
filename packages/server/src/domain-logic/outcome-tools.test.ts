@@ -161,7 +161,8 @@ describe("turn-outcomes", () => {
 			[{ summary: "" }, "summary_required"],
 			[{ summary: "Done" }, undefined],
 			[{ summary: "Done", changedProjects: undefined }, undefined],
-			[{ summary: "Done", changedProjects: null }, "invalid_changed_projects"],
+			[{ summary: "Done", changedProjects: null }, undefined],
+			[{ summary: null }, "invalid_summary"],
 			[{ summary: "Done", extra: true }, "unknown_parameter"],
 		] as const)("validates parameter presence and unknown keys: %j", (params, code) => {
 			expect(

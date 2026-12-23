@@ -777,6 +777,8 @@ export interface ProcessTurnBinding<TTurn = TurnDefinition> {
 		actions: readonly HumanTurnActionView[];
 		externalTriggers: readonly HumanTurnExternalTrigger[];
 	};
+	/** Operator recovery actions exposed when this turn is parked in `error`. @internal */
+	readonly errorActions?: readonly HumanTurnActionView[];
 }
 
 /** @public */

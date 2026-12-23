@@ -554,7 +554,20 @@ export function createGitLabMaintenance(
 							projectKey: binding.projectKey,
 							observationKey: observationKey(observation),
 						};
-						// A superseded CI repair can recover before fetching or acknowledging feedback.
+						let unresolvedFeedback: GitLabFeedback[] | undefined;
+						const loadUnresolvedFeedback = async () => {
+							if (unresolvedFeedback !== undefined) return unresolvedFeedback;
+							unresolvedFeedback =
+								"feedback" in observation
+									? ((observation.feedback as GitLabFeedback[]) ?? [])
+									: await client.listMergeRequestFeedback(
+											binding.projectId,
+											binding.iid,
+											ctx.signal,
+										);
+							return unresolvedFeedback;
+						};
+						// A superseded CI, feedback, or conflict repair can recover before acknowledging new feedback.
 						if (
 							eligible &&
 							fresh.lifecycleStatus === "error" &&
@@ -568,9 +581,19 @@ export function createGitLabMaintenance(
 								failure.startRecordId === fresh.currentExecution.id &&
 								failure.turnId === fresh.selectedTurnId
 							) {
-								const recovery = policy.recoverParked(ctx, binding, boundObservation, failure);
+								const feedbackForRecovery = await loadUnresolvedFeedback();
+								const recoveryObservation = {
+									...boundObservation,
+									feedback: feedbackForRecovery,
+								};
+								const recovery = policy.recoverParked(ctx, binding, recoveryObservation, failure);
 								if (recovery) {
-									record.observation = boundObservation;
+									record.observation = recoveryObservation;
+									record.pendingFeedback = pendingGitLabFeedback(
+										feedbackForRecovery,
+										Math.max(record.cursor, settings.cursor ?? 0),
+										settings.since,
+									);
 									const recovered = await observe(fresh, {
 										projectsJson: JSON.stringify(ctx.projects),
 										metadata: {
@@ -592,13 +615,7 @@ export function createGitLabMaintenance(
 						}
 						const feedback = eligible
 							? pendingGitLabFeedback(
-									"feedback" in observation
-										? ((observation.feedback as GitLabFeedback[]) ?? [])
-										: await client.listMergeRequestFeedback(
-												binding.projectId,
-												binding.iid,
-												ctx.signal,
-											),
+									await loadUnresolvedFeedback(),
 									Math.max(record.cursor, settings.cursor ?? 0),
 									settings.since,
 								)

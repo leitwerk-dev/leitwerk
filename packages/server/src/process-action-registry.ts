@@ -112,18 +112,21 @@ export interface ProcessActionRegistry {
 	): ProcessContextData;
 	resolveTurnScopedAction(
 		processId: string,
-		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
+		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson"> &
+			Partial<Pick<ProcessInstance, "lifecycleStatus">>,
 		actionId: string,
 		source: ProcessActionExecutionSource,
 	): ResolvedTurnScopedAction | null;
 	resolveActionPreview(
 		processId: string,
-		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
+		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson"> &
+			Partial<Pick<ProcessInstance, "lifecycleStatus">>,
 		actionId: string,
 	): ResolvedActionPreview | null;
 	resolveActionScheduling(
 		processId: string,
-		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
+		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson"> &
+			Partial<Pick<ProcessInstance, "lifecycleStatus">>,
 		actionId: string,
 	): ResolvedActionScheduling | null;
 }
@@ -307,7 +310,11 @@ export function buildProcessActionRegistry({
 
 		isTurnScopedAction(processId, actionId) {
 			for (const turn of processes.get(processId)?.turns.values() ?? []) {
-				if (turn.humanView?.actions.some((action) => action.actionId === actionId)) return true;
+				if (
+					turn.humanView?.actions.some((action) => action.actionId === actionId) ||
+					turn.errorActions?.some((action) => action.actionId === actionId)
+				)
+					return true;
 			}
 			return false;
 		},
@@ -315,9 +322,11 @@ export function buildProcessActionRegistry({
 		listVisibleActions(processId, process) {
 			const definition = processes.get(processId);
 			const turn = selectedTurn(definition, process.selectedTurnId);
-			if (!definition || !turn?.humanView) return [];
+			const turnActions =
+				process.lifecycleStatus === "error" ? turn?.errorActions : turn?.humanView?.actions;
+			if (!definition || !turn || !turnActions?.length) return [];
 			const visible: VisibleProcessActionSummary[] = [];
-			for (const turnAction of turn.humanView.actions) {
+			for (const turnAction of turnActions) {
 				const action = definition.server.actions.get(turnAction.actionId);
 				if (!action) continue;
 				visible.push({
@@ -347,7 +356,19 @@ export function buildProcessActionRegistry({
 		resolveTurnScopedAction(processId, process, actionId, source) {
 			const turnId = process.selectedTurnId;
 			const turn = selectedTurn(processes.get(processId), turnId);
-			if (!turnId || turn?.definition.kind !== "human" || !turn.humanView) return null;
+			if (!turnId || !turn) return null;
+			if (process.lifecycleStatus === "error" && source !== "external") {
+				const errorAction = turn.errorActions?.find((candidate) => candidate.actionId === actionId);
+				if (!errorAction) return null;
+				return {
+					turnId,
+					semanticEntryRefKey: null,
+					acceptanceState: errorAction.acceptanceState,
+					kind: "ui_human_action",
+					turnType: "human",
+				};
+			}
+			if (turn.definition.kind !== "human" || !turn.humanView) return null;
 			const action = turn.humanView.actions.find((candidate) => candidate.actionId === actionId);
 			if (!action) return null;
 			const common = {
@@ -372,13 +393,16 @@ export function buildProcessActionRegistry({
 		resolveActionPreview(processId, process, actionId) {
 			const definition = processes.get(processId);
 			const turn = selectedTurn(definition, process.selectedTurnId);
-			const visible = turn?.humanView?.actions.find((candidate) => candidate.actionId === actionId);
+			const turnActions =
+				process.lifecycleStatus === "error" ? turn?.errorActions : turn?.humanView?.actions;
+			const visible = turnActions?.find((candidate) => candidate.actionId === actionId);
 			return resolveActionTarget(
 				actionPreview(visible, definition?.server.actions.get(actionId)),
 				turn,
 			);
 		},
 		resolveActionScheduling(processId, process, actionId) {
+			if (process.lifecycleStatus === "error") return null;
 			const definition = processes.get(processId);
 			const action = definition?.server.actions.get(actionId);
 			if (action?.executionMode === "side_effect") return null;

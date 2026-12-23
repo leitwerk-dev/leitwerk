@@ -64,6 +64,24 @@ export function outcomeParameterSchema(spec: OutcomeToolParameterSpec): OutcomeT
 	};
 }
 
+/** Wrap an optional parameter schema so strict-schema models can pass null. */
+function nullableParameterSchema(spec: OutcomeToolParameterSpec): OutcomeToolArrayItemSpec {
+	const schema = outcomeParameterSchema(spec);
+	if (spec.required) return schema;
+	const { description, ...inner } = schema;
+	if (inner.anyOf) {
+		if (inner.anyOf.some((variant) => variant.type === "null")) return schema;
+		return {
+			...(description !== undefined ? { description } : {}),
+			anyOf: [...inner.anyOf, { type: "null" }],
+		};
+	}
+	return {
+		...(description !== undefined ? { description } : {}),
+		anyOf: [inner, { type: "null" }],
+	};
+}
+
 /** Compile and check a model-facing object schema. @public */
 export function compileOutcomeParameters(
 	parameters: Record<string, OutcomeToolParameterSpec>,
@@ -72,7 +90,7 @@ export function compileOutcomeParameters(
 	const schema: OutcomeToolArrayItemSpec = {
 		type: "object",
 		properties: Object.fromEntries(
-			Object.entries(parameters).map(([name, spec]) => [name, outcomeParameterSchema(spec)]),
+			Object.entries(parameters).map(([name, spec]) => [name, nullableParameterSchema(spec)]),
 		),
 		required: Object.keys(parameters).filter((name) => parameters[name].required),
 		additionalProperties: false,
@@ -110,7 +128,7 @@ export function assertOutcomeSchema(
 		});
 		return;
 	}
-	if (!["string", "number", "boolean", "object", "array"].includes(schema.type ?? ""))
+	if (!["string", "number", "boolean", "object", "array", "null"].includes(schema.type ?? ""))
 		fail("unsupported or missing type");
 	for (const [key, type] of [
 		["minLength", "string"],
@@ -241,6 +259,9 @@ export function validateOutcomeValue(
 			),
 		];
 	}
+	if (schema.type === "null") {
+		return value === null ? [] : error("type", "expected null");
+	}
 	if (typeof value !== schema.type || (typeof value === "number" && !Number.isFinite(value)))
 		return error("type", `expected ${schema.type === "number" ? "a finite number" : schema.type}`);
 	if (typeof value === "string") {
@@ -278,6 +299,7 @@ export function validateOutcomeParameters(
 		const requiredCode = spec.requiredErrorCode ?? `${snakeCase(key)}_required`;
 		if (
 			item === undefined ||
+			(item === null && !spec.required) ||
 			(spec.type === "string" && typeof item === "string" && !item.trim() && spec.required)
 		) {
 			if (spec.required)
@@ -315,6 +337,23 @@ export function validateOutcomeParameters(
 		);
 	}
 	return issues;
+}
+
+/** Drop null values supplied for optional parameters before semantic validation or effect execution. @internal */
+export function stripNullOptionalOutcomeParameters(
+	parameters: Record<string, OutcomeToolParameterSpec>,
+	args: Record<string, unknown>,
+): Record<string, unknown> {
+	let changed = false;
+	const normalized: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(args)) {
+		if (value === null && Object.hasOwn(parameters, key) && !parameters[key]?.required) {
+			changed = true;
+			continue;
+		}
+		normalized[key] = value;
+	}
+	return changed ? normalized : args;
 }
 
 /** Include injected Markdown only for the model call, not terminal params. @internal */

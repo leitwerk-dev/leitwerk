@@ -1223,8 +1223,15 @@ export function createRepositoryChangePublication<P>(
 				? originFor(state) === "ci"
 				: originFor(state) === "feedback" && remote(state).feedbackIds.length > 0);
 		const readTitleChange = (raw: unknown, state: RepositoryChangeState) => {
-			if (raw === undefined) return undefined;
+			if (raw === undefined || raw === null) return undefined;
 			const value = asUnknownRecord(raw);
+			if (
+				value &&
+				value.expectedTitle === "" &&
+				value.title === "" &&
+				(value.feedbackNoteId === undefined || value.feedbackNoteId === 0)
+			)
+				return undefined;
 			if (
 				!canChangeTitle(state) ||
 				typeof value?.expectedTitle !== "string" ||
@@ -1232,7 +1239,9 @@ export function createRepositoryChangePublication<P>(
 				!titleChangeMatches(remote(state), kind, value.feedbackNoteId)
 			)
 				throw new Error(
-					"Provide a valid single-line title and, for review feedback, the note requesting it",
+					kind === "feedback"
+						? "titleChange: omit titleChange (or pass null) unless a review note explicitly requests renaming the MR; otherwise provide expectedTitle, a valid single-line title, and the requesting feedbackNoteId"
+						: "titleChange: omit titleChange (or pass null) unless CI evidence requires renaming the MR; otherwise provide expectedTitle and a valid single-line title",
 				);
 			return {
 				expectedTitle: value.expectedTitle,
@@ -1251,20 +1260,22 @@ export function createRepositoryChangePublication<P>(
 			outcome: string,
 			value: unknown,
 		) => {
-			if (value === undefined) return undefined;
+			if (value === undefined || value === null) return undefined;
 			if (
 				!canRequestHistoryRewrite(state, outcome) ||
 				typeof value !== "number" ||
 				!matchesHistoryRewriteNote(remote(state), value)
 			)
-				throw new Error("Cite an active feedback note requesting the commit-message rewrite");
+				throw new Error(
+					"historyRewriteNoteId: Cite an active feedback note requesting the commit-message rewrite, or omit/pass null",
+				);
 			return value;
 		};
 		const readMetadata = (state: RepositoryChangeState, raw: unknown) => {
 			const args = asUnknownRecord(raw);
 			const value = args?.commitMessage;
 			const commitMessage =
-				value === undefined ? undefined : normalizeGeneratedCommitMessage(value);
+				value === undefined || value === null ? undefined : normalizeGeneratedCommitMessage(value);
 			const titleChange = readTitleChange(args?.titleChange, state);
 			return {
 				...(commitMessage !== undefined ? { commitMessage } : {}),
@@ -1384,7 +1395,8 @@ export function createRepositoryChangePublication<P>(
 						if (kind === "feedback") properties.feedbackNoteId = { type: "number" };
 						parameters.titleChange = {
 							type: "object",
-							description: "Explicitly requested change to the current MR title",
+							description:
+								"Explicitly requested change to the current MR title; omit or pass null when no title change is requested",
 							properties,
 							requiredProperties: Object.keys(properties),
 							additionalProperties: false,
@@ -1518,6 +1530,22 @@ export function createRepositoryChangePublication<P>(
 				return [];
 			},
 			turnResultMarkdown: requiredOutcomeMarkdown,
+			errorActions: {
+				resume_waiting: {
+					label: "Resume waiting",
+					description: "Clear the pending repair and return to watching the pull request",
+					acceptanceState: "accepted",
+					to: ids.deliver,
+					effect: ({ ctx }) => ({
+						state: patchRemote(ctx.state, {
+							repairPending: false,
+							feedbackIds: [],
+							conflict: null,
+							delivery: { adjustment: null },
+						}),
+					}),
+				},
+			},
 			outcomes: {
 				changes_ready: revisionOutcome("changes_ready", "Repository changes are ready to publish"),
 				no_changes: revisionOutcome("no_changes", "No repository change is required"),

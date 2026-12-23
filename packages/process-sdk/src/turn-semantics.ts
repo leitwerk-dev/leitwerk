@@ -301,6 +301,22 @@ export function validateLlmTurnDefinition<
 	errors.push(...validateOutcomeToolParameters("LLM", turnId, declaredOutcomes, turnDef));
 	errors.push(...validateMappedTurn(turnId, turnDef));
 	errors.push(...validateExternalActions("LLM", turnId, turnDef.externalActions));
+	for (const [actionId, action] of Object.entries(turnDef.errorActions ?? {})) {
+		if (!actionId.trim()) errors.push(`LLM turn '${turnId}' has an empty error action id`);
+		if (!action.label?.trim())
+			errors.push(`LLM turn '${turnId}' error action '${actionId}' must declare a label`);
+		if (!action.acceptanceState) {
+			errors.push(
+				`LLM turn '${turnId}' is missing an acceptance state for error action '${actionId}'`,
+			);
+		}
+		errors.push(
+			...validateProcessActionPreviewDefinition(
+				action.preview,
+				`LLM turn '${turnId}' error action '${actionId}' preview`,
+			),
+		);
+	}
 	if (Object.keys(turnDef.externalActions ?? {}).length && !turnDef.waitFor)
 		errors.push(`LLM turn '${turnId}' external actions require waitFor`);
 

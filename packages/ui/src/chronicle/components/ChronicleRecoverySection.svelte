@@ -1,5 +1,5 @@
 <script lang="ts">
-import type { ModelProfileOptionSummary } from "@leitwerk-dev/protocol";
+import type { ModelProfileOptionSummary, ProcessActionSummary } from "@leitwerk-dev/protocol";
 import { recoveryModelSelection } from "../lib/recovery-model.js";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 import ChronicleFailureMessage from "./ChronicleFailureMessage.svelte";
@@ -22,6 +22,9 @@ interface Props {
 	continuePrompt?: string;
 	retryBusy?: boolean;
 	retryError?: string | null;
+	recoveryActions?: readonly ProcessActionSummary[];
+	actionBusyId?: string | null;
+	actionError?: string | null;
 	modelProfiles?: readonly ModelProfileOptionSummary[];
 	defaultModelProfileId?: string | null;
 	inheritedModelProfileId?: string | null;
@@ -34,6 +37,7 @@ interface Props {
 		nextTurnModelProfileId?: string | null,
 		providerOptions?: Readonly<Record<string, string>>,
 	) => void;
+	onAction?: (action: ProcessActionSummary) => void;
 }
 
 let {
@@ -53,18 +57,22 @@ let {
 	continuePrompt = "",
 	retryBusy = false,
 	retryError = null,
+	recoveryActions = [],
+	actionBusyId = null,
+	actionError = null,
 	modelProfiles = [],
 	defaultModelProfileId = null,
 	inheritedModelProfileId = null,
 	onContinue,
 	onRetry,
+	onAction,
 }: Props = $props();
 
 let continuePromptDraft = $state((() => continuePrompt)());
 let modelProfileDraft = $state<string | null | undefined>(undefined);
 let providerOptionsDraft = $state<Record<string, string> | undefined>(undefined);
 
-const controlsBusy = $derived(continueBusy || retryBusy);
+const controlsBusy = $derived(continueBusy || retryBusy || actionBusyId !== null);
 const continuePromptValid = $derived(continuePromptDraft.trim().length > 0);
 const selectedModelUsable = $derived(
 	recoveryModelSelection(
@@ -112,6 +120,11 @@ let optionsExpanded = $state(false);
    <button type="button" class="recovery-button" data-action="retry-failed-turn" data-turn-record-id={turnRecordId} data-pressable="true" disabled={controlsBusy || !selectedModelUsable} onclick={() => onRetry(modelProfileDraft, providerOptionsDraft)}>
     {retryBusy ? "Retrying failed turn…" : "Retry failed turn"}
    </button>
+   {#each recoveryActions as action (action.id)}
+    <button type="button" class="recovery-button" data-action={action.id} data-pressable="true" title={action.description ?? undefined} disabled={controlsBusy} onclick={() => onAction?.(action)}>
+     {actionBusyId === action.id ? `${action.label}…` : action.label}
+    </button>
+   {/each}
    {#if supportsModelOverride}
     <button type="button" class="recovery-button options-toggle" data-action="toggle-retry-options" aria-expanded={optionsExpanded} aria-controls={`retry-options-${turnRecordId}`} disabled={controlsBusy} onclick={() => optionsExpanded = !optionsExpanded}>
      Retry options
@@ -138,10 +151,11 @@ let optionsExpanded = $state(false);
   </div>
  {/if}
 
- {#if continueError || retryError}
+ {#if continueError || retryError || actionError}
   <div class="recovery-errors">
    {#if continueError}<p class="recovery-error" role="alert">{continueError}</p>{/if}
    {#if retryError}<p class="recovery-error" role="alert">{retryError}</p>{/if}
+   {#if actionError}<p class="recovery-error" role="alert">{actionError}</p>{/if}
   </div>
  {/if}
 </section>

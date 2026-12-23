@@ -353,12 +353,20 @@ export async function runMissingToolRecovery<TOutcome extends string>(input: {
 		);
 		const nextRecovery = input.toolSession.resolveMissingToolRecovery(finalAttempt.completionState);
 		if (!nextRecovery) return { finalAttempt };
-		unchangedRejections =
+		const sameRejection =
 			recovery.rejectedOutcome &&
-			JSON.stringify(recovery.rejectedOutcome) === JSON.stringify(nextRecovery.rejectedOutcome)
-				? unchangedRejections + 1
-				: 0;
-		recovery = nextRecovery;
+			nextRecovery.rejectedOutcome &&
+			recovery.rejectedOutcome.outcome === nextRecovery.rejectedOutcome.outcome &&
+			JSON.stringify(recovery.rejectedOutcome.errors) ===
+				JSON.stringify(nextRecovery.rejectedOutcome.errors);
+		unchangedRejections = sameRejection ? unchangedRejections + 1 : 0;
+		recovery =
+			unchangedRejections > 0 && nextRecovery.rejectedOutcome
+				? {
+						...nextRecovery,
+						rejectedOutcome: { ...nextRecovery.rejectedOutcome, repeatedUnchanged: true },
+					}
+				: nextRecovery;
 		recoveryContext = input.toolSession.buildRecoveryContext(recovery);
 		description = input.toolSession.describeRecovery(recovery);
 		if (unchangedRejections >= 2) break;

@@ -199,6 +199,62 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 			};
 		},
 		recoverParked(ctx, binding, observed, failure) {
+			const key = binding.projectKey;
+			const value = current(ctx, key);
+			const p = params(ctx, key);
+			if (publicationFinished(value) || observed.mr.state !== "opened") return null;
+
+			if (failure.turnId === adapter.ids.feedback) {
+				assertGitLabBranchBinding(observed.mr, binding.projectId, p);
+				const headChanged = observed.mr.sha !== value.headSha;
+				if (value.feedbackIds.length > 0 && Array.isArray(observed.feedback)) {
+					const unresolvedIds = new Set(observed.feedback.map((note) => note.id));
+					if (value.feedbackIds.some((item) => unresolvedIds.has(item.id))) return null;
+					const conversationCursor = Math.max(
+						value.conversationCursor,
+						...value.feedbackIds
+							.filter((item) => item.kind === "conversation")
+							.map((item) => item.id),
+					);
+					const inlineCursor = Math.max(
+						value.inlineCursor,
+						...value.feedbackIds.filter((item) => item.kind === "inline").map((item) => item.id),
+					);
+					const pipeline = gitlabPublicationPipeline(observed);
+					return {
+						state: patch(ctx, key, {
+							...(headChanged ? adoptRemoteHead(value, observed.mr.sha) : {}),
+							conversationCursor,
+							inlineCursor,
+							feedbackIds: [],
+							repairPending: false,
+							delivery: { ...value.delivery, adjustment: null, feedbackResult: null },
+							pipeline,
+							observationKey: observed.observationKey,
+						}),
+						reason: `MR !${binding.iid} feedback was resolved externally; returned to watching`,
+					};
+				}
+				if (
+					value.feedbackIds.length === 0 &&
+					value.repairReason === "rebase" &&
+					!observed.mr.has_conflicts &&
+					!["conflict", "need_rebase"].includes(observed.mr.detailed_merge_status ?? "")
+				) {
+					return {
+						state: patch(ctx, key, {
+							...(headChanged ? adoptRemoteHead(value, observed.mr.sha) : {}),
+							conflict: null,
+							repairPending: false,
+							delivery: { ...value.delivery, adjustment: null },
+							observationKey: observed.observationKey,
+						}),
+						reason: `MR !${binding.iid} merge conflict was resolved externally; returned to watching`,
+					};
+				}
+				return null;
+			}
+
 			if (failure.turnId !== adapter.ids.ciRepair) return null;
 			const isSupersededFailure =
 				failure.failureCode === "preparation_superseded" ||
@@ -207,10 +263,6 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 						`Turn '${failure.turnId}' preparation failed: ${CI_FAILURE_SUPERSEDED_MESSAGE}`);
 			if (!isSupersededFailure) return null;
 
-			const key = binding.projectKey;
-			const value = current(ctx, key);
-			const p = params(ctx, key);
-			if (publicationFinished(value) || observed.mr.state !== "opened") return null;
 			assertGitLabBranchBinding(observed.mr, binding.projectId, p);
 
 			const pipeline = gitlabPublicationPipeline(observed);

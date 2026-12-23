@@ -237,3 +237,120 @@ it("leaves the attempt parked when the same pipeline is still failed or the fail
 		),
 	).toBeNull();
 });
+
+it("recovers a parked feedback repair once all tracked MR comments are resolved externally", () => {
+	const f = fixture({ cycles: 0 });
+	expect(
+		f.observe({
+			...f.observation,
+			feedback: [
+				{
+					id: 201,
+					discussionId: "disc-1",
+					body: "Please reformat this block",
+					author: "reviewer",
+					createdAt: new Date(0).toISOString(),
+				},
+				{
+					id: 202,
+					discussionId: "disc-2",
+					body: "Restore the previous indentation",
+					author: "reviewer",
+					createdAt: new Date(0).toISOString(),
+				},
+			],
+		}).action,
+	).toBe("maintenance_feedback");
+
+	const feedbackFailure = {
+		turnId: "revise_from_merge_request_feedback",
+		failureCode: "outcome_rejected" as const,
+		errorSummary: "rejected changes_ready submission",
+	};
+
+	// While any tracked discussion remains unresolved, stay parked.
+	expect(
+		f.recoverParked(
+			{
+				...f.observation,
+				feedback: [
+					{
+						id: 202,
+						discussionId: "disc-2",
+						body: "Restore the previous indentation",
+						author: "reviewer",
+						createdAt: new Date(0).toISOString(),
+					},
+				],
+			},
+			feedbackFailure,
+		),
+	).toBeNull();
+
+	// Once all tracked discussions are resolved and a human pushed a new head, unstick to watching.
+	const recovered = f.recoverParked(
+		{
+			...f.observation,
+			mr: { ...f.observation.mr, sha: "human-fix-sha" },
+			pipeline: { ...f.pipeline, id: 12, status: "success" },
+			feedback: [],
+		},
+		feedbackFailure,
+	);
+	expect(recovered).not.toBeNull();
+	expect(recovered?.reason).toContain("resolved externally");
+	expect(readPublicationState(recovered?.state ?? {}, "testPublication")).toMatchObject({
+		headSha: "human-fix-sha",
+		inlineCursor: 202,
+		feedbackIds: [],
+		repairPending: false,
+	});
+});
+
+it("recovers a parked rebase repair once merge conflicts are resolved externally", () => {
+	const f = fixture({ cycles: 0 });
+	const headSha = "a".repeat(40);
+	const targetSha = "b".repeat(40);
+	const rebasedSha = "c".repeat(40);
+	// Adopt a 40-char SHA first so conflict evidence passes SHA validation.
+	f.observe({ ...f.observation, mr: { ...f.observation.mr, sha: headSha }, pipeline: null });
+	expect(
+		f.observe({
+			...f.observation,
+			mr: {
+				...f.observation.mr,
+				sha: headSha,
+				has_conflicts: true,
+				detailed_merge_status: "conflict",
+			},
+			pipeline: null,
+			targetHead: targetSha,
+			targetIntegrated: false,
+		}).action,
+	).toBe("maintenance_conflict");
+
+	const recovered = f.recoverParked(
+		{
+			...f.observation,
+			mr: {
+				...f.observation.mr,
+				sha: rebasedSha,
+				has_conflicts: false,
+				detailed_merge_status: "mergeable",
+			},
+			feedback: [],
+		},
+		{
+			turnId: "revise_from_merge_request_feedback",
+			failureCode: "outcome_rejected",
+			errorSummary: "rejected submission",
+		},
+	);
+	expect(recovered).not.toBeNull();
+	expect(recovered?.reason).toContain("merge conflict was resolved externally");
+	expect(readPublicationState(recovered?.state ?? {}, "testPublication")).toMatchObject({
+		headSha: rebasedSha,
+		conflict: null,
+		repairPending: false,
+	});
+});

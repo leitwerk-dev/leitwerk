@@ -175,6 +175,9 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 				continuePrompt={recovery.defaultContinuePrompt}
 				retryBusy={actionsController.retryBusy}
 				retryError={actionsController.retryError}
+				recoveryActions={detail.actions}
+				actionBusyId={actionsController.actionBusyId}
+				actionError={actionsController.actionError}
 				modelProfiles={recoveryProfiles}
 				defaultModelProfileId={recoveryModel}
                 inheritedModelProfileId={inheritedRecoveryModel}
@@ -186,6 +189,7 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 						providerOptions,
 					)}
 				onRetry={actionsController.retryFailedTurn}
+				onAction={(action) => actionsController.submitActionDecision(action)}
 			/>
 		{/key}
 	{/if}

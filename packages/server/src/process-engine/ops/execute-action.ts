@@ -1,4 +1,4 @@
-import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
+import { FAILED_TURN_RECOVERY_METADATA_KEY, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import {
 	isLlmTurnDefinition,
 	type ProcessActionDefinition,
@@ -166,6 +166,15 @@ export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unk
 			return reject(plannedAction.code, plannedAction.error);
 		}
 		const { action, actionLabel, mutation, resolvedTurnAction } = plannedAction;
+		if (
+			ctx.process.lifecycleStatus === "error" &&
+			mutation.process.lifecycleStatus !== "error" &&
+			ctx.process.metadata?.[FAILED_TURN_RECOVERY_METADATA_KEY] !== undefined
+		) {
+			const nextMetadata = { ...(mutation.patch.metadata ?? ctx.process.metadata) };
+			delete nextMetadata[FAILED_TURN_RECOVERY_METADATA_KEY];
+			mutation.patch.metadata = nextMetadata;
+		}
 		let publishedFormField: { productName: string; markdown: string } | null = null;
 		try {
 			publishedFormField = resolvePublishedFormField(action, input.input);

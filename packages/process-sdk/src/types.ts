@@ -80,7 +80,7 @@ export type OutcomeToolParameterType = "string" | "number" | "array" | "boolean"
 
 /** JSON-schema-compatible value declaration nested below an outcome parameter. @public */
 export interface OutcomeToolArrayItemSpec {
-	type?: OutcomeToolParameterType;
+	type?: OutcomeToolParameterType | "null";
 	/** Alternatives; declare either type or a nonempty anyOf. @public */
 	anyOf?: readonly OutcomeToolArrayItemSpec[];
 	description?: string;
