@@ -163,10 +163,9 @@ the latest Jira labels decide whether `leitwerk-skip-simplification` skips both
 simplification turns. A failed lookup requires generic retry. The durable decision
 survives recovery; label changes after the pair starts do not interrupt it.
 
-Analysis uses this instruction for each checkout, labelling findings by repository:
-
-> Review all uncommitted changes in this repo: staged, unstaged, and untracked files. Analyze what could be simplified to reduce the number of lines.
-> Also look a bit around the current changes to identify points to save lines.
+The shared [coding workflow](../coding/README.md) limits both simplification
+turns to the implementation's own changes. Analysis reports findings by
+repository and file, prioritizing clarity over shorter code.
 
 Application consumes the durable findings and accepted plan, applies justified
 changes, preserves behavior, and reruns checks. Empty findings proceed normally.

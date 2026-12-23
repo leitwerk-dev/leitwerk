@@ -230,7 +230,10 @@ explain the policy and its launcher or source-label inputs. Applying simplificat
 rejoins commit-message generation as ordinary forward work.
 
 Implementation starts at the session root with the accepted plan, not a prior review branch.
-Simplification has a separate application turn consuming findings and plan. Multi-repository
+Simplification reviews only the implementation's own changes in each checkout.
+The application turn uses the findings and plan to make small changes for clarity,
+not to minimize line count. Both turns skip unrelated files and unrelated code
+within changed files. Multi-repository
 sessions use the workspace root and persist commit messages by project key.
 Before upgrading, finish or abort instances parked on removed plan-review,
 implementation-review, implementation-approval, or simplification-approval turns.
