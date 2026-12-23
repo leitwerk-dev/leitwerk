@@ -694,8 +694,10 @@ export interface CurrentStartupFailureEvidence {
 	/** @internal */ automaticRetry: AutomaticStartupRecoverySummary;
 }
 
-/** Server-verified evidence for the current failed LLM attempt before preparation or prompting. @internal */
+/** Server-verified evidence for the current accepted, failed LLM attempt. @internal */
 export interface CurrentTurnFailureEvidence {
+	/** Execution includes any evidence of preparation completing, prompting or a result. @internal */
+	phase: "preparation" | "execution";
 	/** @internal */ startRecordId: string;
 	/** @internal */ turnId: TurnId;
 	/** @internal */ errorSummary: string | null;

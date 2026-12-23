@@ -148,6 +148,7 @@ function fixture({
 		) {
 			const evidence: CurrentTurnFailureEvidence = {
 				startRecordId: "tsr_1",
+				phase: "preparation",
 				turnId: "repair_gitlab_pipeline",
 				errorSummary: "Turn 'repair_gitlab_pipeline' preparation superseded: stale",
 				failureCode: "preparation_superseded",
@@ -233,6 +234,12 @@ it("leaves the attempt parked when the same pipeline is still failed or the fail
 	expect(
 		f.recoverParked(
 			{ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "success" } },
+			{ phase: "execution" },
+		),
+	).toBeNull();
+	expect(
+		f.recoverParked(
+			{ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "success" } },
 			{ failureCode: null, errorSummary: "Preparation failed: 503 Service Unavailable" },
 		),
 	).toBeNull();
@@ -264,7 +271,8 @@ it("recovers a parked feedback repair once all tracked MR comments are resolved 
 
 	const feedbackFailure = {
 		turnId: "revise_from_merge_request_feedback",
-		failureCode: "outcome_rejected" as const,
+		phase: "execution" as const,
+		failureCode: null,
 		errorSummary: "rejected changes_ready submission",
 	};
 
@@ -342,7 +350,8 @@ it("recovers a parked rebase repair once merge conflicts are resolved externally
 		},
 		{
 			turnId: "revise_from_merge_request_feedback",
-			failureCode: "outcome_rejected",
+			phase: "execution",
+			failureCode: null,
 			errorSummary: "rejected submission",
 		},
 	);

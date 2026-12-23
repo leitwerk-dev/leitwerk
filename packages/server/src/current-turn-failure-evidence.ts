@@ -58,10 +58,30 @@ export function inspectCurrentTurnFailure(
 	)
 		return null;
 	const start = deps.turnStarts.getById(process.currentExecution.id);
-	if (!start || start.state.kind !== "accepted") return null;
-	const record = deps.turnRecords.getById(start.state.turnRecordId);
-	if (record?.status !== "failed" || record.turnType !== "llm" || record.resultPiEntryId !== null)
+	if (
+		start?.state.kind !== "accepted" ||
+		start.instanceId !== instanceId ||
+		start.turnId !== process.selectedTurnId
+	)
 		return null;
+	const record = deps.turnRecords.getById(start.state.turnRecordId);
+	if (
+		record?.status !== "failed" ||
+		record.turnType !== "llm" ||
+		record.instanceId !== instanceId ||
+		record.turnId !== start.turnId ||
+		record.turnStartRecordId !== start.id
+	)
+		return null;
+
+	const attempt = { startRecordId: start.id, turnId: record.turnId };
+	const executed = {
+		...attempt,
+		phase: "execution" as const,
+		failureCode: null,
+		errorSummary: record.errorSummary,
+	};
+	if (record.resultPiEntryId !== null) return executed;
 
 	const events = deps.events.listByInstanceTurnRecordEventTypes(instanceId, record.id, [
 		"turn_failed",
@@ -78,14 +98,14 @@ export function inspectCurrentTurnFailure(
 			event.eventType === "pi.stream.delta" ||
 			(event.eventType === "worker.trace" && data?.code === "turn.prompt_started")
 		)
-			return null;
+			return executed;
 	}
 
 	const { failureCode, errorSummary } = failedEventData ?? {};
 
 	return {
-		startRecordId: start.id,
-		turnId: record.turnId,
+		...attempt,
+		phase: "preparation",
 		errorSummary: record.errorSummary ?? (typeof errorSummary === "string" ? errorSummary : null),
 		failureCode:
 			typeof failureCode === "string" && isTurnFailureCode(failureCode) ? failureCode : null,

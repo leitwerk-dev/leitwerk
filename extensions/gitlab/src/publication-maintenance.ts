@@ -255,7 +255,7 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 				return null;
 			}
 
-			if (failure.turnId !== adapter.ids.ciRepair) return null;
+			if (failure.turnId !== adapter.ids.ciRepair || failure.phase !== "preparation") return null;
 			const isSupersededFailure =
 				failure.failureCode === "preparation_superseded" ||
 				(failure.failureCode === null &&

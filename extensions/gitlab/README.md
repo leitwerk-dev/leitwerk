@@ -110,6 +110,13 @@ When using a movable HTTP listener, pass a browser origin callback as the
 third constructor argument. Issue and merge request links follow that listener.
 Existing projects keep the installation origin used for Settings and mappings.
 
+## Externally resolved repairs
+
+When a review repair fails, maintenance resumes watching the open merge request
+once all tracked comments are resolved. For a failed rebase, it waits until
+GitLab reports no conflict. Both checks apply even if the model ran. Maintenance
+adopts the current source head without rerunning the repair or publishing changes.
+
 ## CI repair evidence
 
 Before prompting the repair model, GitLab change workflows reconcile the checkout,

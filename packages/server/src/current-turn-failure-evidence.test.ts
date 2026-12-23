@@ -51,7 +51,7 @@ describe("inspectCurrentTurnFailure", () => {
 		["turn.prepared", { data: {} }],
 		["worker.trace", { code: "turn.prompt_started" }],
 		["pi.stream.delta", {}],
-	])("rejects current failure evidence after %s", (eventType, data) => {
+	])("classifies the current failure as execution after %s", (eventType, data) => {
 		const deps = createOwnedTestDeps();
 		const process = deps.processes.create({
 			processId: "sample_process",
@@ -107,6 +107,7 @@ describe("inspectCurrentTurnFailure", () => {
 
 		expect(inspectCurrentTurnFailure(deps, process.id)).toEqual({
 			startRecordId: "tsr_1",
+			phase: "preparation",
 			turnId: "repair_turn",
 			errorSummary: "Turn 'repair_turn' preparation superseded: stale",
 			failureCode: "preparation_superseded",
@@ -118,6 +119,11 @@ describe("inspectCurrentTurnFailure", () => {
 			eventType,
 			data: { turnRecordId: "trn_1", ...data },
 		});
+		expect(inspectCurrentTurnFailure(deps, process.id)).toMatchObject({
+			phase: "execution",
+			failureCode: null,
+		});
+		deps.processes.update(process.id, { selectedTurnId: "different_turn" });
 		expect(inspectCurrentTurnFailure(deps, process.id)).toBeNull();
 	});
 
