@@ -1223,7 +1223,7 @@ export function createRepositoryChangePublication<P>(
 				? originFor(state) === "ci"
 				: originFor(state) === "feedback" && remote(state).feedbackIds.length > 0);
 		const readTitleChange = (raw: unknown, state: RepositoryChangeState) => {
-			if (raw === undefined || raw === null) return undefined;
+			if (raw === undefined) return undefined;
 			const value = asUnknownRecord(raw);
 			if (
 				value &&
@@ -1260,7 +1260,7 @@ export function createRepositoryChangePublication<P>(
 			outcome: string,
 			value: unknown,
 		) => {
-			if (value === undefined || value === null) return undefined;
+			if (value === undefined) return undefined;
 			if (
 				!canRequestHistoryRewrite(state, outcome) ||
 				typeof value !== "number" ||
@@ -1275,7 +1275,7 @@ export function createRepositoryChangePublication<P>(
 			const args = asUnknownRecord(raw);
 			const value = args?.commitMessage;
 			const commitMessage =
-				value === undefined || value === null ? undefined : normalizeGeneratedCommitMessage(value);
+				value === undefined ? undefined : normalizeGeneratedCommitMessage(value);
 			const titleChange = readTitleChange(args?.titleChange, state);
 			return {
 				...(commitMessage !== undefined ? { commitMessage } : {}),
@@ -1531,20 +1531,7 @@ export function createRepositoryChangePublication<P>(
 			},
 			turnResultMarkdown: requiredOutcomeMarkdown,
 			errorActions: {
-				resume_waiting: {
-					label: "Resume waiting",
-					description: "Clear the pending repair and return to watching the pull request",
-					acceptanceState: "accepted",
-					to: ids.deliver,
-					effect: ({ ctx }) => ({
-						state: patchRemote(ctx.state, {
-							repairPending: false,
-							feedbackIds: [],
-							conflict: null,
-							delivery: { adjustment: null },
-						}),
-					}),
-				},
+				resume_waiting: resumeWaitingAction,
 			},
 			outcomes: {
 				changes_ready: revisionOutcome("changes_ready", "Repository changes are ready to publish"),
@@ -1560,6 +1547,22 @@ export function createRepositoryChangePublication<P>(
 			},
 		});
 	}
+	const resumeWaitingAction = {
+		label: "Resume waiting",
+		description: "Clear the pending repair and return to watching the pull request",
+		acceptanceState: "accepted" as const,
+		to: ids.deliver,
+		effect: ({ ctx }: { ctx: { state: RepositoryChangeState } }) => ({
+			state: patchRemote(ctx.state, {
+				repairPending: false,
+				feedbackIds: [],
+				conflict: null,
+				reconciliationRequired: false,
+				reconciliationCycles: 0,
+				delivery: { adjustment: null, feedbackResult: null },
+			}),
+		}),
+	};
 	const operator = humanTurn<P, RepositoryChangeState>({
 		description: "Repository repair needs operator action",
 		operatorAttention: "required",
@@ -1579,18 +1582,7 @@ export function createRepositoryChangePublication<P>(
 						? "feedback"
 						: "ci",
 			},
-			resume_waiting: {
-				label: "Resume waiting",
-				acceptanceState: "accepted",
-				to: ids.deliver,
-				effect: ({ ctx }) => ({
-					state: patchRemote(ctx.state, {
-						repairPending: false,
-						feedbackIds: [],
-						delivery: { adjustment: null },
-					}),
-				}),
-			},
+			resume_waiting: resumeWaitingAction,
 			abort: { label: "Abort process", acceptanceState: "neutral", lifecycleStatus: "aborted" },
 		},
 	});

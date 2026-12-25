@@ -64,7 +64,7 @@ export function outcomeParameterSchema(spec: OutcomeToolParameterSpec): OutcomeT
 	};
 }
 
-/** Wrap an optional parameter schema so strict-schema models can pass null. */
+/** Wrap an optional parameter schema so non-strict tools accept null from models/gateways that emit null for omitted optional fields. */
 function nullableParameterSchema(spec: OutcomeToolParameterSpec): OutcomeToolArrayItemSpec {
 	const schema = outcomeParameterSchema(spec);
 	if (spec.required) return schema;

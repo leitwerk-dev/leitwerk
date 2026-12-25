@@ -189,6 +189,8 @@ Actions arm only while the process durably waits, including during readiness che
 
 Use `waitFor` to check readiness before worker allocation. Declare `modelRequirements` on the process or an LLM turn to restrict profiles, capabilities, and labels. Operator requirements can only narrow those choices. Empty profile allowlists, empty `any_of` clauses, and requirements on non-LLM turns are invalid. See [model policy](../admin/models.md#classification-and-requirements).
 
+An LLM turn may declare `errorActions` to expose operator recovery actions while parked in `lifecycleStatus: "error"`. Each entry uses the same label, description, `acceptanceState`, routing, and `effect` fields as a human turn action, without `form`, `externalTriggers`, or `schedulable`. These actions are visible only during `error` and are never schedulable. Moving out of `error` via an error action clears persisted retry and continuation metadata (including `failedTurnRecovery`).
+
 ### LLM branch and context modes
 
 `llmTurn` defaults to `branchType: "primary"`, `context: "fresh"`, and no built-in tools. Set `availableTools` for Pi tools and `integrationTools` for server-owned tools.

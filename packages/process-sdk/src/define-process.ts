@@ -339,7 +339,14 @@ export interface LlmTurnDefinition<
 	/** External events armed while this LLM turn is selected and waiting. @public */
 	externalActions?: Record<string, ProcessHumanTurnExternalActionSpec<TParams, TState>>;
 	/** Operator recovery actions exposed when this turn is parked in `error`. @public */
-	errorActions?: Record<string, ProcessHumanTurnActionSpec<TParams, TState>>;
+	errorActions?: Record<
+		string,
+		ProcessHumanTurnActionSpec<TParams, TState> extends infer Spec
+			? Spec extends unknown
+				? Omit<Spec, "form" | "externalTriggers" | "schedulable">
+				: never
+			: never
+	>;
 	/** Code-defined model policy purpose. Purpose selections cannot be overridden per launch/action. @internal */
 	modelPurpose?: LlmModelPurpose;
 	/** Static restrictions applied in addition to process and operator policy. @public */
@@ -907,6 +914,7 @@ function validateActionPrimaryPrompt(
 	turnId: TurnId,
 	actionId: string,
 	action: { form?: FormDefinition },
+	turnKindLabel = "Human",
 ): void {
 	const fields = action.form?.fields ?? [];
 	const textualFields = fields.filter(
@@ -915,17 +923,17 @@ function validateActionPrimaryPrompt(
 	const primaryPrompts = fields.filter((field) => field.primaryPrompt);
 	if (primaryPrompts.some((field) => field.kind !== "text" && field.kind !== "textarea")) {
 		throw new Error(
-			`Human turn '${turnId}' action '${actionId}' primary prompt must be a text or textarea field`,
+			`${turnKindLabel} turn '${turnId}' action '${actionId}' primary prompt must be a text or textarea field`,
 		);
 	}
 	if (primaryPrompts.length > 1) {
 		throw new Error(
-			`Human turn '${turnId}' action '${actionId}' must declare at most one primary prompt`,
+			`${turnKindLabel} turn '${turnId}' action '${actionId}' must declare at most one primary prompt`,
 		);
 	}
 	if (textualFields.length > 0 && primaryPrompts.length === 0) {
 		throw new Error(
-			`Human turn '${turnId}' action '${actionId}' with textual fields must declare a primary prompt`,
+			`${turnKindLabel} turn '${turnId}' action '${actionId}' with textual fields must declare a primary prompt`,
 		);
 	}
 }
@@ -936,6 +944,7 @@ function compileDeclaredTurnActions<TParams, TState>(input: {
 	knownTurnIds: ReadonlySet<TurnId>;
 	actionUses: Map<string, CompiledActionUse<TParams, TState>[]>;
 	actionIdByTrigger?: Map<string, string>;
+	turnKindLabel?: string;
 }): {
 	actions: HumanTurnActionView[];
 	externalTriggers: HumanTurnExternalTrigger[];
@@ -946,7 +955,7 @@ function compileDeclaredTurnActions<TParams, TState>(input: {
 	const transitions: ProcessTurnTransition[] = [];
 	const actionIdByTrigger = input.actionIdByTrigger ?? new Map<string, string>();
 	compileDeclarations(Object.entries(input.actions), ([actionId, actionSpec]) => {
-		validateActionPrimaryPrompt(input.turnId, actionId, actionSpec);
+		validateActionPrimaryPrompt(input.turnId, actionId, actionSpec, input.turnKindLabel);
 		const resolved = resolveActionRouting({
 			turnId: input.turnId,
 			actionId,
@@ -1304,6 +1313,7 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 							actions: turnSpec.errorActions,
 							knownTurnIds,
 							actionUses,
+							turnKindLabel: "LLM",
 						})
 					: null;
 			turns.set(turnId, {

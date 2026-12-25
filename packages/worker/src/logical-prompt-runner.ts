@@ -360,14 +360,10 @@ export async function runMissingToolRecovery<TOutcome extends string>(input: {
 			JSON.stringify(recovery.rejectedOutcome.errors) ===
 				JSON.stringify(nextRecovery.rejectedOutcome.errors);
 		unchangedRejections = sameRejection ? unchangedRejections + 1 : 0;
-		recovery =
-			unchangedRejections > 0 && nextRecovery.rejectedOutcome
-				? {
-						...nextRecovery,
-						rejectedOutcome: { ...nextRecovery.rejectedOutcome, repeatedUnchanged: true },
-					}
-				: nextRecovery;
-		recoveryContext = input.toolSession.buildRecoveryContext(recovery);
+		recovery = nextRecovery;
+		recoveryContext = input.toolSession.buildRecoveryContext(recovery, {
+			repeatedRejection: unchangedRejections > 0 && Boolean(nextRecovery.rejectedOutcome),
+		});
 		description = input.toolSession.describeRecovery(recovery);
 		if (unchangedRejections >= 2) break;
 	}

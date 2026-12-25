@@ -1,5 +1,9 @@
 <script lang="ts">
-import type { ModelProfileOptionSummary, StartupRecoverySummary } from "@leitwerk-dev/protocol";
+import type {
+	ModelProfileOptionSummary,
+	ProcessActionSummary,
+	StartupRecoverySummary,
+} from "@leitwerk-dev/protocol";
 import { recoveryModelSelection } from "../lib/recovery-model.js";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 import ChronicleFailureMessage from "./ChronicleFailureMessage.svelte";
@@ -13,11 +17,15 @@ interface Props {
 	inheritedModelProfileId?: string | null;
 	busy?: boolean;
 	error?: string | null;
+	recoveryActions?: readonly ProcessActionSummary[];
+	actionBusyId?: string | null;
+	actionError?: string | null;
 	onRetry: (
 		startRecordId: string,
 		nextTurnModelProfileId?: string | null,
 		providerOptions?: Readonly<Record<string, string>>,
 	) => void;
+	onAction?: (action: ProcessActionSummary) => void;
 }
 
 let {
@@ -28,8 +36,14 @@ let {
 	inheritedModelProfileId = null,
 	busy = false,
 	error = null,
+	recoveryActions = [],
+	actionBusyId = null,
+	actionError = null,
 	onRetry,
+	onAction,
 }: Props = $props();
+
+const controlsBusy = $derived(busy || actionBusyId !== null);
 
 let modelProfileDraft = $state<string | null | undefined>(undefined);
 let providerOptionsDraft = $state<Record<string, string> | undefined>(undefined);
@@ -69,21 +83,38 @@ const selectedModelUsable = $derived(
 		}}
 		onProviderOptionsChange={(values) => (providerOptionsDraft = values ? { ...values } : undefined)}
 	/>
-	<button
-		type="button"
-		data-action="retry-startup"
-		data-start-record-id={recovery.startRecordId}
-		disabled={busy || !selectedModelUsable || (recovery.action === "choose_model" && !(modelProfileDraft ?? inheritedModelProfileId ?? defaultModelProfileId))}
-		onclick={() =>
-			onRetry(recovery.startRecordId, modelProfileDraft, providerOptionsDraft)}
-	>
-		{busy
-			? "Retrying…"
-			: recovery.action === "choose_model"
-				? "Choose model and retry startup"
-				: "Retry startup"}
-	</button>
+	<div class="startup-recovery-actions" role="group" aria-label="Recovery actions">
+		<button
+			type="button"
+			data-action="retry-startup"
+			data-start-record-id={recovery.startRecordId}
+			disabled={controlsBusy || !selectedModelUsable || (recovery.action === "choose_model" && !(modelProfileDraft ?? inheritedModelProfileId ?? defaultModelProfileId))}
+			onclick={() =>
+				onRetry(recovery.startRecordId, modelProfileDraft, providerOptionsDraft)}
+		>
+			{busy
+				? "Retrying…"
+				: recovery.action === "choose_model"
+					? "Choose model and retry startup"
+					: "Retry startup"}
+		</button>
+		{#each recoveryActions as action (action.id)}
+			<button
+				type="button"
+				class="recovery-pill"
+				class:is-destructive={action.destructive}
+				data-action={action.id}
+				data-pressable="true"
+				title={action.description ?? undefined}
+				disabled={controlsBusy}
+				onclick={() => onAction?.(action)}
+			>
+				{actionBusyId === action.id ? `${action.label}…` : action.label}
+			</button>
+		{/each}
+	</div>
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
+	{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 </section>
 
 <style>
@@ -107,18 +138,41 @@ const selectedModelUsable = $derived(
 		color: var(--chronicle-text-muted);
 	}
 
+	.startup-recovery-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 10px;
+	}
+
 	button {
 		border: 1px solid var(--chronicle-border);
 		border-radius: 10px;
 		padding: 10px 12px;
 		background: var(--chronicle-card-surface);
 		color: inherit;
-	}
-
-	button {
-		align-self: flex-start;
 		font-weight: 700;
 		cursor: pointer;
+	}
+
+	.recovery-pill {
+		min-height: 44px;
+		padding: 8px 20px;
+		border: 1px solid var(--chronicle-border-strong);
+		border-radius: 999px;
+		font-size: var(--type-body-sm);
+		font-weight: 650;
+		white-space: nowrap;
+	}
+
+	.recovery-pill:hover:not(:disabled) {
+		background: var(--chronicle-panel-muted);
+		border-color: var(--chronicle-text-muted);
+	}
+
+	.recovery-pill.is-destructive {
+		color: var(--chronicle-danger-text);
+		border-color: color-mix(in srgb, var(--chronicle-danger) 50%, var(--chronicle-border));
 	}
 
 	button:disabled {

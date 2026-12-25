@@ -121,7 +121,7 @@ let optionsExpanded = $state(false);
     {retryBusy ? "Retrying failed turn…" : "Retry failed turn"}
    </button>
    {#each recoveryActions as action (action.id)}
-    <button type="button" class="recovery-button" data-action={action.id} data-pressable="true" title={action.description ?? undefined} disabled={controlsBusy} onclick={() => onAction?.(action)}>
+    <button type="button" class="recovery-button" class:is-destructive={action.destructive} data-action={action.id} data-pressable="true" title={action.description ?? undefined} disabled={controlsBusy} onclick={() => onAction?.(action)}>
      {actionBusyId === action.id ? `${action.label}…` : action.label}
     </button>
    {/each}
@@ -171,6 +171,7 @@ let optionsExpanded = $state(false);
  .recovery-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
  .recovery-button { display: inline-flex; align-items: center; justify-content: center; gap: 16px; min-height: 44px; padding: 8px 20px; border: 1px solid var(--chronicle-border-strong); border-radius: 999px; background: var(--chronicle-card-surface); color: var(--chronicle-text); font: inherit; font-size: var(--type-body-sm); font-weight: 650; white-space: nowrap; cursor: pointer; }
  .recovery-button:hover:not(:disabled) { background: var(--chronicle-panel-muted); border-color: var(--chronicle-text-muted); }
+ .recovery-button.is-destructive { color: var(--chronicle-danger-text); border-color: color-mix(in srgb, var(--chronicle-danger) 50%, var(--chronicle-border)); }
  .recovery-section:not(:has(.continue-editor)) [data-action="retry-failed-turn"] { background: var(--chronicle-text); border-color: var(--chronicle-text); color: var(--chronicle-text-on-accent); }
  .recovery-section:not(:has(.continue-editor)) [data-action="retry-failed-turn"]:hover:not(:disabled) { background: var(--chronicle-text-muted); }
  .recovery-button:focus-visible { outline: 2px solid var(--chronicle-accent); outline-offset: 3px; }

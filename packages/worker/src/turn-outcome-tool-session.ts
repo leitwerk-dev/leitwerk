@@ -75,7 +75,10 @@ export interface TurnOutcomeToolSession<TOutcome extends string> {
 	resolveMissingToolRecovery(
 		completionState: ToolCompletionSnapshot<TOutcome>,
 	): MissingTurnToolCallRecovery | null;
-	buildRecoveryContext(recovery: MissingTurnToolCallRecovery): FailedTurnRecoveryContext;
+	buildRecoveryContext(
+		recovery: MissingTurnToolCallRecovery,
+		options?: { repeatedRejection?: boolean },
+	): FailedTurnRecoveryContext;
 	describeRecovery(recovery: MissingTurnToolCallRecovery): string;
 	finalizeMarkdown(
 		completionState: ToolCompletionSnapshot<TOutcome>,
@@ -400,10 +403,10 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 				rejectedOutcome: completionState.rejectedOutcome,
 			});
 		},
-		buildRecoveryContext(recovery) {
+		buildRecoveryContext(recovery, options) {
 			return {
 				strategy: "continue",
-				suggestedContinuePrompt: buildMissingTurnToolCallRecoveryPrompt(recovery),
+				suggestedContinuePrompt: buildMissingTurnToolCallRecoveryPrompt(recovery, options),
 				failureCode: recovery.failureCode,
 				...(!recovery.rejectedOutcome && recovery.missingToolNames.length > 0
 					? { missingToolNames: recovery.missingToolNames }

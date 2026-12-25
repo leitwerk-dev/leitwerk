@@ -138,6 +138,12 @@ export interface GitLabMaintainedProcess<
 		binding: GitLabMaintainedBinding,
 		observation: O & GitLabDeliveryObservation,
 	): GitLabMaintenanceDecision<S>;
+	/** Optional check to avoid loading MR feedback when parked recovery does not need it. @internal */
+	needsFeedbackForRecovery?(
+		ctx: GitLabMaintenanceContext<P, S>,
+		binding: GitLabMaintainedBinding,
+		failure: CurrentTurnFailureEvidence,
+	): boolean;
 	/** Optional pure recovery for a parked failed turn superseded by newer remote state. @internal */
 	recoverParked?(
 		ctx: GitLabMaintenanceContext<P, S>,
@@ -581,19 +587,19 @@ export function createGitLabMaintenance(
 								failure.startRecordId === fresh.currentExecution.id &&
 								failure.turnId === fresh.selectedTurnId
 							) {
-								const feedbackForRecovery = await loadUnresolvedFeedback();
-								const recoveryObservation = {
-									...boundObservation,
-									feedback: feedbackForRecovery,
-								};
+								const needsFeedback = policy.needsFeedbackForRecovery
+									? policy.needsFeedbackForRecovery(ctx, binding, failure)
+									: failure.turnId !== policy.idleTurnId;
+								const recoveryObservation = needsFeedback
+									? {
+											...boundObservation,
+											feedback: await loadUnresolvedFeedback(),
+										}
+									: boundObservation;
 								const recovery = policy.recoverParked(ctx, binding, recoveryObservation, failure);
 								if (recovery) {
 									record.observation = recoveryObservation;
-									record.pendingFeedback = pendingGitLabFeedback(
-										feedbackForRecovery,
-										Math.max(record.cursor, settings.cursor ?? 0),
-										settings.since,
-									);
+									record.pendingFeedback = [];
 									const recovered = await observe(fresh, {
 										projectsJson: JSON.stringify(ctx.projects),
 										metadata: {

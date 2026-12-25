@@ -112,21 +112,27 @@ export interface ProcessActionRegistry {
 	): ProcessContextData;
 	resolveTurnScopedAction(
 		processId: string,
-		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson"> &
-			Partial<Pick<ProcessInstance, "lifecycleStatus">>,
+		process: Pick<
+			ProcessInstance,
+			"selectedTurnId" | "paramsJson" | "stateJson" | "lifecycleStatus"
+		>,
 		actionId: string,
 		source: ProcessActionExecutionSource,
 	): ResolvedTurnScopedAction | null;
 	resolveActionPreview(
 		processId: string,
-		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson"> &
-			Partial<Pick<ProcessInstance, "lifecycleStatus">>,
+		process: Pick<
+			ProcessInstance,
+			"selectedTurnId" | "paramsJson" | "stateJson" | "lifecycleStatus"
+		>,
 		actionId: string,
 	): ResolvedActionPreview | null;
 	resolveActionScheduling(
 		processId: string,
-		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson"> &
-			Partial<Pick<ProcessInstance, "lifecycleStatus">>,
+		process: Pick<
+			ProcessInstance,
+			"selectedTurnId" | "paramsJson" | "stateJson" | "lifecycleStatus"
+		>,
 		actionId: string,
 	): ResolvedActionScheduling | null;
 }
@@ -169,6 +175,13 @@ function resolveProcessContextData(
 
 function selectedTurn(processDef: CompiledProcess | undefined, turnId: string | null) {
 	return turnId ? processDef?.turns.get(turnId) : undefined;
+}
+
+function activeTurnActions(
+	turn: ProcessTurnBinding | undefined,
+	lifecycleStatus: ProcessInstance["lifecycleStatus"],
+) {
+	return lifecycleStatus === "error" ? turn?.errorActions : turn?.humanView?.actions;
 }
 
 function listExternalTriggers(
@@ -322,8 +335,7 @@ export function buildProcessActionRegistry({
 		listVisibleActions(processId, process) {
 			const definition = processes.get(processId);
 			const turn = selectedTurn(definition, process.selectedTurnId);
-			const turnActions =
-				process.lifecycleStatus === "error" ? turn?.errorActions : turn?.humanView?.actions;
+			const turnActions = activeTurnActions(turn, process.lifecycleStatus);
 			if (!definition || !turn || !turnActions?.length) return [];
 			const visible: VisibleProcessActionSummary[] = [];
 			for (const turnAction of turnActions) {
@@ -357,8 +369,11 @@ export function buildProcessActionRegistry({
 			const turnId = process.selectedTurnId;
 			const turn = selectedTurn(processes.get(processId), turnId);
 			if (!turnId || !turn) return null;
-			if (process.lifecycleStatus === "error" && source !== "external") {
-				const errorAction = turn.errorActions?.find((candidate) => candidate.actionId === actionId);
+			if (process.lifecycleStatus === "error") {
+				if (source === "external") return null;
+				const errorAction = activeTurnActions(turn, process.lifecycleStatus)?.find(
+					(candidate) => candidate.actionId === actionId,
+				);
 				if (!errorAction) return null;
 				return {
 					turnId,
@@ -369,7 +384,9 @@ export function buildProcessActionRegistry({
 				};
 			}
 			if (turn.definition.kind !== "human" || !turn.humanView) return null;
-			const action = turn.humanView.actions.find((candidate) => candidate.actionId === actionId);
+			const action = activeTurnActions(turn, process.lifecycleStatus)?.find(
+				(candidate) => candidate.actionId === actionId,
+			);
 			if (!action) return null;
 			const common = {
 				turnId,
@@ -393,9 +410,9 @@ export function buildProcessActionRegistry({
 		resolveActionPreview(processId, process, actionId) {
 			const definition = processes.get(processId);
 			const turn = selectedTurn(definition, process.selectedTurnId);
-			const turnActions =
-				process.lifecycleStatus === "error" ? turn?.errorActions : turn?.humanView?.actions;
-			const visible = turnActions?.find((candidate) => candidate.actionId === actionId);
+			const visible = activeTurnActions(turn, process.lifecycleStatus)?.find(
+				(candidate) => candidate.actionId === actionId,
+			);
 			return resolveActionTarget(
 				actionPreview(visible, definition?.server.actions.get(actionId)),
 				turn,

@@ -14,7 +14,11 @@ import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-chan
 import { conflictKey } from "@leitwerk-dev/coding/repository-rebase";
 import type { ExtensionProcessDefinition, ServerExtensionAPI } from "@leitwerk-dev/process-sdk";
 import { CI_FAILURE_SUPERSEDED_MESSAGE } from "./ci-failure-transfer.js";
-import { assertGitLabBranchBinding } from "./client.js";
+import {
+	assertGitLabBranchBinding,
+	gitLabMergeabilityPending,
+	gitLabMergeRepairReason,
+} from "./client.js";
 import { type GitLabMaintenanceContext, registerGitLabMaintainedProcess } from "./maintenance.js";
 import {
 	currentGitLabFailure,
@@ -198,6 +202,9 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 				}),
 			};
 		},
+		needsFeedbackForRecovery: (ctx, binding, failure) =>
+			failure.turnId === adapter.ids.feedback &&
+			current(ctx, binding.projectKey).feedbackIds.length > 0,
 		recoverParked(ctx, binding, observed, failure) {
 			const key = binding.projectKey;
 			const value = current(ctx, key);
@@ -212,24 +219,19 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 					if (value.feedbackIds.some((item) => unresolvedIds.has(item.id))) return null;
 					const conversationCursor = Math.max(
 						value.conversationCursor,
-						...value.feedbackIds
-							.filter((item) => item.kind === "conversation")
-							.map((item) => item.id),
-					);
-					const inlineCursor = Math.max(
-						value.inlineCursor,
-						...value.feedbackIds.filter((item) => item.kind === "inline").map((item) => item.id),
+						...value.feedbackIds.map((item) => item.id),
 					);
 					const pipeline = gitlabPublicationPipeline(observed);
+					const replacement = currentGitLabFailure(observed);
 					return {
 						state: patch(ctx, key, {
 							...(headChanged ? adoptRemoteHead(value, observed.mr.sha) : {}),
 							conversationCursor,
-							inlineCursor,
 							feedbackIds: [],
 							repairPending: false,
 							delivery: { ...value.delivery, adjustment: null, feedbackResult: null },
-							pipeline,
+							// Leave a replacement failed pipeline unhandled so the next observation can dispatch it.
+							pipeline: replacement ? (headChanged ? null : value.pipeline) : pipeline,
 							observationKey: observed.observationKey,
 						}),
 						reason: `MR !${binding.iid} feedback was resolved externally; returned to watching`,
@@ -238,14 +240,17 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 				if (
 					value.feedbackIds.length === 0 &&
 					value.repairReason === "rebase" &&
-					!observed.mr.has_conflicts &&
-					!["conflict", "need_rebase"].includes(observed.mr.detailed_merge_status ?? "")
+					value.conflict !== null &&
+					!value.reconciliationRequired &&
+					!gitLabMergeabilityPending(observed.mr) &&
+					!gitLabMergeRepairReason(observed.mr)
 				) {
 					return {
 						state: patch(ctx, key, {
 							...(headChanged ? adoptRemoteHead(value, observed.mr.sha) : {}),
 							conflict: null,
 							repairPending: false,
+							...(headChanged ? { pipeline: null } : {}),
 							delivery: { ...value.delivery, adjustment: null },
 							observationKey: observed.observationKey,
 						}),

@@ -1,5 +1,6 @@
 import {
 	areSemanticEntryRefsEqual,
+	isUnknownRecord,
 	type ProcessInstance,
 	type ProcessProject,
 	type ProcessSemanticEntryRefKey,
@@ -15,6 +16,7 @@ import {
 	type MappedLlmTurnSpec,
 	resolveOutcomeContract,
 	SafeOutcomePlanningError,
+	stripNullOptionalOutcomeParameters,
 	type TurnDefinition,
 } from "@leitwerk-dev/process-sdk";
 import { validateTurnOutcome } from "../../domain-logic/outcome-tools.js";
@@ -70,6 +72,21 @@ function resolveDefinition(
 		item && run ? mappedIteration(run.id, run.itemCount, item) : undefined,
 	);
 	return applyOutcomeContract(definition, snapshot);
+}
+
+function normalizeOutcomePayloadParams(
+	payload: TurnOutcomePayload,
+	definition: TurnDefinition,
+): TurnOutcomePayload {
+	if (
+		(definition.kind !== "llm" && definition.kind !== "automatic") ||
+		!isUnknownRecord(payload.params)
+	)
+		return payload;
+	const outcomeSpec = definition.outcomes?.[payload.outcome];
+	if (!outcomeSpec) return payload;
+	const params = stripNullOptionalOutcomeParameters(outcomeSpec.parameters, payload.params);
+	return params === payload.params ? payload : { ...payload, params };
 }
 
 function resolvePublication(payload: TurnOutcomePayload, definition: TurnDefinition) {
@@ -361,7 +378,7 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 				"turn_not_in_definition",
 				`'${turnId}' is not available for process '${processId}'`,
 			);
-		const publication = resolvePublication(
+		const normalizedPayload = normalizeOutcomePayloadParams(
 			{
 				...input.payload,
 				turnType: record.turnType,
@@ -369,6 +386,7 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 			},
 			definition,
 		);
+		const publication = resolvePublication(normalizedPayload, definition);
 		if (!publication.ok) return publication;
 		const { payload, resultSemanticRef, publishedProduct } = publication;
 		const projects = deps.projects.listByInstance(process.id);

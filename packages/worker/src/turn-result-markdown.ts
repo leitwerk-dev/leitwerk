@@ -29,7 +29,6 @@ export interface MissingTurnToolCallRecovery {
 	rejectedOutcome?: {
 		outcome: string;
 		errors: readonly string[];
-		repeatedUnchanged?: boolean;
 	};
 }
 
@@ -291,6 +290,7 @@ export function resolveMissingTurnToolCallRecovery(input: {
 
 export function buildMissingTurnToolCallRecoveryPrompt(
 	recovery: MissingTurnToolCallRecovery,
+	options?: { repeatedRejection?: boolean },
 ): string {
 	const lines = [
 		recovery.rejectedOutcome
@@ -304,9 +304,9 @@ export function buildMissingTurnToolCallRecoveryPrompt(
 			...recovery.rejectedOutcome.errors.map((error) => `- ${error}`),
 			"Preserve your findings and correct the reported fields before submitting again.",
 		);
-		if (recovery.rejectedOutcome.repeatedUnchanged) {
+		if (options?.repeatedRejection) {
 			lines.push(
-				"Your previous retry failed with the same validation errors. You must actually change or omit the invalid field(s) reported above (omit optional fields or pass null when they do not apply) before calling the outcome tool.",
+				"Your previous retry failed with the same validation errors. You must change or omit the invalid field(s) reported above before calling the outcome tool.",
 			);
 		}
 	}

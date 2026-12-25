@@ -41,6 +41,8 @@ async function fixture(changes = [true, true], verificationOnMerge = true) {
 	};
 	jira.seedIssue(issue);
 	let clock = Date.parse("2026-10-09T10:00:00Z");
+	let feedbackCalls = 0;
+	let failFeedbackReads = false;
 	const provider = createPollingTestExtension(
 		{ id: "gitlab", version: "1" },
 		(api) =>
@@ -48,7 +50,17 @@ async function fixture(changes = [true, true], verificationOnMerge = true) {
 				api,
 				{
 					profiles: () => ["team"],
-					client: () => gitlab.client(),
+					client: () => {
+						const client = gitlab.client();
+						return {
+							...client,
+							listMergeRequestFeedback: async (...args) => {
+								feedbackCalls += 1;
+								if (failFeedbackReads) throw new Error("Feedback API unavailable");
+								return client.listMergeRequestFeedback(...args);
+							},
+						};
+					},
 				},
 				{ now: () => clock },
 			)?.maintenance,
@@ -147,6 +159,12 @@ async function fixture(changes = [true, true], verificationOnMerge = true) {
 		provider,
 		publicationTurn,
 		process,
+		get feedbackCalls() {
+			return feedbackCalls;
+		},
+		setFailFeedbackReads(value: boolean) {
+			failFeedbackReads = value;
+		},
 		pushDeveloper(message = "Developer push") {
 			const mr = gitlab.state.mrs[0];
 			const bare = gitlab.state.projects[0].http_url_to_repo;
@@ -570,7 +588,7 @@ describe("Jira change completion maintenance", { timeout: 60_000 }, () => {
 			feedbackIds: [],
 			conflict: null,
 		});
-		if (reason === "feedback") expect(f.publication().inlineCursor).toBe(11);
+		if (reason === "feedback") expect(f.publication().conversationCursor).toBe(11);
 		expect(f.turns()).toEqual(attempts);
 		expect(f.gitlab.state).toEqual(remote);
 	});
@@ -593,8 +611,11 @@ describe("Jira change completion maintenance", { timeout: 60_000 }, () => {
 		f.gitlab.state.pipelines = [f.pipeline(0, 102, "failed")];
 
 		// First poll retires the old attempt and returns to deliver_change (waiting) with refunded budget.
+		f.setFailFeedbackReads(true);
+		const feedbackCallsBefore = f.feedbackCalls;
 		f.advance();
 		expect((await f.provider.poll()).errors).toEqual([]);
+		expect(f.feedbackCalls).toBe(feedbackCallsBefore);
 		expect(f.process()).toMatchObject({
 			selectedTurnId: "deliver_change",
 			lifecycleStatus: "waiting",
@@ -603,6 +624,7 @@ describe("Jira change completion maintenance", { timeout: 60_000 }, () => {
 		expect(f.publication()).toMatchObject({ repairPending: false, ciRecoveryCycles: 0 });
 
 		// Second poll evaluates the replacement failure once under the existing budget.
+		f.setFailFeedbackReads(false);
 		expect((await f.provider.poll()).errors).toEqual([]);
 		expect(f.process()?.selectedTurnId).toBe("repair_gitlab_pipeline");
 		expect(f.publication()).toMatchObject({
