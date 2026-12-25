@@ -52,6 +52,7 @@ let promptCacheClock = $state(Date.now());
 let eventsExpanded = $state(false);
 let runOptionsExpanded = $state(false);
 let lastActionId: string | null = null;
+let lastShouldAutoOpen = false;
 const failedListenerCount = $derived(
 	externalTriggers.filter((trigger) => externalTriggerSignalFor(trigger)?.state === "error").length,
 );
@@ -176,24 +177,32 @@ $effect(() => {
 
 	if (currentActionId !== lastActionId) {
 		lastActionId = currentActionId;
+		lastShouldAutoOpen = shouldAutoOpen;
 		runOptionsExpanded = focusRunOptions || shouldAutoOpen;
-	} else if (focusRunOptions || shouldAutoOpen) {
-		runOptionsExpanded = true;
+	} else {
+		if (focusRunOptions || (shouldAutoOpen && !lastShouldAutoOpen)) {
+			runOptionsExpanded = true;
+		}
+		lastShouldAutoOpen = shouldAutoOpen;
 	}
 
-	if (focusRunOptions && currentActionId && !splitOptionsOpen) {
+	if (focusRunOptions && currentActionId) {
 		void tick()
 			.then(() => tick())
 			.then(() => {
 				const disclosure = sectionElement?.querySelector<HTMLElement>(
 					'[data-section="action-run-options"]',
 				);
-				const controls = disclosure ?? sectionElement?.querySelector("fieldset.action-form-fields");
-				const firstRunOption = controls?.querySelector<HTMLElement>(
-					"select:enabled, input:enabled:checked, button:enabled",
-				);
-				(disclosure ?? firstRunOption)?.scrollIntoView?.({ block: "nearest" });
-				firstRunOption?.focus?.({ preventScroll: true });
+				const focusTarget =
+					(disclosure
+						? disclosure.querySelector<HTMLElement>(
+								"select:enabled, input:enabled:checked, button:enabled",
+							)
+						: sectionElement?.querySelector<HTMLElement>(
+								"fieldset.action-form-fields > .model-override-list :is(select:enabled, input:enabled:checked, button:enabled)",
+							)) ?? sectionElement?.querySelector<HTMLElement>("[data-action-form-field]:enabled");
+				(disclosure ?? focusTarget)?.scrollIntoView?.({ block: "nearest" });
+				focusTarget?.focus?.({ preventScroll: true });
 			});
 	}
 });
@@ -502,7 +511,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 					<button
 						type="button" class="ui-button" data-variant={primary ? "primary" : undefined}
 						class:active={openAction?.id === action.id || (!split && !openAction && actionBindings.selectedActionId === action.id)}
-						aria-pressed={!split ? openAction?.id === action.id : undefined}
+						aria-pressed={presentationFor(action) === "form" ? openAction?.id === action.id : undefined}
 						disabled={actionBindings.actionBusyId !== null}
 						data-action-id={action.id} data-action-priority={primary ? "primary" : "secondary"}
 						data-supports-scheduling={action.supportsScheduling || undefined}

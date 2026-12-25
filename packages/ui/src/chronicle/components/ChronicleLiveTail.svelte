@@ -218,7 +218,7 @@ const screenReaderStatus = $derived.by(() => {
 	.activity-time { margin-left: 8px; font-size: var(--type-caption); white-space: nowrap; }
 
 	.live-result { padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--chronicle-accent) 6%, var(--chronicle-card-surface)); }
-	.live-result p { max-width: 72ch; margin: 0; color: var(--chronicle-text); font-size: var(--type-body); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+	.live-result p { max-width: 62ch; margin: 0; color: var(--chronicle-text); font-size: var(--type-body); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 	.live-tail-controls {
 		display: flex;
 		flex-direction: column;
