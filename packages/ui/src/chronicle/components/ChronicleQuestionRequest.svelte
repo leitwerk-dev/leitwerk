@@ -210,6 +210,9 @@ async function submit() {
 				</div>
 			{/each}
 		</div>
+		{#if secondaryAction}
+			<div class="submit-secondary">{@render secondaryAction()}</div>
+		{/if}
 	{/if}
 </section>
 

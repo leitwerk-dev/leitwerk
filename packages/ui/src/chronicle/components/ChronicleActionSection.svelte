@@ -8,7 +8,7 @@ import type {
 	ProcessModelConfigurationView,
 	ProcessSelectedTurnSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { tick } from "svelte";
+import { tick, untrack } from "svelte";
 import FormFieldRenderer from "../../components/FormFieldRenderer.svelte";
 import ScheduleDateTimePicker from "../../components/ScheduleDateTimePicker.svelte";
 import { formatLocalDateTime, formatRelativeTime } from "../../lib/format.js";
@@ -30,7 +30,7 @@ interface Props {
 	modelConfiguration: ProcessModelConfigurationView;
 	projects?: readonly ProcessLaunchConfigurationProjectView[];
 	embedded?: boolean;
-	runOptionsOpenToken?: number;
+	focusRunOptions?: boolean;
 }
 
 let {
@@ -43,7 +43,7 @@ let {
 	modelConfiguration,
 	projects = [],
 	embedded = false,
-	runOptionsOpenToken = 0,
+	focusRunOptions = false,
 }: Props = $props();
 
 let sectionElement: HTMLElement | null = null;
@@ -51,7 +51,6 @@ let fieldErrors = $state<Record<string, string[]>>({});
 let promptCacheClock = $state(Date.now());
 let eventsExpanded = $state(false);
 let runOptionsExpanded = $state(false);
-let lastRunOptionsToken = 0;
 let lastActionId: string | null = null;
 const failedListenerCount = $derived(
 	externalTriggers.filter((trigger) => externalTriggerSignalFor(trigger)?.state === "error").length,
@@ -149,7 +148,8 @@ $effect(() => {
 	if (!currentActionId || !sectionElement || splitOptionsOpen) {
 		return;
 	}
-	if (runOptionsOpenToken > lastRunOptionsToken) {
+	// Clearing the one-render request must not move focus back to the first field.
+	if (untrack(() => focusRunOptions)) {
 		return;
 	}
 	void tick().then(() => {
@@ -163,11 +163,6 @@ $effect(() => {
 $effect(() => {
 	const currentAction = openAction;
 	const currentActionId = currentAction?.id ?? null;
-	const token = runOptionsOpenToken;
-	const tokenTriggered = token > lastRunOptionsToken;
-	if (tokenTriggered) {
-		lastRunOptionsToken = token;
-	}
 
 	const modelDisplay = currentAction ? getActionModelDisplay(currentAction) : null;
 	const shouldAutoOpen = Boolean(
@@ -181,22 +176,23 @@ $effect(() => {
 
 	if (currentActionId !== lastActionId) {
 		lastActionId = currentActionId;
-		runOptionsExpanded = tokenTriggered || shouldAutoOpen;
-	} else if (tokenTriggered || shouldAutoOpen) {
+		runOptionsExpanded = focusRunOptions || shouldAutoOpen;
+	} else if (focusRunOptions || shouldAutoOpen) {
 		runOptionsExpanded = true;
 	}
 
-	if (tokenTriggered && currentActionId && !splitOptionsOpen) {
+	if (focusRunOptions && currentActionId && !splitOptionsOpen) {
 		void tick()
 			.then(() => tick())
 			.then(() => {
-				const runOptions = sectionElement?.querySelector<HTMLElement>(
+				const disclosure = sectionElement?.querySelector<HTMLElement>(
 					'[data-section="action-run-options"]',
 				);
-				runOptions?.scrollIntoView?.({ block: "nearest" });
-				const firstRunOption = runOptions?.querySelector<HTMLElement>(
-					"select, input, button, [tabindex]",
+				const controls = disclosure ?? sectionElement?.querySelector("fieldset.action-form-fields");
+				const firstRunOption = controls?.querySelector<HTMLElement>(
+					"select:enabled, input:enabled:checked, button:enabled",
 				);
+				(disclosure ?? firstRunOption)?.scrollIntoView?.({ block: "nearest" });
 				firstRunOption?.focus?.({ preventScroll: true });
 			});
 	}

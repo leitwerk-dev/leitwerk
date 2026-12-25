@@ -128,7 +128,7 @@ $effect(() => {
 	.muted,
 	.error {
 		margin: 10px 0 0;
-		font-size: var(--type-body-sm);
+		font-size: 0.82rem;
 	}
 
 	.muted {

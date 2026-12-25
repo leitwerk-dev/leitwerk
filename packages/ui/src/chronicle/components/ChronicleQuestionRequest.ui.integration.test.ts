@@ -1,7 +1,7 @@
 /// <reference types="svelte" />
 import type { ProcessQuestionRequest } from "@leitwerk-dev/domain";
 import { createTestQuestionRequest } from "@leitwerk-dev/test-support/fixtures";
-import { tick } from "svelte";
+import { createRawSnippet, tick } from "svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mountTest } from "../../test-support/mount.js";
 
@@ -47,7 +47,10 @@ describe("ChronicleQuestionRequest", () => {
 	});
 
 	it("submits the complete local draft and renders the durable answer", async () => {
-		const target = mountSubject();
+		const { target } = mountTest(ChronicleQuestionRequest, {
+			request: questionRequest(),
+			secondaryAction: createRawSnippet(() => ({ render: () => "<button>Stop turn</button>" })),
+		});
 		(target.querySelector("input") as HTMLInputElement).click();
 		const contextDisclosure = target.querySelector(
 			"details.context-disclosure",
@@ -75,6 +78,7 @@ describe("ChronicleQuestionRequest", () => {
 		expect(target.textContent).toContain("Safe");
 		expect(target.textContent).toContain("Keep the change focused");
 		expect(target.querySelector("form")).toBeNull();
+		expect(target.querySelector("button")?.textContent).toBe("Stop turn");
 	});
 
 	it("reveals the custom-answer textarea for Other, clears preset single choice, and submits freeText", async () => {

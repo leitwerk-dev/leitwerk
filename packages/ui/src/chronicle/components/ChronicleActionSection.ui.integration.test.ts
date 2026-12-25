@@ -96,7 +96,8 @@ function mountSubject(
 		modelPreview?: ProcessActionModelPreview | null;
 		modelPreviewLoading?: boolean;
 		selectedTurn?: ProcessSelectedTurnSummary;
-		runOptionsOpenToken?: number;
+		focusRunOptions?: boolean;
+		editingSchedule?: boolean;
 	} = {},
 ) {
 	const values: Record<string, Record<string, string | number | boolean>> = {
@@ -131,7 +132,8 @@ function mountSubject(
 		commitActionPreview: vi.fn(),
 		getActionModelOverrideValue: () => input.selectedModelOverrideValue ?? "",
 		setActionModelOverrideValue: vi.fn(),
-		getActionScheduleMode: () => "now",
+		editingScheduledActionId: input.editingSchedule ? "schedule-1" : null,
+		getActionScheduleMode: () => (input.editingSchedule ? "once" : "now"),
 		setActionScheduleMode: vi.fn(),
 		getActionScheduledAtLocalParts: (actionId) =>
 			scheduledAtParts[actionId] ?? { date: "", hour: "", minute: "" },
@@ -156,7 +158,7 @@ function mountSubject(
 			externalTriggerSignals: [],
 			selectedTurn: input.selectedTurn ?? null,
 			modelConfiguration: input.modelConfiguration ?? createModelConfiguration(),
-			runOptionsOpenToken: input.runOptionsOpenToken ?? 0,
+			focusRunOptions: input.focusRunOptions,
 		},
 		context: new Map(),
 	});
@@ -335,6 +337,17 @@ describe("ChronicleActionSection", () => {
 		expect(target.querySelector('[data-section="action-model-loading"]')).toBeTruthy();
 	});
 
+	it("focuses inline options for a fieldless schedule", async () => {
+		const inline = mountSubject({
+			actionOverrides: { form: undefined },
+			editingSchedule: true,
+			focusRunOptions: true,
+		});
+		await vi.waitFor(() =>
+			expect(document.activeElement).toBe(inline.target.querySelector("select")),
+		);
+	});
+
 	it("renders form fields before collapsed run options and opens them when triggered or overridden", async () => {
 		const defaultMount = mountSubject();
 		await Promise.resolve();
@@ -356,11 +369,12 @@ describe("ChronicleActionSection", () => {
 		expect(runOptions?.querySelector("summary")?.textContent).toContain("Default model");
 		expect(runOptions?.querySelector("summary")?.textContent).toContain("Run now");
 
-		const tokenMount = mountSubject({ runOptionsOpenToken: 1 });
-		await Promise.resolve();
-		await Promise.resolve();
+		const optionsMount = mountSubject({ focusRunOptions: true });
+		await vi.waitFor(() =>
+			expect(document.activeElement).toBe(optionsMount.target.querySelector("select")),
+		);
 		expect(
-			tokenMount.target.querySelector<HTMLDetailsElement>(
+			optionsMount.target.querySelector<HTMLDetailsElement>(
 				'details[data-section="action-run-options"]',
 			)?.open,
 		).toBe(true);

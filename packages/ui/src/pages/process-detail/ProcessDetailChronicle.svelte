@@ -79,7 +79,7 @@ const matches = $derived(
 );
 let ticketDraft = $state<ChronicleTicketDraftArtifact | null>(null);
 let ticketSelectionDraft = $state<ChronicleTicketDraftArtifact | null>(null);
-let runOptionsOpenToken = $state(0);
+let focusRunOptions = $state(false);
 
 function openTicketComposer(artifact: ChronicleTicketArtifact) {
 	ticketDraft = { ...artifact };
@@ -186,13 +186,15 @@ function openProcessInfoFromQuickNav() {
 }
 
 function openDetailedActionForm(actionId: string, options?: { openRunOptions?: boolean }) {
-	if (options?.openRunOptions) {
-		runOptionsOpenToken += 1;
-	}
+	focusRunOptions = Boolean(options?.openRunOptions);
 	if (actionsController.openActionFormId !== actionId) {
 		actionsController.expandActionForm(actionId);
 	}
-	void tick().then(() => chronicleScroll.jumpToAnchor(CHRONICLE_ACTION_SECTION_ANCHOR_ID));
+	void tick().then(() => {
+		// Only the form rendered for this composer interaction should receive the request.
+		focusRunOptions = false;
+		chronicleScroll.jumpToAnchor(CHRONICLE_ACTION_SECTION_ANCHOR_ID);
+	});
 }
 
 function revealRecord(recordId?: string) {
@@ -368,7 +370,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 						{detail}
 						{actionsController}
 						{navigation}
-						{runOptionsOpenToken}
+						{focusRunOptions}
 						activeAnchorId={chronicleScroll.activeAnchorId}
 						{onOpenReasoningDetails}
 						onDraftTicket={openTicketComposer}
