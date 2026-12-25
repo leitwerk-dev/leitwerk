@@ -1,6 +1,6 @@
 {
 	"name": "@leitwerk-dev/coding",
-	"version": "0.4.0",
+	"version": "0.10.31",
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/leitwerk-dev/leitwerk.git",
@@ -70,12 +70,12 @@
 		"build": "tsup --silent"
 	},
 	"dependencies": {
-		"@leitwerk-dev/domain": "0.4.0",
-		"@leitwerk-dev/process-sdk": "0.4.0"
+		"@leitwerk-dev/domain": "0.10.31",
+		"@leitwerk-dev/process-sdk": "0.10.31"
 	},
 	"devDependencies": {
-		"@leitwerk-dev/extension-runtime": "0.4.0",
-		"@leitwerk-dev/test-support": "0.4.0",
+		"@leitwerk-dev/extension-runtime": "0.10.31",
+		"@leitwerk-dev/test-support": "0.10.31",
 		"tsup": "^8.5.1"
 	},
 	"license": "Apache-2.0",
