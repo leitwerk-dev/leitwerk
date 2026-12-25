@@ -391,7 +391,8 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 		consumedProducts: ["plan", "simplification-plan"],
 		prompt: (
 			ctx,
-		) => `Apply justified simplifications to each repository, preserving the accepted plan and behavior. Rerun the required checks. Empty findings require no edits. Leave changes uncommitted for delivery.
+		) => `Apply justified simplifications only to this implementation's changes in files it created or modified. Skip findings that would touch unrelated code, pre-existing changes, or any other file. If in doubt, leave it unchanged.
+Prefer small, clear changes over fewer lines. Preserve the accepted plan and behavior. Rerun the required checks. Empty findings require no edits. Leave changes uncommitted for delivery.
 
 Accepted plan:
 ${ctx.input.plan}
