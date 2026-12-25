@@ -137,7 +137,7 @@ describe("CompactActionComposer", () => {
 		const { target, onOpenDetails, submitActionDecision } = mountSubject(approval);
 		await flushUi();
 		target.querySelector<HTMLButtonElement>('[aria-label="Options for Approve plan"]')?.click();
-		expect(onOpenDetails).toHaveBeenCalledWith("approve_plan");
+		expect(onOpenDetails).toHaveBeenCalledWith("approve_plan", { openRunOptions: true });
 		expect(submitActionDecision).not.toHaveBeenCalled();
 		target.querySelector<HTMLButtonElement>('[aria-label="Approve plan"]')?.click();
 		await flushUi();
@@ -150,6 +150,6 @@ describe("CompactActionComposer", () => {
 
 		target.querySelector<HTMLButtonElement>(".options-button")?.click();
 
-		expect(onOpenDetails).toHaveBeenCalledWith("request_revision");
+		expect(onOpenDetails).toHaveBeenCalledWith("request_revision", { openRunOptions: true });
 	});
 });

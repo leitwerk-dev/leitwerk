@@ -25,7 +25,7 @@ let { prompt, isFocused }: Props = $props();
 
 <style>
 	.prompt-section { display: grid; gap: 6px; padding: 10px 14px; border: 1px solid var(--chronicle-border); border-radius: 10px; background: var(--chronicle-card-surface-strong); scroll-margin-top: var(--space-sm); }
-	.prompt-section.is-focused { border-color: color-mix(in srgb, var(--chronicle-accent) 40%, var(--chronicle-border)); }
+	.prompt-section.is-focused { border-color: var(--chronicle-border-strong); }
 	.prompt-section :global(.chronicle-markdown) { padding-inline-start: 42px; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); }
 	@media (max-width: 540px) { .prompt-section { padding: 10px; } .prompt-section :global(.chronicle-markdown) { padding-inline-start: 32px; } }
 </style>

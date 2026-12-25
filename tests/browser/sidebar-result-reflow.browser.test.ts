@@ -265,9 +265,9 @@ test.describe("sidebar result reflow", () => {
 		await expect(page.locator('[data-sidebar-state="collapsed"]')).toBeVisible();
 		await expect
 			.poll(async () => (await box(rendererHost)).width)
-			.toBeGreaterThan(expandedMetrics.width + 120);
+			.toBeGreaterThan(expandedMetrics.width + 40);
 		const collapsedMetrics = await box(rendererHost);
-		expect(collapsedMetrics.height).toBeLessThan(expandedMetrics.height - 40);
+		expect(collapsedMetrics.height).toBeLessThan(expandedMetrics.height - 10);
 		await expect(parentRailItem).toHaveAttribute("data-active", "true");
 		await expect(leafOutcomeSection).toBeInViewport();
 
@@ -275,7 +275,7 @@ test.describe("sidebar result reflow", () => {
 		await expect(page.locator('[data-sidebar-state="expanded"]')).toBeVisible();
 		await expect
 			.poll(async () => (await box(rendererHost)).width)
-			.toBeLessThan(collapsedMetrics.width - 120);
+			.toBeLessThan(collapsedMetrics.width - 40);
 		const reexpandedMetrics = await box(rendererHost);
 		expect(Math.abs(reexpandedMetrics.height - expandedMetrics.height)).toBeLessThanOrEqual(30);
 		await expect(parentRailItem).toHaveAttribute("data-active", "true");

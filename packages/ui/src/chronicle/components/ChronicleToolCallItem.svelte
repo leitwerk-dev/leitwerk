@@ -237,7 +237,7 @@ const statusTone = $derived(
 
 <style>
 	.tool-item {
-		border-radius: 12px;
+		border-radius: var(--radius-sm);
 		border: 1px solid color-mix(in srgb, var(--chronicle-border) 84%, white 16%);
 		background: color-mix(in srgb, var(--chronicle-panel-muted) 72%, white 28%);
 		flex: 0 0 auto;
@@ -251,8 +251,8 @@ const statusTone = $derived(
 	}
 
 	.tool-item[data-tool-truncated="true"] {
-		border-color: color-mix(in srgb, var(--chronicle-warning, #d97706) 42%, var(--chronicle-border) 58%);
-		background: color-mix(in srgb, white 89%, var(--chronicle-warning, #d97706) 11%);
+		border-color: color-mix(in srgb, var(--chronicle-attention) 42%, var(--chronicle-border) 58%);
+		background: color-mix(in srgb, white 89%, var(--chronicle-attention) 11%);
 	}
 
 	.tool-item-expandable {
@@ -266,8 +266,8 @@ const statusTone = $derived(
 	}
 
 	.tool-item-expandable[open][data-tool-truncated="true"] {
-		border-color: color-mix(in srgb, var(--chronicle-warning, #d97706) 48%, var(--chronicle-accent) 20%);
-		background: color-mix(in srgb, white 90%, var(--chronicle-warning, #d97706) 10%);
+		border-color: color-mix(in srgb, var(--chronicle-attention) 48%, var(--chronicle-accent) 20%);
+		background: color-mix(in srgb, white 90%, var(--chronicle-attention) 10%);
 	}
 
 	.tool-summary {
@@ -342,8 +342,8 @@ const statusTone = $derived(
 	}
 
 	.tool-status[data-tone="success"] {
-		background: color-mix(in srgb, #16a34a 12%, white 88%);
-		color: #166534;
+		background: var(--chronicle-success-surface);
+		color: var(--chronicle-success);
 	}
 
 	.tool-status[data-tone="running"] {
@@ -365,9 +365,9 @@ const statusTone = $derived(
 	}
 
 	.tool-badge-warning {
-		border: 1px solid color-mix(in srgb, var(--chronicle-warning, #d97706) 42%, white 58%);
-		background: color-mix(in srgb, white 82%, var(--chronicle-warning, #d97706) 18%);
-		color: color-mix(in srgb, var(--chronicle-warning, #d97706) 72%, #111827 28%);
+		border: 1px solid color-mix(in srgb, var(--chronicle-attention) 42%, white 58%);
+		background: color-mix(in srgb, white 82%, var(--chronicle-attention) 18%);
+		color: color-mix(in srgb, var(--chronicle-attention) 72%, var(--chronicle-text) 28%);
 	}
 
 	.payload-summary-error {
@@ -417,9 +417,9 @@ const statusTone = $derived(
 		flex-direction: column;
 		gap: 8px;
 		padding: 12px 14px;
-		border-radius: 12px;
-		border: 1px solid color-mix(in srgb, var(--chronicle-warning, #d97706) 32%, var(--chronicle-border) 68%);
-		background: color-mix(in srgb, white 90%, var(--chronicle-warning, #d97706) 10%);
+		border-radius: var(--radius-sm);
+		border: 1px solid color-mix(in srgb, var(--chronicle-attention) 32%, var(--chronicle-border) 68%);
+		background: color-mix(in srgb, white 90%, var(--chronicle-attention) 10%);
 	}
 
 	.tool-warning-title,
@@ -430,7 +430,7 @@ const statusTone = $derived(
 	.tool-warning-title {
 		font-size: var(--type-body-sm);
 		font-weight: 700;
-		color: color-mix(in srgb, var(--chronicle-warning, #d97706) 72%, #111827 28%);
+		color: color-mix(in srgb, var(--chronicle-attention) 72%, var(--chronicle-text) 28%);
 	}
 
 	.tool-warning-copy {
@@ -462,8 +462,8 @@ const statusTone = $derived(
 	}
 
 	.tool-status-chip[data-tone="success"] {
-		background: color-mix(in srgb, #16a34a 12%, white 88%);
-		color: #166534;
+		background: var(--chronicle-success-surface);
+		color: var(--chronicle-success);
 	}
 
 	.tool-status-chip[data-tone="running"] {
@@ -479,11 +479,11 @@ const statusTone = $derived(
 	.payload-block {
 		margin: 0;
 		padding: 12px 14px;
-		border-radius: 12px;
+		border-radius: 6px;
 		border: 1px solid color-mix(in srgb, var(--chronicle-border) 84%, white 16%);
 		background: var(--chronicle-code-surface);
 		font-family: var(--font-mono);
-		font-size: 12px;
+		font-size: var(--type-caption);
 		line-height: 1.55;
 		font-variant-numeric: tabular-nums;
 		tab-size: 2;

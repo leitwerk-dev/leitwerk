@@ -132,6 +132,7 @@ $effect(() => {
 		--chronicle-danger-border: color-mix(in srgb, var(--chronicle-danger) 38%, var(--chronicle-border) 62%);
 		--chronicle-danger-text: #7d2d27;
 		--chronicle-danger-text-strong: #5f231f;
+		--chronicle-aborted: #8a6044;
 		--chronicle-code-surface: color-mix(in srgb, var(--chronicle-panel-muted) 76%, white 24%);
 		--chronicle-code-inline: color-mix(in srgb, var(--chronicle-panel-muted) 70%, var(--chronicle-border) 30%);
 		--chronicle-shadow: 0 18px 40px rgba(24, 33, 43, 0.08);

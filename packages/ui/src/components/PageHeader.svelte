@@ -8,6 +8,7 @@ interface Props {
 	actions?: Snippet;
 	titleContent?: Snippet;
 	titleSuffix?: Snippet;
+	titleSubline?: Snippet;
 	compactOnMobile?: boolean;
 }
 
@@ -18,6 +19,7 @@ let {
 	actions,
 	titleContent,
 	titleSuffix,
+	titleSubline,
 	compactOnMobile = false,
 }: Props = $props();
 </script>
@@ -39,6 +41,9 @@ let {
 					{@render titleSuffix()}
 				{/if}
 			</h1>
+			{#if titleSubline}
+				{@render titleSubline()}
+			{/if}
 		</div>
 		{#if actions}
 			<div class="page-header-actions">

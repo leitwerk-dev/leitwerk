@@ -14,7 +14,7 @@ import ActionOptionsButton from "./ActionOptionsButton.svelte";
 
 interface Props {
 	actionSectionController: ActionSectionController;
-	onOpenDetails: (actionId: string) => void;
+	onOpenDetails: (actionId: string, options?: { openRunOptions?: boolean }) => void;
 	decisionTitle?: string | null;
 	onViewContext?: () => void;
 }
@@ -118,11 +118,11 @@ function handleComposerKeydown(event: KeyboardEvent) {
 	(event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
 }
 
-function openDetails() {
+function openDetails(openRunOptions = false) {
 	if (!selectedAction) {
 		return;
 	}
-	onOpenDetails(selectedAction.id);
+	onOpenDetails(selectedAction.id, { openRunOptions });
 }
 
 function submitLabel(action: ProcessActionSummary): string {
@@ -205,7 +205,7 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 					class="ui-button options-button"
 					data-pressable="true"
 					disabled={actionBindings.actionBusyId !== null}
-					onclick={openDetails}
+					onclick={() => openDetails(!needsDetailedForm)}
 				>
 					{needsDetailedForm ? "Open details" : "Options"}
 				</button>
@@ -227,7 +227,7 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 						<ActionOptionsButton
 							actionLabel={selectedAction.label}
 							disabled={actionBindings.actionBusyId !== null}
-							onclick={openDetails}
+							onclick={() => openDetails(true)}
 						/>
 					{/if}
 				</div>
@@ -246,10 +246,12 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 	.compact-action-composer {
 		container-type: inline-size;
 		flex: 0 0 auto;
+		margin-top: var(--space-xs);
 		padding: var(--space-sm) var(--space-sm) max(var(--space-sm), env(safe-area-inset-bottom));
-		border: 1px solid var(--chronicle-border);
+		border: 1px solid color-mix(in srgb, var(--chronicle-accent) 20%, var(--chronicle-border));
 		border-radius: 10px;
-		background: var(--chronicle-card-surface-strong);
+		background: var(--chronicle-card-surface);
+		box-shadow: 0 -6px 20px rgba(24, 33, 43, 0.05);
 		animation: composer-enter var(--duration-fast) var(--ease-out-quart);
 	}
 
@@ -278,10 +280,10 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 	}
 
 	.feedback-field label {
-		color: var(--chronicle-text-muted);
-		font-size: var(--type-body-sm);
+		color: var(--chronicle-text-faint);
+		font-size: var(--type-caption);
 		font-weight: 400;
-		line-height: 1.2;
+		line-height: 1.25;
 	}
 
 	.action-picker select,
@@ -304,7 +306,9 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 
 	.feedback-field {
 		grid-column: 1 / 3;
-		padding: var(--space-2xs) var(--space-sm);
+		padding: 6px var(--space-sm) 7px;
+		gap: 2px;
+		align-content: center;
 	}
 
 	.feedback-field:focus-within {

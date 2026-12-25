@@ -6,7 +6,8 @@ import type {
 	ProcessModelConfigurationView,
 	ProcessSelectedTurnSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { mount, unmount } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActionSectionController } from "../lib/action-bindings.js";
 import ChronicleActionSection from "./ChronicleActionSection.svelte";
@@ -91,11 +92,16 @@ function mountSubject(
 	input: {
 		initialValue?: string;
 		actionOverrides?: Partial<ProcessActionSummary>;
+		actions?: ProcessActionSummary[];
+		openActionFormId?: string | null;
+		selectedActionId?: string | null;
 		selectedModelOverrideValue?: string;
 		modelConfiguration?: ProcessModelConfigurationView;
 		modelPreview?: ProcessActionModelPreview | null;
 		modelPreviewLoading?: boolean;
 		selectedTurn?: ProcessSelectedTurnSummary;
+		focusRunOptions?: boolean;
+		editingSchedule?: boolean;
 	} = {},
 ) {
 	const values: Record<string, Record<string, string | number | boolean>> = {
@@ -103,22 +109,45 @@ function mountSubject(
 			notes: input.initialValue ?? "",
 		},
 	};
+	const reactive = new SvelteMap<string, unknown>([
+		["modelPreview", input.modelPreview === undefined ? createModelPreview() : input.modelPreview],
+		["modelPreviewLoading", input.modelPreviewLoading ?? false],
+		["selectedModelOverrideValue", input.selectedModelOverrideValue ?? ""],
+		[
+			"openActionFormId",
+			input.openActionFormId === undefined ? "request_revision" : input.openActionFormId,
+		],
+		[
+			"selectedActionId",
+			input.selectedActionId === undefined ? "request_revision" : input.selectedActionId,
+		],
+	]);
 	const target = document.createElement("div");
 	document.body.appendChild(target);
 	const scheduledAtParts: Record<string, { date: string; hour: string; minute: string }> = {};
 	const onRunAction = vi.fn();
-	const onExpandActionForm = vi.fn();
+	const onExpandActionForm = vi.fn((actionId: string) => {
+		reactive.set("openActionFormId", actionId);
+	});
+	const actionList = input.selectedTurn?.readiness
+		? []
+		: (input.actions ?? [createAction(input.actionOverrides)]);
 	const actionBindings: ActionSectionController = {
-		actionSectionActions: input.selectedTurn?.readiness
-			? []
-			: [createAction(input.actionOverrides)],
-		openActionModelPreview:
-			input.modelPreview === undefined ? createModelPreview() : input.modelPreview,
-		openActionModelPreviewLoading: input.modelPreviewLoading ?? false,
+		actionSectionActions: actionList,
+		get openActionModelPreview() {
+			return reactive.get("modelPreview") as ProcessActionModelPreview | null;
+		},
+		get openActionModelPreviewLoading() {
+			return reactive.get("modelPreviewLoading") as boolean;
+		},
 		actionBusyId: null,
 		actionError: null,
-		selectedActionId: "request_revision",
-		openActionFormId: "request_revision",
+		get selectedActionId() {
+			return reactive.get("selectedActionId") as string | null;
+		},
+		get openActionFormId() {
+			return reactive.get("openActionFormId") as string | null;
+		},
 		actionFieldDomId: (actionId: string, fieldId: string) => `${actionId}__${fieldId}`,
 		getActionFieldValue: (actionId, field) => values[actionId]?.[field.id] ?? "",
 		setActionFieldValue: (actionId, field, value) => {
@@ -128,9 +157,12 @@ function mountSubject(
 			};
 		},
 		commitActionPreview: vi.fn(),
-		getActionModelOverrideValue: () => input.selectedModelOverrideValue ?? "",
-		setActionModelOverrideValue: vi.fn(),
-		getActionScheduleMode: () => "now",
+		getActionModelOverrideValue: () => reactive.get("selectedModelOverrideValue") as string,
+		setActionModelOverrideValue: vi.fn((_actionId, value) => {
+			reactive.set("selectedModelOverrideValue", value);
+		}),
+		editingScheduledActionId: input.editingSchedule ? "schedule-1" : null,
+		getActionScheduleMode: () => (input.editingSchedule ? "once" : "now"),
 		setActionScheduleMode: vi.fn(),
 		getActionScheduledAtLocalParts: (actionId) =>
 			scheduledAtParts[actionId] ?? { date: "", hour: "", minute: "" },
@@ -140,9 +172,13 @@ function mountSubject(
 				...value,
 			};
 		},
-		selectAction: vi.fn(),
+		selectAction: vi.fn((actionId) => {
+			reactive.set("selectedActionId", actionId);
+		}),
 		expandActionForm: onExpandActionForm,
-		collapseActionForm: vi.fn(),
+		collapseActionForm: vi.fn(() => {
+			reactive.set("openActionFormId", null);
+		}),
 		submitActionDecision: onRunAction,
 	};
 	const app = mount(ChronicleActionSection, {
@@ -155,6 +191,7 @@ function mountSubject(
 			externalTriggerSignals: [],
 			selectedTurn: input.selectedTurn ?? null,
 			modelConfiguration: input.modelConfiguration ?? createModelConfiguration(),
+			focusRunOptions: input.focusRunOptions,
 		},
 		context: new Map(),
 	});
@@ -165,6 +202,18 @@ function mountSubject(
 		onRunAction,
 		onExpandActionForm,
 		values,
+		setModelPreview: (next: ProcessActionModelPreview | null) => {
+			reactive.set("modelPreview", next);
+			flushSync();
+		},
+		setModelPreviewLoading: (loading: boolean) => {
+			reactive.set("modelPreviewLoading", loading);
+			flushSync();
+		},
+		setOpenActionFormId: (actionId: string | null) => {
+			reactive.set("openActionFormId", actionId);
+			flushSync();
+		},
 	};
 }
 
@@ -331,5 +380,176 @@ describe("ChronicleActionSection", () => {
 		await Promise.resolve();
 
 		expect(target.querySelector('[data-section="action-model-loading"]')).toBeTruthy();
+	});
+
+	it("focuses inline options for a fieldless schedule", async () => {
+		const inline = mountSubject({
+			actionOverrides: { form: undefined },
+			editingSchedule: true,
+			focusRunOptions: true,
+		});
+		await vi.waitFor(() =>
+			expect(document.activeElement).toBe(inline.target.querySelector("select")),
+		);
+	});
+
+	it("renders form fields before collapsed run options and opens them when triggered or overridden", async () => {
+		const defaultMount = mountSubject();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		const notesField = defaultMount.target.querySelector<HTMLElement>("#request_revision__notes");
+		const runOptions = defaultMount.target.querySelector<HTMLDetailsElement>(
+			'details[data-section="action-run-options"]',
+		);
+
+		expect(notesField).toBeTruthy();
+		expect(runOptions).toBeTruthy();
+		if (notesField && runOptions) {
+			expect(
+				notesField.compareDocumentPosition(runOptions) & Node.DOCUMENT_POSITION_FOLLOWING,
+			).toBeTruthy();
+		}
+		expect(runOptions?.open).toBe(false);
+		expect(runOptions?.querySelector("summary")?.textContent).toContain("Default model");
+		expect(runOptions?.querySelector("summary")?.textContent).toContain("Run now");
+
+		const optionsMount = mountSubject({ focusRunOptions: true });
+		await vi.waitFor(() =>
+			expect(document.activeElement).toBe(optionsMount.target.querySelector("select")),
+		);
+		expect(
+			optionsMount.target.querySelector<HTMLDetailsElement>(
+				'details[data-section="action-run-options"]',
+			)?.open,
+		).toBe(true);
+
+		const overrideMount = mountSubject({ selectedModelOverrideValue: "gpt-5-mini" });
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(
+			overrideMount.target.querySelector<HTMLDetailsElement>(
+				'details[data-section="action-run-options"]',
+			)?.open,
+		).toBe(true);
+	});
+
+	it("falls back to the action field when focusRunOptions is true and no run controls exist", async () => {
+		const { target } = mountSubject({
+			actionOverrides: {
+				supportsScheduling: false,
+				supportsNextTurnModelOverride: true,
+			},
+			modelPreview: {
+				kind: "not_applicable",
+				turnId: null,
+				description: null,
+			},
+			focusRunOptions: true,
+		});
+
+		await vi.waitFor(() =>
+			expect(document.activeElement).toBe(target.querySelector("#request_revision__notes")),
+		);
+	});
+
+	it("focuses the first enabled run-option control for a split action only when focusRunOptions is true", async () => {
+		const splitMount = mountSubject({
+			actionOverrides: {
+				form: undefined,
+				supportsScheduling: true,
+				supportsNextTurnModelOverride: true,
+			},
+			focusRunOptions: true,
+		});
+
+		await vi.waitFor(() =>
+			expect(document.activeElement).toBe(
+				splitMount.target.querySelector('select[id$="__next-turn-model-profile"]'),
+			),
+		);
+
+		const inlineToggleMount = mountSubject({
+			actionOverrides: {
+				form: undefined,
+				supportsScheduling: true,
+				supportsNextTurnModelOverride: true,
+			},
+			openActionFormId: null,
+			focusRunOptions: false,
+		});
+		const toggleButton = inlineToggleMount.target.querySelector<HTMLButtonElement>(
+			'button[aria-controls="request_revision__action-options"]',
+		);
+		expect(toggleButton).toBeTruthy();
+		toggleButton?.focus();
+		toggleButton?.click();
+		flushSync();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(document.activeElement).toBe(toggleButton);
+	});
+
+	it("omits aria-pressed on immediate action buttons while toggling it on form-opening buttons", async () => {
+		const immediateAction = createAction({
+			id: "approve",
+			label: "Approve",
+			form: undefined,
+			supportsScheduling: false,
+			supportsNextTurnModelOverride: false,
+		});
+		const formAction = createAction({
+			id: "request_revision",
+			label: "Request revision",
+		});
+		const { target, setOpenActionFormId } = mountSubject({
+			actions: [immediateAction, formAction],
+			openActionFormId: null,
+			selectedActionId: null,
+		});
+
+		const immediateButton = target.querySelector<HTMLButtonElement>('[data-action-id="approve"]');
+		const formButton = target.querySelector<HTMLButtonElement>(
+			'[data-action-id="request_revision"]',
+		);
+		expect(immediateButton?.hasAttribute("aria-pressed")).toBe(false);
+		expect(formButton?.getAttribute("aria-pressed")).toBe("false");
+
+		setOpenActionFormId("request_revision");
+		expect(immediateButton?.hasAttribute("aria-pressed")).toBe(false);
+		expect(formButton?.getAttribute("aria-pressed")).toBe("true");
+	});
+
+	it("keeps Run options collapsed after manual collapse across reactive preview updates when shouldAutoOpen stays true", async () => {
+		const { target, setModelPreview, setModelPreviewLoading } = mountSubject({
+			selectedModelOverrideValue: "gpt-5-mini",
+		});
+
+		await Promise.resolve();
+		await Promise.resolve();
+
+		const disclosure = target.querySelector<HTMLDetailsElement>(
+			'details[data-section="action-run-options"]',
+		);
+		expect(disclosure?.open).toBe(true);
+		if (!disclosure) {
+			throw new Error("Expected action-run-options disclosure");
+		}
+		disclosure.open = false;
+		disclosure.dispatchEvent(new Event("toggle"));
+		flushSync();
+		expect(disclosure.open).toBe(false);
+
+		setModelPreviewLoading(true);
+		setModelPreview(
+			createModelPreview({
+				description: "Updated preview description",
+			}),
+		);
+		setModelPreviewLoading(false);
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(disclosure.open).toBe(false);
 	});
 });

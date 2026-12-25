@@ -2143,10 +2143,10 @@ describe("ProcessDetailPage", () => {
 		const { target } = await mountSubject(detail);
 		await flushUi();
 
-		expect(target.querySelector(".page-header h1")?.textContent).toBe(
-			"Generate Poem: Germany April 2026 or Cloud Software · Poem Creator",
+		expect(target.querySelector(".page-header h1")?.textContent?.trim()).toBe(
+			"Generate Poem: Germany April 2026 or Cloud Software",
 		);
-		expect(target.querySelector(".page-header-process-name")?.textContent).toBe("· Poem Creator");
+		expect(target.querySelector(".page-header-process-name")?.textContent).toBe("Poem Creator");
 	});
 
 	it("renders an issue reference as a shared external link", async () => {
@@ -3375,6 +3375,17 @@ describe("ProcessDetailPage", () => {
 		expect(request?.contains(document.activeElement)).toBe(false);
 	});
 
+	it("shows waiting for answers header status when a question request is open", async () => {
+		const { target } = await mountSubject(createQuestionRequestDetail());
+		await flushUi();
+
+		const status = target.querySelector<HTMLElement>(
+			'[data-section="process-header-status"][data-process-status="waiting"]',
+		);
+		expect(status).toBeTruthy();
+		expect(status?.textContent).toContain("Waiting for answers");
+	});
+
 	it.each([
 		"recorded",
 		"unavailable",
@@ -4001,6 +4012,48 @@ describe("ProcessDetailPage", () => {
 		expect(target.querySelector('[data-section="action-confirmation"]')).toBeNull();
 	});
 
+	it("does not replay composer Options when editing the saved schedule", async () => {
+		const detail = createActionRequiredDetail();
+		const action = detail.actions[0];
+		if (!action) throw new Error("Expected an action");
+		setSingleTextareaActionForm(action, "Notes", { primaryPrompt: true });
+		const { target, viewport } = await mountSubject(detail);
+		const metrics = await installActionChronicleLayout(target, viewport, 500);
+		const composer = await scrollToCompactActionComposer(target, viewport, metrics);
+		composer?.querySelector<HTMLButtonElement>(".options-button")?.click();
+		await flushUi();
+		expect(document.activeElement?.closest('[data-section="action-run-options"]')).toBeTruthy();
+
+		const saved = createScheduledActionRailDetail();
+		if (!saved.scheduledAction) throw new Error("Expected a schedule");
+		saved.scheduledAction.action = action;
+		mockFetchProcessDetail.mockResolvedValue(saved);
+		mockPostProcessAction.mockResolvedValueOnce({
+			kind: "scheduled",
+			scheduledAction: saved.scheduledAction,
+		});
+		target.querySelectorAll<HTMLInputElement>('input[name="schedule-approve_patch"]')[1]?.click();
+		await flushUi();
+		target
+			.querySelector<HTMLButtonElement>(
+				'form[data-action-form-id="approve_patch"] button[type="submit"]',
+			)
+			?.click();
+		await flushUi();
+		const edit = Array.from(target.querySelectorAll("button")).find(
+			(button) => button.textContent?.trim() === "Edit",
+		);
+		expect(edit).toBeTruthy();
+		edit?.click();
+		await flushUi();
+		expect(document.activeElement).toBe(
+			target.querySelector('form[data-action-form-id="approve_patch"] textarea'),
+		);
+		expect(
+			target.querySelector('details[open] [data-section="action-schedule-once-picker"]'),
+		).toBeTruthy();
+	});
+
 	it("reschedules with the saved model while the action preview is pending", async () => {
 		const existingRunDate = new Date("2026-01-01T01:00:00Z");
 		const detail = createScheduledActionRailDetail();
@@ -4148,7 +4201,7 @@ describe("ProcessDetailPage", () => {
 			?.click();
 		await flushUi();
 		Array.from(target.querySelectorAll<HTMLButtonElement>("button"))
-			.find((button) => button.textContent?.trim() === "Hide form")
+			.find((button) => button.textContent?.trim() === "Cancel")
 			?.click();
 		await flushUi();
 
@@ -5214,7 +5267,7 @@ describe("ProcessDetailPage", () => {
 		expect(terminalButton?.textContent).toContain("Completed");
 		expect(terminalCard).toBeTruthy();
 		expect(terminalCard?.id).toBe("chronicle-terminal-completed");
-		expect(terminalCard?.textContent).toContain("Final state");
+		expect(terminalCard?.textContent).toContain("All planned work for this process is finished.");
 		expect(terminalCard?.textContent).toContain("Completed · 1m ago");
 		expect(turnButton?.dataset.active).toBe("false");
 		expect(terminalButton?.dataset.active).toBe("true");

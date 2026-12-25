@@ -5,18 +5,20 @@ let {
 	onclick,
 	panelId,
 	expanded,
+	variant = "primary",
 }: {
 	actionLabel: string;
 	disabled: boolean;
 	onclick: () => void;
 	panelId?: string;
 	expanded?: boolean;
+	variant?: "primary" | "secondary";
 } = $props();
 const label = $derived(`Options for ${actionLabel}`);
 </script>
 
 <button
-	type="button" class="ui-button" data-variant="primary" data-size="icon"
+	type="button" class="ui-button" data-variant={variant === "primary" ? "primary" : undefined} data-size="icon"
 	id={panelId ? `${panelId}-toggle` : undefined}
 	aria-label={label} title={label} aria-controls={panelId} aria-expanded={expanded}
 	{disabled} {onclick}
@@ -29,6 +31,9 @@ const label = $derived(`Options for ${actionLabel}`);
 <style>
 	.ui-button[data-size="icon"] {
 		border-radius: 0 999px 999px 0;
+		border-inline-start-color: var(--chronicle-border);
+	}
+	.ui-button[data-size="icon"][data-variant="primary"] {
 		border-inline-start-color: var(--chronicle-border-strong);
 	}
 	button[aria-expanded="true"] svg { transform: rotate(180deg); }

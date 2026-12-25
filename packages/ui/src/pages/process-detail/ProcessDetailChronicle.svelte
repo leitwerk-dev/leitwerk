@@ -79,6 +79,7 @@ const matches = $derived(
 );
 let ticketDraft = $state<ChronicleTicketDraftArtifact | null>(null);
 let ticketSelectionDraft = $state<ChronicleTicketDraftArtifact | null>(null);
+let focusRunOptions = $state(false);
 
 function openTicketComposer(artifact: ChronicleTicketArtifact) {
 	ticketDraft = { ...artifact };
@@ -184,11 +185,16 @@ function openProcessInfoFromQuickNav() {
 	onToggleProcessInfo();
 }
 
-function openDetailedActionForm(actionId: string) {
+function openDetailedActionForm(actionId: string, options?: { openRunOptions?: boolean }) {
+	focusRunOptions = Boolean(options?.openRunOptions);
 	if (actionsController.openActionFormId !== actionId) {
 		actionsController.expandActionForm(actionId);
 	}
-	void tick().then(() => chronicleScroll.jumpToAnchor(CHRONICLE_ACTION_SECTION_ANCHOR_ID));
+	void tick().then(() => {
+		// Only the form rendered for this composer interaction should receive the request.
+		focusRunOptions = false;
+		chronicleScroll.jumpToAnchor(CHRONICLE_ACTION_SECTION_ANCHOR_ID);
+	});
 }
 
 function revealRecord(recordId?: string) {
@@ -299,6 +305,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -- selection preserves native copy behavior -->
 		<div
 			class="chronicle-scroll"
+			class:has-composer={showCompactActionComposer}
 			bind:this={chronicleViewport}
 			data-role="chronicle-scroll"
 			role="region"
@@ -363,6 +370,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 						{detail}
 						{actionsController}
 						{navigation}
+						{focusRunOptions}
 						activeAnchorId={chronicleScroll.activeAnchorId}
 						{onOpenReasoningDetails}
 						onDraftTicket={openTicketComposer}
@@ -521,7 +529,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 	.experience-grid {
 		display: grid;
 		grid-template-columns: minmax(196px, 220px) minmax(0, 1fr);
-		gap: var(--space-md);
+		gap: var(--space-lg);
 		width: 100%;
 		flex: 1 1 auto;
 		min-height: 0;
@@ -540,7 +548,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		display: flex;
 		flex-direction: column;
 		width: 100%;
-		max-width: 920px;
+		max-width: 780px;
 		min-height: 0;
 		overflow: hidden;
 	}
@@ -553,6 +561,11 @@ function handleWindowKeydown(event: KeyboardEvent) {
 		overflow-anchor: none;
 		scrollbar-gutter: stable;
 		padding: var(--space-xs) 0 var(--space-2xl);
+	}
+
+	.chronicle-scroll.has-composer {
+		-webkit-mask-image: linear-gradient(to bottom, black calc(100% - 20px), transparent 100%);
+		mask-image: linear-gradient(to bottom, black calc(100% - 20px), transparent 100%);
 	}
 
 	.warning-banner {

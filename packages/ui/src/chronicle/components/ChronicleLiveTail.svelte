@@ -88,6 +88,7 @@ const screenReaderStatus = $derived.by(() => {
 <section
 	id={liveTail.anchorId}
 	class="live-tail"
+	class:is-paused={Boolean(openQuestionRequest)}
 	class:is-focused={isFocused}
 	data-anchor-id={liveTail.anchorId}
 	data-focused={isFocused ? "true" : "false"}
@@ -123,12 +124,13 @@ const screenReaderStatus = $derived.by(() => {
 				previewTruncated={liveTail.reasoningSection?.previewTruncated ?? false}
 				traceItemCount={liveTail.reasoningSection?.traceItemCount ?? 0}
 				{questionRequests}
+				questionSecondaryAction={onAbortTurn && openQuestionRequest && !confirmingStop && !abortError ? inlineStopTrigger : undefined}
 				isLive={true}
 				{isThinking}
 			/>
 		{/if}
 
-		{#if onAbortTurn}
+		{#if onAbortTurn && (!openQuestionRequest || confirmingStop || Boolean(abortError))}
 			<div class="live-tail-controls">
 				{#if abortError}
 					<p class="live-tail-error" role="alert">{abortError}</p>
@@ -187,9 +189,27 @@ const screenReaderStatus = $derived.by(() => {
 	</div>
 </section>
 
+{#snippet inlineStopTrigger()}
+	<button
+		type="button"
+		class="stop-trigger"
+		data-pressable="true"
+		disabled={abortBusy}
+		onclick={requestStop}
+	>
+		Stop turn
+	</button>
+{/snippet}
+
 <style>
 	.live-tail { padding: 14px; border: 1px solid color-mix(in srgb, var(--chronicle-accent) 35%, var(--chronicle-border)); border-radius: 10px; background: var(--chronicle-card-surface); scroll-margin-top: var(--space-sm); }
 	.live-tail.is-focused { border-color: var(--chronicle-accent); }
+	.live-tail.is-paused {
+		border-color: color-mix(in srgb, var(--chronicle-attention) 42%, var(--chronicle-border));
+	}
+	.live-tail.is-paused.is-focused {
+		border-color: var(--chronicle-attention);
+	}
 	.live-tail-body { display: flex; flex-direction: column; gap: 10px; }
 	.live-footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; min-width: 0; }
 	.support-progress { min-width: 0; }
@@ -197,8 +217,8 @@ const screenReaderStatus = $derived.by(() => {
 	.live-copy { margin: 0; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.5; overflow-wrap: anywhere; }
 	.activity-time { margin-left: 8px; font-size: var(--type-caption); white-space: nowrap; }
 
-	.live-result { padding: 10px 12px; border-radius: 6px; background: color-mix(in srgb, var(--chronicle-accent) 6%, var(--chronicle-card-surface)); }
-	.live-result p { max-width: 72ch; margin: 0; color: var(--chronicle-text); font-size: var(--type-body); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+	.live-result { padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--chronicle-accent) 6%, var(--chronicle-card-surface)); }
+	.live-result p { max-width: 62ch; margin: 0; color: var(--chronicle-text); font-size: var(--type-body); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 	.live-tail-controls {
 		display: flex;
 		flex-direction: column;
@@ -209,16 +229,19 @@ const screenReaderStatus = $derived.by(() => {
 	.live-tail-error {
 		margin: 0;
 		padding: 10px 12px;
-		border-radius: 12px;
+		border-radius: var(--radius-sm);
 		background: var(--chronicle-danger-surface);
 		border: 1px solid var(--chronicle-danger-border);
-		font-size: 13px;
+		font-size: var(--type-body-sm);
 		line-height: 1.45;
 		color: var(--chronicle-danger-text);
 	}
 
-	.stop-trigger {
+	.live-tail-controls .stop-trigger {
 		align-self: flex-start;
+	}
+
+	.stop-trigger {
 		border: 1px solid var(--chronicle-danger-border);
 		background: var(--chronicle-card-surface);
 		color: var(--chronicle-danger-text);
@@ -242,7 +265,7 @@ const screenReaderStatus = $derived.by(() => {
 
 	.stop-confirm-copy {
 		margin: 0;
-		font-size: 13px;
+		font-size: var(--type-body-sm);
 		line-height: 1.45;
 		color: var(--chronicle-text);
 	}
@@ -255,11 +278,11 @@ const screenReaderStatus = $derived.by(() => {
 	.stop-trigger,
 	.stop-cancel,
 	.stop-confirm-btn {
-		min-height: 34px;
+		min-height: 40px;
 		padding: 0 14px;
 		border-radius: 999px;
 		font: inherit;
-		font-size: 13px;
+		font-size: var(--type-body-sm);
 		font-weight: 600;
 		cursor: pointer;
 	}
@@ -289,6 +312,13 @@ const screenReaderStatus = $derived.by(() => {
 	.stop-confirm-btn:disabled {
 		opacity: 0.5;
 		cursor: default;
+	}
+	@media (max-width: 640px) {
+		.stop-trigger,
+		.stop-cancel,
+		.stop-confirm-btn {
+			min-height: 44px;
+		}
 	}
 	@media (max-width: 540px) {
 		.live-tail { padding: 10px; }

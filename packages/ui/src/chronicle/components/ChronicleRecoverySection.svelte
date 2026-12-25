@@ -161,11 +161,11 @@ let optionsExpanded = $state(false);
  .recovery-section:not(:has(.continue-editor)) [data-action="retry-failed-turn"]:hover:not(:disabled) { background: var(--chronicle-text-muted); }
  .recovery-button:focus-visible { outline: 2px solid var(--chronicle-accent); outline-offset: 3px; }
  .recovery-button:disabled { opacity: .6; cursor: default; }
- .retry-options { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--chronicle-border); border-radius: 8px; background: var(--chronicle-card-surface); }
+ .retry-options { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--chronicle-border); border-radius: var(--radius-sm); background: var(--chronicle-card-surface); }
  .retry-options[hidden] { display: none; }
  .continue-editor { display: grid; gap: 8px; min-width: 0; }
  .continue-label { font-size: var(--type-body-sm); font-weight: 600; }
- .continue-textarea { width: 100%; min-height: 84px; padding: 10px 12px; border: 1px solid var(--chronicle-border-strong); border-radius: 8px; background: var(--chronicle-card-surface); color: var(--chronicle-text); font: inherit; font-size: var(--type-body-sm); line-height: 1.5; resize: vertical; }
+ .continue-textarea { width: 100%; min-height: 84px; padding: 10px 12px; border: 1px solid var(--chronicle-border-strong); border-radius: var(--radius-md); background: var(--chronicle-card-surface); color: var(--chronicle-text); font: inherit; font-size: var(--type-body-sm); line-height: 1.5; resize: vertical; }
  .continue-help { margin: 0; color: var(--chronicle-text-muted); font-size: var(--type-caption); line-height: 1.5; }
  .continue-button { justify-self: start; background: var(--chronicle-text); color: var(--chronicle-text-on-accent); }
  .continue-button:hover:not(:disabled) { background: color-mix(in srgb, var(--chronicle-text) 85%, var(--chronicle-accent)); }

@@ -8,7 +8,7 @@ import type {
 	ProcessModelConfigurationView,
 	ProcessSelectedTurnSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { tick } from "svelte";
+import { tick, untrack } from "svelte";
 import FormFieldRenderer from "../../components/FormFieldRenderer.svelte";
 import ScheduleDateTimePicker from "../../components/ScheduleDateTimePicker.svelte";
 import { formatLocalDateTime, formatRelativeTime } from "../../lib/format.js";
@@ -30,6 +30,7 @@ interface Props {
 	modelConfiguration: ProcessModelConfigurationView;
 	projects?: readonly ProcessLaunchConfigurationProjectView[];
 	embedded?: boolean;
+	focusRunOptions?: boolean;
 }
 
 let {
@@ -42,12 +43,16 @@ let {
 	modelConfiguration,
 	projects = [],
 	embedded = false,
+	focusRunOptions = false,
 }: Props = $props();
 
 let sectionElement: HTMLElement | null = null;
 let fieldErrors = $state<Record<string, string[]>>({});
 let promptCacheClock = $state(Date.now());
 let eventsExpanded = $state(false);
+let runOptionsExpanded = $state(false);
+let lastActionId: string | null = null;
+let lastShouldAutoOpen = false;
 const failedListenerCount = $derived(
 	externalTriggers.filter((trigger) => externalTriggerSignalFor(trigger)?.state === "error").length,
 );
@@ -99,6 +104,7 @@ const repositoryTargets = $derived.by(() => {
 });
 
 const splitOptionsOpen = $derived(Boolean(openAction && splitActions.includes(openAction)));
+const openNonSplitForm = $derived(Boolean(openAction && !splitOptionsOpen));
 const sectionTitle = $derived.by(() => {
 	if (openAction && !hasSplitAction) {
 		return openAction.label;
@@ -143,11 +149,62 @@ $effect(() => {
 	if (!currentActionId || !sectionElement || splitOptionsOpen) {
 		return;
 	}
+	// Clearing the one-render request must not move focus back to the first field.
+	if (untrack(() => focusRunOptions)) {
+		return;
+	}
 	void tick().then(() => {
-		sectionElement?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
-		const firstField = sectionElement?.querySelector<HTMLElement>("[data-action-form-field]");
+		if (!sectionElement) return;
+		sectionElement.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+		const firstField = sectionElement.querySelector<HTMLElement>("[data-action-form-field]");
 		firstField?.focus?.({ preventScroll: true });
 	});
+});
+
+$effect(() => {
+	const currentAction = openAction;
+	const currentActionId = currentAction?.id ?? null;
+
+	const modelDisplay = currentAction ? getActionModelDisplay(currentAction) : null;
+	const shouldAutoOpen = Boolean(
+		currentAction &&
+			(actionBindings.getActionModelOverrideValue(currentAction.id) ||
+				(currentAction.supportsScheduling &&
+					actionBindings.getActionScheduleMode(currentAction.id) === "once") ||
+				modelDisplay?.switchCostWarningText ||
+				modelDisplay?.helperTone === "error"),
+	);
+
+	if (currentActionId !== lastActionId) {
+		lastActionId = currentActionId;
+		lastShouldAutoOpen = shouldAutoOpen;
+		runOptionsExpanded = focusRunOptions || shouldAutoOpen;
+	} else {
+		if (focusRunOptions || (shouldAutoOpen && !lastShouldAutoOpen)) {
+			runOptionsExpanded = true;
+		}
+		lastShouldAutoOpen = shouldAutoOpen;
+	}
+
+	if (focusRunOptions && currentActionId) {
+		void tick()
+			.then(() => tick())
+			.then(() => {
+				const disclosure = sectionElement?.querySelector<HTMLElement>(
+					'[data-section="action-run-options"]',
+				);
+				const focusTarget =
+					(disclosure
+						? disclosure.querySelector<HTMLElement>(
+								"select:enabled, input:enabled:checked, button:enabled",
+							)
+						: sectionElement?.querySelector<HTMLElement>(
+								"fieldset.action-form-fields > .model-override-list :is(select:enabled, input:enabled:checked, button:enabled)",
+							)) ?? sectionElement?.querySelector<HTMLElement>("[data-action-form-field]:enabled");
+				(disclosure ?? focusTarget)?.scrollIntoView?.({ block: "nearest" });
+				focusTarget?.focus?.({ preventScroll: true });
+			});
+	}
 });
 
 function actionFieldDescriptionId(actionId: string, fieldId: string): string {
@@ -287,6 +344,35 @@ function shouldShowActionModelOverride(action: ProcessActionSummary): boolean {
 	);
 }
 
+function hasRunOptionControls(action: ProcessActionSummary): boolean {
+	return (
+		(modelConfiguration.availableProfiles.length > 0 && shouldShowActionModelOverride(action)) ||
+		action.supportsScheduling
+	);
+}
+
+function runOptionsSummaryFor(action: ProcessActionSummary): string {
+	const parts: string[] = [];
+	if (modelConfiguration.availableProfiles.length > 0 && shouldShowActionModelOverride(action)) {
+		const overrideValue = actionBindings.getActionModelOverrideValue(action.id);
+		if (overrideValue) {
+			const profiles =
+				modelConfiguration.profilesByTurn?.[actionBindings.openActionModelPreview?.turnId ?? ""] ??
+				modelConfiguration.availableProfiles;
+			const matched = profiles.find((profile) => profile.id === overrideValue);
+			parts.push(matched?.label || overrideValue || "Custom model");
+		} else {
+			parts.push("Default model");
+		}
+	}
+	if (action.supportsScheduling) {
+		parts.push(
+			actionBindings.getActionScheduleMode(action.id) === "once" ? "Run later" : "Run now",
+		);
+	}
+	return parts.join(" · ");
+}
+
 function presentationFor(action: ProcessActionSummary) {
 	return actionPresentation(action, Boolean(actionBindings.editingScheduledActionId));
 }
@@ -419,12 +505,13 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 		<div class="action-row" class:has-split={hasSplitAction} role="group" aria-label="Available actions">
 			{#each actions as action, actionIndex (action.id)}
 				{@const split = splitActions.includes(action)}
-				{@const primary = split || (!hasSplitAction && actions.length > 1 && actionIndex === 0)}
+				{@const primary = !openNonSplitForm && (split || (!hasSplitAction && actions.length > 1 && actionIndex === 0))}
 				{@const running = actionBindings.actionBusyId === action.id && (split ? actionBindings.actionSubmissionMode === "defaults" : presentationFor(action) === "immediate")}
 				<div class="action-choice" class:split>
 					<button
 						type="button" class="ui-button" data-variant={primary ? "primary" : undefined}
-						class:active={!split && actionBindings.selectedActionId === action.id}
+						class:active={openAction?.id === action.id || (!split && !openAction && actionBindings.selectedActionId === action.id)}
+						aria-pressed={presentationFor(action) === "form" ? openAction?.id === action.id : undefined}
 						disabled={actionBindings.actionBusyId !== null}
 						data-action-id={action.id} data-action-priority={primary ? "primary" : "secondary"}
 						data-supports-scheduling={action.supportsScheduling || undefined}
@@ -436,6 +523,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 						{@const expanded = openAction?.id === action.id}
 						<ActionOptionsButton
 							actionLabel={action.label} panelId={optionsPanelId(action)} {expanded}
+							variant={openNonSplitForm ? "secondary" : "primary"}
 							disabled={actionBindings.actionBusyId !== null}
 							onclick={() => expanded ? actionBindings.collapseActionForm() : actionBindings.expandActionForm(action.id)}
 						/>
@@ -496,7 +584,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 </section>
 
 {#snippet hideFormButton()}
-	<button type="button" class="secondary-button" data-pressable="true" disabled={actionBindings.actionBusyId !== null} onclick={() => actionBindings.collapseActionForm()}>Hide form</button>
+	<button type="button" class="secondary-button" data-pressable="true" disabled={actionBindings.actionBusyId !== null} onclick={() => actionBindings.collapseActionForm()}>Cancel</button>
 {/snippet}
 
 {#snippet actionForm(openAction: ProcessActionSummary, split: boolean)}
@@ -529,109 +617,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 			</div>
 
 			{/if}
-			<fieldset class="action-form-fields" disabled={actionBindings.actionBusyId !== null}>
-			{#if modelConfiguration.availableProfiles.length > 0 && shouldShowActionModelOverride(openAction)}
-				{@const actionModelDisplay = getActionModelDisplay(openAction)}
-				<div class="action-field-list model-override-list">
-					<div class="action-field-group">
-						<label class="field-label" for={modelOverrideFieldId(openAction.id)}>
-							Next-turn model
-						</label>
-						<p class="field-description">
-							Applies to the next LLM turn this action selects.
-						</p>
-						<select
-							id={modelOverrideFieldId(openAction.id)}
-							data-action-form-field
-							value={actionBindings.getActionModelOverrideValue(openAction.id)}
-							onchange={(event) =>
-								actionBindings.setActionModelOverrideValue(
-									openAction.id,
-									(event.currentTarget as HTMLSelectElement).value,
-								)}
-						>
-							<option value="">
-								{actionModelDisplay?.blankOptionLabel ?? "Default model"}
-							</option>
-							<ModelProfileOptions profiles={modelConfiguration.profilesByTurn?.[actionBindings.openActionModelPreview?.turnId ?? ""] ?? modelConfiguration.availableProfiles} selectedId={actionBindings.getActionModelOverrideValue(openAction.id)} />
-						</select>
-						<ModelPolicyDetails profiles={modelConfiguration.profilesByTurn?.[actionBindings.openActionModelPreview?.turnId ?? ""] ?? modelConfiguration.availableProfiles} excluded={modelConfiguration.excludedProfiles?.[actionBindings.openActionModelPreview?.turnId ?? ""]} selectedId={actionBindings.getActionModelOverrideValue(openAction.id)} />
-						{#if actionBindings.openActionModelPreviewLoading && !actionModelDisplay?.helperText}
-							<p class="field-note" data-section="action-model-loading">
-								Loading the resolved model preview…
-							</p>
-						{/if}
-						{#if actionModelDisplay?.helperText}
-							<p
-								class:field-error-note={actionModelDisplay.helperTone === "error"}
-								class="field-note"
-								data-section="action-model-helper"
-								aria-live="polite"
-								data-tone={actionModelDisplay.helperTone}
-							>
-								{actionModelDisplay.helperText}
-							</p>
-						{/if}
-						{#if actionModelDisplay?.switchCostWarningText}
-							<div
-								class="field-warning"
-								data-section="action-model-switch-warning"
-								role="status"
-							>
-								{actionModelDisplay.switchCostWarningText}
-							</div>
-						{/if}
-					</div>
-				</div>
-			{/if}
-
-			{#if openAction.supportsScheduling}
-				<div class="action-field-list model-override-list">
-					<div class="action-field-group">
-						<p class="field-label">When to run</p>
-						<div class="schedule-choice-row" role="radiogroup" aria-label="When to run">
-							<label class="schedule-choice" data-selected={!runLater}>
-								<input
-									type="radio"
-									name={`schedule-${openAction.id}`}
-									checked={!runLater}
-									onchange={() => actionBindings.setActionScheduleMode(openAction.id, "now")}
-								/>
-								<span>Run now</span>
-							</label>
-							<label class="schedule-choice" data-selected={runLater}>
-								<input
-									type="radio"
-									name={`schedule-${openAction.id}`}
-									checked={runLater}
-									onchange={() => actionBindings.setActionScheduleMode(openAction.id, "once")}
-								/>
-								<span>Run later</span>
-							</label>
-						</div>
-					</div>
-					{#if runLater}
-						<div class="action-field-group">
-							<label class="field-label" for={scheduleRunAtFieldId(openAction.id)}>
-								Run at
-							</label>
-							<ScheduleDateTimePicker
-								dateId={scheduleRunAtFieldId(openAction.id)}
-								hourId={scheduleRunAtHourFieldId(openAction.id)}
-								minuteId={scheduleRunAtMinuteFieldId(openAction.id)}
-								value={actionBindings.getActionScheduledAtLocalParts(openAction.id)}
-								dataSection="action-schedule-once-picker"
-								marker="action"
-								onChange={(value) => actionBindings.setActionScheduledAtLocalParts(openAction.id, value)}
-							/>
-							<p class="field-description">
-								The server stores this in UTC and catches it up after a restart.
-							</p>
-						</div>
-					{/if}
-				</div>
-			{/if}
-
+			<fieldset class="action-form-fields" class:is-constrained={!split} disabled={actionBindings.actionBusyId !== null}>
 			{#if openAction.form?.fields.length}
 				<div class="action-field-list">
 					{#each openAction.form.fields as field (field.id)}
@@ -652,6 +638,22 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 				</div>
 			{/if}
 
+			{#if !split && openAction.form?.fields.length && hasRunOptionControls(openAction)}
+				{@const runOptionsSummary = runOptionsSummaryFor(openAction)}
+				<details class="action-run-options" data-section="action-run-options" bind:open={runOptionsExpanded}>
+					<summary class="run-options-summary">
+						<span class="run-options-title">Run options</span>
+						<span class="run-options-meta">{runOptionsSummary}</span>
+						<svg class="run-options-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d={runOptionsExpanded ? "m6 15 6-6 6 6" : "m6 9 6 6 6-6"} /></svg>
+					</summary>
+					<div class="run-options-body">
+						{@render runOptionControls(openAction, runLater)}
+					</div>
+				</details>
+			{:else}
+				{@render runOptionControls(openAction, runLater)}
+			{/if}
+
 			</fieldset>
 			<div class="action-form-footer">
 				{#if split}
@@ -664,6 +666,110 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 				</button>
 			</div>
 		</form>
+{/snippet}
+
+{#snippet runOptionControls(openAction: ProcessActionSummary, runLater: boolean)}
+	{#if modelConfiguration.availableProfiles.length > 0 && shouldShowActionModelOverride(openAction)}
+		{@const actionModelDisplay = getActionModelDisplay(openAction)}
+		<div class="action-field-list model-override-list">
+			<div class="action-field-group">
+				<label class="field-label" for={modelOverrideFieldId(openAction.id)}>
+					Next-turn model
+				</label>
+				<p class="field-description">
+					Applies to the next LLM turn this action selects.
+				</p>
+				<select
+					id={modelOverrideFieldId(openAction.id)}
+					data-action-form-field
+					value={actionBindings.getActionModelOverrideValue(openAction.id)}
+					onchange={(event) =>
+						actionBindings.setActionModelOverrideValue(
+							openAction.id,
+							(event.currentTarget as HTMLSelectElement).value,
+						)}
+				>
+					<option value="">
+						{actionModelDisplay?.blankOptionLabel ?? "Default model"}
+					</option>
+					<ModelProfileOptions profiles={modelConfiguration.profilesByTurn?.[actionBindings.openActionModelPreview?.turnId ?? ""] ?? modelConfiguration.availableProfiles} selectedId={actionBindings.getActionModelOverrideValue(openAction.id)} />
+				</select>
+				<ModelPolicyDetails profiles={modelConfiguration.profilesByTurn?.[actionBindings.openActionModelPreview?.turnId ?? ""] ?? modelConfiguration.availableProfiles} excluded={modelConfiguration.excludedProfiles?.[actionBindings.openActionModelPreview?.turnId ?? ""]} selectedId={actionBindings.getActionModelOverrideValue(openAction.id)} />
+				{#if actionBindings.openActionModelPreviewLoading && !actionModelDisplay?.helperText}
+					<p class="field-note" data-section="action-model-loading">
+						Loading the resolved model preview…
+					</p>
+				{/if}
+				{#if actionModelDisplay?.helperText}
+					<p
+						class:field-error-note={actionModelDisplay.helperTone === "error"}
+						class="field-note"
+						data-section="action-model-helper"
+						aria-live="polite"
+						data-tone={actionModelDisplay.helperTone}
+					>
+						{actionModelDisplay.helperText}
+					</p>
+				{/if}
+				{#if actionModelDisplay?.switchCostWarningText}
+					<div
+						class="field-warning"
+						data-section="action-model-switch-warning"
+						role="status"
+					>
+						{actionModelDisplay.switchCostWarningText}
+					</div>
+				{/if}
+			</div>
+		</div>
+	{/if}
+
+	{#if openAction.supportsScheduling}
+		<div class="action-field-list model-override-list">
+			<div class="action-field-group">
+				<p class="field-label">When to run</p>
+				<div class="schedule-choice-row" role="radiogroup" aria-label="When to run">
+					<label class="schedule-choice" data-selected={!runLater}>
+						<input
+							type="radio"
+							name={`schedule-${openAction.id}`}
+							checked={!runLater}
+							onchange={() => actionBindings.setActionScheduleMode(openAction.id, "now")}
+						/>
+						<span>Run now</span>
+					</label>
+					<label class="schedule-choice" data-selected={runLater}>
+						<input
+							type="radio"
+							name={`schedule-${openAction.id}`}
+							checked={runLater}
+							onchange={() => actionBindings.setActionScheduleMode(openAction.id, "once")}
+						/>
+						<span>Run later</span>
+					</label>
+				</div>
+			</div>
+			{#if runLater}
+				<div class="action-field-group">
+					<label class="field-label" for={scheduleRunAtFieldId(openAction.id)}>
+						Run at
+					</label>
+					<ScheduleDateTimePicker
+						dateId={scheduleRunAtFieldId(openAction.id)}
+						hourId={scheduleRunAtHourFieldId(openAction.id)}
+						minuteId={scheduleRunAtMinuteFieldId(openAction.id)}
+						value={actionBindings.getActionScheduledAtLocalParts(openAction.id)}
+						dataSection="action-schedule-once-picker"
+						marker="action"
+						onChange={(value) => actionBindings.setActionScheduledAtLocalParts(openAction.id, value)}
+					/>
+					<p class="field-description">
+						The server stores this in UTC and catches it up after a restart.
+					</p>
+				</div>
+			{/if}
+		</div>
+	{/if}
 {/snippet}
 
 <style>
@@ -679,8 +785,8 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	}
 
 	.action-section[data-action-state="required"] {
-		border-color: #c3cedd;
-		background: #f6f8fc;
+		border-color: color-mix(in srgb, var(--chronicle-accent) 22%, var(--chronicle-border));
+		background: color-mix(in srgb, var(--chronicle-accent) 4%, var(--chronicle-card-surface));
 		padding: 18px;
 		gap: var(--space-sm);
 	}
@@ -714,7 +820,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	.action-form-header h4 {
 		margin: 0;
 		font-family: var(--font-display);
-		font-size: 16px;
+		font-size: var(--type-body-lg);
 		line-height: 1.22;
 		font-weight: 720;
 		color: var(--chronicle-text);
@@ -723,10 +829,17 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	.action-description,
 	.action-form-header p,
 	.field-description,
+	.field-note {
+		max-width: 62ch;
+	}
+
+	.action-description,
+	.action-form-header p,
+	.field-description,
 	.field-note,
 	.action-error {
 		margin: 0;
-		font-size: 14px;
+		font-size: var(--type-body);
 		line-height: 1.55;
 		color: var(--chronicle-text-muted);
 	}
@@ -782,10 +895,10 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	.external-trigger-item { display: grid; gap: 2px; padding: var(--space-xs) 0; border-top: 1px solid var(--chronicle-border); }
 	.external-trigger-header-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-sm); }
 	.external-trigger-label { margin: 0; font-size: var(--type-body-sm); font-weight: 620; color: var(--chronicle-text); overflow-wrap: anywhere; }
-	.external-trigger-status { flex-shrink: 0; font-size: 12px; color: var(--chronicle-text-muted); }
+	.external-trigger-status { flex-shrink: 0; font-size: var(--type-caption); color: var(--chronicle-text-muted); }
 	.external-trigger-status.attention, .external-trigger-signal-detail.is-error { color: var(--chronicle-danger-text); }
 	.external-trigger-description { margin: 0; font-size: var(--type-body-sm); line-height: 1.5; color: var(--chronicle-text-muted); overflow-wrap: anywhere; }
-	.external-trigger-signal-detail { margin: 0; font-size: 12px; line-height: 1.5; color: var(--chronicle-text-muted); overflow-wrap: anywhere; }
+	.external-trigger-signal-detail { margin: 0; font-size: var(--type-caption); line-height: 1.5; color: var(--chronicle-text-muted); overflow-wrap: anywhere; }
 
 	.primary-button,
 	.secondary-button,
@@ -804,8 +917,9 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	}
 
 	.action-row button.active:not([data-variant="primary"]) {
-		border-color: color-mix(in srgb, var(--chronicle-accent) 26%, var(--chronicle-border-strong) 74%);
-		background: color-mix(in srgb, white 92%, var(--chronicle-accent-soft) 8%);
+		border-color: color-mix(in srgb, var(--chronicle-accent) 44%, var(--chronicle-border));
+		background: color-mix(in srgb, var(--chronicle-accent) 9%, var(--chronicle-card-surface));
+		color: var(--chronicle-accent);
 	}
 
 	.action-row button.active[data-variant="primary"] {
@@ -835,13 +949,24 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	.action-form {
 		display: grid;
 		gap: var(--space-md);
-		padding: var(--space-md);
-		border: 1px solid color-mix(in srgb, var(--chronicle-accent) 26%, var(--chronicle-border) 74%);
-		border-radius: var(--radius-lg);
-		background: color-mix(in srgb, white 94%, var(--chronicle-accent-soft) 6%);
+		padding: var(--space-md) 0 0;
+		border: 0;
+		border-top: 1px solid var(--chronicle-border);
+		border-radius: 0;
+		background: transparent;
 	}
 
 	.action-form-fields { display: grid; gap: var(--space-md); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+	.action-run-options { border-top: 1px solid color-mix(in srgb, var(--chronicle-border) 70%, transparent); padding-top: var(--space-xs); }
+	.run-options-summary { display: flex; align-items: center; gap: var(--space-xs); min-height: 36px; padding: var(--space-2xs) 0; list-style: none; font-size: var(--type-body-sm); color: var(--chronicle-text-muted); cursor: pointer; }
+	.run-options-summary::-webkit-details-marker { display: none; }
+	.run-options-summary:hover { color: var(--chronicle-text); }
+	.run-options-summary:focus-visible { outline: 2px solid var(--chronicle-accent); outline-offset: 2px; border-radius: 4px; }
+	.run-options-title { font-weight: 600; flex-shrink: 0; }
+	.run-options-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.run-options-chevron { margin-left: auto; flex-shrink: 0; }
+	.run-options-body { display: grid; gap: var(--space-md); padding-top: var(--space-sm); }
+	.run-options-body .model-override-list { margin-bottom: 0; }
 	.split-settings { padding: 0; border: 0; background: transparent; }
 	.split-settings .action-form-footer { gap: var(--space-xs); padding: 0; border: 0; flex-wrap: wrap; }
 	.split-settings .model-override-list { margin: 0; }
@@ -859,7 +984,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	.primary-button {
 		min-height: 44px;
 		padding: 0 16px;
-		font-size: 14px;
+		font-size: var(--type-body);
 		font-weight: 620;
 	}
 
@@ -900,22 +1025,22 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	}
 
 	.field-error-note {
-		color: var(--chronicle-danger, #b91c1c);
+		color: var(--chronicle-danger);
 	}
 
 	.field-warning {
 		padding: 12px 14px;
 		border-radius: 14px;
-		border: 1px solid color-mix(in srgb, var(--chronicle-warning, #d97706) 24%, var(--chronicle-border) 76%);
-		background: color-mix(in srgb, white 92%, var(--chronicle-warning, #d97706) 8%);
-		font-size: 14px;
+		border: 1px solid color-mix(in srgb, var(--chronicle-attention) 24%, var(--chronicle-border) 76%);
+		background: color-mix(in srgb, white 92%, var(--chronicle-attention) 8%);
+		font-size: var(--type-body);
 		line-height: 1.55;
 		color: var(--chronicle-text);
 	}
 
 	.field-label {
 		margin: 0;
-		font-size: 14px;
+		font-size: var(--type-body);
 		font-weight: 620;
 		color: var(--chronicle-text);
 	}
@@ -941,7 +1066,8 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 	}
 
 	@media (max-width: 720px) {
-		.external-trigger-heading { min-height: 44px; }
+		.external-trigger-heading,
+		.run-options-summary { min-height: 44px; }
 		.action-section:not(.is-embedded) {
 			padding: 14px;
 		}
@@ -954,8 +1080,8 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 			padding-inline: var(--space-sm);
 		}
 
-		.action-form {
-			padding: var(--space-sm);
+		.action-form:not(.split-settings) {
+			padding: var(--space-sm) 0 0;
 		}
 
 		.action-form-footer {

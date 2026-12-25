@@ -32,6 +32,7 @@ interface Props {
 	projection: ChronicleProjection;
 	activeAnchorId: string | null;
 	navigation: ChronicleNavigation;
+	focusRunOptions?: boolean;
 	onOpenReasoningDetails: (turnRecordId: string, itemId?: string) => void;
 	onDraftTicket: (artifact: ChronicleTicketArtifact) => void;
 }
@@ -43,6 +44,7 @@ let {
 	projection,
 	activeAnchorId,
 	navigation,
+	focusRunOptions = false,
 	onOpenReasoningDetails,
 	onDraftTicket,
 }: Props = $props();
@@ -244,6 +246,7 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 			externalTriggerSignals={detail.timeline.externalTriggerSignals ?? []}
 			{selectedTurn}
 			{modelConfiguration}
+			{focusRunOptions}
 		/>
 	{/if}
 {/snippet}

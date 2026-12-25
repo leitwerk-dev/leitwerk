@@ -17,7 +17,7 @@ let { latestTurnTitle }: Props = $props();
 	.placeholder-block {
 		padding: 16px 18px;
 		margin-inline-start: var(--chronicle-secondary-indent, clamp(24px, 4vw, 48px));
-		border-radius: 16px;
+		border-radius: var(--radius-sm);
 		border: 1px solid color-mix(in srgb, var(--chronicle-border) 82%, white 18%);
 		background: color-mix(in srgb, var(--chronicle-panel-muted) 68%, white 32%);
 		color: var(--chronicle-text-muted);

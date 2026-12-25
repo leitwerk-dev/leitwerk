@@ -1,5 +1,6 @@
 <script lang="ts">
 import { normalizeMarkdownLineEndings, type ProcessQuestionRequest } from "@leitwerk-dev/domain";
+import type { Snippet } from "svelte";
 import { THINKING_PREVIEW_LINE_COUNT } from "../lib/chronicle-projection.js";
 import ChronicleQuestionRequest from "./ChronicleQuestionRequest.svelte";
 import ChronicleThinkingText from "./ChronicleThinkingText.svelte";
@@ -12,6 +13,7 @@ interface Props {
 	isLive?: boolean;
 	isThinking?: boolean;
 	questionRequests?: readonly ProcessQuestionRequest[];
+	questionSecondaryAction?: Snippet;
 }
 let {
 	text,
@@ -21,6 +23,7 @@ let {
 	isLive = false,
 	isThinking = false,
 	questionRequests = [],
+	questionSecondaryAction,
 }: Props = $props();
 const previewLines = $derived(
 	normalizeMarkdownLineEndings(preview || text)
@@ -42,7 +45,7 @@ const previewLines = $derived(
 		{/if}
 		{#if questionRequests.length > 0}
 			<div class="reasoning-questions" data-section="reasoning-questions">
-				{#each questionRequests as request (request.id)}<ChronicleQuestionRequest {request} />{/each}
+				{#each questionRequests as request (request.id)}<ChronicleQuestionRequest {request} secondaryAction={request.status === "open" ? questionSecondaryAction : undefined} />{/each}
 			</div>
 		{/if}
 	</section>
@@ -52,7 +55,12 @@ const previewLines = $derived(
 	.thinking-section { display: grid; gap: 8px; min-width: 0; }
 	.reasoning-label { display: flex; align-items: center; gap: 7px; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); font-weight: 600; }
 	.reasoning-activity { color: var(--chronicle-accent); flex-shrink: 0; }
-	.thinking-preview-copy { display: flex; flex-direction: column; justify-content: flex-end; max-height: calc(var(--thinking-preview-lines, 4) * 1lh); max-width: 72ch; overflow: clip; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.6; }
+	.thinking-preview-copy { display: flex; flex-direction: column; justify-content: flex-end; max-height: calc(var(--thinking-preview-lines, 4) * 1lh); max-width: 62ch; overflow: clip; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.6; }
 	.thinking-preview-copy > :global(*) { flex: 0 0 auto; }
 	.reasoning-questions { display: grid; gap: var(--space-sm); }
+	.thinking-section:has(.thinking-preview-copy) .reasoning-questions {
+		padding-top: var(--space-md);
+		margin-top: var(--space-xs);
+		border-top: 1px solid var(--chronicle-border);
+	}
 </style>

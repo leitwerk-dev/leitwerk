@@ -68,7 +68,7 @@ $effect(() => {
 
 <style>
 	.model-label {
-		font-size: 13px;
+		font-size: var(--type-body-sm);
 		font-weight: 750;
 		letter-spacing: 0.01em;
 		color: var(--chronicle-text);
@@ -85,7 +85,7 @@ $effect(() => {
 
 	.model-reason {
 		margin: 0;
-		font-size: 12px;
+		font-size: var(--type-caption);
 		line-height: 1.5;
 		color: var(--chronicle-text-muted);
 		max-width: 58ch;
