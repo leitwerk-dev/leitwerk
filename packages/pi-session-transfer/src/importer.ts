@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { access, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -184,6 +184,7 @@ export async function importTransfer(input: {
 		await reserveWorkspaceDestination(destination, { name: destinationMarkerName, ownerId });
 		destinationReserved = true;
 		const workspaceMetadata = await populateWorkspaceDestination(temporaryWorkspace, destination);
+		await mkdir(path.dirname(sessionPath), { recursive: true, mode: 0o700 });
 		const temporarySession = `${sessionPath}.${randomUUID()}.importing`;
 		await writeFile(temporarySession, rewritten.content, { mode: 0o600, flag: "wx" });
 		await rename(temporarySession, sessionPath);
