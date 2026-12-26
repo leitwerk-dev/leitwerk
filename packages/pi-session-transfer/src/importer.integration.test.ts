@@ -274,8 +274,8 @@ it("opens and reopens a completed import while acknowledgement remains unavailab
 	const command = await commandHarness(fixture);
 	try {
 		await command.run();
-		await fixture.acknowledgementStarted;
 		expect(command.switched).toHaveLength(1);
+		await fixture.acknowledgementStarted;
 		const importedEntries = (await readFile(command.switched[0], "utf8"))
 			.trim()
 			.split("\n")
