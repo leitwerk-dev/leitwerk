@@ -249,6 +249,7 @@ export {
 	outcomeCallParameters,
 	outcomeParameterSchema,
 	requiredString,
+	stripNullOptionalOutcomeParameters,
 	validateOutcomeParameters,
 	validateOutcomeValue,
 } from "./outcome-schema.js";

@@ -338,6 +338,15 @@ export interface LlmTurnDefinition<
 	waitFor?: TurnWaitPredicate<TParams, TState>;
 	/** External events armed while this LLM turn is selected and waiting. @public */
 	externalActions?: Record<string, ProcessHumanTurnExternalActionSpec<TParams, TState>>;
+	/** Operator recovery actions exposed when this turn is parked in `error`. @public */
+	errorActions?: Record<
+		string,
+		ProcessHumanTurnActionSpec<TParams, TState> extends infer Spec
+			? Spec extends unknown
+				? Omit<Spec, "form" | "externalTriggers" | "schedulable">
+				: never
+			: never
+	>;
 	/** Code-defined model policy purpose. Purpose selections cannot be overridden per launch/action. @internal */
 	modelPurpose?: LlmModelPurpose;
 	/** Static restrictions applied in addition to process and operator policy. @public */
@@ -905,6 +914,7 @@ function validateActionPrimaryPrompt(
 	turnId: TurnId,
 	actionId: string,
 	action: { form?: FormDefinition },
+	turnKindLabel = "Human",
 ): void {
 	const fields = action.form?.fields ?? [];
 	const textualFields = fields.filter(
@@ -913,34 +923,39 @@ function validateActionPrimaryPrompt(
 	const primaryPrompts = fields.filter((field) => field.primaryPrompt);
 	if (primaryPrompts.some((field) => field.kind !== "text" && field.kind !== "textarea")) {
 		throw new Error(
-			`Human turn '${turnId}' action '${actionId}' primary prompt must be a text or textarea field`,
+			`${turnKindLabel} turn '${turnId}' action '${actionId}' primary prompt must be a text or textarea field`,
 		);
 	}
 	if (primaryPrompts.length > 1) {
 		throw new Error(
-			`Human turn '${turnId}' action '${actionId}' must declare at most one primary prompt`,
+			`${turnKindLabel} turn '${turnId}' action '${actionId}' must declare at most one primary prompt`,
 		);
 	}
 	if (textualFields.length > 0 && primaryPrompts.length === 0) {
 		throw new Error(
-			`Human turn '${turnId}' action '${actionId}' with textual fields must declare a primary prompt`,
+			`${turnKindLabel} turn '${turnId}' action '${actionId}' with textual fields must declare a primary prompt`,
 		);
 	}
 }
 
-function compileHumanTurn<TParams, TState>(input: {
+function compileDeclaredTurnActions<TParams, TState>(input: {
 	turnId: TurnId;
-	spec: HumanTurnDefinition<TParams, TState>;
+	actions: Record<string, ProcessHumanTurnActionSpec<TParams, TState>>;
 	knownTurnIds: ReadonlySet<TurnId>;
-	turnDefinitionsById: TurnDefinitionRecord<TParams, TState>;
 	actionUses: Map<string, CompiledActionUse<TParams, TState>[]>;
-}): ProcessTurnBinding<HumanTurnDefinition<TParams, TState>> {
+	actionIdByTrigger?: Map<string, string>;
+	turnKindLabel?: string;
+}): {
+	actions: HumanTurnActionView[];
+	externalTriggers: HumanTurnExternalTrigger[];
+	transitions: ProcessTurnTransition[];
+} {
 	const actions: HumanTurnActionView[] = [];
 	const externalTriggers: HumanTurnExternalTrigger[] = [];
 	const transitions: ProcessTurnTransition[] = [];
-	const actionIdByTrigger = new Map<string, string>();
-	compileDeclarations(Object.entries(input.spec.actions), ([actionId, actionSpec]) => {
-		validateActionPrimaryPrompt(input.turnId, actionId, actionSpec);
+	const actionIdByTrigger = input.actionIdByTrigger ?? new Map<string, string>();
+	compileDeclarations(Object.entries(input.actions), ([actionId, actionSpec]) => {
+		validateActionPrimaryPrompt(input.turnId, actionId, actionSpec, input.turnKindLabel);
 		const resolved = resolveActionRouting({
 			turnId: input.turnId,
 			actionId,
@@ -951,7 +966,7 @@ function compileHumanTurn<TParams, TState>(input: {
 			const existingActionId = actionIdByTrigger.get(transition.trigger);
 			if (existingActionId && existingActionId !== actionId) {
 				throw new Error(
-					`Human turn '${input.turnId}' contains duplicate action trigger '${transition.trigger}' across actions '${existingActionId}' and '${actionId}'`,
+					`Turn '${input.turnId}' contains duplicate action trigger '${transition.trigger}' across actions '${existingActionId}' and '${actionId}'`,
 				);
 			}
 			actionIdByTrigger.set(transition.trigger, actionId);
@@ -985,6 +1000,24 @@ function compileHumanTurn<TParams, TState>(input: {
 			routing: resolved.routing,
 		});
 		input.actionUses.set(actionId, uses);
+	});
+	return { actions, externalTriggers, transitions };
+}
+
+function compileHumanTurn<TParams, TState>(input: {
+	turnId: TurnId;
+	spec: HumanTurnDefinition<TParams, TState>;
+	knownTurnIds: ReadonlySet<TurnId>;
+	turnDefinitionsById: TurnDefinitionRecord<TParams, TState>;
+	actionUses: Map<string, CompiledActionUse<TParams, TState>[]>;
+}): ProcessTurnBinding<HumanTurnDefinition<TParams, TState>> {
+	const actionIdByTrigger = new Map<string, string>();
+	const { actions, externalTriggers, transitions } = compileDeclaredTurnActions({
+		turnId: input.turnId,
+		actions: input.spec.actions,
+		knownTurnIds: input.knownTurnIds,
+		actionUses: input.actionUses,
+		actionIdByTrigger,
 	});
 	transitions.push(...compileExternalActionTransitions(input, actionIdByTrigger));
 	return { definition: input.spec, transitions, humanView: { actions, externalTriggers } };
@@ -1273,9 +1306,37 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 				if (compiled.effects.size || compiled.routings.size)
 					turnOutcomeHandlers.set(turnId, [outcomeHandler(turnId, compiled)]);
 			}
+			const actionIdByTrigger = new Map<string, string>();
+			for (const transition of [...transitions, ...externalTransitions]) {
+				if (transition.trigger)
+					actionIdByTrigger.set(
+						transition.trigger,
+						transition.outcome
+							? `outcome '${transition.outcome}'`
+							: `transition '${transition.trigger}'`,
+					);
+			}
+			const compiledErrorActions =
+				turnSpec.kind === "llm" && turnSpec.errorActions
+					? compileDeclaredTurnActions({
+							turnId,
+							actions: turnSpec.errorActions,
+							knownTurnIds,
+							actionUses,
+							actionIdByTrigger,
+							turnKindLabel: "LLM",
+						})
+					: null;
 			turns.set(turnId, {
 				definition: turnSpec,
-				transitions: [...transitions, ...externalTransitions],
+				transitions: [
+					...transitions,
+					...externalTransitions,
+					...(compiledErrorActions?.transitions ?? []),
+				],
+				...(compiledErrorActions?.actions.length
+					? { errorActions: compiledErrorActions.actions }
+					: {}),
 			});
 			if (!workerTurns.has(turnId)) {
 				workerTurns.set(turnId, async (run) => {

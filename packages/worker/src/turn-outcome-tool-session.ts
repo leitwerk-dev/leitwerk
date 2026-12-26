@@ -12,6 +12,7 @@ import type {
 import {
 	compileOutcomeParameters,
 	outcomeCallParameters,
+	stripNullOptionalOutcomeParameters,
 	validateOutcomeParameters,
 } from "@leitwerk-dev/process-sdk";
 import { resolveTurnActiveToolNames } from "@leitwerk-dev/process-sdk/pi-config";
@@ -74,7 +75,10 @@ export interface TurnOutcomeToolSession<TOutcome extends string> {
 	resolveMissingToolRecovery(
 		completionState: ToolCompletionSnapshot<TOutcome>,
 	): MissingTurnToolCallRecovery | null;
-	buildRecoveryContext(recovery: MissingTurnToolCallRecovery): FailedTurnRecoveryContext;
+	buildRecoveryContext(
+		recovery: MissingTurnToolCallRecovery,
+		options?: { repeatedRejection?: boolean },
+	): FailedTurnRecoveryContext;
 	describeRecovery(recovery: MissingTurnToolCallRecovery): string;
 	finalizeMarkdown(
 		completionState: ToolCompletionSnapshot<TOutcome>,
@@ -162,10 +166,14 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 						rejectedOutcome = { outcome, errors: structuralErrors };
 						return { ok: false, status: "invalid", errors: structuralErrors };
 					}
+					const normalizedArgs = stripNullOptionalOutcomeParameters(parameters, args);
 					if (input.validateOutcome) {
 						let errors: readonly string[];
 						try {
-							errors = await input.validateOutcome({ outcome: outcome as TOutcome, params: args });
+							errors = await input.validateOutcome({
+								outcome: outcome as TOutcome,
+								params: normalizedArgs,
+							});
 						} catch (error) {
 							errors = [
 								error instanceof Error
@@ -178,19 +186,22 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 							return { ok: false, status: "invalid", errors };
 						}
 					}
-					let outcomeParams = args;
-					if (spec.resultSummaryParameter && typeof args[spec.resultSummaryParameter] === "string")
+					let outcomeParams = normalizedArgs;
+					if (
+						spec.resultSummaryParameter &&
+						typeof normalizedArgs[spec.resultSummaryParameter] === "string"
+					)
 						turnResultMarkdownStateRef.current.resultSummary = String(
-							args[spec.resultSummaryParameter],
+							normalizedArgs[spec.resultSummaryParameter],
 						).trim();
 					if (markdownParameterName) {
 						const published = publishTurnResultMarkdownValue(
 							turnResultMarkdownStateRef.current,
-							args[markdownParameterName],
+							normalizedArgs[markdownParameterName],
 							spec.resultSummaryParameter
-								? args[spec.resultSummaryParameter]
+								? normalizedArgs[spec.resultSummaryParameter]
 								: injectsGlobalMarkdownParameter
-									? args.resultSummary
+									? normalizedArgs.resultSummary
 									: undefined,
 						);
 						if (!published.response.ok) {
@@ -199,7 +210,7 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 						}
 						turnResultMarkdownStateRef.current = published.state;
 						if (injectsGlobalMarkdownParameter) {
-							outcomeParams = { ...args };
+							outcomeParams = { ...normalizedArgs };
 							delete outcomeParams[markdownParameterName];
 							delete outcomeParams.resultSummary;
 						}
@@ -392,10 +403,10 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 				rejectedOutcome: completionState.rejectedOutcome,
 			});
 		},
-		buildRecoveryContext(recovery) {
+		buildRecoveryContext(recovery, options) {
 			return {
 				strategy: "continue",
-				suggestedContinuePrompt: buildMissingTurnToolCallRecoveryPrompt(recovery),
+				suggestedContinuePrompt: buildMissingTurnToolCallRecoveryPrompt(recovery, options),
 				failureCode: recovery.failureCode,
 				...(!recovery.rejectedOutcome && recovery.missingToolNames.length > 0
 					? { missingToolNames: recovery.missingToolNames }

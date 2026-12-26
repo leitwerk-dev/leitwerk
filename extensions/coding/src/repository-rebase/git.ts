@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { repositoryGitArgs, repositoryGitSubprocessEnv } from "@leitwerk-dev/process-sdk";
 import { resolveGitBinary } from "@leitwerk-dev/process-sdk/git-binary";
@@ -30,7 +30,7 @@ export interface RebaseInput {
 	workBranch: string;
 	conflict: ConflictEvidence;
 }
-function git(input: RebaseInput, ...args: string[]): string {
+function git(input: Pick<RebaseInput, "projectKey" | "path">, ...args: string[]): string {
 	return execFileSync(resolveGitBinary(), repositoryGitArgs(args), {
 		cwd: input.path,
 		encoding: "utf8",
@@ -41,7 +41,7 @@ function git(input: RebaseInput, ...args: string[]): string {
 		stdio: ["ignore", "pipe", "pipe"],
 	}).trim();
 }
-function area(input: RebaseInput): string {
+function area(input: Pick<RebaseInput, "projectKey" | "path">): string {
 	return git(input, "rev-parse", "--absolute-git-dir");
 }
 function active(gitDir: string): boolean {
@@ -92,6 +92,38 @@ function verifyNoRepairNeeded(input: RebaseInput, headSha: string, baseSha: stri
 /** @internal */
 export function hasPreparedRebase(input: RebaseInput): boolean {
 	return recordFile(area(input)).read()?.key === conflictKey(input.conflict);
+}
+
+/** Abort an active Leitwerk-owned rebase when its repair was abandoned. @internal */
+export function abortAbandonedRebase(
+	input: Pick<RebaseInput, "projectKey" | "path" | "workBranch">,
+): boolean {
+	const gitDir = area(input);
+	const record = recordFile(gitDir).read();
+	if (!record || record.status !== "rebasing" || record.branch !== input.workBranch) return false;
+	const rebaseDir = ["rebase-merge", "rebase-apply"]
+		.map((name) => join(gitDir, name))
+		.find((dir) => existsSync(dir));
+	if (!rebaseDir) return false;
+	try {
+		requireRebaseOrigin(record, {
+			originUrl: record.originUrl ? git(input, "remote", "get-url", "origin") : undefined,
+			originPushUrl: record.originPushUrl
+				? git(input, "remote", "get-url", "--push", "--all", "origin")
+				: undefined,
+		});
+	} catch {
+		return false;
+	}
+	const headNameFile = join(rebaseDir, "head-name");
+	const origHeadFile = join(rebaseDir, "orig-head");
+	if (!existsSync(headNameFile) || !existsSync(origHeadFile)) return false;
+	const headName = readFileSync(headNameFile, "utf8").trim();
+	const origHead = readFileSync(origHeadFile, "utf8").trim();
+	if (headName !== `refs/heads/${record.branch}` || origHead !== record.originalHead) return false;
+	git(input, "rebase", "--abort");
+	recordFile(gitDir).clear();
+	return true;
 }
 
 /** Persist the lease before changing HEAD; a retry resumes Git's own rebase state. @internal */

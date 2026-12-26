@@ -14,7 +14,11 @@ import type { RepositoryChangeState } from "@leitwerk-dev/coding/repository-chan
 import { conflictKey } from "@leitwerk-dev/coding/repository-rebase";
 import type { ExtensionProcessDefinition, ServerExtensionAPI } from "@leitwerk-dev/process-sdk";
 import { CI_FAILURE_SUPERSEDED_MESSAGE } from "./ci-failure-transfer.js";
-import { assertGitLabBranchBinding } from "./client.js";
+import {
+	assertGitLabBranchBinding,
+	gitLabMergeabilityPending,
+	gitLabMergeRepairReason,
+} from "./client.js";
 import { type GitLabMaintenanceContext, registerGitLabMaintainedProcess } from "./maintenance.js";
 import {
 	currentGitLabFailure,
@@ -198,8 +202,74 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 				}),
 			};
 		},
+		needsFeedbackForRecovery: (ctx, binding, failure) => {
+			const value = current(ctx, binding.projectKey);
+			return (
+				failure.turnId === adapter.ids.feedback &&
+				!value.reconciliationRequired &&
+				value.feedbackIds.length > 0
+			);
+		},
 		recoverParked(ctx, binding, observed, failure) {
-			if (failure.turnId !== adapter.ids.ciRepair) return null;
+			const key = binding.projectKey;
+			const value = current(ctx, key);
+			const p = params(ctx, key);
+			if (publicationFinished(value) || observed.mr.state !== "opened") return null;
+
+			if (failure.turnId === adapter.ids.feedback) {
+				assertGitLabBranchBinding(observed.mr, binding.projectId, p);
+				const headChanged = observed.mr.sha !== value.headSha;
+				if (
+					!value.reconciliationRequired &&
+					value.feedbackIds.length > 0 &&
+					Array.isArray(observed.feedback)
+				) {
+					const unresolvedIds = new Set(observed.feedback.map((note) => note.id));
+					if (value.feedbackIds.some((item) => unresolvedIds.has(item.id))) return null;
+					const conversationCursor = Math.max(
+						value.conversationCursor,
+						...value.feedbackIds.map((item) => item.id),
+					);
+					const pipeline = gitlabPublicationPipeline(observed);
+					const replacement = currentGitLabFailure(observed);
+					return {
+						state: patch(ctx, key, {
+							...(headChanged ? adoptRemoteHead(value, observed.mr.sha) : {}),
+							conversationCursor,
+							feedbackIds: [],
+							repairPending: false,
+							delivery: { ...value.delivery, adjustment: null, feedbackResult: null },
+							// Leave a replacement failed pipeline unhandled so the next observation can dispatch it.
+							pipeline: replacement ? (headChanged ? null : value.pipeline) : pipeline,
+							observationKey: observed.observationKey,
+						}),
+						reason: `MR !${binding.iid} feedback was resolved externally; returned to watching`,
+					};
+				}
+				if (
+					value.feedbackIds.length === 0 &&
+					value.repairReason === "rebase" &&
+					value.conflict !== null &&
+					!value.reconciliationRequired &&
+					!gitLabMergeabilityPending(observed.mr) &&
+					!gitLabMergeRepairReason(observed.mr)
+				) {
+					return {
+						state: patch(ctx, key, {
+							...(headChanged ? adoptRemoteHead(value, observed.mr.sha) : {}),
+							conflict: null,
+							repairPending: false,
+							...(headChanged ? { pipeline: null } : {}),
+							delivery: { ...value.delivery, adjustment: null },
+							observationKey: observed.observationKey,
+						}),
+						reason: `MR !${binding.iid} merge conflict was resolved externally; returned to watching`,
+					};
+				}
+				return null;
+			}
+
+			if (failure.turnId !== adapter.ids.ciRepair || failure.phase !== "preparation") return null;
 			const isSupersededFailure =
 				failure.failureCode === "preparation_superseded" ||
 				(failure.failureCode === null &&
@@ -207,10 +277,6 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 						`Turn '${failure.turnId}' preparation failed: ${CI_FAILURE_SUPERSEDED_MESSAGE}`);
 			if (!isSupersededFailure) return null;
 
-			const key = binding.projectKey;
-			const value = current(ctx, key);
-			const p = params(ctx, key);
-			if (publicationFinished(value) || observed.mr.state !== "opened") return null;
 			assertGitLabBranchBinding(observed.mr, binding.projectId, p);
 
 			const pipeline = gitlabPublicationPipeline(observed);

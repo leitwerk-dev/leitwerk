@@ -112,18 +112,27 @@ export interface ProcessActionRegistry {
 	): ProcessContextData;
 	resolveTurnScopedAction(
 		processId: string,
-		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
+		process: Pick<
+			ProcessInstance,
+			"selectedTurnId" | "paramsJson" | "stateJson" | "lifecycleStatus"
+		>,
 		actionId: string,
 		source: ProcessActionExecutionSource,
 	): ResolvedTurnScopedAction | null;
 	resolveActionPreview(
 		processId: string,
-		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
+		process: Pick<
+			ProcessInstance,
+			"selectedTurnId" | "paramsJson" | "stateJson" | "lifecycleStatus"
+		>,
 		actionId: string,
 	): ResolvedActionPreview | null;
 	resolveActionScheduling(
 		processId: string,
-		process: Pick<ProcessInstance, "selectedTurnId" | "paramsJson" | "stateJson">,
+		process: Pick<
+			ProcessInstance,
+			"selectedTurnId" | "paramsJson" | "stateJson" | "lifecycleStatus"
+		>,
 		actionId: string,
 	): ResolvedActionScheduling | null;
 }
@@ -166,6 +175,20 @@ function resolveProcessContextData(
 
 function selectedTurn(processDef: CompiledProcess | undefined, turnId: string | null) {
 	return turnId ? processDef?.turns.get(turnId) : undefined;
+}
+
+function isLlmErrorState(
+	turn: ProcessTurnBinding | undefined,
+	lifecycleStatus: ProcessInstance["lifecycleStatus"],
+) {
+	return lifecycleStatus === "error" && turn?.definition.kind === "llm";
+}
+
+function activeTurnActions(
+	turn: ProcessTurnBinding | undefined,
+	lifecycleStatus: ProcessInstance["lifecycleStatus"],
+) {
+	return isLlmErrorState(turn, lifecycleStatus) ? turn?.errorActions : turn?.humanView?.actions;
 }
 
 function listExternalTriggers(
@@ -307,7 +330,11 @@ export function buildProcessActionRegistry({
 
 		isTurnScopedAction(processId, actionId) {
 			for (const turn of processes.get(processId)?.turns.values() ?? []) {
-				if (turn.humanView?.actions.some((action) => action.actionId === actionId)) return true;
+				if (
+					turn.humanView?.actions.some((action) => action.actionId === actionId) ||
+					turn.errorActions?.some((action) => action.actionId === actionId)
+				)
+					return true;
 			}
 			return false;
 		},
@@ -315,9 +342,10 @@ export function buildProcessActionRegistry({
 		listVisibleActions(processId, process) {
 			const definition = processes.get(processId);
 			const turn = selectedTurn(definition, process.selectedTurnId);
-			if (!definition || !turn?.humanView) return [];
+			const turnActions = activeTurnActions(turn, process.lifecycleStatus);
+			if (!definition || !turn || !turnActions?.length) return [];
 			const visible: VisibleProcessActionSummary[] = [];
-			for (const turnAction of turn.humanView.actions) {
+			for (const turnAction of turnActions) {
 				const action = definition.server.actions.get(turnAction.actionId);
 				if (!action) continue;
 				visible.push({
@@ -347,8 +375,25 @@ export function buildProcessActionRegistry({
 		resolveTurnScopedAction(processId, process, actionId, source) {
 			const turnId = process.selectedTurnId;
 			const turn = selectedTurn(processes.get(processId), turnId);
-			if (!turnId || turn?.definition.kind !== "human" || !turn.humanView) return null;
-			const action = turn.humanView.actions.find((candidate) => candidate.actionId === actionId);
+			if (!turnId || !turn) return null;
+			if (isLlmErrorState(turn, process.lifecycleStatus)) {
+				if (source === "external") return null;
+				const errorAction = activeTurnActions(turn, process.lifecycleStatus)?.find(
+					(candidate) => candidate.actionId === actionId,
+				);
+				if (!errorAction) return null;
+				return {
+					turnId,
+					semanticEntryRefKey: null,
+					acceptanceState: errorAction.acceptanceState,
+					kind: "ui_human_action",
+					turnType: "human",
+				};
+			}
+			if (turn.definition.kind !== "human" || !turn.humanView) return null;
+			const action = activeTurnActions(turn, process.lifecycleStatus)?.find(
+				(candidate) => candidate.actionId === actionId,
+			);
 			if (!action) return null;
 			const common = {
 				turnId,
@@ -372,7 +417,9 @@ export function buildProcessActionRegistry({
 		resolveActionPreview(processId, process, actionId) {
 			const definition = processes.get(processId);
 			const turn = selectedTurn(definition, process.selectedTurnId);
-			const visible = turn?.humanView?.actions.find((candidate) => candidate.actionId === actionId);
+			const visible = activeTurnActions(turn, process.lifecycleStatus)?.find(
+				(candidate) => candidate.actionId === actionId,
+			);
 			return resolveActionTarget(
 				actionPreview(visible, definition?.server.actions.get(actionId)),
 				turn,
@@ -380,9 +427,10 @@ export function buildProcessActionRegistry({
 		},
 		resolveActionScheduling(processId, process, actionId) {
 			const definition = processes.get(processId);
+			const turn = selectedTurn(definition, process.selectedTurnId);
+			if (isLlmErrorState(turn, process.lifecycleStatus)) return null;
 			const action = definition?.server.actions.get(actionId);
 			if (action?.executionMode === "side_effect") return null;
-			const turn = selectedTurn(definition, process.selectedTurnId);
 			const visible = turn?.humanView?.actions.find((candidate) => candidate.actionId === actionId);
 			return resolveActionTarget(visible?.scheduling ?? action?.scheduling ?? null, turn);
 		},

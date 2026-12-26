@@ -301,6 +301,7 @@ export function validateLlmTurnDefinition<
 	errors.push(...validateOutcomeToolParameters("LLM", turnId, declaredOutcomes, turnDef));
 	errors.push(...validateMappedTurn(turnId, turnDef));
 	errors.push(...validateExternalActions("LLM", turnId, turnDef.externalActions));
+	errors.push(...validateTurnActions("LLM", turnId, turnDef.errorActions, "error action"));
 	if (Object.keys(turnDef.externalActions ?? {}).length && !turnDef.waitFor)
 		errors.push(`LLM turn '${turnId}' external actions require waitFor`);
 
@@ -357,6 +358,44 @@ function validateExternalActions<TParams, TState>(
 	return errors;
 }
 
+function validateTurnActions(
+	turnKindLabel: string,
+	turnId: string,
+	actions:
+		| Record<
+				string,
+				{
+					label?: string;
+					acceptanceState?: unknown;
+					preview?: Parameters<typeof validateProcessActionPreviewDefinition>[0];
+				}
+		  >
+		| undefined,
+	actionLabel = "action",
+): string[] {
+	const errors: string[] = [];
+	for (const [actionId, action] of Object.entries(actions ?? {})) {
+		if (!actionId.trim())
+			errors.push(`${turnKindLabel} turn '${turnId}' has an empty ${actionLabel} id`);
+		if (!action.label?.trim())
+			errors.push(
+				`${turnKindLabel} turn '${turnId}' ${actionLabel} '${actionId}' must declare a label`,
+			);
+		if (!action.acceptanceState) {
+			errors.push(
+				`${turnKindLabel} turn '${turnId}' is missing an acceptance state for ${actionLabel} '${actionId}'`,
+			);
+		}
+		errors.push(
+			...validateProcessActionPreviewDefinition(
+				action.preview,
+				`${turnKindLabel} turn '${turnId}' ${actionLabel} '${actionId}' preview`,
+			),
+		);
+	}
+	return errors;
+}
+
 /** Intrinsic metadata checked before action derivation, which also validates routing. @internal */
 export function validateHumanTurnDefinition<TParams = unknown, TState = unknown>(
 	turnId: string,
@@ -371,20 +410,7 @@ export function validateHumanTurnDefinition<TParams = unknown, TState = unknown>
 	if (actionEntries.length === 0) {
 		errors.push(`Human turn '${turnId}' must declare at least one action`);
 	}
-	for (const [actionId, action] of actionEntries) {
-		if (!actionId.trim()) errors.push(`Human turn '${turnId}' has an empty action id`);
-		if (!action.label?.trim())
-			errors.push(`Human turn '${turnId}' action '${actionId}' must declare a label`);
-		if (!action.acceptanceState) {
-			errors.push(`Human turn '${turnId}' is missing an acceptance state for action '${actionId}'`);
-		}
-		errors.push(
-			...validateProcessActionPreviewDefinition(
-				action.preview,
-				`Human turn '${turnId}' action '${actionId}' preview`,
-			),
-		);
-	}
+	errors.push(...validateTurnActions("Human", turnId, turnDef.actions));
 
 	const externalTriggers = actionEntries.flatMap(([actionId, action]) =>
 		(action.externalTriggers ?? []).map((trigger) => ({ actionId, trigger })),

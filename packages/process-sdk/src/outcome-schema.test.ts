@@ -5,6 +5,7 @@ import {
 	assertOutcomeSchema,
 	compileOutcomeParameters,
 	requiredString,
+	stripNullOptionalOutcomeParameters,
 	validateOutcomeParameters,
 	validateOutcomeValue,
 } from "./outcome-schema.js";
@@ -214,4 +215,37 @@ it("freezes contextual contracts, including Markdown, while new starts resolve c
 		parameterName: "markdown",
 		required: true,
 	});
+});
+
+it("makes optional parameters nullable in compiled schemas and strips null optional values", () => {
+	const specs = {
+		summary: requiredString("Summary"),
+		titleChange: {
+			type: "object" as const,
+			description: "Optional rename",
+			properties: { title: { type: "string" as const } },
+			requiredProperties: ["title"],
+			additionalProperties: false,
+		},
+	};
+	const compiled = compileOutcomeParameters(specs);
+	expect(compiled.properties?.titleChange).toEqual({
+		description: "Optional rename",
+		anyOf: [
+			{
+				type: "object",
+				properties: { title: { type: "string" } },
+				required: ["title"],
+				additionalProperties: false,
+			},
+			{ type: "null" },
+		],
+	});
+	expect(validateOutcomeParameters(specs, { summary: "Done", titleChange: null })).toEqual([]);
+	expect(validateOutcomeParameters(specs, { summary: null, titleChange: null })).toMatchObject([
+		{ path: "summary", code: "invalid_summary" },
+	]);
+	expect(stripNullOptionalOutcomeParameters(specs, { summary: "Done", titleChange: null })).toEqual(
+		{ summary: "Done" },
+	);
 });

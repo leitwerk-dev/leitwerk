@@ -175,6 +175,9 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 				continuePrompt={recovery.defaultContinuePrompt}
 				retryBusy={actionsController.retryBusy}
 				retryError={actionsController.retryError}
+				recoveryActions={actionsController.availableActions}
+				actionBusyId={actionsController.actionBusyId}
+				actionError={actionsController.actionError}
 				modelProfiles={recoveryProfiles}
 				defaultModelProfileId={recoveryModel}
                 inheritedModelProfileId={inheritedRecoveryModel}
@@ -186,6 +189,7 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 						providerOptions,
 					)}
 				onRetry={actionsController.retryFailedTurn}
+				onAction={(action) => actionsController.submitActionDecision(action)}
 			/>
 		{/key}
 	{/if}
@@ -221,7 +225,11 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
             inheritedModelProfileId={inheritedRecoveryModel}
 			busy={actionsController.startupRetryBusy}
 			error={actionsController.startupRetryError}
+			recoveryActions={actionsController.availableActions}
+			actionBusyId={actionsController.actionBusyId}
+			actionError={actionsController.actionError}
 			onRetry={actionsController.retryStartup}
+			onAction={(action) => actionsController.submitActionDecision(action)}
 		/>
 	{:else if processError}
 		<ChronicleProcessErrorSection
@@ -231,7 +239,11 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 			summary={processError.summary}
 			guidance={processError.guidance}
 			technicalDetail={processError.technicalDetail}
+			recoveryActions={actionsController.availableActions}
+			actionBusyId={actionsController.actionBusyId}
+			actionError={actionsController.actionError}
 			onRetry={processError.canRetry ? () => actionsController.retryFailedTurn() : undefined}
+			onAction={(action) => actionsController.submitActionDecision(action)}
 			busy={actionsController.retryBusy}
 			error={actionsController.retryError}
 		/>

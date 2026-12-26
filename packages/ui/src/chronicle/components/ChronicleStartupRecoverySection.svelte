@@ -1,8 +1,13 @@
 <script lang="ts">
-import type { ModelProfileOptionSummary, StartupRecoverySummary } from "@leitwerk-dev/protocol";
+import type {
+	ModelProfileOptionSummary,
+	ProcessActionSummary,
+	StartupRecoverySummary,
+} from "@leitwerk-dev/protocol";
 import { recoveryModelSelection } from "../lib/recovery-model.js";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 import ChronicleFailureMessage from "./ChronicleFailureMessage.svelte";
+import RecoveryActionButtons from "./RecoveryActionButtons.svelte";
 import RecoveryModelControl from "./RecoveryModelControl.svelte";
 
 interface Props {
@@ -13,11 +18,15 @@ interface Props {
 	inheritedModelProfileId?: string | null;
 	busy?: boolean;
 	error?: string | null;
+	recoveryActions?: readonly ProcessActionSummary[];
+	actionBusyId?: string | null;
+	actionError?: string | null;
 	onRetry: (
 		startRecordId: string,
 		nextTurnModelProfileId?: string | null,
 		providerOptions?: Readonly<Record<string, string>>,
 	) => void;
+	onAction?: (action: ProcessActionSummary) => void;
 }
 
 let {
@@ -28,8 +37,14 @@ let {
 	inheritedModelProfileId = null,
 	busy = false,
 	error = null,
+	recoveryActions = [],
+	actionBusyId = null,
+	actionError = null,
 	onRetry,
+	onAction,
 }: Props = $props();
+
+const controlsBusy = $derived(busy || actionBusyId !== null);
 
 let modelProfileDraft = $state<string | null | undefined>(undefined);
 let providerOptionsDraft = $state<Record<string, string> | undefined>(undefined);
@@ -69,21 +84,30 @@ const selectedModelUsable = $derived(
 		}}
 		onProviderOptionsChange={(values) => (providerOptionsDraft = values ? { ...values } : undefined)}
 	/>
-	<button
-		type="button"
-		data-action="retry-startup"
-		data-start-record-id={recovery.startRecordId}
-		disabled={busy || !selectedModelUsable || (recovery.action === "choose_model" && !(modelProfileDraft ?? inheritedModelProfileId ?? defaultModelProfileId))}
-		onclick={() =>
-			onRetry(recovery.startRecordId, modelProfileDraft, providerOptionsDraft)}
-	>
-		{busy
-			? "Retrying…"
-			: recovery.action === "choose_model"
-				? "Choose model and retry startup"
-				: "Retry startup"}
-	</button>
+	<div class="startup-recovery-actions" role="group" aria-label="Recovery actions">
+		<button
+			type="button"
+			data-action="retry-startup"
+			data-start-record-id={recovery.startRecordId}
+			disabled={controlsBusy || !selectedModelUsable || (recovery.action === "choose_model" && !(modelProfileDraft ?? inheritedModelProfileId ?? defaultModelProfileId))}
+			onclick={() =>
+				onRetry(recovery.startRecordId, modelProfileDraft, providerOptionsDraft)}
+		>
+			{busy
+				? "Retrying…"
+				: recovery.action === "choose_model"
+					? "Choose model and retry startup"
+					: "Retry startup"}
+		</button>
+		<RecoveryActionButtons
+			actions={recoveryActions}
+			disabled={controlsBusy}
+			{actionBusyId}
+			{onAction}
+		/>
+	</div>
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
+	{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 </section>
 
 <style>
@@ -107,16 +131,19 @@ const selectedModelUsable = $derived(
 		color: var(--chronicle-text-muted);
 	}
 
+	.startup-recovery-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 10px;
+	}
+
 	button {
 		border: 1px solid var(--chronicle-border);
 		border-radius: 10px;
 		padding: 10px 12px;
 		background: var(--chronicle-card-surface);
 		color: inherit;
-	}
-
-	button {
-		align-self: flex-start;
 		font-weight: 700;
 		cursor: pointer;
 	}

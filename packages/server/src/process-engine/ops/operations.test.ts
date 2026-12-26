@@ -1,3 +1,10 @@
+import {
+	CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY,
+	CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY,
+	CONTINUE_PROMPT_METADATA_KEY,
+	FAILED_TURN_RECOVERY_METADATA_KEY,
+} from "@leitwerk-dev/domain";
+import { humanTurn } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { buildProcessActionRegistry } from "../../process-action-registry.js";
 import { createProcessOperationCoordinator } from "../../process-operation-coordinator.js";
@@ -206,5 +213,73 @@ describe("turn outcome admission", () => {
 			code: "registry_not_ready",
 		});
 		expect(deps.turnRecords.getById(turn.id)?.status).toBe("running");
+	});
+});
+
+describe("errorActions execution", () => {
+	it("runs an errorAction from error -> waiting, clears recovery/retry/continuation metadata, and rejects it outside error", async () => {
+		const errorDef = createFixtureProcess({
+			id: "recoverable_error",
+			entry: "watch",
+			turns: {
+				watch: humanTurn({
+					description: "Watch",
+					actions: {
+						done: { label: "Done", acceptanceState: "accepted", complete: true },
+					},
+				}),
+				repair: createTestLlmTurn(
+					"Repair",
+					{ fixed: { description: "Fixed", parameters: {}, to: "watch" } },
+					{
+						errorActions: {
+							resume_waiting: {
+								label: "Resume waiting",
+								acceptanceState: "accepted",
+								to: "watch",
+							},
+						},
+					},
+				),
+			},
+		});
+		const graphs = createProcessGraphRegistry([errorDef]);
+		const localRegistry = buildProcessActionRegistry({ processes: graphs });
+		const deps = createOwnedTestDeps();
+		const engine = createProcessEngine({
+			...deps,
+			processOperations: createProcessOperationCoordinator(),
+			getSupervisor: () => undefined,
+			processGraphs: graphs,
+			getProcessActionRegistry: () => localRegistry,
+		});
+		const { id } = deps.processes.create({
+			processId: errorDef.id,
+			selectedTurnId: "repair",
+			lifecycleStatus: "error",
+			metadata: {
+				[FAILED_TURN_RECOVERY_METADATA_KEY]: {
+					strategy: "continue",
+					failureCode: "outcome_rejected",
+				},
+				[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY]: "entry_1",
+				[CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY]: "trn_1",
+				[CONTINUE_PROMPT_METADATA_KEY]: "Retry",
+				retryForkPiEntryId: "entry_0",
+				retryFromTurnRecordId: "trn_0",
+			},
+		});
+		expect(await engine.executeProcessAction(id, "resume_waiting", {})).toMatchObject({
+			ok: true,
+			process: {
+				selectedTurnId: "watch",
+				lifecycleStatus: "waiting",
+				metadata: null,
+			},
+		});
+		deps.processes.update(id, { selectedTurnId: "repair", lifecycleStatus: "active" });
+		expect(await engine.executeProcessAction(id, "resume_waiting", {})).toMatchObject({
+			ok: false,
+		});
 	});
 });

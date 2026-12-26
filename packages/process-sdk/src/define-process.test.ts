@@ -798,4 +798,40 @@ describe("compileProcess", () => {
 			}),
 		).toThrow(/same form/);
 	});
+
+	it("rejects an errorAction whose trigger collides with an outcome branch trigger on the same LLM turn", () => {
+		expect(() =>
+			compileTestProcess({
+				id: "collision_process",
+				entry: "repair",
+				turns: {
+					watch: humanTurn({
+						description: "Watch",
+						actions: {
+							done: { label: "Done", acceptanceState: "accepted", complete: true },
+						},
+					}),
+					repair: draftTurn({
+						outcomes: {
+							done: {
+								description: "Done",
+								parameters: {},
+								branches: {
+									resume: { to: "watch" },
+								},
+								choose: () => "resume",
+							},
+						},
+						errorActions: {
+							resume: {
+								label: "Resume waiting",
+								acceptanceState: "accepted",
+								to: "watch",
+							},
+						},
+					}),
+				},
+			}),
+		).toThrow(/duplicate action trigger 'resume'/);
+	});
 });

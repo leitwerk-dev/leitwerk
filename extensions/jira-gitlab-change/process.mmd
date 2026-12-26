@@ -32,9 +32,11 @@ flowchart TD
   revise_from_merge_request_feedback -- "changes_ready" --> deliver_change
   revise_from_merge_request_feedback -- "no_changes" --> deliver_change
   revise_from_merge_request_feedback -- "cannot_repair" --> ci_operator_action
+  revise_from_merge_request_feedback -- "resume_waiting" --> deliver_change
   repair_gitlab_pipeline -- "changes_ready" --> deliver_change
   repair_gitlab_pipeline -- "no_changes" --> deliver_change
   repair_gitlab_pipeline -- "cannot_repair" --> ci_operator_action
+  repair_gitlab_pipeline -- "resume_waiting" --> deliver_change
   ci_operator_action -- "feedback" --> revise_from_merge_request_feedback
   ci_operator_action -- "ci" --> repair_gitlab_pipeline
   ci_operator_action -- "resume_waiting" --> deliver_change

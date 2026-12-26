@@ -8,6 +8,7 @@ import {
 	externalTurn,
 	type HumanTurnDefinition,
 	humanTurn,
+	llmTurn,
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
@@ -300,6 +301,102 @@ describe("ProcessActionRegistry", () => {
 		expect(
 			registry.resolveTurnScopedAction("ticket_issue_process", planProcess, "accept_change", "ui"),
 		).toBeNull();
+	});
+
+	it("exposes errorActions on a parked LLM turn only while lifecycleStatus is error", () => {
+		const registry = buildRegistry({
+			id: "repair_process",
+			entry: "watch",
+			turns: {
+				watch: humanTurn({
+					description: "Watch for events",
+					actions: {
+						done: { label: "Done", acceptanceState: "accepted", complete: true },
+					},
+				}),
+				repair: llmTurn({
+					description: "Repair feedback",
+					prompt: "Fix it",
+					outcomes: {
+						fixed: { description: "Fixed", parameters: {}, to: "watch" },
+					},
+					errorActions: {
+						resume_waiting: {
+							label: "Resume waiting",
+							description: "Return to watching",
+							acceptanceState: "accepted",
+							to: "watch",
+						},
+					},
+				}),
+			},
+		});
+		const activeProcess = makeFakeAgent({
+			processId: "repair_process",
+			selectedTurnId: "repair",
+			lifecycleStatus: "active",
+			stateJson: JSON.stringify({}),
+		});
+		const errorProcess = makeFakeAgent({
+			processId: "repair_process",
+			selectedTurnId: "repair",
+			lifecycleStatus: "error",
+			stateJson: JSON.stringify({}),
+		});
+		expect(registry.listVisibleActions("repair_process", activeProcess)).toEqual([]);
+		expect(registry.listVisibleActions("repair_process", errorProcess)).toMatchObject([
+			{ id: "resume_waiting", label: "Resume waiting", description: "Return to watching" },
+		]);
+		expect(registry.isTurnScopedAction("repair_process", "resume_waiting")).toBe(true);
+		expect(
+			registry.resolveTurnScopedAction("repair_process", errorProcess, "resume_waiting", "ui"),
+		).toMatchObject({
+			kind: "ui_human_action",
+			turnId: "repair",
+			acceptanceState: "accepted",
+		});
+		expect(
+			registry.resolveActionScheduling("repair_process", errorProcess, "resume_waiting"),
+		).toBeNull();
+	});
+
+	it("preserves human-turn actions, resolution, and scheduling while parked in error", () => {
+		const registry = buildRegistry({
+			id: "human_error_process",
+			entry: "review",
+			turns: {
+				review: humanTurn({
+					description: "Review",
+					actions: {
+						approve: {
+							label: "Approve",
+							acceptanceState: "accepted",
+							schedulable: true,
+							complete: true,
+						},
+					},
+				}),
+			},
+		});
+		const errorHuman = makeFakeAgent({
+			processId: "human_error_process",
+			selectedTurnId: "review",
+			lifecycleStatus: "error",
+			stateJson: JSON.stringify({}),
+		});
+		expect(registry.listVisibleActions("human_error_process", errorHuman)).toMatchObject([
+			{ id: "approve", label: "Approve" },
+		]);
+		expect(
+			registry.resolveTurnScopedAction("human_error_process", errorHuman, "approve", "ui"),
+		).toMatchObject({
+			kind: "ui_human_action",
+			turnId: "review",
+			acceptanceState: "accepted",
+		});
+		expect(
+			registry.resolveActionScheduling("human_error_process", errorHuman, "approve"),
+		).not.toBeNull();
 	});
 
 	it("exposes external trigger summaries for the selected human turn", () => {

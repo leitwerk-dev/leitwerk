@@ -526,4 +526,46 @@ describe("turn outcomes", () => {
 		expect(await submit("done", { action: { kind: "skip" } })).toMatchObject({ ok: true });
 		expect(effect).toHaveBeenCalledOnce();
 	});
+
+	it("strips null optional parameters before validation, recording, and effects", async () => {
+		let seenParams: Record<string, unknown> | undefined;
+		const definition = createFixtureProcess({
+			id: "strip_nulls",
+			entry: "decide",
+			turns: {
+				decide: llmTurn({
+					description: "Decide",
+					prompt: "Decide",
+					outcomes: {
+						done: {
+							description: "Done",
+							parameters: {
+								summary: { type: "string", required: true, description: "Summary" },
+								note: { type: "string", description: "Optional note" },
+							},
+							effect: ({ event }) => {
+								seenParams = event.params;
+								return undefined;
+							},
+							complete: true,
+						},
+					},
+				}),
+			},
+		});
+		const { submit, deps, id, emit } = fixture(definition, "decide");
+		expect(await submit("done", { summary: "ok", note: null })).toMatchObject({ ok: true });
+		expect(seenParams).toEqual({ summary: "ok" });
+		const recorded = deps.events
+			.listByInstance(id)
+			.find((event) => event.eventType === "turn_outcome_recorded");
+		expect(recorded?.data).toMatchObject({ params: { summary: "ok" } });
+		expect((recorded?.data as { params: Record<string, unknown> }).params).not.toHaveProperty(
+			"note",
+		);
+		expect(emit).toHaveBeenCalledWith(
+			"turn_outcome",
+			expect.objectContaining({ params: { summary: "ok" } }),
+		);
+	});
 });

@@ -1,7 +1,7 @@
 import type { PiPromptOptions } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkerOperationEmission } from "./diagnostics.js";
-import { executeLogicalPromptPlan } from "./logical-prompt-runner.js";
+import { executeLogicalPromptPlan, runMissingToolRecovery } from "./logical-prompt-runner.js";
 import type { PiTreeHandle } from "./pi-adapter.js";
 import { createTestLlmTurn } from "./test-helpers/llm-turn.js";
 import { createManualWorkerRuntimeScheduler } from "./test-helpers/manual-scheduler.test-helper.js";
@@ -117,4 +117,78 @@ it("carries Pi argument-validation errors into outcome recovery without executin
 	expect(recovery?.failureCode).toBe("outcome_rejected");
 	expect(recovery?.rejectedOutcome?.errors).toEqual(["assessment.findings must be an object"]);
 	expect(result.resolvedOutcome).toBeNull();
+});
+
+it("adds sharper guidance when a retry repeats the same validation rejection", async () => {
+	const turnDef = createTestLlmTurn({
+		description: "Address review feedback",
+		prompt: () => "Address feedback",
+		outcomes: {
+			changes_ready: {
+				description: "Ready",
+				parameters: {
+					titleChange: {
+						type: "object",
+						description: "Optional rename",
+						properties: { title: { type: "string" } },
+						requiredProperties: ["title"],
+						additionalProperties: false,
+					},
+				},
+				complete: true,
+			},
+		},
+	});
+	const toolSession = createTurnOutcomeToolSession({
+		turnId: "revise",
+		turnDef,
+		validateOutcome: async ({ params }) => {
+			if (params.titleChange) return ["titleChange: omit unless a rename was requested"];
+			return [];
+		},
+	});
+	const changesReady = toolSession.tools.find((t) => t.name === "changes_ready");
+	expect(changesReady).toBeDefined();
+
+	// Passing null for an optional object parameter is stripped before validateOutcome.
+	const nullResult = await changesReady?.execute({ titleChange: null }, {} as never);
+	expect(nullResult).toMatchObject({ status: "ok", outcome: "changes_ready" });
+	toolSession.reset();
+
+	// Simulate repeated identical rejection across missing-tool recovery prompts.
+	await changesReady?.execute({ titleChange: { title: "" } }, {} as never);
+	const initialState = toolSession.getCompletionState();
+	const seenPrompts: string[] = [];
+	await runMissingToolRecovery({
+		turnId: "revise",
+		turnRecordId: "trn_1",
+		piHandle: { branch: async () => undefined } as unknown as PiTreeHandle,
+		initialAttempt: {
+			completionState: initialState,
+			promptResult: {
+				resultEntryId: "entry_1",
+				assistantMarkdown: "",
+				stopReason: "stop",
+			},
+			resolvedOutcome: null,
+		},
+		toolSession,
+		executeLogicalPromptPlan: async (plan) => {
+			seenPrompts.push(plan.continueUserPrompt ?? "");
+			toolSession.reset();
+			await changesReady?.execute({ titleChange: { title: "" } }, {} as never);
+			return {
+				completionState: toolSession.getCompletionState(),
+				promptResult: {
+					resultEntryId: "entry_2",
+					assistantMarkdown: "",
+					stopReason: "stop",
+				},
+				resolvedOutcome: null,
+			};
+		},
+	});
+	expect(seenPrompts).toHaveLength(2);
+	expect(seenPrompts[0]).not.toContain("same validation errors");
+	expect(seenPrompts[1]).toContain("Your previous retry failed with the same validation errors");
 });

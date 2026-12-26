@@ -148,12 +148,27 @@ function fixture({
 		) {
 			const evidence: CurrentTurnFailureEvidence = {
 				startRecordId: "tsr_1",
+				phase: "preparation",
 				turnId: "repair_gitlab_pipeline",
 				errorSummary: "Turn 'repair_gitlab_pipeline' preparation superseded: stale",
 				failureCode: "preparation_superseded",
 				...failure,
 			};
 			return policy.recoverParked?.({ ...context, state }, binding, observed, evidence);
+		},
+		setReconciliationRequired(reconciliationRequired: boolean) {
+			state = patchPublicationState(state, selectedNamespace, { reconciliationRequired });
+		},
+		needsFeedbackForRecovery(failure: Partial<CurrentTurnFailureEvidence> = {}) {
+			const evidence: CurrentTurnFailureEvidence = {
+				startRecordId: "tsr_1",
+				phase: "execution",
+				turnId: "repair_gitlab_pipeline",
+				errorSummary: "failed",
+				failureCode: null,
+				...failure,
+			};
+			return policy.needsFeedbackForRecovery?.({ ...context, state }, binding, evidence);
 		},
 	};
 }
@@ -233,7 +248,283 @@ it("leaves the attempt parked when the same pipeline is still failed or the fail
 	expect(
 		f.recoverParked(
 			{ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "success" } },
+			{ phase: "execution" },
+		),
+	).toBeNull();
+	expect(
+		f.recoverParked(
+			{ ...f.observation, pipeline: { ...f.pipeline, id: 11, status: "success" } },
 			{ failureCode: null, errorSummary: "Preparation failed: 503 Service Unavailable" },
 		),
 	).toBeNull();
+});
+
+it("recovers a parked feedback repair once all tracked MR comments are resolved externally", () => {
+	const f = fixture({ cycles: 0 });
+	expect(
+		f.observe({
+			...f.observation,
+			feedback: [
+				{
+					id: 201,
+					discussionId: "disc-1",
+					body: "Please reformat this block",
+					author: "reviewer",
+					createdAt: new Date(0).toISOString(),
+				},
+				{
+					id: 202,
+					discussionId: "disc-2",
+					body: "Restore the previous indentation",
+					author: "reviewer",
+					createdAt: new Date(0).toISOString(),
+				},
+			],
+		}).action,
+	).toBe("maintenance_feedback");
+
+	const feedbackFailure = {
+		turnId: "revise_from_merge_request_feedback",
+		phase: "execution" as const,
+		failureCode: null,
+		errorSummary: "rejected changes_ready submission",
+	};
+
+	// While any tracked discussion remains unresolved, stay parked.
+	expect(
+		f.recoverParked(
+			{
+				...f.observation,
+				feedback: [
+					{
+						id: 202,
+						discussionId: "disc-2",
+						body: "Restore the previous indentation",
+						author: "reviewer",
+						createdAt: new Date(0).toISOString(),
+					},
+				],
+			},
+			feedbackFailure,
+		),
+	).toBeNull();
+
+	// Once all tracked discussions are resolved and a human pushed a new head, unstick to watching.
+	const recovered = f.recoverParked(
+		{
+			...f.observation,
+			mr: { ...f.observation.mr, sha: "human-fix-sha" },
+			pipeline: { ...f.pipeline, id: 12, status: "success" },
+			feedback: [],
+		},
+		feedbackFailure,
+	);
+	expect(recovered).not.toBeNull();
+	expect(recovered?.reason).toContain("resolved externally");
+	expect(readPublicationState(recovered?.state ?? {}, "testPublication")).toMatchObject({
+		headSha: "human-fix-sha",
+		conversationCursor: 202,
+		feedbackIds: [],
+		repairPending: false,
+	});
+});
+
+it("does not swallow a newly failed CI pipeline when feedback resolves externally", () => {
+	const f = fixture({ cycles: 0 });
+	expect(
+		f.observe({
+			...f.observation,
+			feedback: [
+				{
+					id: 201,
+					discussionId: "disc-1",
+					body: "Please adjust",
+					author: "reviewer",
+					createdAt: new Date(0).toISOString(),
+				},
+			],
+		}).action,
+	).toBe("maintenance_feedback");
+	const feedbackFailure = {
+		turnId: "revise_from_merge_request_feedback",
+		phase: "execution" as const,
+		failureCode: null,
+		errorSummary: "rejected submission",
+	};
+	expect(f.needsFeedbackForRecovery(feedbackFailure)).toBe(true);
+	expect(f.needsFeedbackForRecovery({ turnId: "repair_gitlab_pipeline" })).toBe(false);
+
+	const newFailedPipeline = {
+		...f.pipeline,
+		id: 19,
+		sha: "human-fix-sha",
+		status: "failed",
+	};
+	const recovered = f.recoverParked(
+		{
+			...f.observation,
+			mr: { ...f.observation.mr, sha: "human-fix-sha" },
+			pipeline: newFailedPipeline,
+			feedback: [],
+		},
+		feedbackFailure,
+	);
+	expect(recovered).not.toBeNull();
+	expect(readPublicationState(recovered?.state ?? {}, "testPublication")).toMatchObject({
+		headSha: "human-fix-sha",
+		conversationCursor: 201,
+		feedbackIds: [],
+		repairPending: false,
+		pipeline: null,
+	});
+});
+
+it("keeps feedback recovery parked while reconciliation requires validation", () => {
+	const f = fixture({ cycles: 0 });
+	expect(
+		f.observe({
+			...f.observation,
+			feedback: [
+				{
+					id: 201,
+					discussionId: "disc-1",
+					body: "Please adjust",
+					author: "reviewer",
+					createdAt: new Date(0).toISOString(),
+				},
+			],
+		}).action,
+	).toBe("maintenance_feedback");
+	f.setReconciliationRequired(true);
+	const feedbackFailure = {
+		turnId: "revise_from_merge_request_feedback",
+		phase: "execution" as const,
+		failureCode: null,
+		errorSummary: "rejected submission",
+	};
+	expect(f.needsFeedbackForRecovery(feedbackFailure)).toBe(false);
+	expect(
+		f.recoverParked(
+			{
+				...f.observation,
+				mr: { ...f.observation.mr, sha: "human-fix-sha" },
+				pipeline: { ...f.pipeline, id: 12, status: "success" },
+				feedback: [],
+			},
+			feedbackFailure,
+		),
+	).toBeNull();
+});
+
+it("skips rebase recovery while mergeability is checking or reconciliation is required", () => {
+	const f = fixture({ cycles: 0 });
+	const headSha = "a".repeat(40);
+	const targetSha = "b".repeat(40);
+	const rebasedSha = "c".repeat(40);
+	f.observe({ ...f.observation, mr: { ...f.observation.mr, sha: headSha }, pipeline: null });
+	expect(
+		f.observe({
+			...f.observation,
+			mr: {
+				...f.observation.mr,
+				sha: headSha,
+				has_conflicts: true,
+				detailed_merge_status: "conflict",
+			},
+			pipeline: null,
+			targetHead: targetSha,
+			targetIntegrated: false,
+		}).action,
+	).toBe("maintenance_conflict");
+	const rebaseFailure = {
+		turnId: "revise_from_merge_request_feedback",
+		phase: "execution" as const,
+		failureCode: null,
+		errorSummary: "rejected submission",
+	};
+	expect(f.needsFeedbackForRecovery(rebaseFailure)).toBe(false);
+
+	// Mergeability still checking -> stay parked.
+	expect(
+		f.recoverParked(
+			{
+				...f.observation,
+				mr: {
+					...f.observation.mr,
+					sha: rebasedSha,
+					has_conflicts: false,
+					detailed_merge_status: "checking",
+				},
+				feedback: [],
+			},
+			rebaseFailure,
+		),
+	).toBeNull();
+
+	// Reconciliation still required -> stay parked.
+	f.setReconciliationRequired(true);
+	expect(
+		f.recoverParked(
+			{
+				...f.observation,
+				mr: {
+					...f.observation.mr,
+					sha: rebasedSha,
+					has_conflicts: false,
+					detailed_merge_status: "mergeable",
+				},
+				feedback: [],
+			},
+			rebaseFailure,
+		),
+	).toBeNull();
+});
+
+it("recovers a parked rebase repair once merge conflicts are resolved externally", () => {
+	const f = fixture({ cycles: 0 });
+	const headSha = "a".repeat(40);
+	const targetSha = "b".repeat(40);
+	const rebasedSha = "c".repeat(40);
+	// Adopt a 40-char SHA first so conflict evidence passes SHA validation.
+	f.observe({ ...f.observation, mr: { ...f.observation.mr, sha: headSha }, pipeline: null });
+	expect(
+		f.observe({
+			...f.observation,
+			mr: {
+				...f.observation.mr,
+				sha: headSha,
+				has_conflicts: true,
+				detailed_merge_status: "conflict",
+			},
+			pipeline: null,
+			targetHead: targetSha,
+			targetIntegrated: false,
+		}).action,
+	).toBe("maintenance_conflict");
+
+	const recovered = f.recoverParked(
+		{
+			...f.observation,
+			mr: {
+				...f.observation.mr,
+				sha: rebasedSha,
+				has_conflicts: false,
+				detailed_merge_status: "mergeable",
+			},
+			feedback: [],
+		},
+		{
+			turnId: "revise_from_merge_request_feedback",
+			phase: "execution",
+			failureCode: null,
+			errorSummary: "rejected submission",
+		},
+	);
+	expect(recovered).not.toBeNull();
+	expect(recovered?.reason).toContain("merge conflict was resolved externally");
+	expect(readPublicationState(recovered?.state ?? {}, "testPublication")).toMatchObject({
+		headSha: rebasedSha,
+		conflict: null,
+		repairPending: false,
+	});
 });

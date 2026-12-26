@@ -1,9 +1,11 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveGitBinary } from "@leitwerk-dev/process-sdk/git-binary";
 import { describe, expect, it } from "vitest";
 import { createGitFixture, runGit } from "../git-fixture.test-fixture.js";
+import { reconcileRepository } from "../repository-reconciliation.js";
 import {
+	abortAbandonedRebase,
 	prepareRebase,
 	publishRebase,
 	type RebaseInput,
@@ -203,5 +205,53 @@ describe("repository rebase with real remotes", { timeout: 60_000 }, () => {
 		git(path, "rebase", "--abort");
 		expect(() => verifyRebase(input)).toThrow();
 		expect(git(path, "rev-parse", "refs/leitwerk/rebase-original")).toBe(input.conflict.headSha);
+	});
+	it("aborts an abandoned Leitwerk-owned rebase so reconciliation can run", async () => {
+		const { input, path } = fixture();
+		expect(startRebase(input).status).toBe("rebasing");
+		expect(existsSync(join(path, ".git/leitwerk-rebase.json"))).toBe(true);
+		expect(
+			abortAbandonedRebase({
+				projectKey: input.projectKey,
+				path: input.path,
+				workBranch: input.workBranch,
+			}),
+		).toBe(true);
+		expect(git(path, "rev-parse", "HEAD")).toBe(input.conflict.headSha);
+		expect(existsSync(join(path, ".git/leitwerk-rebase.json"))).toBe(false);
+		const reconciled = await reconcileRepository({
+			projectKey: input.projectKey,
+			repoPath: input.path,
+			workBranch: input.workBranch,
+			baseBranch: input.conflict.baseBranch,
+			baselineSha: input.conflict.headSha,
+			gitIdentity: { name: "Repair", email: "repair@example.test" },
+		});
+		expect(reconciled.status).toBe("unchanged");
+	});
+	it("does not abort an unrelated manual rebase", async () => {
+		const { input, path } = fixture();
+		try {
+			git(path, "rebase", "main");
+		} catch {
+			// Expected conflict leaves a manual rebase in progress.
+		}
+		expect(
+			abortAbandonedRebase({
+				projectKey: input.projectKey,
+				path: input.path,
+				workBranch: input.workBranch,
+			}),
+		).toBe(false);
+		expect(() =>
+			reconcileRepository({
+				projectKey: input.projectKey,
+				repoPath: input.path,
+				workBranch: input.workBranch,
+				baseBranch: input.conflict.baseBranch,
+				baselineSha: input.conflict.headSha,
+				gitIdentity: { name: "Repair", email: "repair@example.test" },
+			}),
+		).toThrow(/unrelated rebase/);
 	});
 });

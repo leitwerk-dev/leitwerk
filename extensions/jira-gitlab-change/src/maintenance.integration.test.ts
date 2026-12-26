@@ -41,6 +41,8 @@ async function fixture(changes = [true, true], verificationOnMerge = true) {
 	};
 	jira.seedIssue(issue);
 	let clock = Date.parse("2026-10-09T10:00:00Z");
+	let feedbackCalls = 0;
+	let failFeedbackReads = false;
 	const provider = createPollingTestExtension(
 		{ id: "gitlab", version: "1" },
 		(api) =>
@@ -48,7 +50,17 @@ async function fixture(changes = [true, true], verificationOnMerge = true) {
 				api,
 				{
 					profiles: () => ["team"],
-					client: () => gitlab.client(),
+					client: () => {
+						const client = gitlab.client();
+						return {
+							...client,
+							listMergeRequestFeedback: async (...args) => {
+								feedbackCalls += 1;
+								if (failFeedbackReads) throw new Error("Feedback API unavailable");
+								return client.listMergeRequestFeedback(...args);
+							},
+						};
+					},
 				},
 				{ now: () => clock },
 			)?.maintenance,
@@ -147,6 +159,12 @@ async function fixture(changes = [true, true], verificationOnMerge = true) {
 		provider,
 		publicationTurn,
 		process,
+		get feedbackCalls() {
+			return feedbackCalls;
+		},
+		setFailFeedbackReads(value: boolean) {
+			failFeedbackReads = value;
+		},
 		pushDeveloper(message = "Developer push") {
 			const mr = gitlab.state.mrs[0];
 			const bare = gitlab.state.projects[0].http_url_to_repo;
@@ -168,6 +186,60 @@ async function fixture(changes = [true, true], verificationOnMerge = true) {
 				turnType: "llm",
 				status: "running",
 				startedAt: new Date(clock).toISOString(),
+			});
+		},
+		stageFailedRepair(reason: "feedback" | "rebase") {
+			const { ctx } = harness;
+			const turnId = "revise_from_merge_request_feedback";
+			const mr = gitlab.state.mrs[0];
+			const state = createPublicationSelection(() => "jiraGitLabChange").select(
+				ctxState(),
+				"repo_1",
+			);
+			const parked = patchPublicationState(state, "jiraGitLabChange:repo_1", {
+				repairPending: true,
+				repairReason: reason,
+				feedbackIds:
+					reason === "feedback"
+						? [10, 11].map((id) => ({ kind: "inline" as const, id, discussionId: `review-${id}` }))
+						: [],
+				conflict:
+					reason === "rebase"
+						? {
+								owner: "team",
+								repo: "project",
+								prNumber: mr.iid,
+								headBranch: mr.source_branch,
+								baseBranch: mr.target_branch,
+								headSha: mr.sha,
+								baseSha: "b".repeat(40),
+								url: mr.web_url,
+							}
+						: null,
+			});
+			ctx.deps.processes.update(instance.id, {
+				selectedTurnId: turnId,
+				lifecycleStatus: "error",
+				stateJson: JSON.stringify(parked),
+			});
+			const record = createAcceptedWorkerTurn(
+				ctx,
+				{
+					id: `failed_${instance.id}`,
+					instanceId: instance.id,
+					turnId,
+					turnType: "llm",
+					status: "failed",
+					resultPiEntryId: "failed-result",
+					errorClass: "protocol_error",
+					errorSummary: "Rejected outcome",
+				},
+				{ current: true },
+			);
+			ctx.deps.events.create({
+				instanceId: instance.id,
+				eventType: "turn.prepared",
+				data: { turnRecordId: record.id, turnId },
 			});
 		},
 		stageFeedbackResult() {
@@ -475,6 +547,52 @@ describe("Jira change completion maintenance", { timeout: 60_000 }, () => {
 		expect(f.gitlab.state.reactions?.[`${mr.project_id}:${mr.iid}:10`]).toHaveLength(1);
 	});
 
+	it.each([
+		"feedback",
+		"rebase",
+	] as const)("resumes watching after external resolution of a failed %s turn with a model result", async (reason) => {
+		const f = await fixture([true]);
+		await f.provider.poll();
+		f.stageFailedRepair(reason);
+		const mr = f.gitlab.state.mrs[0];
+		const key = `${mr.project_id}:${mr.iid}`;
+		const attempts = f.turns();
+		if (reason === "feedback") {
+			const notes = [10, 11].map((id) => ({
+				id,
+				discussionId: `review-${id}`,
+				author: "reviewer",
+				body: "Please clarify",
+				createdAt: "2026-10-09T09:00:00Z",
+			}));
+			for (const remaining of [notes, notes.slice(1)]) {
+				f.gitlab.state.feedback = { [key]: remaining };
+				f.advance();
+				expect((await f.provider.poll()).errors).toEqual([]);
+				expect(f.process()?.lifecycleStatus).toBe("error");
+			}
+			f.gitlab.state.feedback = { [key]: [] };
+		}
+		const head = f.pushDeveloper();
+		const remote = structuredClone(f.gitlab.state);
+		f.advance();
+		expect((await f.provider.poll()).errors).toEqual([]);
+		expect(f.process()).toMatchObject({
+			selectedTurnId: "deliver_change",
+			lifecycleStatus: "waiting",
+			currentExecution: null,
+		});
+		expect(f.publication()).toMatchObject({
+			headSha: head,
+			repairPending: false,
+			feedbackIds: [],
+			conflict: null,
+		});
+		if (reason === "feedback") expect(f.publication().conversationCursor).toBe(11);
+		expect(f.turns()).toEqual(attempts);
+		expect(f.gitlab.state).toEqual(remote);
+	});
+
 	it("never revives an aborted process", async () => {
 		const f = await fixture([true]);
 		await f.provider.poll();
@@ -493,8 +611,11 @@ describe("Jira change completion maintenance", { timeout: 60_000 }, () => {
 		f.gitlab.state.pipelines = [f.pipeline(0, 102, "failed")];
 
 		// First poll retires the old attempt and returns to deliver_change (waiting) with refunded budget.
+		f.setFailFeedbackReads(true);
+		const feedbackCallsBefore = f.feedbackCalls;
 		f.advance();
 		expect((await f.provider.poll()).errors).toEqual([]);
+		expect(f.feedbackCalls).toBe(feedbackCallsBefore);
 		expect(f.process()).toMatchObject({
 			selectedTurnId: "deliver_change",
 			lifecycleStatus: "waiting",
@@ -503,6 +624,7 @@ describe("Jira change completion maintenance", { timeout: 60_000 }, () => {
 		expect(f.publication()).toMatchObject({ repairPending: false, ciRecoveryCycles: 0 });
 
 		// Second poll evaluates the replacement failure once under the existing budget.
+		f.setFailFeedbackReads(false);
 		expect((await f.provider.poll()).errors).toEqual([]);
 		expect(f.process()?.selectedTurnId).toBe("repair_gitlab_pipeline");
 		expect(f.publication()).toMatchObject({

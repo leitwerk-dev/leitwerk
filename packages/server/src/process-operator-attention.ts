@@ -54,7 +54,7 @@ export function listVisibleActionsForProcess(
 		return [];
 	}
 	if (
-		process.lifecycleStatus !== "waiting" ||
+		(process.lifecycleStatus !== "waiting" && process.lifecycleStatus !== "error") ||
 		deps.futureExecutions.getScheduledActionByInstance(process.id)
 	) {
 		return [];

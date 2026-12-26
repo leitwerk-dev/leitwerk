@@ -26,7 +26,10 @@ export interface MissingTurnToolCallRecovery {
 	missingMarkdownResult: boolean;
 	requiresOutcomeToolMarkdown: boolean;
 	outcomeToolMarkdownParameterName?: string;
-	rejectedOutcome?: { outcome: string; errors: readonly string[] };
+	rejectedOutcome?: {
+		outcome: string;
+		errors: readonly string[];
+	};
 }
 
 function isWrappedInSingleOuterFence(value: string): boolean {
@@ -287,6 +290,7 @@ export function resolveMissingTurnToolCallRecovery(input: {
 
 export function buildMissingTurnToolCallRecoveryPrompt(
 	recovery: MissingTurnToolCallRecovery,
+	options?: { repeatedRejection?: boolean },
 ): string {
 	const lines = [
 		recovery.rejectedOutcome
@@ -294,12 +298,18 @@ export function buildMissingTurnToolCallRecoveryPrompt(
 			: "Your previous reply did not finish this turn because it missed required tool calls.",
 		"Continue from your previous work without starting over.",
 	];
-	if (recovery.rejectedOutcome)
+	if (recovery.rejectedOutcome) {
 		lines.push(
 			"Correct the rejected submission using these validation errors:",
 			...recovery.rejectedOutcome.errors.map((error) => `- ${error}`),
 			"Preserve your findings and correct the reported fields before submitting again.",
 		);
+		if (options?.repeatedRejection) {
+			lines.push(
+				"Your previous retry failed with the same validation errors. You must change or omit the invalid field(s) reported above before calling the outcome tool.",
+			);
+		}
+	}
 	if (recovery.missingMarkdownResult && recovery.missingOutcomeToolNames.length > 0) {
 		lines.push(
 			"Call markdown_result now with the operator-facing markdown for this turn, then call the required outcome tool to finish.",

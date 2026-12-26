@@ -32,6 +32,7 @@ import {
 } from "./finalization-git-internal.js";
 import type { RepositoryChangeState } from "./repository-change-state.js";
 import {
+	abortAbandonedRebase,
 	ConcurrentRebaseSourceError,
 	hasPreparedRebase,
 	publishRebase,
@@ -1226,13 +1227,22 @@ export function createRepositoryChangePublication<P>(
 			if (raw === undefined) return undefined;
 			const value = asUnknownRecord(raw);
 			if (
+				value &&
+				value.expectedTitle === "" &&
+				value.title === "" &&
+				(value.feedbackNoteId === undefined || value.feedbackNoteId === 0)
+			)
+				return undefined;
+			if (
 				!canChangeTitle(state) ||
 				typeof value?.expectedTitle !== "string" ||
 				!isValidMergeRequestTitle(value.title) ||
 				!titleChangeMatches(remote(state), kind, value.feedbackNoteId)
 			)
 				throw new Error(
-					"Provide a valid single-line title and, for review feedback, the note requesting it",
+					kind === "feedback"
+						? "titleChange: omit titleChange (or pass null) unless a review note explicitly requests renaming the MR; otherwise provide expectedTitle, a valid single-line title, and the requesting feedbackNoteId"
+						: "titleChange: omit titleChange (or pass null) unless CI evidence requires renaming the MR; otherwise provide expectedTitle and a valid single-line title",
 				);
 			return {
 				expectedTitle: value.expectedTitle,
@@ -1257,7 +1267,9 @@ export function createRepositoryChangePublication<P>(
 				typeof value !== "number" ||
 				!matchesHistoryRewriteNote(remote(state), value)
 			)
-				throw new Error("Cite an active feedback note requesting the commit-message rewrite");
+				throw new Error(
+					"historyRewriteNoteId: Cite an active feedback note requesting the commit-message rewrite, or omit/pass null",
+				);
 			return value;
 		};
 		const readMetadata = (state: RepositoryChangeState, raw: unknown) => {
@@ -1292,6 +1304,11 @@ export function createRepositoryChangePublication<P>(
 			let deferredRebase = false;
 			// An already-prepared target repair must not be mistaken for source synchronization.
 			if (!repair || !hasPreparedRebase(repair)) {
+				abortAbandonedRebase({
+					projectKey: project.key,
+					path: project.fsPath,
+					workBranch: project.workBranch,
+				});
 				const report = (label: string, status: "in_progress" | "completed") =>
 					ctx.reportProgress({
 						title: "Repository reconciliation",
@@ -1384,7 +1401,8 @@ export function createRepositoryChangePublication<P>(
 						if (kind === "feedback") properties.feedbackNoteId = { type: "number" };
 						parameters.titleChange = {
 							type: "object",
-							description: "Explicitly requested change to the current MR title",
+							description:
+								"Explicitly requested change to the current MR title; omit or pass null when no title change is requested",
 							properties,
 							requiredProperties: Object.keys(properties),
 							additionalProperties: false,
@@ -1518,6 +1536,9 @@ export function createRepositoryChangePublication<P>(
 				return [];
 			},
 			turnResultMarkdown: requiredOutcomeMarkdown,
+			errorActions: {
+				resume_waiting: resumeWaitingAction,
+			},
 			outcomes: {
 				changes_ready: revisionOutcome("changes_ready", "Repository changes are ready to publish"),
 				no_changes: revisionOutcome("no_changes", "No repository change is required"),
@@ -1532,6 +1553,22 @@ export function createRepositoryChangePublication<P>(
 			},
 		});
 	}
+	const resumeWaitingAction = {
+		label: "Resume waiting",
+		description: "Clear the pending repair and return to watching the pull request",
+		acceptanceState: "accepted" as const,
+		to: ids.deliver,
+		effect: ({ ctx }: { ctx: { state: RepositoryChangeState } }) => ({
+			state: patchRemote(ctx.state, {
+				repairPending: false,
+				feedbackIds: [],
+				conflict: null,
+				reconciliationRequired: false,
+				reconciliationCycles: 0,
+				delivery: { adjustment: null, feedbackResult: null },
+			}),
+		}),
+	};
 	const operator = humanTurn<P, RepositoryChangeState>({
 		description: "Repository repair needs operator action",
 		operatorAttention: "required",
@@ -1551,18 +1588,7 @@ export function createRepositoryChangePublication<P>(
 						? "feedback"
 						: "ci",
 			},
-			resume_waiting: {
-				label: "Resume waiting",
-				acceptanceState: "accepted",
-				to: ids.deliver,
-				effect: ({ ctx }) => ({
-					state: patchRemote(ctx.state, {
-						repairPending: false,
-						feedbackIds: [],
-						delivery: { adjustment: null },
-					}),
-				}),
-			},
+			resume_waiting: resumeWaitingAction,
 			abort: { label: "Abort process", acceptanceState: "neutral", lifecycleStatus: "aborted" },
 		},
 	});
