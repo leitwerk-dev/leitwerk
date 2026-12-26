@@ -360,6 +360,45 @@ describe("ProcessActionRegistry", () => {
 		).toBeNull();
 	});
 
+	it("preserves human-turn actions, resolution, and scheduling while parked in error", () => {
+		const registry = buildRegistry({
+			id: "human_error_process",
+			entry: "review",
+			turns: {
+				review: humanTurn({
+					description: "Review",
+					actions: {
+						approve: {
+							label: "Approve",
+							acceptanceState: "accepted",
+							schedulable: true,
+							complete: true,
+						},
+					},
+				}),
+			},
+		});
+		const errorHuman = makeFakeAgent({
+			processId: "human_error_process",
+			selectedTurnId: "review",
+			lifecycleStatus: "error",
+			stateJson: JSON.stringify({}),
+		});
+		expect(registry.listVisibleActions("human_error_process", errorHuman)).toMatchObject([
+			{ id: "approve", label: "Approve" },
+		]);
+		expect(
+			registry.resolveTurnScopedAction("human_error_process", errorHuman, "approve", "ui"),
+		).toMatchObject({
+			kind: "ui_human_action",
+			turnId: "review",
+			acceptanceState: "accepted",
+		});
+		expect(
+			registry.resolveActionScheduling("human_error_process", errorHuman, "approve"),
+		).not.toBeNull();
+	});
+
 	it("exposes external trigger summaries for the selected human turn", () => {
 		const registry = buildRegistry({
 			id: "poem_creator_process",

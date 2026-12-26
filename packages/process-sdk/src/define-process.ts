@@ -1306,6 +1306,16 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 				if (compiled.effects.size || compiled.routings.size)
 					turnOutcomeHandlers.set(turnId, [outcomeHandler(turnId, compiled)]);
 			}
+			const actionIdByTrigger = new Map<string, string>();
+			for (const transition of [...transitions, ...externalTransitions]) {
+				if (transition.trigger)
+					actionIdByTrigger.set(
+						transition.trigger,
+						transition.outcome
+							? `outcome '${transition.outcome}'`
+							: `transition '${transition.trigger}'`,
+					);
+			}
 			const compiledErrorActions =
 				turnSpec.kind === "llm" && turnSpec.errorActions
 					? compileDeclaredTurnActions({
@@ -1313,6 +1323,7 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 							actions: turnSpec.errorActions,
 							knownTurnIds,
 							actionUses,
+							actionIdByTrigger,
 							turnKindLabel: "LLM",
 						})
 					: null;

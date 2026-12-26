@@ -379,6 +379,43 @@ it("does not swallow a newly failed CI pipeline when feedback resolves externall
 	});
 });
 
+it("keeps feedback recovery parked while reconciliation requires validation", () => {
+	const f = fixture({ cycles: 0 });
+	expect(
+		f.observe({
+			...f.observation,
+			feedback: [
+				{
+					id: 201,
+					discussionId: "disc-1",
+					body: "Please adjust",
+					author: "reviewer",
+					createdAt: new Date(0).toISOString(),
+				},
+			],
+		}).action,
+	).toBe("maintenance_feedback");
+	f.setReconciliationRequired(true);
+	const feedbackFailure = {
+		turnId: "revise_from_merge_request_feedback",
+		phase: "execution" as const,
+		failureCode: null,
+		errorSummary: "rejected submission",
+	};
+	expect(f.needsFeedbackForRecovery(feedbackFailure)).toBe(false);
+	expect(
+		f.recoverParked(
+			{
+				...f.observation,
+				mr: { ...f.observation.mr, sha: "human-fix-sha" },
+				pipeline: { ...f.pipeline, id: 12, status: "success" },
+				feedback: [],
+			},
+			feedbackFailure,
+		),
+	).toBeNull();
+});
+
 it("skips rebase recovery while mergeability is checking or reconciliation is required", () => {
 	const f = fixture({ cycles: 0 });
 	const headSha = "a".repeat(40);

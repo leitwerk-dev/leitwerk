@@ -32,6 +32,7 @@ import {
 } from "./finalization-git-internal.js";
 import type { RepositoryChangeState } from "./repository-change-state.js";
 import {
+	abortAbandonedRebase,
 	ConcurrentRebaseSourceError,
 	hasPreparedRebase,
 	publishRebase,
@@ -1303,6 +1304,11 @@ export function createRepositoryChangePublication<P>(
 			let deferredRebase = false;
 			// An already-prepared target repair must not be mistaken for source synchronization.
 			if (!repair || !hasPreparedRebase(repair)) {
+				abortAbandonedRebase({
+					projectKey: project.key,
+					path: project.fsPath,
+					workBranch: project.workBranch,
+				});
 				const report = (label: string, status: "in_progress" | "completed") =>
 					ctx.reportProgress({
 						title: "Repository reconciliation",

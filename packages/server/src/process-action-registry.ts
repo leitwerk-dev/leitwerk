@@ -177,11 +177,18 @@ function selectedTurn(processDef: CompiledProcess | undefined, turnId: string | 
 	return turnId ? processDef?.turns.get(turnId) : undefined;
 }
 
+function isLlmErrorState(
+	turn: ProcessTurnBinding | undefined,
+	lifecycleStatus: ProcessInstance["lifecycleStatus"],
+) {
+	return lifecycleStatus === "error" && turn?.definition.kind === "llm";
+}
+
 function activeTurnActions(
 	turn: ProcessTurnBinding | undefined,
 	lifecycleStatus: ProcessInstance["lifecycleStatus"],
 ) {
-	return lifecycleStatus === "error" ? turn?.errorActions : turn?.humanView?.actions;
+	return isLlmErrorState(turn, lifecycleStatus) ? turn?.errorActions : turn?.humanView?.actions;
 }
 
 function listExternalTriggers(
@@ -369,7 +376,7 @@ export function buildProcessActionRegistry({
 			const turnId = process.selectedTurnId;
 			const turn = selectedTurn(processes.get(processId), turnId);
 			if (!turnId || !turn) return null;
-			if (process.lifecycleStatus === "error") {
+			if (isLlmErrorState(turn, process.lifecycleStatus)) {
 				if (source === "external") return null;
 				const errorAction = activeTurnActions(turn, process.lifecycleStatus)?.find(
 					(candidate) => candidate.actionId === actionId,
@@ -419,11 +426,11 @@ export function buildProcessActionRegistry({
 			);
 		},
 		resolveActionScheduling(processId, process, actionId) {
-			if (process.lifecycleStatus === "error") return null;
 			const definition = processes.get(processId);
+			const turn = selectedTurn(definition, process.selectedTurnId);
+			if (isLlmErrorState(turn, process.lifecycleStatus)) return null;
 			const action = definition?.server.actions.get(actionId);
 			if (action?.executionMode === "side_effect") return null;
-			const turn = selectedTurn(definition, process.selectedTurnId);
 			const visible = turn?.humanView?.actions.find((candidate) => candidate.actionId === actionId);
 			return resolveActionTarget(visible?.scheduling ?? action?.scheduling ?? null, turn);
 		},

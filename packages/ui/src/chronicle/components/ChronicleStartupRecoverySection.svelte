@@ -7,6 +7,7 @@ import type {
 import { recoveryModelSelection } from "../lib/recovery-model.js";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 import ChronicleFailureMessage from "./ChronicleFailureMessage.svelte";
+import RecoveryActionButtons from "./RecoveryActionButtons.svelte";
 import RecoveryModelControl from "./RecoveryModelControl.svelte";
 
 interface Props {
@@ -98,20 +99,12 @@ const selectedModelUsable = $derived(
 					? "Choose model and retry startup"
 					: "Retry startup"}
 		</button>
-		{#each recoveryActions as action (action.id)}
-			<button
-				type="button"
-				class="recovery-pill"
-				class:is-destructive={action.destructive}
-				data-action={action.id}
-				data-pressable="true"
-				title={action.description ?? undefined}
-				disabled={controlsBusy}
-				onclick={() => onAction?.(action)}
-			>
-				{actionBusyId === action.id ? `${action.label}…` : action.label}
-			</button>
-		{/each}
+		<RecoveryActionButtons
+			actions={recoveryActions}
+			disabled={controlsBusy}
+			{actionBusyId}
+			{onAction}
+		/>
 	</div>
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 	{#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
@@ -153,26 +146,6 @@ const selectedModelUsable = $derived(
 		color: inherit;
 		font-weight: 700;
 		cursor: pointer;
-	}
-
-	.recovery-pill {
-		min-height: 44px;
-		padding: 8px 20px;
-		border: 1px solid var(--chronicle-border-strong);
-		border-radius: 999px;
-		font-size: var(--type-body-sm);
-		font-weight: 650;
-		white-space: nowrap;
-	}
-
-	.recovery-pill:hover:not(:disabled) {
-		background: var(--chronicle-panel-muted);
-		border-color: var(--chronicle-text-muted);
-	}
-
-	.recovery-pill.is-destructive {
-		color: var(--chronicle-danger-text);
-		border-color: color-mix(in srgb, var(--chronicle-danger) 50%, var(--chronicle-border));
 	}
 
 	button:disabled {

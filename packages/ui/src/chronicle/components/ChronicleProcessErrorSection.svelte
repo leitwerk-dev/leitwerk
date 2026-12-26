@@ -2,6 +2,7 @@
 import type { ProcessActionSummary } from "@leitwerk-dev/protocol";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 import ChronicleFailureMessage from "./ChronicleFailureMessage.svelte";
+import RecoveryActionButtons from "./RecoveryActionButtons.svelte";
 
 interface Props {
 	anchorId: string;
@@ -49,11 +50,12 @@ const controlsBusy = $derived(busy || actionBusyId !== null);
      {busy ? "Retrying…" : "Retry condition"}
     </button>
    {/if}
-   {#each recoveryActions as action (action.id)}
-    <button type="button" class="recovery-pill" class:is-destructive={action.destructive} data-action={action.id} data-pressable="true" title={action.description ?? undefined} disabled={controlsBusy} onclick={() => onAction?.(action)}>
-     {actionBusyId === action.id ? `${action.label}…` : action.label}
-    </button>
-   {/each}
+   <RecoveryActionButtons
+    actions={recoveryActions}
+    disabled={controlsBusy}
+    {actionBusyId}
+    {onAction}
+   />
   </div>
  {/if}
  {#if error}<p class="process-error-retry" role="alert">{error}</p>{/if}
@@ -64,11 +66,6 @@ const controlsBusy = $derived(busy || actionBusyId !== null);
  .process-error-section { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px; border: 1px solid color-mix(in srgb, var(--chronicle-danger) 50%, var(--chronicle-border)); border-radius: 10px; background: color-mix(in srgb, var(--chronicle-danger) 2%, var(--chronicle-card-surface)); scroll-margin-top: 28px; }
  .process-error-guidance { margin: 0; color: var(--chronicle-text-muted); font-size: var(--type-body-sm); line-height: 1.55; }
  .process-error-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
- .recovery-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 20px; border: 1px solid var(--chronicle-border-strong); border-radius: 999px; background: var(--chronicle-card-surface); color: var(--chronicle-text); font: inherit; font-size: var(--type-body-sm); font-weight: 650; white-space: nowrap; cursor: pointer; }
- .recovery-pill:hover:not(:disabled) { background: var(--chronicle-panel-muted); border-color: var(--chronicle-text-muted); }
- .recovery-pill.is-destructive { color: var(--chronicle-danger-text); border-color: color-mix(in srgb, var(--chronicle-danger) 50%, var(--chronicle-border)); }
- .recovery-pill:focus-visible { outline: 2px solid var(--chronicle-accent); outline-offset: 3px; }
- .recovery-pill:disabled { opacity: .6; cursor: default; }
  .process-error-retry { margin: 0; color: var(--chronicle-danger); }
  @media (max-width: 540px) { .process-error-section { padding: 10px; } }
 </style>

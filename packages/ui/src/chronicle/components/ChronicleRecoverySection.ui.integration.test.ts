@@ -46,7 +46,7 @@ describe("ChronicleRecoverySection recoveryActions", () => {
 		for (const app of mountedApps.splice(0)) unmount(app);
 	});
 
-	it("renders recovery actions with destructive styling and invokes onAction on click", () => {
+	it("renders non-destructive recovery actions immediately and requires confirmation for destructive actions", () => {
 		const resume: ProcessActionSummary = {
 			id: "resume_waiting",
 			label: "Resume waiting",
@@ -58,7 +58,7 @@ describe("ChronicleRecoverySection recoveryActions", () => {
 		const abort: ProcessActionSummary = {
 			id: "abort_repair",
 			label: "Abort repair",
-			description: null,
+			description: "Stop the repair permanently",
 			destructive: true,
 			preview: null,
 			supportsScheduling: false,
@@ -71,8 +71,38 @@ describe("ChronicleRecoverySection recoveryActions", () => {
 		expect(resumeBtn?.title).toBe("Return to watching the MR");
 		expect(resumeBtn?.classList.contains("is-destructive")).toBe(false);
 		expect(abortBtn?.classList.contains("is-destructive")).toBe(true);
+
+		// Non-destructive action submits immediately.
 		resumeBtn?.click();
+		expect(onAction).toHaveBeenCalledTimes(1);
 		expect(onAction).toHaveBeenCalledWith(resume);
+
+		// Destructive action enters inline confirmation without submitting.
+		abortBtn?.click();
+		flushSync();
+		expect(onAction).toHaveBeenCalledTimes(1);
+		const cancelBtn = target.querySelector<HTMLButtonElement>(
+			'[data-action="abort_repair-cancel"]',
+		);
+		expect(cancelBtn).toBeTruthy();
+		expect(target.textContent).toContain("Stop the repair permanently");
+
+		// Canceling dismisses confirmation without submitting.
+		cancelBtn?.click();
+		flushSync();
+		expect(onAction).toHaveBeenCalledTimes(1);
+		expect(target.querySelector('[data-action="abort_repair-confirm"]')).toBeNull();
+
+		// Confirming invokes onAction.
+		target.querySelector<HTMLButtonElement>('[data-action="abort_repair"]')?.click();
+		flushSync();
+		const confirmBtn = target.querySelector<HTMLButtonElement>(
+			'[data-action="abort_repair-confirm"]',
+		);
+		expect(confirmBtn?.textContent?.trim()).toBe("Confirm Abort repair");
+		confirmBtn?.click();
+		expect(onAction).toHaveBeenCalledTimes(2);
+		expect(onAction).toHaveBeenLastCalledWith(abort);
 	});
 
 	it("disables controls while a recovery action is busy and shows actionError", () => {

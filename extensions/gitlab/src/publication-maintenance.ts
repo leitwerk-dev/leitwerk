@@ -202,9 +202,14 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 				}),
 			};
 		},
-		needsFeedbackForRecovery: (ctx, binding, failure) =>
-			failure.turnId === adapter.ids.feedback &&
-			current(ctx, binding.projectKey).feedbackIds.length > 0,
+		needsFeedbackForRecovery: (ctx, binding, failure) => {
+			const value = current(ctx, binding.projectKey);
+			return (
+				failure.turnId === adapter.ids.feedback &&
+				!value.reconciliationRequired &&
+				value.feedbackIds.length > 0
+			);
+		},
 		recoverParked(ctx, binding, observed, failure) {
 			const key = binding.projectKey;
 			const value = current(ctx, key);
@@ -214,7 +219,11 @@ export function registerGitLabPublicationMaintenance<P extends Partial<GitLabPub
 			if (failure.turnId === adapter.ids.feedback) {
 				assertGitLabBranchBinding(observed.mr, binding.projectId, p);
 				const headChanged = observed.mr.sha !== value.headSha;
-				if (value.feedbackIds.length > 0 && Array.isArray(observed.feedback)) {
+				if (
+					!value.reconciliationRequired &&
+					value.feedbackIds.length > 0 &&
+					Array.isArray(observed.feedback)
+				) {
 					const unresolvedIds = new Set(observed.feedback.map((note) => note.id));
 					if (value.feedbackIds.some((item) => unresolvedIds.has(item.id))) return null;
 					const conversationCursor = Math.max(
