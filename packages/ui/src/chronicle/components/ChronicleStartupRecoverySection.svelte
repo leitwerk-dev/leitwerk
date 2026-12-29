@@ -9,6 +9,7 @@ import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
 import ChronicleFailureMessage from "./ChronicleFailureMessage.svelte";
 import RecoveryActionButtons from "./RecoveryActionButtons.svelte";
 import RecoveryModelControl from "./RecoveryModelControl.svelte";
+import StartupDiagnosticDetails from "./StartupDiagnosticDetails.svelte";
 
 interface Props {
 	recovery: StartupRecoverySummary;
@@ -56,17 +57,29 @@ const selectedModelUsable = $derived(
 		inheritedModelProfileId,
 	).usable,
 );
+const validNextRetryAt = $derived.by(() => {
+	const retry = recovery.automaticRetry;
+	if (!retry || retry.status === "blocked" || retry.status === "exhausted") {
+		return null;
+	}
+	return retry.nextRetryAt && Number.isFinite(Date.parse(retry.nextRetryAt))
+		? retry.nextRetryAt
+		: null;
+});
 </script>
 
 <section class="startup-recovery" data-section="startup-recovery" tabindex="-1">
 	<ChronicleEntryHeader title={recovery.title} kind="system" failed />
 	<ChronicleFailureMessage summary={recovery.summary} technicalDetail={recovery.technicalDetail} />
+	{#if recovery.diagnostic}
+		<StartupDiagnosticDetails diagnostic={recovery.diagnostic} turnId={recovery.turnId} />
+	{/if}
 	{#if recovery.guidance}<p class="guidance">{recovery.guidance}</p>{/if}
 	{#if recovery.automaticRetry}
 		<p class="guidance" data-field="startup-retry-policy">
 			{recovery.automaticRetry.reason} Starts: {recovery.automaticRetry.starts}/{recovery.automaticRetry.maxStarts}.
-			{#if recovery.automaticRetry.nextRetryAt}
-				Next automatic retry: <time datetime={recovery.automaticRetry.nextRetryAt}>{new Date(recovery.automaticRetry.nextRetryAt).toLocaleTimeString()}</time>.
+			{#if validNextRetryAt}
+				Next automatic retry: <time datetime={validNextRetryAt} title={new Date(validNextRetryAt).toISOString()}>{new Date(validNextRetryAt).toLocaleTimeString()}</time>.
 			{/if}
 		</p>
 	{/if}

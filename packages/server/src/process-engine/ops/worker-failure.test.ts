@@ -250,4 +250,43 @@ describe("worker failure before acceptance", () => {
 			{ instanceId: id, reason: "worker_failed:process_exited" },
 		]);
 	});
+
+	it("persists structured startup diagnostic on bootstrap_failed", async () => {
+		const { id, engine, deps } = setup();
+		const start = createSelectedTurnStart(
+			deps,
+			createTestTurnStart({ instanceId: id, turnId: "implement" }),
+		);
+		const lease = deps.leases.create({
+			instanceId: id,
+			workerId: "worker-diag",
+			state: "bootstrapping",
+			turnStartRecordId: start.id,
+		});
+		const diagnostic = {
+			phase: "image_pull" as const,
+			exceptionClass: null,
+			providerReason: "ImagePullBackOff",
+			retryable: false,
+			workerId: "worker-diag",
+			workerLeaseId: lease.id,
+			startRecordId: start.id,
+			correlationId: "corr-123",
+			failedAt: "2026-12-29T12:00:00.000Z",
+			summary: "ImagePullBackOff: manifest unknown",
+		};
+		expect(
+			await engine.recordWorkerFailure(id, {
+				errorCode: "startup_timeout",
+				message: diagnostic.summary,
+				workerLeaseId: lease.id,
+				diagnostic,
+			}),
+		).toMatchObject({ ok: true, process: { lifecycleStatus: "error" } });
+		expect(deps.turnStarts.getById(start.id)?.state).toMatchObject({
+			kind: "bootstrap_failed",
+			failedWorkerLeaseId: lease.id,
+			diagnostic,
+		});
+	});
 });

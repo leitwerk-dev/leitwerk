@@ -76,4 +76,61 @@ describe("startup retry policy", () => {
 			nextRetryAt: null,
 		});
 	});
+
+	it("honors diagnostic.retryable over generic error codes", () => {
+		const persistent = start("s1");
+		persistent.state = {
+			kind: "bootstrap_failed",
+			start: { kind: "automatic" },
+			failedWorkerLeaseId: null,
+			code: "worker_spawn_failed",
+			safeSummary: "Forbidden",
+			diagnostic: {
+				phase: "namespace_setup",
+				exceptionClass: "KubernetesApiError",
+				providerReason: "Forbidden",
+				retryable: false,
+				workerId: "wkr_1",
+				workerLeaseId: null,
+				startRecordId: "s1",
+				correlationId: "corr-1",
+				failedAt: "2026-10-14T12:00:00Z",
+				summary: "Forbidden creating namespace",
+			},
+		};
+		expect(automaticStartupRecovery(persistent, startupRetryState(persistent, []))).toMatchObject({
+			status: "blocked",
+			nextRetryAt: null,
+		});
+
+		const transient = start("s2");
+		transient.state = {
+			kind: "bootstrap_failed",
+			start: { kind: "automatic" },
+			failedWorkerLeaseId: null,
+			code: "bootstrap_failed",
+			safeSummary: "Timed out",
+			diagnostic: {
+				phase: "volume_provisioning",
+				exceptionClass: "KubernetesApiError",
+				providerReason: "FailedProvisioning",
+				retryable: true,
+				workerId: "wkr_2",
+				workerLeaseId: null,
+				startRecordId: "s2",
+				correlationId: "corr-2",
+				failedAt: "2026-10-14T12:00:00Z",
+				summary: "PVC pending",
+			},
+		};
+		expect(
+			automaticStartupRecovery(
+				transient,
+				startupRetryState(transient, []),
+				Date.parse("2026-10-14T12:00:05Z"),
+			),
+		).toMatchObject({
+			status: "waiting",
+		});
+	});
 });

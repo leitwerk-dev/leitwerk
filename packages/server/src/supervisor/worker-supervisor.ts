@@ -1,4 +1,10 @@
-import type { ProcessInstance, WorkerLease } from "@leitwerk-dev/domain";
+import { randomUUID } from "node:crypto";
+import type {
+	ProcessInstance,
+	WorkerLease,
+	WorkerStartupDiagnostic,
+	WorkerStartupFailurePhase,
+} from "@leitwerk-dev/domain";
 import {
 	parseResolvedExtensionEntries,
 	RUNTIME_EXTENSION_ALLOWED_ROOTS_ENV,
@@ -27,10 +33,15 @@ import type { ProcessActionRegistry } from "../process-action-registry.js";
 import { getProcessTurnGraph, type ProcessGraphRegistry } from "../process-graph.js";
 import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
 import { resolveProcessStorageSize } from "../process-storage-size.js";
+import {
+	boundedKubernetesDiagnostic,
+	sanitizeExceptionClass,
+} from "../worker-runners/kubernetes-manifests.js";
 import type {
 	ProcessVolume,
 	WorkerExitInfo,
 	WorkerRunner,
+	WorkerRuntimeFailureSnapshot,
 	WorkerUnit,
 } from "../worker-runners/types.js";
 import { WorkerStartDiagnosticError } from "../worker-runners/types.js";
@@ -319,6 +330,95 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 		return `${instanceId}/${workerId}`;
 	}
 
+	function inferPhaseFromLeaseAndSnapshot(
+		lease: WorkerLease | null,
+		snapshot: WorkerRuntimeFailureSnapshot | null | undefined,
+		fallback: WorkerStartupFailurePhase,
+	): WorkerStartupFailurePhase {
+		if (snapshot && snapshot.phase !== "unknown") {
+			return snapshot.phase;
+		}
+		if (lease?.workspacePreparationStartedAt) return "workspace_preparation";
+		if (lease?.connectedAt) return "bootstrap";
+		return fallback;
+	}
+
+	function resolveStartRecordId(instanceId: string, lease: WorkerLease | null): string {
+		const process = safeGetProcessById(instanceId);
+		if (process?.currentExecution?.kind === "worker_start") {
+			return process.currentExecution.id;
+		}
+		return lease?.turnStartRecordId ?? "";
+	}
+
+	function logStartupFailure(
+		instanceId: string,
+		errorCode: string,
+		diagnostic: WorkerStartupDiagnostic,
+	): void {
+		deps.logger?.warn?.(
+			{
+				instanceId,
+				errorCode,
+				correlationId: diagnostic.correlationId,
+				phase: diagnostic.phase,
+				providerReason: diagnostic.providerReason,
+				exceptionClass: diagnostic.exceptionClass,
+				retryable: diagnostic.retryable,
+				workerId: diagnostic.workerId,
+				workerLeaseId: diagnostic.workerLeaseId,
+				startRecordId: diagnostic.startRecordId,
+				...(diagnostic.podPhase ? { podPhase: diagnostic.podPhase } : {}),
+				...(diagnostic.pvcPhase ? { pvcPhase: diagnostic.pvcPhase } : {}),
+				summary: diagnostic.summary,
+			},
+			"Worker startup failed",
+		);
+	}
+
+	function buildStartupDiagnosticFromRuntime(args: {
+		instanceId: string;
+		workerId: string;
+		lease: WorkerLease | null;
+		snapshot?: WorkerRuntimeFailureSnapshot | null;
+		fallbackPhase: WorkerStartupFailurePhase;
+		summary: string;
+		defaultRetryable: boolean;
+		providerReason?: string | null;
+		exceptionClass?: string | null;
+		oomKilled?: boolean;
+	}): WorkerStartupDiagnostic {
+		const snapshot = args.snapshot ?? undefined;
+		const phase = inferPhaseFromLeaseAndSnapshot(args.lease, snapshot, args.fallbackPhase);
+		const retryable = args.oomKilled
+			? false
+			: snapshot && (snapshot.phase !== "unknown" || snapshot.providerReason !== null)
+				? snapshot.retryable
+				: args.defaultRetryable;
+		const providerReason = args.oomKilled
+			? "OOMKilled"
+			: (snapshot?.providerReason ?? args.providerReason ?? null);
+		return {
+			phase,
+			exceptionClass: args.exceptionClass ?? null,
+			providerReason,
+			retryable,
+			workerId: args.workerId,
+			workerLeaseId: args.lease?.id ?? null,
+			startRecordId: resolveStartRecordId(args.instanceId, args.lease),
+			correlationId: randomUUID(),
+			failedAt: new Date().toISOString(),
+			summary: args.summary,
+			...(snapshot?.podPhase ? { podPhase: snapshot.podPhase } : {}),
+			...(snapshot?.podConditions?.length ? { podConditions: snapshot.podConditions } : {}),
+			...(snapshot?.containerStates?.length ? { containerStates: snapshot.containerStates } : {}),
+			...(snapshot?.pvcPhase ? { pvcPhase: snapshot.pvcPhase } : {}),
+			...(snapshot?.kubernetesEvents?.length
+				? { kubernetesEvents: snapshot.kubernetesEvents }
+				: {}),
+		};
+	}
+
 	function startWorkerStartupTimer(
 		instanceId: string,
 		handle: WorkerHandle,
@@ -327,14 +427,99 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 		const timer = setTimeout(
 			() => {
 				clearStartupTimer(instanceId);
-				// Let the runtime exit observation carry bounded Pod events into the
-				// durable failure instead of recording a generic timeout first.
-				startupTimedOutWorkers.add(timedOutWorkerKey(instanceId, handle.workerId));
-				handle.kill("SIGKILL");
+				void (async () => {
+					let shouldKill = false;
+					try {
+						let snapshot: WorkerRuntimeFailureSnapshot | null = null;
+						if (handle.unitId && runnerRuntime.runner.inspectFailure) {
+							try {
+								snapshot = await runnerRuntime.runner.inspectFailure(
+									{
+										instanceId,
+										workerId: handle.workerId,
+										unitId: handle.unitId,
+										...(handle.namespace ? { namespace: handle.namespace } : {}),
+									},
+									{ signal: AbortSignal.timeout(2_500) },
+								);
+							} catch (error) {
+								deps.logger?.warn?.(
+									{
+										instanceId,
+										workerId: handle.workerId,
+										exceptionClass: sanitizeExceptionClass(error),
+										message: boundedKubernetesDiagnostic(
+											error instanceof Error ? error.message : String(error),
+										),
+									},
+									"Failed to inspect runtime diagnostics before startup timeout cleanup",
+								);
+							}
+						}
+						if (
+							workers.get(instanceId)?.workerId !== handle.workerId ||
+							!isLeaseStillBootstrapping(instanceId, handle.workerId)
+						) {
+							return;
+						}
+						shouldKill = true;
+						startupTimedOutWorkers.add(timedOutWorkerKey(instanceId, handle.workerId));
+						const lease = safeGetLeaseByInstance(instanceId);
+						const detail = snapshot?.summary ? `: ${snapshot.summary}` : "";
+						const message = `Worker startup timed out after ${startupTimeoutMs}ms${detail}`;
+						const diagnostic = buildStartupDiagnosticFromRuntime({
+							instanceId,
+							workerId: handle.workerId,
+							lease,
+							snapshot,
+							fallbackPhase: "worker_connect",
+							summary: message,
+							defaultRetryable: true,
+							providerReason: "startup_timeout",
+						});
+						logStartupFailure(instanceId, "startup_timeout", diagnostic);
+						await emitServerObservedWorkerFailureAndWait(instanceId, handle.workerId, {
+							errorCode: "startup_timeout",
+							message,
+							errorClass: "infrastructure",
+							diagnostic,
+						});
+					} catch {
+						// Best-effort diagnostic persistence must never block Pod cleanup.
+					} finally {
+						if (shouldKill) {
+							handle.kill("SIGKILL");
+						}
+					}
+				})();
 			},
 			Math.max(0, startupDeadlineMs - Date.now()),
 		);
 		startupTimers.set(instanceId, timer);
+	}
+
+	function createServerFailureEnvelope(
+		instanceId: string,
+		workerId: string,
+		payload: {
+			errorCode: string;
+			message: string;
+			errorClass?: string;
+			selectedTurnId?: string | null;
+			diagnostic?: WorkerStartupDiagnostic;
+		},
+	) {
+		return createServerObservedWorkerFailedMessage({
+			instanceId,
+			workerId,
+			state: safeGetLeaseByInstance(instanceId)?.state ?? "absent",
+			errorCode: payload.errorCode,
+			message: payload.message,
+			errorClass: payload.errorClass,
+			selectedTurnId:
+				payload.selectedTurnId ?? safeGetProcessById(instanceId)?.selectedTurnId ?? null,
+			...(payload.diagnostic ? { diagnostic: payload.diagnostic } : {}),
+		});
 	}
 
 	function emitServerObservedWorkerFailure(
@@ -345,21 +530,31 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 			message: string;
 			errorClass?: string;
 			selectedTurnId?: string | null;
+			diagnostic?: WorkerStartupDiagnostic;
 		},
 	): void {
 		try {
-			routeEnvelope(
-				createServerObservedWorkerFailedMessage({
-					instanceId,
-					workerId,
-					state: safeGetLeaseByInstance(instanceId)?.state ?? "absent",
-					errorCode: payload.errorCode,
-					message: payload.message,
-					errorClass: payload.errorClass,
-					selectedTurnId:
-						payload.selectedTurnId ?? safeGetProcessById(instanceId)?.selectedTurnId ?? null,
-				}),
-				instanceId,
+			routeEnvelope(createServerFailureEnvelope(instanceId, workerId, payload), instanceId);
+		} catch {
+			// During shutdown, late runtime events can arrive after the DB is closed.
+		}
+	}
+
+	async function emitServerObservedWorkerFailureAndWait(
+		instanceId: string,
+		workerId: string,
+		payload: {
+			errorCode: string;
+			message: string;
+			errorClass?: string;
+			selectedTurnId?: string | null;
+			diagnostic?: WorkerStartupDiagnostic;
+		},
+	): Promise<void> {
+		try {
+			await deps.ipcHandler.handleWorkerFailed(
+				createServerFailureEnvelope(instanceId, workerId, payload),
+				{ skipWorkerStop: true },
 			);
 		} catch {
 			// During shutdown, late runtime events can arrive after the DB is closed.
@@ -602,18 +797,44 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 			acceptedTurnBeforeExit.status === "running";
 		if (isLiveWorkerLease(leaseBeforeExit, workerId) || unfinishedOwningTurn) {
 			const diagnostics = formatWorkerExitDiagnostics(info);
+			const errorCode = startupTimedOut
+				? "startup_timeout"
+				: info?.oomKilled
+					? "process_oom_killed"
+					: "process_exited";
+			const failedBeforeBootstrap =
+				leaseBeforeExit?.state === "spawning" || leaseBeforeExit?.state === "bootstrapping";
+			const message = startupTimedOut
+				? `Worker startup timed out after ${startupTimeoutMs}ms${diagnostics}`
+				: failedBeforeBootstrap
+					? `Worker exited before bootstrap completed${diagnostics}`
+					: `Worker exited unexpectedly${diagnostics}`;
+			const diagnostic =
+				failedBeforeBootstrap || startupTimedOut
+					? buildStartupDiagnosticFromRuntime({
+							instanceId,
+							workerId,
+							lease: leaseBeforeExit,
+							snapshot: info?.runtimeDiagnostic,
+							fallbackPhase: "container_start",
+							summary: info?.runtimeDiagnostic?.summary
+								? `${message} — ${info.runtimeDiagnostic.summary}`
+								: message,
+							defaultRetryable: !info?.oomKilled,
+							providerReason: info?.oomKilled
+								? "OOMKilled"
+								: (info?.runtimeDiagnostic?.providerReason ?? errorCode),
+							oomKilled: info?.oomKilled,
+						})
+					: undefined;
+			if (diagnostic) {
+				logStartupFailure(instanceId, errorCode, diagnostic);
+			}
 			emitServerObservedWorkerFailure(instanceId, workerId, {
-				errorCode: startupTimedOut
-					? "startup_timeout"
-					: info?.oomKilled
-						? "process_oom_killed"
-						: "process_exited",
-				message: startupTimedOut
-					? `Worker startup timed out after ${startupTimeoutMs}ms${diagnostics}`
-					: leaseBeforeExit?.state === "spawning" || leaseBeforeExit?.state === "bootstrapping"
-						? `Worker exited before bootstrap completed${diagnostics}`
-						: `Worker exited unexpectedly${diagnostics}`,
+				errorCode,
+				message,
 				errorClass: "infrastructure",
+				...(diagnostic ? { diagnostic } : {}),
 			});
 		}
 		workers.delete(instanceId);
@@ -682,7 +903,12 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 			}),
 		);
 		if (!selection.ok) {
-			throw new Error(selection.error);
+			throw new WorkerStartDiagnosticError(selection.error, undefined, {
+				phase: "runtime_profile_selection",
+				exceptionClass: "WorkerStartDiagnosticError",
+				providerReason: "invalid_runtime_profile",
+				retryable: false,
+			});
 		}
 		const profile = deps.config.worker_runtime_profiles?.[selection.runtimeProfile];
 		return { selection, profile };
@@ -889,12 +1115,30 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 			unregisterStartRegistration = undefined;
 		} catch (error) {
 			unregisterStartRegistration?.();
-			const diagnostic =
-				error instanceof WorkerStartDiagnosticError ? ` ${error.publicDiagnostic}` : "";
-			emitServerObservedWorkerFailure(instanceId, workerId, {
+			const isDiagnosticError = error instanceof WorkerStartDiagnosticError;
+			const detail = isDiagnosticError ? ` ${error.publicDiagnostic}` : "";
+			const message = `Process was created, but the worker could not be started cleanly. Review the process error and retry startup.${detail}`;
+			const currentLease = safeGetLeaseByInstance(instanceId);
+			const diagnostic: WorkerStartupDiagnostic = {
+				phase: isDiagnosticError ? (error.phase ?? "unknown") : "unknown",
+				exceptionClass: isDiagnosticError
+					? (error.exceptionClass ?? sanitizeExceptionClass(error.cause ?? error))
+					: sanitizeExceptionClass(error),
+				providerReason: isDiagnosticError ? (error.providerReason ?? null) : null,
+				retryable: isDiagnosticError ? (error.retryable ?? false) : false,
+				workerId,
+				workerLeaseId: currentLease?.id ?? null,
+				startRecordId: resolveStartRecordId(instanceId, currentLease),
+				correlationId: randomUUID(),
+				failedAt: new Date().toISOString(),
+				summary: message,
+			};
+			logStartupFailure(instanceId, "worker_spawn_failed", diagnostic);
+			await emitServerObservedWorkerFailureAndWait(instanceId, workerId, {
 				errorCode: "worker_spawn_failed",
-				message: `Process was created, but the worker could not be started cleanly. Review the process error and retry startup.${diagnostic}`,
+				message,
 				errorClass: "infrastructure",
+				diagnostic,
 			});
 			observeWorkerLease(instanceId, workerId, "failure_reported", "spawn_failed");
 			observeWorkerLease(instanceId, workerId, "process_exited", "spawn_failed");

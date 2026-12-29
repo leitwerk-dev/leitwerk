@@ -35,11 +35,20 @@ export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 		}
 		const mutation = new Mutation(process);
 		const { errorCode, message, errorClass } = payload;
-		mutation.worker = { kind: "stop_with_reason", reason: `worker_failed:${errorCode}` };
+		mutation.worker = payload.skipWorkerStop
+			? { kind: "none" }
+			: { kind: "stop_with_reason", reason: `worker_failed:${errorCode}` };
 		if (currentStart?.state.kind === "starting") {
 			if (process.lifecycleStatus !== "active") return accept();
 			const { start } = currentStart.state;
 			const retryAt = errorCode === "provider_startup_transient" ? payload.retryAt : undefined;
+			const diagnostic = payload.diagnostic
+				? {
+						...payload.diagnostic,
+						startRecordId: payload.diagnostic.startRecordId || currentStart.id,
+						workerLeaseId: payload.diagnostic.workerLeaseId ?? reportedLease?.id ?? null,
+					}
+				: undefined;
 			mutation.write((tx) => {
 				tx.changeStart({
 					id: currentStart.id,
@@ -51,6 +60,7 @@ export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 						code: errorCode,
 						...(retryAt !== undefined ? { retryAt } : {}),
 						safeSummary: message,
+						...(diagnostic ? { diagnostic } : {}),
 					},
 				});
 			});

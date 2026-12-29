@@ -1,6 +1,7 @@
 import http from "node:http";
 import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it } from "vitest";
+import { KubernetesApiError } from "./kubernetes-api-client.js";
 import { createKubernetesHttpApiClient } from "./kubernetes-http-client.js";
 import {
 	buildKubernetesProcessPvcManifest,
@@ -246,6 +247,30 @@ describe("Kubernetes HTTP API client", () => {
 		expect(error).not.toContain("secret");
 	});
 
+	it("redacts bearer tokens from Kubernetes API errors", async () => {
+		const bearerToken = "k8s-super-secret-bearer-token";
+		const apiServerUrl = await listen((_request, response) => {
+			response.writeHead(401, { "Content-Type": "application/json" });
+			response.end(
+				JSON.stringify({
+					kind: "Status",
+					reason: "Unauthorized",
+					message: `Rejected token ${bearerToken} in Authorization: Bearer ${bearerToken}`,
+				}),
+			);
+		});
+		const client = createKubernetesHttpApiClient({ apiServerUrl, bearerToken });
+
+		const error = await client
+			.createPod({ metadata: { namespace: "process-namespace" } } as never)
+			.then(() => null)
+			.catch((cause: unknown) => cause);
+
+		expect(error).toBeInstanceOf(KubernetesApiError);
+		expect((error as Error).message).not.toContain(bearerToken);
+		expect((error as Error).message).toContain("<redacted>");
+	});
+
 	it("surfaces bounded redacted Pod exit diagnostics", async () => {
 		const workerToken = "worker-connect-token-value";
 		const apiServerUrl = await listen((request, response) => {
@@ -310,6 +335,105 @@ describe("Kubernetes HTTP API client", () => {
 			client.deletePod("worker-pod", "process-namespace", { gracePeriodSeconds: 0 }),
 		).rejects.toThrow("failed with HTTP 400");
 		expect(requests).toBe(1);
+	});
+
+	it("throws typed KubernetesApiError with statusCode and apiReason", async () => {
+		const apiServerUrl = await listen((_request, response) => {
+			response.writeHead(403, { "Content-Type": "application/json" });
+			response.end(JSON.stringify({ kind: "Status", reason: "Forbidden", message: "denied" }));
+		});
+		const client = createKubernetesHttpApiClient({ apiServerUrl });
+		const error = await client
+			.createPod({ metadata: { namespace: "ns" } } as never)
+			.catch((cause: unknown) => cause);
+		expect(error).toBeInstanceOf(KubernetesApiError);
+		expect(error).toMatchObject({
+			statusCode: 403,
+			apiReason: "Forbidden",
+			method: "POST",
+			path: "/api/v1/namespaces/ns/pods",
+		});
+	});
+
+	it("allowlists Pod diagnostics and excludes spec env, envFrom, and Secret data", async () => {
+		const apiServerUrl = await listen((request, response) => {
+			response.writeHead(200, { "Content-Type": "application/json" });
+			if (request.url?.includes("/events?")) {
+				expect(request.url).toContain("PersistentVolumeClaim");
+				response.end(
+					JSON.stringify({
+						items: [
+							{
+								type: "Warning",
+								reason: "ProvisioningFailed",
+								message: "no storage",
+								count: 2,
+							},
+						],
+					}),
+				);
+				return;
+			}
+			response.end(
+				JSON.stringify({
+					spec: {
+						containers: [
+							{
+								name: "worker",
+								env: [{ name: "SECRET_TOKEN", value: "must-never-appear" }],
+								envFrom: [{ secretRef: { name: "creds" } }],
+							},
+						],
+					},
+					status: {
+						phase: "Pending",
+						conditions: [
+							{ type: "PodScheduled", status: "False", reason: "Unschedulable", message: "full" },
+						],
+						initContainerStatuses: [
+							{
+								name: "init",
+								state: { waiting: { reason: "PodInitializing" } },
+							},
+						],
+						containerStatuses: [
+							{
+								name: "worker",
+								state: {
+									waiting: { reason: "ImagePullBackOff", message: "Back-off pulling image" },
+								},
+							},
+						],
+					},
+				}),
+			);
+		});
+		const client = createKubernetesHttpApiClient({ apiServerUrl });
+		const diagnostics = await client.getPodDiagnostics("worker", "process");
+		expect(JSON.stringify(diagnostics)).not.toContain("must-never-appear");
+		expect(JSON.stringify(diagnostics)).not.toContain("envFrom");
+		expect(diagnostics).toMatchObject({
+			phase: "Pending",
+			conditions: [
+				{ type: "PodScheduled", status: "False", reason: "Unschedulable", message: "full" },
+			],
+			initContainerStatuses: [{ name: "init", state: { waiting: { reason: "PodInitializing" } } }],
+			containerStatuses: [
+				{
+					name: "worker",
+					state: { waiting: { reason: "ImagePullBackOff", message: "Back-off pulling image" } },
+				},
+			],
+		});
+		const pvcEvents = await client.listPvcEvents("my-pvc", "process");
+		expect(pvcEvents).toEqual([
+			expect.objectContaining({
+				type: "Warning",
+				reason: "ProvisioningFailed",
+				message: "no storage",
+				count: 2,
+			}),
+		]);
 	});
 });
 

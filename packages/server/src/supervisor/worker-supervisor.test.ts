@@ -327,3 +327,209 @@ describe("runtime exit after graceful cleanup", () => {
 		expect(t.deps.processes.getById(t.process.id)?.selectedTurnId).toBe("start");
 	});
 });
+
+describe("startup timeout diagnostics", () => {
+	it("infers bootstrap phase when connectedAt is set without workspacePreparationStartedAt", async () => {
+		const t = storageFixture();
+		t.config.workers.startup_timeout = "80ms";
+		const inspectFailure = vi.fn(async () => ({
+			phase: "unknown" as const,
+			providerReason: null,
+			retryable: false,
+			summary: "Pod Running",
+			podPhase: "Running",
+		}));
+		const deps = t.deps;
+		const definition = createFixtureProcess({
+			id: "bootstrap_only_process",
+			entry: "start",
+			turns: { start: createFixtureAutomaticTurn() },
+		});
+		const processGraphs = createProcessGraphRegistry([definition]);
+		const proc = deps.processes.create({
+			processId: definition.id,
+			selectedTurnId: "start",
+			lifecycleStatus: "active",
+		});
+		const start = createSelectedTurnStart(deps, {
+			instanceId: proc.id,
+			turnId: "start",
+			turnType: "automatic",
+			proposedTurnRecordId: "trn-boot-only",
+			state: { kind: "starting", start: { kind: "automatic" } },
+		});
+		let exit: ((info: WorkerExitInfo) => void) | undefined;
+		let exited = false;
+		const stop = vi.fn(async () => {
+			if (!exited) {
+				exited = true;
+				exit?.({ exitCode: 137, signal: "SIGKILL" });
+			}
+		});
+		const webSocketIpc = createWorkerWebSocketIpcManager();
+		let supervisor: ReturnType<typeof createWorkerSupervisor>;
+		const commands = createProcessEngine({
+			...deps,
+			processGraphs,
+			processOperations: createProcessOperationCoordinator(),
+			getSupervisor: () => supervisor,
+		});
+		const ipcHandler = createIpcHandler({ ...deps, commands, webSocketIpc }, {});
+		supervisor = createWorkerSupervisor({
+			...deps,
+			config: t.config,
+			processGraphs,
+			processActionRegistry: buildProcessActionRegistry({ processes: processGraphs }),
+			ipcHandler,
+			runnerRuntime: {
+				webSocketIpc,
+				volume: {
+					ensure: async (instanceId) => ({ instanceId, id: "pvc", mountPath: "/state" }),
+					async release() {},
+					async deleteProcessResources() {},
+				},
+				runner: {
+					start: async ({ instanceId, workerId }) => ({
+						instanceId,
+						workerId,
+						unitId: "pod-boot",
+						onExit(listener) {
+							exit = listener;
+						},
+					}),
+					inspectFailure,
+					stop,
+					async list() {
+						return [];
+					},
+					async adopt() {
+						throw new Error("unexpected adoption");
+					},
+				},
+			},
+		});
+		onTestFinished(() => supervisor.detachAll("test complete"));
+
+		await supervisor.spawnWorker(proc.id);
+		const lease = deps.leases.getByInstance(proc.id);
+		if (!lease) throw new Error("Expected lease");
+		deps.leases.update(lease.id, {
+			state: "bootstrapping",
+			connectedAt: new Date().toISOString(),
+		});
+
+		await vi.waitFor(() => {
+			expect(deps.turnStarts.getById(start.id)?.state.kind).toBe("bootstrap_failed");
+		});
+		const state = deps.turnStarts.getById(start.id)?.state;
+		expect(state).toMatchObject({
+			kind: "bootstrap_failed",
+			diagnostic: {
+				phase: "bootstrap",
+				providerReason: "startup_timeout",
+				retryable: true,
+				podPhase: "Running",
+			},
+		});
+	});
+
+	it("does not misclassify a real OOM exit during inspectFailure as startup_timeout", async () => {
+		const t = storageFixture();
+		t.config.workers.startup_timeout = "60ms";
+		const inspectStarted = Promise.withResolvers<void>();
+		const releaseInspect = Promise.withResolvers<void>();
+		let exit: ((info: WorkerExitInfo) => void) | undefined;
+		const stop = vi.fn(async () => {});
+		const logger = { info: vi.fn(), warn: vi.fn() };
+		const deps = t.deps;
+		const definition = createFixtureProcess({
+			id: "oom_race_process",
+			entry: "start",
+			turns: { start: createFixtureAutomaticTurn() },
+		});
+		const processGraphs = createProcessGraphRegistry([definition]);
+		const proc = deps.processes.create({
+			processId: definition.id,
+			selectedTurnId: "start",
+			lifecycleStatus: "active",
+		});
+		const start = createSelectedTurnStart(deps, {
+			instanceId: proc.id,
+			turnId: "start",
+			turnType: "automatic",
+			proposedTurnRecordId: "trn-oom-race",
+			state: { kind: "starting", start: { kind: "automatic" } },
+		});
+		const webSocketIpc = createWorkerWebSocketIpcManager();
+		let supervisor: ReturnType<typeof createWorkerSupervisor>;
+		const commands = createProcessEngine({
+			...deps,
+			processGraphs,
+			processOperations: createProcessOperationCoordinator(),
+			getSupervisor: () => supervisor,
+		});
+		const ipcHandler = createIpcHandler({ ...deps, commands, webSocketIpc }, {});
+		supervisor = createWorkerSupervisor({
+			...deps,
+			config: t.config,
+			processGraphs,
+			processActionRegistry: buildProcessActionRegistry({ processes: processGraphs }),
+			ipcHandler,
+			logger,
+			runnerRuntime: {
+				webSocketIpc,
+				volume: {
+					ensure: async (instanceId) => ({ instanceId, id: "pvc", mountPath: "/state" }),
+					async release() {},
+					async deleteProcessResources() {},
+				},
+				runner: {
+					start: async ({ instanceId, workerId }) => ({
+						instanceId,
+						workerId,
+						unitId: "pod-oom",
+						onExit(listener) {
+							exit = listener;
+						},
+					}),
+					inspectFailure: async () => {
+						inspectStarted.resolve();
+						await releaseInspect.promise;
+						return null;
+					},
+					stop,
+					async list() {
+						return [];
+					},
+					async adopt() {
+						throw new Error("unexpected adoption");
+					},
+				},
+			},
+		});
+		onTestFinished(() => supervisor.detachAll("test complete"));
+
+		await supervisor.spawnWorker(proc.id);
+		await inspectStarted.promise;
+		// Real OOM kill arrives while inspectFailure() is still running.
+		exit?.({ exitCode: 137, signal: "SIGKILL", oomKilled: true });
+		await vi.waitFor(() => {
+			expect(deps.turnStarts.getById(start.id)?.state.kind).toBe("bootstrap_failed");
+		});
+		releaseInspect.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 25));
+
+		expect(logger.warn).not.toHaveBeenCalledWith(
+			expect.objectContaining({ errorCode: "startup_timeout" }),
+			"Worker startup failed",
+		);
+		expect(deps.turnStarts.getById(start.id)?.state).toMatchObject({
+			kind: "bootstrap_failed",
+			code: "process_oom_killed",
+			diagnostic: {
+				providerReason: "OOMKilled",
+				retryable: false,
+			},
+		});
+	});
+});

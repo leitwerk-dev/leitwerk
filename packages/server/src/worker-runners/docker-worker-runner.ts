@@ -15,18 +15,20 @@ import {
 	createHelperProcessStateExporter,
 	exportHelperEnvironment,
 } from "./helper-process-state-exporter.js";
+import { boundedKubernetesDiagnostic, sanitizeExceptionClass } from "./kubernetes-manifests.js";
 import { UnitExitNotifier } from "./runner-utils.js";
-import type {
-	IsolatedStartWorkerInput,
-	ProcessStateExporter,
-	ProcessStateExportHelperRelayProvider,
-	ProcessVolume,
-	StopWorkerOptions,
-	WorkerExitInfo,
-	WorkerRunner,
-	WorkerUnit,
-	WorkerUnitDescriptor,
-	WorkerUnitRef,
+import {
+	type IsolatedStartWorkerInput,
+	type ProcessStateExporter,
+	type ProcessStateExportHelperRelayProvider,
+	type ProcessVolume,
+	type StopWorkerOptions,
+	type WorkerExitInfo,
+	type WorkerRunner,
+	WorkerStartDiagnosticError,
+	type WorkerUnit,
+	type WorkerUnitDescriptor,
+	type WorkerUnitRef,
 } from "./types.js";
 import {
 	buildExportHelperLabels,
@@ -148,6 +150,54 @@ function mapExit(info: DockerContainerExit): WorkerExitInfo {
  * container exits are observed via the engine's wait call and mapped into the
  * supervisor's existing failure paths through `onExit`.
  */
+const TRANSIENT_DOCKER_ERROR_CODES = new Set([
+	"ECONNRESET",
+	"ETIMEDOUT",
+	"ECONNREFUSED",
+	"EAI_AGAIN",
+	"EPIPE",
+]);
+
+function isRetryableDockerStartError(error: unknown): boolean {
+	if (!error || typeof error !== "object") return false;
+	const code = "code" in error && typeof error.code === "string" ? error.code.trim() : undefined;
+	if (code && TRANSIENT_DOCKER_ERROR_CODES.has(code)) {
+		return true;
+	}
+	const statusCode =
+		"statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : undefined;
+	if (statusCode !== undefined) {
+		if (statusCode === 408 || statusCode === 429 || statusCode >= 500) {
+			return true;
+		}
+		return false;
+	}
+	return false;
+}
+
+function toDockerStartDiagnosticError(
+	error: unknown,
+	options: {
+		phase: "volume_provisioning" | "container_start";
+		providerReason: string;
+		fallbackMessage: string;
+		sensitiveValues?: readonly string[];
+	},
+): WorkerStartDiagnosticError {
+	if (error instanceof WorkerStartDiagnosticError) return error;
+	const detail = error instanceof Error ? error.message : options.fallbackMessage;
+	return new WorkerStartDiagnosticError(
+		boundedKubernetesDiagnostic(detail, options.sensitiveValues),
+		error,
+		{
+			phase: options.phase,
+			exceptionClass: sanitizeExceptionClass(error),
+			providerReason: options.providerReason,
+			retryable: isRetryableDockerStartError(error),
+		},
+	);
+}
+
 /** @internal */
 export function createDockerWorkerRunner(options: DockerWorkerRunnerOptions): {
 	/** @internal */
@@ -184,10 +234,18 @@ export function createDockerWorkerRunner(options: DockerWorkerRunnerOptions): {
 	const volume: ProcessVolume = {
 		async ensure(instanceId) {
 			const id = volumeId(instanceId);
-			if (options.volume.mode === "named_volume") {
-				await engine.ensureVolume(id);
-			} else {
-				mkdirSync(id, { recursive: true });
+			try {
+				if (options.volume.mode === "named_volume") {
+					await engine.ensureVolume(id);
+				} else {
+					mkdirSync(id, { recursive: true });
+				}
+			} catch (error) {
+				throw toDockerStartDiagnosticError(error, {
+					phase: "volume_provisioning",
+					providerReason: "docker_volume_failed",
+					fallbackMessage: "Docker volume setup failed",
+				});
 			}
 			return { instanceId, id, mountPath };
 		},
@@ -261,28 +319,44 @@ export function createDockerWorkerRunner(options: DockerWorkerRunnerOptions): {
 			applyServerCa(mounts, env);
 			const isolation = input.docker ? options.privateDaemonIsolation : undefined;
 			if (input.docker && !isolation) {
-				throw new Error(
-					`Cannot start Docker-requiring process ${input.instanceId}: docker.private_daemon is not configured`,
-				);
+				const message = `Cannot start Docker-requiring process ${input.instanceId}: docker.private_daemon is not configured`;
+				throw new WorkerStartDiagnosticError(message, new Error(message), {
+					phase: "storage_configuration",
+					exceptionClass: "Error",
+					providerReason: "docker_runtime_unavailable",
+					retryable: false,
+				});
 			}
 			if (input.docker) env[PRIVATE_DOCKER_ENV] = "1";
 			const privileged = isolation === "privileged";
 			const sysbox = isolation === "sysbox-runc";
+			const sensitiveValues = Object.values(env);
 			observer?.report("allocating_runtime");
-			const { id } = await engine.createContainer({
-				name: containerName(input.instanceId, input.workerId),
-				image: input.image.reference,
-				env: toEnvList(env),
-				labels,
-				mounts,
-				networkMode: options.defaultNetwork,
-				privileged,
-				...(sysbox ? { runtime: "sysbox-runc" } : {}),
-				nanoCpus: parseCpuToNanoCpus(input.resources?.cpu),
-				memoryBytes: parseMemoryToBytes(input.resources?.memory),
-			});
-			observer?.report("starting_runtime");
-			await engine.startContainer(id);
+			let id: string;
+			try {
+				const created = await engine.createContainer({
+					name: containerName(input.instanceId, input.workerId),
+					image: input.image.reference,
+					env: toEnvList(env),
+					labels,
+					mounts,
+					networkMode: options.defaultNetwork,
+					privileged,
+					...(sysbox ? { runtime: "sysbox-runc" } : {}),
+					nanoCpus: parseCpuToNanoCpus(input.resources?.cpu),
+					memoryBytes: parseMemoryToBytes(input.resources?.memory),
+				});
+				id = created.id;
+				observer?.report("starting_runtime");
+				await engine.startContainer(id);
+			} catch (error) {
+				throw toDockerStartDiagnosticError(error, {
+					phase: "container_start",
+					providerReason: "docker_container_start_failed",
+					fallbackMessage: "Docker container start failed",
+					sensitiveValues,
+				});
+			}
 			const ref: WorkerUnitRef = {
 				instanceId: input.instanceId,
 				workerId: input.workerId,

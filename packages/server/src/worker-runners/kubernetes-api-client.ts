@@ -2,11 +2,37 @@ import type {
 	KubernetesConfigMapManifest,
 	KubernetesDockerConfigJsonSecretManifest,
 	KubernetesPersistentVolumeClaimManifest,
+	KubernetesPodDiagnosticsSnapshot,
 	KubernetesPodEventSummary,
 	KubernetesPodManifest,
 	KubernetesProcessNamespaceManifest,
 } from "./kubernetes-manifests.js";
 import type { WorkerExitInfo } from "./types.js";
+
+/** Typed HTTP error thrown by the Kubernetes API client. @internal */
+export class KubernetesApiError extends Error {
+	readonly statusCode: number;
+	readonly apiReason: string | null;
+	readonly method: string;
+	readonly path: string;
+
+	/** @internal */
+	constructor(args: {
+		statusCode: number;
+		apiReason: string | null;
+		method: string;
+		path: string;
+		message: string;
+		cause?: unknown;
+	}) {
+		super(args.message, args.cause !== undefined ? { cause: args.cause } : undefined);
+		this.name = "KubernetesApiError";
+		this.statusCode = args.statusCode;
+		this.apiReason = args.apiReason;
+		this.method = args.method;
+		this.path = args.path;
+	}
+}
 
 /** @internal */
 export interface KubernetesObjectMetadata {
@@ -100,6 +126,36 @@ export interface KubernetesResourceSpec {
 }
 
 /** @internal */
+export interface KubernetesContainerStatus {
+	/** @internal */
+	name?: string;
+	/** @internal */
+	imageID?: string;
+	/** @internal */
+	state?: {
+		/** @internal */
+		running?: {
+			/** @internal */
+			startedAt?: string;
+		};
+		/** @internal */
+		waiting?: {
+			/** @internal */
+			reason?: string;
+			/** @internal */
+			message?: string;
+		};
+		/** @internal */
+		terminated?: KubernetesTerminationState;
+	};
+	/** @internal */
+	lastState?: {
+		/** @internal */
+		terminated?: KubernetesTerminationState;
+	};
+}
+
+/** @internal */
 export interface KubernetesResourceStatus {
 	phase?: string;
 	reason?: string;
@@ -111,34 +167,12 @@ export interface KubernetesResourceStatus {
 		/** @internal */
 		reason?: string;
 		/** @internal */
+		message?: string;
+		/** @internal */
 		lastTransitionTime?: string;
 	}>;
-	containerStatuses?: Array<{
-		/** @internal */
-		name?: string;
-		/** @internal */
-		imageID?: string;
-		/** @internal */
-		state?: {
-			/** @internal */
-			running?: {
-				/** @internal */
-				startedAt?: string;
-			};
-			/** @internal */
-			waiting?: {
-				/** @internal */
-				reason?: string;
-			};
-			/** @internal */
-			terminated?: KubernetesTerminationState;
-		};
-		/** @internal */
-		lastState?: {
-			/** @internal */
-			terminated?: KubernetesTerminationState;
-		};
-	}>;
+	initContainerStatuses?: KubernetesContainerStatus[];
+	containerStatuses?: KubernetesContainerStatus[];
 }
 
 /** @internal */
@@ -285,7 +319,18 @@ export interface KubernetesApiClient extends KubernetesResourceApi {
 		namespace: string,
 		options?: KubernetesApiRequestOptions,
 	): Promise<KubernetesPodSummary | null>;
+	/** Secret-free allowlisted Pod status snapshot; never includes spec env/envFrom. @internal */
+	getPodDiagnostics(
+		name: string,
+		namespace: string,
+		options?: KubernetesApiRequestOptions,
+	): Promise<KubernetesPodDiagnosticsSnapshot | null>;
 	listPodEvents(
+		name: string,
+		namespace: string,
+		options?: KubernetesApiRequestOptions,
+	): Promise<KubernetesPodEventSummary[]>;
+	listPvcEvents(
 		name: string,
 		namespace: string,
 		options?: KubernetesApiRequestOptions,

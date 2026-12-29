@@ -13,13 +13,14 @@ import {
 	type ImagePreparationEvent,
 } from "./kubernetes-image-preload.js";
 import {
-	boundedKubernetesDiagnostic,
 	buildKubernetesDockerConfigJsonSecretManifest,
 	buildKubernetesExportHelperPodManifest,
 	buildKubernetesProcessNamespaceManifest,
 	buildKubernetesProcessPvcManifest,
 	buildKubernetesServerCaConfigMapManifest,
 	buildKubernetesWorkerPodManifest,
+	classifyKubernetesApiError,
+	extractKubernetesFailureSnapshot,
 	KUBERNETES_WORKER_SERVER_CA_CONFIG_MAP_KEY,
 	KUBERNETES_WORKER_SERVER_CA_CONFIG_MAP_NAME,
 	KUBERNETES_WORKER_SERVER_CA_MOUNT_PATH,
@@ -58,12 +59,23 @@ import {
 	WORKER_LABEL_MANAGED_BY_VALUE,
 } from "./worker-labels.js";
 
-function boundedKubernetesStartDiagnostic(
-	error: unknown,
-	sensitiveValues: readonly string[],
-): string {
-	const detail = error instanceof Error ? error.message : "Kubernetes Pod admission failed";
-	return boundedKubernetesDiagnostic(detail, sensitiveValues);
+async function runKubernetesPhase<T>(
+	phase: import("@leitwerk-dev/domain").WorkerStartupFailurePhase,
+	operation: () => Promise<T>,
+	sensitiveValues: readonly string[] = [],
+): Promise<T> {
+	try {
+		return await operation();
+	} catch (error) {
+		if (error instanceof WorkerStartDiagnosticError) throw error;
+		const classified = classifyKubernetesApiError(error, phase, sensitiveValues);
+		throw new WorkerStartDiagnosticError(classified.publicDiagnostic, error, {
+			phase: classified.phase,
+			exceptionClass: classified.exceptionClass,
+			providerReason: classified.providerReason,
+			retryable: classified.retryable,
+		});
+	}
 }
 
 /** @internal */
@@ -183,31 +195,40 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 					: {}),
 			});
 			if (requirements?.docker && options.docker) {
-				const existing = await client.getPersistentVolumeClaim(
-					kubernetesProcessPvcName(instanceId, options.volume.namePrefix),
-					namespaceManifest.metadata.name,
+				const existing = await runKubernetesPhase("storage_configuration", () =>
+					client.getPersistentVolumeClaim(
+						kubernetesProcessPvcName(instanceId, options.volume.namePrefix),
+						namespaceManifest.metadata.name,
+					),
 				);
 				if (existing && existing.storageClass !== options.docker.processStorageClassName) {
-					throw new Error(
-						"Docker requires the configured block StorageClass; preserve and migrate the existing process volume before resuming",
-					);
+					const message =
+						"Docker requires the configured block StorageClass; preserve and migrate the existing process volume before resuming";
+					throw new WorkerStartDiagnosticError(message, new Error(message), {
+						phase: "storage_configuration",
+						exceptionClass: "Error",
+						providerReason: "storage_class_mismatch",
+						retryable: false,
+					});
 				}
 			}
-			await client.ensureNamespace(namespaceManifest);
-			const copySecrets = (options.imagePullSecretCopies ?? []).map(async (copy) => {
-				const dockerConfigJson = await client.getDockerConfigJsonSecret(
-					copy.sourceName,
-					options.serverNamespace ?? "leitwerk-system",
-				);
-				await client.ensureDockerConfigJsonSecret(
-					buildKubernetesDockerConfigJsonSecretManifest({
-						instanceId,
-						namespace: namespaceManifest.metadata.name,
-						name: copy.targetName,
-						dockerConfigJson,
-					}),
-				);
-			});
+			await runKubernetesPhase("namespace_setup", () => client.ensureNamespace(namespaceManifest));
+			const copySecrets = (options.imagePullSecretCopies ?? []).map((copy) =>
+				runKubernetesPhase("image_pull_secret_sync", async () => {
+					const dockerConfigJson = await client.getDockerConfigJsonSecret(
+						copy.sourceName,
+						options.serverNamespace ?? "leitwerk-system",
+					);
+					await client.ensureDockerConfigJsonSecret(
+						buildKubernetesDockerConfigJsonSecretManifest({
+							instanceId,
+							namespace: namespaceManifest.metadata.name,
+							name: copy.targetName,
+							dockerConfigJson,
+						}),
+					);
+				}),
+			);
 			const workerServiceAccount = options.pod?.workerServiceAccount?.trim();
 			const manifest = buildKubernetesProcessPvcManifest({
 				instanceId,
@@ -220,50 +241,64 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 						: {}),
 				},
 			});
-			await Promise.all([
-				...copySecrets,
-				...(serverCaFile
-					? [
-							client.ensureConfigMap(
-								buildKubernetesServerCaConfigMapManifest({
-									instanceId,
-									namespace: namespaceManifest.metadata.name,
-									caPem: readFileSync(serverCaFile, "utf8"),
-								}),
-							),
-						]
-					: []),
-				...(workerServiceAccount && workerServiceAccount !== "default"
-					? [
-							client.ensureServiceAccount(workerServiceAccount, namespaceManifest.metadata.name, {
-								[WORKER_LABEL_MANAGED_BY]: WORKER_LABEL_MANAGED_BY_VALUE,
-								[WORKER_LABEL_COMPONENT]: "worker-service-account",
-								[WORKER_LABEL_INSTANCE_ID]: instanceId,
-							}),
-						]
-					: []),
-				(async () => {
-					startupReceipt(observer, "pvc_requested", {
-						storageClass: manifest.spec.storageClassName,
-					});
-					await client.ensurePersistentVolumeClaim(manifest);
-					startupReceipt(observer, "pvc_acknowledged", {
-						storageClass: manifest.spec.storageClassName,
-					});
-					if (observer?.observe) {
-						samplers.get(instanceId)?.stop();
-						samplers.set(
-							instanceId,
-							sampleKubernetesStartup(
-								client,
-								observer,
-								manifest.metadata.namespace,
-								manifest.metadata.name,
-							),
-						);
-					}
-				})(),
-			]);
+			try {
+				await Promise.all([
+					...copySecrets,
+					...(serverCaFile
+						? [
+								runKubernetesPhase("server_ca_sync", () =>
+									client.ensureConfigMap(
+										buildKubernetesServerCaConfigMapManifest({
+											instanceId,
+											namespace: namespaceManifest.metadata.name,
+											caPem: readFileSync(serverCaFile, "utf8"),
+										}),
+									),
+								),
+							]
+						: []),
+					...(workerServiceAccount && workerServiceAccount !== "default"
+						? [
+								runKubernetesPhase("service_account_setup", () =>
+									client.ensureServiceAccount(
+										workerServiceAccount,
+										namespaceManifest.metadata.name,
+										{
+											[WORKER_LABEL_MANAGED_BY]: WORKER_LABEL_MANAGED_BY_VALUE,
+											[WORKER_LABEL_COMPONENT]: "worker-service-account",
+											[WORKER_LABEL_INSTANCE_ID]: instanceId,
+										},
+									),
+								),
+							]
+						: []),
+					runKubernetesPhase("volume_provisioning", async () => {
+						startupReceipt(observer, "pvc_requested", {
+							storageClass: manifest.spec.storageClassName,
+						});
+						await client.ensurePersistentVolumeClaim(manifest);
+						startupReceipt(observer, "pvc_acknowledged", {
+							storageClass: manifest.spec.storageClassName,
+						});
+						if (observer?.observe) {
+							samplers.get(instanceId)?.stop();
+							samplers.set(
+								instanceId,
+								sampleKubernetesStartup(
+									client,
+									observer,
+									manifest.metadata.namespace,
+									manifest.metadata.name,
+								),
+							);
+						}
+					}),
+				]);
+			} catch (error) {
+				samplers.get(instanceId)?.stop();
+				samplers.delete(instanceId);
+				throw error;
+			}
 			return {
 				instanceId,
 				id: manifest.metadata.name,
@@ -286,6 +321,7 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 	const exitNotifier = new UnitExitNotifier();
 	const unsubscribers = new Map<string, () => void>();
 	const disappearancePromises = new Map<string, Promise<void>>();
+	const unitSensitiveValues = new Map<string, readonly string[]>();
 
 	function unitKey(namespace: string, unitId: string): string {
 		return `${namespace}/${unitId}`;
@@ -336,6 +372,7 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 			unitId,
 			namespace,
 			(info) => {
+				unitSensitiveValues.delete(key);
 				exitNotifier.fireExit(key, info);
 				unsubscribers.get(key)?.();
 				unsubscribers.delete(key);
@@ -349,10 +386,16 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 		async start(input: IsolatedStartWorkerInput, observer): Promise<WorkerUnit> {
 			observer?.report("preparing_runtime");
 			if (input.docker && !options.docker) {
-				throw new Error(
-					"Kubernetes Docker runtime is unavailable; configure kubernetes.docker completely",
-				);
+				const message =
+					"Kubernetes Docker runtime is unavailable; configure kubernetes.docker completely";
+				throw new WorkerStartDiagnosticError(message, new Error(message), {
+					phase: "storage_configuration",
+					exceptionClass: "Error",
+					providerReason: "docker_runtime_unavailable",
+					retryable: false,
+				});
 			}
+			const sensitiveValues = Object.values(input.env);
 			const processNamespace = input.volume.namespace ?? namespaceForProcess(input.instanceId);
 			const manifest = buildKubernetesWorkerPodManifest(input, {
 				namespace: processNamespace,
@@ -376,10 +419,13 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 			} catch (error) {
 				samplers.get(input.instanceId)?.stop();
 				samplers.delete(input.instanceId);
-				throw new WorkerStartDiagnosticError(
-					boundedKubernetesStartDiagnostic(error, Object.values(input.env)),
-					error,
-				);
+				const classified = classifyKubernetesApiError(error, "pod_creation", sensitiveValues);
+				throw new WorkerStartDiagnosticError(classified.publicDiagnostic, error, {
+					phase: classified.phase,
+					exceptionClass: classified.exceptionClass,
+					providerReason: classified.providerReason,
+					retryable: classified.retryable,
+				});
 			}
 			observer?.report("starting_runtime");
 			const ref: WorkerUnitRef = {
@@ -388,19 +434,44 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 				unitId: manifest.metadata.name,
 				namespace: manifest.metadata.namespace,
 			};
-			watchPod(ref.unitId, ref.namespace ?? processNamespace, Object.values(input.env));
-			return exitNotifier.wrapUnit(ref, unitKey(ref.namespace ?? processNamespace, ref.unitId), {
+			const resolvedNamespace = ref.namespace ?? processNamespace;
+			unitSensitiveValues.set(unitKey(resolvedNamespace, ref.unitId), sensitiveValues);
+			watchPod(ref.unitId, resolvedNamespace, sensitiveValues);
+			return exitNotifier.wrapUnit(ref, unitKey(resolvedNamespace, ref.unitId), {
 				replacementHandoff: "stop-before-replacement",
 			});
 		},
 		async stop(ref: WorkerUnitRef, opts: StopWorkerOptions): Promise<void> {
 			samplers.get(ref.instanceId)?.stop();
 			samplers.delete(ref.instanceId);
-			await deletePodAndWait(
-				ref.unitId,
-				ref.namespace ?? namespaceForProcess(ref.instanceId),
-				Math.max(0, Math.ceil(opts.graceMs / 1000)),
-			);
+			const namespace = ref.namespace ?? namespaceForProcess(ref.instanceId);
+			try {
+				await deletePodAndWait(ref.unitId, namespace, Math.max(0, Math.ceil(opts.graceMs / 1000)));
+			} finally {
+				unitSensitiveValues.delete(unitKey(namespace, ref.unitId));
+			}
+		},
+		async inspectFailure(ref, inspectOptions) {
+			const namespace = ref.namespace ?? namespaceForProcess(ref.instanceId);
+			const pvcName = kubernetesProcessPvcName(ref.instanceId, options.volume.namePrefix);
+			const signal = inspectOptions?.signal;
+			const sensitiveValues = [
+				...(unitSensitiveValues.get(unitKey(namespace, ref.unitId)) ?? []),
+				...(inspectOptions?.sensitiveValues ?? []),
+			];
+			const [podResult, podEventsResult, pvcResult, pvcEventsResult] = await Promise.allSettled([
+				client.getPodDiagnostics(ref.unitId, namespace, { signal }),
+				client.listPodEvents(ref.unitId, namespace, { signal }),
+				client.getPersistentVolumeClaim(pvcName, namespace, { signal }),
+				client.listPvcEvents(pvcName, namespace, { signal }),
+			]);
+			return extractKubernetesFailureSnapshot({
+				pod: podResult.status === "fulfilled" ? podResult.value : null,
+				podEvents: podEventsResult.status === "fulfilled" ? podEventsResult.value : [],
+				pvcPhase: pvcResult.status === "fulfilled" ? pvcResult.value?.phase : undefined,
+				pvcEvents: pvcEventsResult.status === "fulfilled" ? pvcEventsResult.value : [],
+				sensitiveValues,
+			});
 		},
 		async list(): Promise<WorkerUnitDescriptor[]> {
 			const namespaces = await client.listNamespaces(managedProcessNamespaceLabelSelector());

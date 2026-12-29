@@ -1,4 +1,8 @@
-import type { ProcessTurnRecordPathType, ProcessTurnType } from "@leitwerk-dev/domain";
+import {
+	isTransientWorkerStartupCode,
+	type ProcessTurnRecordPathType,
+	type ProcessTurnType,
+} from "@leitwerk-dev/domain";
 import type {
 	WorkerFailedPayload,
 	WorkerLifecycleParkedPayload,
@@ -111,6 +115,34 @@ function bounded(message: string): string {
 	return message.length > 200 ? `${message.slice(0, 197)}...` : message;
 }
 
+function sanitizeExceptionClass(error: unknown): string | null {
+	if (!error || typeof error !== "object") return null;
+	const ctorName =
+		"name" in error && typeof error.name === "string" && error.name.trim()
+			? error.name.trim()
+			: error.constructor?.name;
+	if (!ctorName || ctorName === "Object") return null;
+	const sanitized = ctorName.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 80);
+	return sanitized.length > 0 ? sanitized : null;
+}
+
+function inferBootstrapPhase(
+	error: unknown,
+	message: string,
+): "workspace_preparation" | "bootstrap" {
+	const rawCode =
+		error && typeof error === "object" && "code" in error && typeof error.code === "string"
+			? error.code
+			: "";
+	if (
+		/workspace|git|clone|repository|repo_clone|ssh/i.test(rawCode) ||
+		/\b(git clone|repository|workspace preparation|prepare workspace|checkout)\b/i.test(message)
+	) {
+		return "workspace_preparation";
+	}
+	return "bootstrap";
+}
+
 function bootstrapCode(error: unknown): Pick<WorkerFailedPayload, "errorCode" | "retryAt"> {
 	if (error instanceof ProviderStartupFailure)
 		return { errorCode: error.code, retryAt: error.retryAt };
@@ -194,6 +226,7 @@ export function normalizeWorkerFailure(failure: WorkerFailure): WorkerFailureDis
 
 	if (failure.kind === "bootstrap") {
 		const summary = `Worker bootstrap failed: ${message}`;
+		const codeInfo = bootstrapCode(failure.error);
 		return {
 			diagnostic: {
 				level: "error",
@@ -210,10 +243,15 @@ export function normalizeWorkerFailure(failure: WorkerFailure): WorkerFailureDis
 				kind: "worker_failed",
 				payload: {
 					state: "bootstrapping",
-					...bootstrapCode(failure.error),
+					...codeInfo,
 					message: bounded(summary),
 					errorClass: "infrastructure",
 					selectedTurnId: failure.payload.processSnapshot.selectedTurnId ?? null,
+					phase: inferBootstrapPhase(failure.error, message),
+					exceptionClass: sanitizeExceptionClass(failure.error),
+					providerReason: codeInfo.errorCode,
+					retryable: isTransientWorkerStartupCode(codeInfo.errorCode),
+					failedAt: new Date().toISOString(),
 				},
 			},
 			exitCode: 1,

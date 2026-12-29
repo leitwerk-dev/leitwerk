@@ -5,6 +5,7 @@ import type {
 	ProcessTurnRecord,
 	TurnStartRecord,
 	WorkerLease,
+	WorkerStartupDiagnostic,
 } from "@leitwerk-dev/domain";
 import type {
 	ProcessStartupSummary,
@@ -32,6 +33,8 @@ export interface StartupEvidence {
 	readiness?: { message: string | null };
 	attempts: readonly StartupAttemptSummary[];
 	currentAttempt: StartupAttemptSummary | null;
+	/** Attempt corresponding to the initial process launch, unaffected by later-turn failures. */
+	launchAttempt?: StartupAttemptSummary | null;
 	authoritativeAttemptId: string | null;
 	recovery: StartupRecoverySummary | null;
 }
@@ -54,6 +57,44 @@ function validObservedAt(value: string | null | undefined, notBefore: string): s
 	return Number.isFinite(time) && time >= Date.parse(notBefore) ? value : null;
 }
 
+/** Format a secret-free, operator-readable technical detail line from a startup diagnostic. */
+export function formatStartupDiagnosticDetail(diagnostic: WorkerStartupDiagnostic): string {
+	const parts: string[] = [`phase=${diagnostic.phase}`];
+	if (diagnostic.providerReason) parts.push(`reason=${diagnostic.providerReason}`);
+	if (diagnostic.exceptionClass) parts.push(`exception=${diagnostic.exceptionClass}`);
+	parts.push(`retryable=${diagnostic.retryable}`);
+	if (diagnostic.correlationId) parts.push(`correlationId=${diagnostic.correlationId}`);
+	if (diagnostic.podPhase) parts.push(`podPhase=${diagnostic.podPhase}`);
+	if (diagnostic.pvcPhase) parts.push(`pvcPhase=${diagnostic.pvcPhase}`);
+	if (diagnostic.podConditions?.length) {
+		const conditions = diagnostic.podConditions
+			.filter((condition) => condition.status === "False" || condition.reason)
+			.slice(0, 3)
+			.map(
+				(condition) =>
+					`${condition.type}=${condition.status}${condition.reason ? `(${condition.reason})` : ""}`,
+			);
+		if (conditions.length > 0) parts.push(`conditions=[${conditions.join(", ")}]`);
+	}
+	if (diagnostic.containerStates?.length) {
+		const states = diagnostic.containerStates.slice(0, 3).map((state) => {
+			const code =
+				state.exitCode !== undefined && state.exitCode !== null ? `:exit=${state.exitCode}` : "";
+			return `${state.containerName}:${state.state}${state.reason ? `(${state.reason})` : ""}${code}`;
+		});
+		if (states.length > 0) parts.push(`containers=[${states.join(", ")}]`);
+	}
+	if (diagnostic.kubernetesEvents?.length) {
+		const events = diagnostic.kubernetesEvents.slice(0, 4).map((event) => {
+			const prefix = event.involvedKind === "PersistentVolumeClaim" ? "PVC/" : "";
+			const count = event.count && event.count > 1 ? `x${event.count}` : "";
+			return `${prefix}${event.reason}${count}`;
+		});
+		if (events.length > 0) parts.push(`events=[${events.join(", ")}]`);
+	}
+	return parts.join(" · ");
+}
+
 export function buildStartupRecovery(
 	process: ProcessInstance,
 	turnStartsById: ReadonlyMap<string, TurnStartRecord>,
@@ -68,12 +109,14 @@ export function buildStartupRecovery(
 	)
 		return null;
 	const model = startupModelInput(start.state);
+	const diagnostic = start.state.kind === "bootstrap_failed" ? start.state.diagnostic : undefined;
 	return {
 		automaticRetry: automaticStartupRecovery(
 			start,
 			startupRetryState(start, [...turnStartsById.values()], events),
 		),
 		startRecordId: start.id,
+		...(start.turnId ? { turnId: start.turnId } : {}),
 		kind: start.state.kind,
 		action: start.state.kind === "bootstrap_failed" ? "retry_startup" : "choose_model",
 		defaultModelProfileId: model.requestedModelProfileId,
@@ -82,7 +125,62 @@ export function buildStartupRecovery(
 			start.state.kind === "bootstrap_failed"
 				? "Worker startup failed"
 				: "Model preparation failed",
-		summary: start.state.safeSummary,
+		summary: diagnostic?.summary || start.state.safeSummary,
+		...(diagnostic
+			? {
+					technicalDetail: formatStartupDiagnosticDetail(diagnostic),
+					diagnostic,
+				}
+			: {}),
+	};
+}
+
+function selectRetainedStartupStarts(
+	orderedStarts: readonly TurnStartRecord[],
+	firstAcceptedIndex: number,
+): { startupStarts: TurnStartRecord[]; initialLaunchIds: Set<string> } {
+	if (firstAcceptedIndex < 0) {
+		return {
+			startupStarts: [...orderedStarts],
+			initialLaunchIds: new Set(orderedStarts.map((start) => start.id)),
+		};
+	}
+	const includedIds = new Set<string>();
+	const initialLaunchIds = new Set<string>();
+	for (let i = 0; i <= firstAcceptedIndex; i += 1) {
+		const id = orderedStarts[i]?.id;
+		if (id) {
+			includedIds.add(id);
+			initialLaunchIds.add(id);
+		}
+	}
+	let episode: TurnStartRecord[] = [];
+	const flushEpisode = () => {
+		if (
+			episode.some(
+				(start) =>
+					start.state.kind === "bootstrap_failed" || start.state.kind === "preparation_failed",
+			)
+		) {
+			for (const start of episode) includedIds.add(start.id);
+		}
+		episode = [];
+	};
+	for (let i = firstAcceptedIndex + 1; i < orderedStarts.length; i += 1) {
+		const candidate = orderedStarts[i];
+		if (!candidate) continue;
+		if (episode.length > 0 && episode[0]?.turnId !== candidate.turnId) {
+			flushEpisode();
+		}
+		episode.push(candidate);
+		if (candidate.state.kind === "accepted") {
+			flushEpisode();
+		}
+	}
+	flushEpisode();
+	return {
+		startupStarts: orderedStarts.filter((start) => includedIds.has(start.id)),
+		initialLaunchIds,
 	};
 }
 
@@ -105,9 +203,12 @@ export function buildStartupEvidence(input: StartupEvidenceInput): StartupEviden
 		input.process.currentExecution?.kind === "worker_start"
 			? input.process.currentExecution.id
 			: null;
-	const startupStarts = orderedStarts.filter(
-		(_start, index) => firstAcceptedIndex < 0 || index <= firstAcceptedIndex,
+	const { startupStarts, initialLaunchIds } = selectRetainedStartupStarts(
+		orderedStarts,
+		firstAcceptedIndex,
 	);
+	const firstAcceptedStartId =
+		firstAcceptedIndex >= 0 ? (orderedStarts[firstAcceptedIndex]?.id ?? null) : null;
 	const attempts: StartupAttemptSummary[] = startupStarts.map((start, index) => {
 		const stateLeaseId =
 			start.state.kind === "accepted"
@@ -219,8 +320,10 @@ export function buildStartupEvidence(input: StartupEvidenceInput): StartupEviden
 				detail,
 			}),
 		);
+		const diagnostic = start.state.kind === "bootstrap_failed" ? start.state.diagnostic : undefined;
 		return {
 			startRecordId: start.id,
+			...(start.turnId ? { turnId: start.turnId } : {}),
 			workerLeaseId: lease?.id ?? null,
 			status,
 			startedAt: start.createdAt,
@@ -229,25 +332,49 @@ export function buildStartupEvidence(input: StartupEvidenceInput): StartupEviden
 				lease && readyAt ? Math.max(0, Date.parse(readyAt) - Date.parse(start.createdAt)) : null,
 			summary:
 				start.state.kind === "preparation_failed" || start.state.kind === "bootstrap_failed"
-					? start.state.safeSummary
+					? diagnostic?.summary || start.state.safeSummary
 					: queued
 						? queueSummary
 						: null,
 			recoveredByStartRecordId: null,
 			steps,
+			...(diagnostic ? { diagnostic } : {}),
 		};
 	});
-	// Startup history ends at the first accepted start, so any success is the final attempt.
-	const authoritative = attempts.find((attempt) => attempt.status === "succeeded");
-	const recoveredAttempts = attempts.map((attempt) =>
-		attempt.status === "failed" && authoritative
+	// Resolve recovery per episode on the same turn so post-first-turn failures
+	// retain independent failure/recovery links without affecting the initial launch.
+	const recoveredAttempts = attempts.map((attempt, index) => {
+		if (attempt.status !== "failed") return attempt;
+		let recovering: StartupAttemptSummary | undefined;
+		for (let nextIndex = index + 1; nextIndex < attempts.length; nextIndex += 1) {
+			const candidate = attempts[nextIndex];
+			if (!candidate) continue;
+			if (candidate.turnId !== attempt.turnId) break;
+			if (candidate.status === "succeeded") {
+				recovering = candidate;
+				break;
+			}
+		}
+		return recovering
 			? {
 					...attempt,
 					status: "recovered" as const,
-					recoveredByStartRecordId: authoritative.startRecordId,
+					recoveredByStartRecordId: recovering.startRecordId,
 				}
-			: attempt,
-	);
+			: attempt;
+	});
+	const authoritative = firstAcceptedStartId
+		? recoveredAttempts.find(
+				(attempt) =>
+					attempt.startRecordId === firstAcceptedStartId && attempt.status === "succeeded",
+			)
+		: undefined;
+	const launchAttempt =
+		authoritative ??
+		[...recoveredAttempts]
+			.reverse()
+			.find((attempt) => initialLaunchIds.has(attempt.startRecordId)) ??
+		null;
 	const currentAttempt =
 		(currentStartId
 			? recoveredAttempts.find((attempt) => attempt.startRecordId === currentStartId)
@@ -260,6 +387,7 @@ export function buildStartupEvidence(input: StartupEvidenceInput): StartupEviden
 			? { readiness: { message: pendingTurnWait(input.process)?.message ?? null } }
 			: {}),
 		currentAttempt,
+		launchAttempt,
 		authoritativeAttemptId: authoritative?.startRecordId ?? null,
 		recovery: buildStartupRecovery(input.process, turnStartsById, input.events),
 	};
@@ -312,10 +440,11 @@ export function projectLaunchRunStartup(
 	evidence: StartupEvidence,
 	titleState: LaunchTitleState,
 ): LaunchRun {
-	if (run.status === "cancelled") return run;
+	if (run.status === "cancelled" || run.status === "completed") return run;
 	const wasFailed = run.status === "failed";
 	let next = run;
-	const attempt = evidence.currentAttempt;
+	const attempt =
+		evidence.launchAttempt !== undefined ? evidence.launchAttempt : evidence.currentAttempt;
 	if (!wasFailed) {
 		next = {
 			...next,

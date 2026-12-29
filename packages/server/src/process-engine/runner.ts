@@ -106,7 +106,7 @@ async function dispatch<Input extends { instanceId: string }, Data>(
 		for (const event of events) await emit(event);
 		for (const frame of buildInputQueuedFrames(process.id, inputs))
 			await notifications.broadcast(frame);
-		if (worker) started = await reconcileWorker(deps, process, worker);
+		if (worker && worker.kind !== "none") started = await reconcileWorker(deps, process, worker);
 	} catch (error) {
 		log("worker_reconcile_failed", error);
 		return {

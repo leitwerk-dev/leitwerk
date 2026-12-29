@@ -1,7 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { isWorkerErrorClass } from "@leitwerk-dev/domain";
+import {
+	isTransientWorkerStartupCode,
+	isWorkerErrorClass,
+	type KubernetesConditionDiagnostic,
+	type KubernetesContainerStateDiagnostic,
+	type KubernetesEventDiagnostic,
+	type WorkerLease,
+	type WorkerStartupDiagnostic,
+	type WorkerStartupFailurePhase,
+} from "@leitwerk-dev/domain";
 import { createDurableWsFrame } from "@leitwerk-dev/protocol";
 import {
 	createIpcMessage,
@@ -20,6 +29,15 @@ import type { ProcessEngine } from "../process-engine/types.js";
 import type { ProcessQuestionService } from "../process-question-service.js";
 import { deriveInputConsumedProductRefPatch } from "../product-ref-state.js";
 import { deriveInputConsumedSemanticEntryRefPatch } from "../semantic-entry-ref-state.js";
+import {
+	boundedKubernetesDiagnostic,
+	KUBERNETES_FIELD_MAX_LENGTH,
+	KUBERNETES_MAX_CONDITIONS,
+	KUBERNETES_MAX_CONTAINER_STATES,
+	KUBERNETES_MAX_EVENTS,
+	redactKubernetesDiagnostic,
+	sanitizeExceptionClass,
+} from "../worker-runners/kubernetes-manifests.js";
 import type { Broadcaster } from "../ws/broadcast.js";
 import { createWorkerEventIngestor, type WorkerEventLogEntry } from "./worker-event-ingestor.js";
 import {
@@ -67,6 +85,9 @@ export interface IpcHandlerDeps
 	commands: ProcessEngine;
 	workerEventLogger?: (entry: WorkerEventLogEntry) => void;
 	appendDiagnosticTrace?: (instanceId: string, text: string) => void;
+	logger?: {
+		warn?: (obj: Record<string, unknown>, msg: string) => void;
+	};
 	updateCredential?: (input: {
 		/** @internal */
 		providerId: string;
@@ -124,20 +145,222 @@ export function createServerObservedWorkerFailedMessage(input: {
 	message: string;
 	errorClass?: string;
 	selectedTurnId?: string | null;
+	diagnostic?: WorkerStartupDiagnostic;
 }): Extract<WorkerToServerMessage, { type: "worker.failed" }> {
+	const d = input.diagnostic;
 	return createIpcMessage({
 		type: "worker.failed",
 		instanceId: input.instanceId,
 		workerId: input.workerId,
-		messageId: randomUUID(),
+		messageId: d?.correlationId ?? randomUUID(),
 		payload: {
 			state: input.state ?? "absent",
 			errorCode: input.errorCode,
 			message: input.message,
 			errorClass: input.errorClass ?? "infrastructure",
 			selectedTurnId: input.selectedTurnId ?? null,
+			...(d
+				? {
+						phase: d.phase,
+						exceptionClass: d.exceptionClass,
+						providerReason: d.providerReason,
+						retryable: d.retryable,
+						correlationId: d.correlationId,
+						failedAt: d.failedAt,
+						...(d.podPhase ? { podPhase: d.podPhase } : {}),
+						...(d.podConditions ? { podConditions: d.podConditions } : {}),
+						...(d.containerStates ? { containerStates: d.containerStates } : {}),
+						...(d.pvcPhase ? { pvcPhase: d.pvcPhase } : {}),
+						...(d.kubernetesEvents ? { kubernetesEvents: d.kubernetesEvents } : {}),
+					}
+				: {}),
 		},
 	});
+}
+
+function inferStartupFailurePhaseFromLease(lease: WorkerLease): WorkerStartupFailurePhase {
+	if (lease.workspacePreparationStartedAt) return "workspace_preparation";
+	if (lease.connectedAt) return "bootstrap";
+	return "worker_connect";
+}
+
+const VALID_STARTUP_FAILURE_PHASES = new Set<WorkerStartupFailurePhase>([
+	"runtime_profile_selection",
+	"storage_configuration",
+	"namespace_setup",
+	"image_pull_secret_sync",
+	"server_ca_sync",
+	"service_account_setup",
+	"volume_provisioning",
+	"pod_creation",
+	"scheduling",
+	"volume_attachment",
+	"image_pull",
+	"container_start",
+	"worker_connect",
+	"workspace_preparation",
+	"bootstrap",
+	"unknown",
+]);
+
+function boundedDiagnosticField(
+	value: unknown,
+	maxLength = KUBERNETES_FIELD_MAX_LENGTH,
+): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim();
+	if (!trimmed) return undefined;
+	const redacted = redactKubernetesDiagnostic(trimmed);
+	return redacted.length <= maxLength ? redacted : `${redacted.slice(0, maxLength - 1)}…`;
+}
+
+function sanitizePodConditions(
+	conditions: readonly KubernetesConditionDiagnostic[] | undefined,
+): KubernetesConditionDiagnostic[] | undefined {
+	if (!Array.isArray(conditions) || conditions.length === 0) return undefined;
+	const result: KubernetesConditionDiagnostic[] = [];
+	for (const condition of conditions) {
+		const type = boundedDiagnosticField(condition?.type);
+		const status = boundedDiagnosticField(condition?.status);
+		if (!type || !status) continue;
+		const reason = boundedDiagnosticField(condition.reason);
+		const message = boundedDiagnosticField(condition.message);
+		const lastTransitionTime = boundedDiagnosticField(condition.lastTransitionTime, 64);
+		result.push({
+			type,
+			status,
+			...(reason ? { reason } : {}),
+			...(message ? { message } : {}),
+			...(lastTransitionTime ? { lastTransitionTime } : {}),
+		});
+		if (result.length >= KUBERNETES_MAX_CONDITIONS) break;
+	}
+	return result.length > 0 ? result : undefined;
+}
+
+function sanitizeContainerStates(
+	states: readonly KubernetesContainerStateDiagnostic[] | undefined,
+): KubernetesContainerStateDiagnostic[] | undefined {
+	if (!Array.isArray(states) || states.length === 0) return undefined;
+	const result: KubernetesContainerStateDiagnostic[] = [];
+	for (const state of states) {
+		if (!state || (state.state !== "waiting" && state.state !== "terminated")) continue;
+		const containerName = boundedDiagnosticField(state.containerName) ?? "container";
+		const reason = boundedDiagnosticField(state.reason);
+		const message = boundedDiagnosticField(state.message);
+		const exitCode =
+			typeof state.exitCode === "number" && Number.isFinite(state.exitCode)
+				? state.exitCode
+				: state.exitCode === null
+					? null
+					: undefined;
+		result.push({
+			containerName,
+			state: state.state,
+			...(reason ? { reason } : {}),
+			...(message ? { message } : {}),
+			...(exitCode !== undefined ? { exitCode } : {}),
+		});
+		if (result.length >= KUBERNETES_MAX_CONTAINER_STATES) break;
+	}
+	return result.length > 0 ? result : undefined;
+}
+
+function sanitizeKubernetesEvents(
+	events: readonly KubernetesEventDiagnostic[] | undefined,
+): KubernetesEventDiagnostic[] | undefined {
+	if (!Array.isArray(events) || events.length === 0) return undefined;
+	const result: KubernetesEventDiagnostic[] = [];
+	for (const event of events) {
+		const reason = boundedDiagnosticField(event?.reason);
+		if (!reason) continue;
+		const type = boundedDiagnosticField(event.type, 64);
+		const message = boundedDiagnosticField(event.message);
+		const count =
+			typeof event.count === "number" && Number.isFinite(event.count) && event.count > 0
+				? event.count
+				: undefined;
+		const involvedKind =
+			event.involvedKind === "Pod" || event.involvedKind === "PersistentVolumeClaim"
+				? event.involvedKind
+				: undefined;
+		const lastObservedAt = boundedDiagnosticField(event.lastObservedAt, 64);
+		result.push({
+			...(type ? { type } : {}),
+			reason,
+			...(message ? { message } : {}),
+			...(count !== undefined ? { count } : {}),
+			...(involvedKind ? { involvedKind } : {}),
+			...(lastObservedAt ? { lastObservedAt } : {}),
+		});
+		if (result.length >= KUBERNETES_MAX_EVENTS) break;
+	}
+	return result.length > 0 ? result : undefined;
+}
+
+function sanitizeStartupExceptionClass(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const sanitized = value.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 80);
+	return sanitized.length > 0 ? sanitized : null;
+}
+
+function normalizeWorkerStartupDiagnosticFromMessage(
+	msg: Extract<WorkerToServerMessage, { type: "worker.failed" }>,
+	activeLease: WorkerLease,
+	startRecordId: string | null,
+): WorkerStartupDiagnostic | undefined {
+	const p = msg.payload;
+	const hasAnyDiagnosticField =
+		p.phase !== undefined ||
+		p.exceptionClass !== undefined ||
+		p.providerReason !== undefined ||
+		p.retryable !== undefined ||
+		p.correlationId !== undefined ||
+		p.podPhase !== undefined ||
+		p.podConditions !== undefined ||
+		p.containerStates !== undefined ||
+		p.pvcPhase !== undefined ||
+		p.kubernetesEvents !== undefined;
+	if (!startRecordId && !hasAnyDiagnosticField) {
+		return undefined;
+	}
+	const phase =
+		typeof p.phase === "string" &&
+		VALID_STARTUP_FAILURE_PHASES.has(p.phase as WorkerStartupFailurePhase)
+			? (p.phase as WorkerStartupFailurePhase)
+			: inferStartupFailurePhaseFromLease(activeLease);
+	const exceptionClass = sanitizeStartupExceptionClass(p.exceptionClass);
+	const providerReason =
+		boundedDiagnosticField(p.providerReason, 128) ??
+		boundedDiagnosticField(p.errorCode, 128) ??
+		null;
+	const retryable =
+		typeof p.retryable === "boolean" ? p.retryable : isTransientWorkerStartupCode(p.errorCode);
+	const correlationId = boundedDiagnosticField(p.correlationId, 128) ?? msg.messageId;
+	const failedAt = boundedDiagnosticField(p.failedAt, 64) ?? msg.sentAt;
+	const summary = boundedKubernetesDiagnostic(typeof p.message === "string" ? p.message : "");
+	const podPhase = boundedDiagnosticField(p.podPhase, 64);
+	const podConditions = sanitizePodConditions(p.podConditions);
+	const containerStates = sanitizeContainerStates(p.containerStates);
+	const pvcPhase = boundedDiagnosticField(p.pvcPhase, 64);
+	const kubernetesEvents = sanitizeKubernetesEvents(p.kubernetesEvents);
+	return {
+		phase,
+		exceptionClass,
+		providerReason,
+		retryable,
+		workerId: msg.workerId,
+		workerLeaseId: activeLease.id,
+		startRecordId: startRecordId ?? "",
+		correlationId,
+		failedAt,
+		summary,
+		...(podPhase ? { podPhase } : {}),
+		...(podConditions ? { podConditions } : {}),
+		...(containerStates ? { containerStates } : {}),
+		...(pvcPhase ? { pvcPhase } : {}),
+		...(kubernetesEvents ? { kubernetesEvents } : {}),
+	};
 }
 
 function handleWorkerInputConsumed(
@@ -208,7 +431,108 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 		},
 	);
 
+	async function handleWorkerFailedMessage(
+		msg: Extract<WorkerToServerMessage, { type: "worker.failed" }>,
+		activeLease: WorkerLease,
+		options?: { skipWorkerStop?: boolean },
+	): Promise<void> {
+		const instanceId = msg.instanceId;
+		const workerId = msg.workerId;
+		const launchCoordinator = deps.getLaunchCoordinator?.();
+		eventIngestor.clearLiveTurnState(instanceId);
+		const result = applyWorkerLeaseObservation(
+			{ leases: deps.leases, broadcaster: deps.broadcaster },
+			{ instanceId, workerId, observation: "failure_reported", reason: msg.payload.errorCode },
+		);
+		if (result.kind !== "applied") {
+			return;
+		}
+		const process = deps.processes.getById(instanceId);
+		const safeMessage = boundedKubernetesDiagnostic(
+			typeof msg.payload.message === "string" ? msg.payload.message : "",
+		);
+		let diagnostic: WorkerStartupDiagnostic | undefined;
+		let recordPromise: Promise<unknown> | undefined;
+		if (process) {
+			const startRecordId =
+				process.currentExecution?.kind === "worker_start"
+					? process.currentExecution.id
+					: (activeLease.turnStartRecordId ?? null);
+			diagnostic = normalizeWorkerStartupDiagnosticFromMessage(msg, activeLease, startRecordId);
+			recordWorkerLifecycleEvent(deps, {
+				instanceId,
+				eventType: "worker_failed",
+				level: "error",
+				message: `Worker failed: ${safeMessage}`,
+				data: {
+					message: safeMessage,
+					errorCode: msg.payload.errorCode,
+					errorClass: msg.payload.errorClass,
+					selectedTurnId: msg.payload.selectedTurnId,
+					workerId,
+					...(diagnostic
+						? {
+								correlationId: diagnostic.correlationId,
+								phase: diagnostic.phase,
+								providerReason: diagnostic.providerReason,
+								exceptionClass: diagnostic.exceptionClass,
+								retryable: diagnostic.retryable,
+							}
+						: {}),
+				},
+			});
+
+			const workerFailureErrorClass = isWorkerErrorClass(msg.payload.errorClass)
+				? msg.payload.errorClass
+				: "infrastructure";
+			try {
+				recordPromise = deps.commands.recordWorkerFailure(instanceId, {
+					errorCode: msg.payload.errorCode,
+					retryAt: msg.payload.retryAt,
+					message: safeMessage,
+					errorClass: workerFailureErrorClass,
+					workerLeaseId: activeLease.id,
+					...(diagnostic ? { diagnostic } : {}),
+					...(options?.skipWorkerStop ? { skipWorkerStop: true } : {}),
+				});
+			} catch (error) {
+				recordPromise = Promise.reject(error);
+			}
+		}
+		callbacks.onWorkerFailed?.(instanceId, workerId, msg.payload.message);
+		if (recordPromise) {
+			try {
+				await recordPromise;
+				// Worker-failure state must be durable before launch projection.
+				launchCoordinator?.refresh(instanceId);
+			} catch (error) {
+				deps.logger?.warn?.(
+					{
+						instanceId,
+						workerId,
+						errorCode: msg.payload.errorCode,
+						...(diagnostic ? { correlationId: diagnostic.correlationId } : {}),
+						exceptionClass: sanitizeExceptionClass(error),
+						message: boundedKubernetesDiagnostic(
+							error instanceof Error ? error.message : String(error),
+						),
+					},
+					"Failed to record worker failure",
+				);
+			}
+		}
+	}
+
 	return {
+		/** Persists a server-observed worker.failed message and resolves once recorded. @internal */
+		async handleWorkerFailed(
+			msg: Extract<WorkerToServerMessage, { type: "worker.failed" }>,
+			options?: { skipWorkerStop?: boolean },
+		): Promise<void> {
+			const activeLease = resolveActiveWorkerLease(deps.leases, msg.instanceId, msg.workerId);
+			if (!activeLease) return;
+			await handleWorkerFailedMessage(msg, activeLease, options);
+		},
 		/** @internal */
 		handleMessage(envelope: IpcEnvelope): void {
 			const decoded = decodeWorkerToServerMessage(envelope);
@@ -460,45 +784,7 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 					break;
 				}
 				case "worker.failed": {
-					eventIngestor.clearLiveTurnState(instanceId);
-					const result = observeWorkerLease("failure_reported", msg.payload.errorCode);
-					if (result.kind !== "applied") {
-						break;
-					}
-					const process = deps.processes.getById(instanceId);
-					if (process) {
-						recordWorkerLifecycleEvent(deps, {
-							instanceId,
-							eventType: "worker_failed",
-							level: "error",
-							message: `Worker failed: ${msg.payload.message}`,
-							data: {
-								message: msg.payload.message,
-								errorCode: msg.payload.errorCode,
-								errorClass: msg.payload.errorClass,
-								selectedTurnId: msg.payload.selectedTurnId,
-								workerId,
-							},
-						});
-
-						const workerFailureErrorClass = isWorkerErrorClass(msg.payload.errorClass)
-							? msg.payload.errorClass
-							: "infrastructure";
-						void deps.commands
-							.recordWorkerFailure(instanceId, {
-								errorCode: msg.payload.errorCode,
-								retryAt: msg.payload.retryAt,
-								message: msg.payload.message,
-								errorClass: workerFailureErrorClass,
-								workerLeaseId: activeLease.id,
-							})
-							.then(() => {
-								// Worker-failure state must be durable before launch projection.
-								launchCoordinator?.refresh(instanceId);
-							})
-							.catch(() => {});
-					}
-					callbacks.onWorkerFailed?.(instanceId, workerId, msg.payload.message);
+					void handleWorkerFailedMessage(msg, activeLease);
 					break;
 				}
 			}

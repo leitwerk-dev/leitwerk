@@ -61,13 +61,27 @@ describe("worker runtime", () => {
 			normalizeWorkerFailure({ kind: "bootstrap", error, payload }).terminal;
 		expect(report(new ProviderStartupFailure("unavailable", 1800000000000))).toMatchObject({
 			kind: "worker_failed",
-			payload: { errorCode: "provider_startup_transient", retryAt: 1800000000000 },
+			payload: {
+				errorCode: "provider_startup_transient",
+				retryAt: 1800000000000,
+				retryable: true,
+			},
 		});
 		expect(
 			report(Object.assign(new Error("other"), { code: "provider_startup_transient" })),
 		).toMatchObject({
 			kind: "worker_failed",
-			payload: { errorCode: "bootstrap_failed" },
+			payload: { errorCode: "bootstrap_failed", retryable: false },
+		});
+		expect(
+			report(Object.assign(new Error("timed out"), { code: "startup_timeout" })),
+		).toMatchObject({
+			kind: "worker_failed",
+			payload: { errorCode: "startup_timeout", retryable: true },
+		});
+		expect(report(new Error("bad config"))).toMatchObject({
+			kind: "worker_failed",
+			payload: { errorCode: "bootstrap_failed", retryable: false },
 		});
 	});
 

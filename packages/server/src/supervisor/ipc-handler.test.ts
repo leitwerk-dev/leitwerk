@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestIpcHandler } from "../test-helpers/ipc-handler-harness.js";
 import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
 import type { TestDeps } from "../test-helpers/unit-deps.js";
-import { createDiagnosticTraceWriter } from "./ipc-handler.js";
+import { createDiagnosticTraceWriter, createIpcHandler } from "./ipc-handler.js";
 
 let t: TestDeps;
 
@@ -1756,6 +1756,85 @@ describe("createIpcHandler", () => {
 			issueCount: 2,
 			nextTurnId: null,
 		});
+	});
+
+	it("bounds and redacts untrusted worker.failed diagnostic fields and warns when persistence fails", async () => {
+		const process = t.processes.create({
+			processId: "ticket_issue_process",
+			selectedTurnId: "generate_plan",
+			lifecycleStatus: "active",
+		});
+		const workerId = "wkr_diag_sanitize";
+		t.leases.create({ instanceId: process.id, workerId, state: "bootstrapping" });
+		const warn = vi.fn();
+		const recordWorkerFailure = vi.fn().mockRejectedValue(new Error("db closed"));
+		const handler = createIpcHandler(
+			{
+				processes: t.processes,
+				projects: t.projects,
+				inputs: t.inputs,
+				events: t.events,
+				leases: t.leases,
+				turnRecords: t.turnRecords,
+				broadcaster: t.broadcaster,
+				logger: { warn },
+				commands: { recordWorkerFailure } as never,
+				webSocketIpc: { send() {} },
+			},
+			{},
+		);
+
+		handler.handleMessage(
+			baseEnvelope("worker.failed", process.id, workerId, {
+				state: "bootstrapping",
+				errorCode: "bootstrap_error",
+				message: "Authorization: Bearer secret-tok LEITWERK_WORKER_CONNECT_TOKEN=conn-tok",
+				errorClass: "infrastructure",
+				selectedTurnId: "generate_plan",
+				phase: "bogus_phase" as never,
+				exceptionClass: "Bad Error!@#$",
+				providerReason: "x".repeat(500),
+				podConditions: Array.from({ length: 12 }, (_, i) => ({
+					type: `Cond${i}`,
+					status: "False",
+					message: `Bearer tok-${i} ${"m".repeat(1000)}`,
+				})),
+				containerStates: Array.from({ length: 12 }, (_, i) => ({
+					containerName: `c${i}`,
+					state: "waiting" as const,
+					message: "LEITWERK_WORKER_SNAPSHOT_TOKEN=snap-tok",
+				})),
+				kubernetesEvents: Array.from({ length: 12 }, (_, i) => ({
+					reason: `Ev${i}`,
+					message: `Authorization: Bearer ev-tok-${i}`,
+				})),
+			}),
+		);
+		await flushAsyncWork();
+
+		const diagnostic = recordWorkerFailure.mock.calls[0]?.[1]?.diagnostic;
+		expect(diagnostic.phase).toBe("worker_connect");
+		expect(diagnostic.exceptionClass).toBe("BadError");
+		expect(diagnostic.providerReason.length).toBeLessThanOrEqual(128);
+		expect(diagnostic.summary).not.toContain("secret-tok");
+		expect(diagnostic.summary).not.toContain("conn-tok");
+		expect(diagnostic.podConditions).toHaveLength(8);
+		expect(diagnostic.podConditions[0].message.length).toBeLessThanOrEqual(512);
+		expect(diagnostic.podConditions[0].message).toContain("Bearer <redacted>");
+		expect(diagnostic.containerStates).toHaveLength(8);
+		expect(diagnostic.containerStates[0].message).toBe("LEITWERK_WORKER_SNAPSHOT_TOKEN=<redacted>");
+		expect(diagnostic.kubernetesEvents).toHaveLength(6);
+		expect(diagnostic.kubernetesEvents[0].message).toBe("Authorization: Bearer <redacted>");
+		expect(warn).toHaveBeenCalledWith(
+			expect.objectContaining({
+				instanceId: process.id,
+				workerId,
+				correlationId: diagnostic.correlationId,
+				errorCode: "bootstrap_error",
+				exceptionClass: "Error",
+			}),
+			"Failed to record worker failure",
+		);
 	});
 });
 

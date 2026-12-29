@@ -1,5 +1,11 @@
 import type { Readable } from "node:stream";
 import type {
+	KubernetesConditionDiagnostic,
+	KubernetesContainerStateDiagnostic,
+	KubernetesEventDiagnostic,
+	WorkerStartupFailurePhase,
+} from "@leitwerk-dev/domain";
+import type {
 	LeitwerkTransferManifestV1,
 	SessionTransferLimits,
 	SessionTransferPreflight,
@@ -147,15 +153,44 @@ export interface WorkerUnitRef {
 }
 
 /** @internal */
+export interface WorkerStartDiagnosticMetadata {
+	phase?: WorkerStartupFailurePhase;
+	exceptionClass?: string | null;
+	providerReason?: string | null;
+	retryable?: boolean;
+}
+
+/** @internal */
 export class WorkerStartDiagnosticError extends Error {
 	readonly publicDiagnostic: string;
+	readonly phase?: WorkerStartupFailurePhase;
+	readonly exceptionClass?: string | null;
+	readonly providerReason?: string | null;
+	readonly retryable?: boolean;
 
 	/** @internal */
-	constructor(publicDiagnostic: string, cause?: unknown) {
+	constructor(publicDiagnostic: string, cause?: unknown, meta?: WorkerStartDiagnosticMetadata) {
 		super("Worker runtime start failed", { cause });
 		this.name = "WorkerStartDiagnosticError";
 		this.publicDiagnostic = publicDiagnostic;
+		this.phase = meta?.phase;
+		this.exceptionClass = meta?.exceptionClass;
+		this.providerReason = meta?.providerReason;
+		this.retryable = meta?.retryable;
 	}
+}
+
+/** Secret-free runtime snapshot gathered before cleaning up a failed or timed-out unit. @internal */
+export interface WorkerRuntimeFailureSnapshot {
+	phase: WorkerStartupFailurePhase;
+	providerReason: string | null;
+	retryable: boolean;
+	summary: string;
+	podPhase?: string;
+	podConditions?: KubernetesConditionDiagnostic[];
+	containerStates?: KubernetesContainerStateDiagnostic[];
+	pvcPhase?: string;
+	kubernetesEvents?: KubernetesEventDiagnostic[];
 }
 
 /** @internal */
@@ -168,6 +203,8 @@ export interface WorkerExitInfo {
 	oomKilled?: boolean;
 	/** Human-readable reason surfaced by the runtime, if any. @internal */
 	reason?: string;
+	/** Structured secret-free runtime diagnostic gathered before cleanup, if any. @internal */
+	runtimeDiagnostic?: WorkerRuntimeFailureSnapshot;
 }
 
 /** @internal */
@@ -243,4 +280,12 @@ export interface WorkerRunner<TStartInput extends StartWorkerInput = StartWorker
 	list(): Promise<WorkerUnitDescriptor[]>;
 	/** Reconnects to a live unit discovered by {@link WorkerRunner.list}. @internal */
 	adopt(descriptor: WorkerUnitDescriptor, observer?: WorkerStartObserver): Promise<WorkerUnit>;
+	/** Best-effort secret-free failure inspection executed before destructive cleanup. @internal */
+	inspectFailure?(
+		ref: WorkerUnitRef,
+		options?: {
+			signal?: AbortSignal;
+			sensitiveValues?: readonly string[];
+		},
+	): Promise<WorkerRuntimeFailureSnapshot | null>;
 }

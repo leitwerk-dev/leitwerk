@@ -23,6 +23,7 @@ import type {
 	SparseModelConfigPatch,
 	TurnProgressReport,
 	WorkerLease,
+	WorkerStartupDiagnostic,
 } from "@leitwerk-dev/domain";
 import type { CompactActiveTurnSnapshot } from "./compact-turn-summary.js";
 import type {
@@ -1097,10 +1098,12 @@ export interface StartupRecoverySummary extends CurrentErrorSummary {
 	/** Automatic recovery policy for this current failed start. @internal */
 	automaticRetry?: AutomaticStartupRecoverySummary;
 	startRecordId: string;
+	turnId?: string;
 	kind: "preparation_failed" | "bootstrap_failed";
 	action: "choose_model" | "retry_startup";
 	defaultModelProfileId: string | null;
 	providerOptions: Record<string, string>;
+	diagnostic?: WorkerStartupDiagnostic;
 }
 
 /** @internal */
@@ -1121,6 +1124,7 @@ export interface StartupAttemptStepSummary {
 /** Worker-start history derived from correlated start, lease, readiness, and turn records. @internal */
 export interface StartupAttemptSummary {
 	startRecordId: string;
+	turnId?: string;
 	workerLeaseId: string | null;
 	status: StartupAttemptStatus;
 	startedAt: string;
@@ -1129,6 +1133,7 @@ export interface StartupAttemptSummary {
 	summary: string | null;
 	recoveredByStartRecordId: string | null;
 	steps: StartupAttemptStepSummary[];
+	diagnostic?: WorkerStartupDiagnostic;
 }
 
 /** @internal */

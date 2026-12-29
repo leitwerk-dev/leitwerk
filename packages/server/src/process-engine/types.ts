@@ -9,6 +9,7 @@ import type {
 	TurnId,
 	TurnOutcomePayload,
 	WorkerErrorClass,
+	WorkerStartupDiagnostic,
 } from "@leitwerk-dev/domain";
 import type {
 	ActionExecutionResultLike,
@@ -264,6 +265,9 @@ export interface ProcessEngine {
 			workerLeaseId?: string | null;
 			resultPiEntryId?: string | null;
 			recoveryContext?: TurnFailedPayload["recoveryContext"];
+			diagnostic?: WorkerStartupDiagnostic;
+			/** Internal: skip post-commit stop reconciliation when caller already owns teardown. @internal */
+			skipWorkerStop?: boolean;
 		},
 	): Promise<EngineResult<void>>;
 	acceptWorkerTurnStart(

@@ -18,6 +18,9 @@ export type {
 	FutureExecutionScheduleKind,
 	InputKind,
 	InputSource,
+	KubernetesConditionDiagnostic,
+	KubernetesContainerStateDiagnostic,
+	KubernetesEventDiagnostic,
 	LaunchChecklistStep,
 	LaunchChecklistStepStatus,
 	LaunchOrigin,
@@ -70,6 +73,8 @@ export type {
 	WorkerBootstrapReceipt,
 	WorkerErrorClass,
 	WorkerLease,
+	WorkerStartupDiagnostic,
+	WorkerStartupFailurePhase,
 	WorkerState,
 } from "./domain-model.js";
 export {

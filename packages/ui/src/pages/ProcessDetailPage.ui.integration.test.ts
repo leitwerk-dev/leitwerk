@@ -2092,6 +2092,275 @@ describe("ProcessDetailPage", () => {
 		expect(target.querySelector('[aria-label="Process startup"]')).toBeNull();
 	});
 
+	it("renders transient startup diagnostics, retry schedule, and expandable Kubernetes details", async () => {
+		const nextRetryAt = "2026-09-10T00:05:30.000Z";
+		const diagnostic = {
+			phase: "image_pull" as const,
+			exceptionClass: "ImagePullError",
+			providerReason: "ImagePullBackOff",
+			retryable: true,
+			workerId: "wrk_1",
+			workerLeaseId: "wls_failed",
+			startRecordId: "str_diag",
+			correlationId: "corr-image-pull-42",
+			failedAt: "2026-09-10T00:04:00.000Z",
+			summary: "Worker container image could not be pulled from registry.",
+			podPhase: "Pending",
+			pvcPhase: "Bound",
+			podConditions: [
+				{
+					type: "ContainersReady",
+					status: "False",
+					reason: "ContainersNotReady",
+					message: "containers with unready status: [worker]",
+					lastTransitionTime: "2026-09-10T00:03:55.000Z",
+				},
+			],
+			containerStates: [
+				{
+					containerName: "worker",
+					state: "waiting" as const,
+					reason: "ImagePullBackOff",
+					message: "Back-off pulling image",
+				},
+				{
+					containerName: "init-workspace",
+					state: "terminated" as const,
+					reason: "Completed",
+					exitCode: 0,
+				},
+			],
+			kubernetesEvents: [
+				{
+					type: "Warning",
+					reason: "Failed",
+					message: "Failed to pull image",
+					count: 3,
+					involvedKind: "Pod" as const,
+					lastObservedAt: "2026-09-10T00:03:58.000Z",
+				},
+			],
+		};
+		const recovery = {
+			startRecordId: "str_diag",
+			turnId: "implement",
+			kind: "bootstrap_failed" as const,
+			action: "retry_startup" as const,
+			defaultModelProfileId: null,
+			providerOptions: {},
+			title: "Worker startup failed",
+			summary: diagnostic.summary,
+			technicalDetail:
+				"phase=image_pull · reason=ImagePullBackOff · correlationId=corr-image-pull-42",
+			diagnostic,
+			automaticRetry: {
+				status: "waiting" as const,
+				reason: "A transient worker startup failure is eligible for automatic recovery.",
+				starts: 1,
+				maxStarts: 3,
+				nextRetryAt,
+			},
+		};
+		const detail = compactTestDetail({
+			...createProcessDetail(),
+			startup: {
+				authoritativeAttemptId: null,
+				recovery,
+				attempts: [
+					{
+						startRecordId: "str_diag",
+						turnId: "implement",
+						workerLeaseId: "wls_failed",
+						status: "failed",
+						startedAt: "2026-09-10T00:03:00.000Z",
+						readyAt: null,
+						durationMs: null,
+						summary: diagnostic.summary,
+						recoveredByStartRecordId: null,
+						diagnostic,
+						steps: [],
+					},
+				],
+			},
+			startupRecovery: recovery,
+		});
+
+		const { target } = await mountSubject(detail);
+		await flushUi();
+
+		const recoverySection = target.querySelector('[data-section="startup-recovery"]');
+		expect(recoverySection).not.toBeNull();
+		expect(recoverySection?.textContent).toContain(diagnostic.summary);
+		expect(
+			recoverySection?.querySelector('[data-field="startup-diagnostic-phase"]')?.textContent,
+		).toBe("Image pull");
+		expect(
+			recoverySection?.querySelector('[data-field="startup-diagnostic-reason"]')?.textContent,
+		).toBe("ImagePullBackOff");
+		expect(
+			recoverySection
+				?.querySelector('[data-field="startup-diagnostic-retryability"]')
+				?.getAttribute("data-retryable"),
+		).toBe("true");
+		expect(
+			recoverySection?.querySelector('[data-field="startup-diagnostic-retryability"]')?.textContent,
+		).toContain("Transient");
+		expect(
+			recoverySection?.querySelector('[data-field="startup-diagnostic-turn-id"]')?.textContent,
+		).toBe("implement");
+		expect(
+			recoverySection
+				?.querySelector('[data-field="startup-diagnostic-correlation-id"]')
+				?.textContent?.trim(),
+		).toBe("corr-image-pull-42");
+
+		const retryPolicy = recoverySection?.querySelector('[data-field="startup-retry-policy"]');
+		expect(retryPolicy?.textContent).toContain("Starts: 1/3.");
+		const retryTime = retryPolicy?.querySelector("time");
+		expect(retryTime?.getAttribute("datetime")).toBe(nextRetryAt);
+		expect(retryTime?.getAttribute("title")).toBe(nextRetryAt);
+
+		const k8sDetails = recoverySection?.querySelector<HTMLDetailsElement>(
+			'[data-section="startup-k8s-details"]',
+		);
+		expect(k8sDetails).not.toBeNull();
+		expect(k8sDetails?.open).toBe(false);
+		k8sDetails?.querySelector("summary")?.click();
+		await flushUi();
+		expect(k8sDetails?.open).toBe(true);
+		expect(k8sDetails?.textContent).toContain("Pending");
+		expect(k8sDetails?.textContent).toContain("Bound");
+		expect(k8sDetails?.textContent).toContain("ContainersReady=False");
+		expect(k8sDetails?.textContent).toContain("ContainersNotReady");
+		expect(k8sDetails?.textContent).toContain("worker");
+		expect(k8sDetails?.textContent).toContain("waiting");
+		expect(k8sDetails?.textContent).toContain("init-workspace");
+		expect(k8sDetails?.textContent).toContain("terminated");
+		expect(k8sDetails?.textContent).toContain("exit 0");
+		expect(k8sDetails?.textContent).toContain("Failed");
+		expect(k8sDetails?.textContent).toContain("×3");
+	});
+
+	it("renders persistent config failure without automatic retry countdown or empty Kubernetes disclosure", async () => {
+		const diagnostic = {
+			phase: "storage_configuration" as const,
+			exceptionClass: "ConfigError",
+			providerReason: "MissingStorageClass",
+			retryable: false,
+			workerId: null,
+			workerLeaseId: null,
+			startRecordId: "str_blocked",
+			correlationId: "corr-config-99",
+			failedAt: "2026-09-10T00:10:00.000Z",
+			summary: "Configured storage class does not exist in the cluster.",
+			podConditions: [],
+			containerStates: [],
+			kubernetesEvents: [],
+		};
+		const recovery = {
+			startRecordId: "str_blocked",
+			kind: "bootstrap_failed" as const,
+			action: "retry_startup" as const,
+			defaultModelProfileId: null,
+			providerOptions: {},
+			title: "Worker startup failed",
+			summary: diagnostic.summary,
+			diagnostic,
+			automaticRetry: {
+				status: "blocked" as const,
+				reason: "Automatic retry stopped. Correct the failure and retry manually.",
+				starts: 1,
+				maxStarts: 3,
+				nextRetryAt: "2026-09-10T00:15:00.000Z",
+			},
+		};
+		const detail = compactTestDetail({
+			...createProcessDetail(),
+			startup: {
+				authoritativeAttemptId: null,
+				recovery,
+				attempts: [],
+			},
+			startupRecovery: recovery,
+		});
+
+		const { target } = await mountSubject(detail);
+		await flushUi();
+
+		const recoverySection = target.querySelector('[data-section="startup-recovery"]');
+		expect(
+			recoverySection?.querySelector('[data-field="startup-diagnostic-phase"]')?.textContent,
+		).toBe("Storage configuration");
+		expect(
+			recoverySection
+				?.querySelector('[data-field="startup-diagnostic-retryability"]')
+				?.getAttribute("data-retryable"),
+		).toBe("false");
+		expect(
+			recoverySection?.querySelector('[data-field="startup-diagnostic-retryability"]')?.textContent,
+		).toContain("Persistent — requires operator intervention");
+		expect(
+			recoverySection
+				?.querySelector('[data-field="startup-diagnostic-correlation-id"]')
+				?.textContent?.trim(),
+		).toBe("corr-config-99");
+		expect(recoverySection?.querySelector('[data-section="startup-k8s-details"]')).toBeNull();
+
+		const retryPolicy = recoverySection?.querySelector('[data-field="startup-retry-policy"]');
+		expect(retryPolicy?.textContent).toContain("Automatic retry stopped.");
+		expect(retryPolicy?.textContent).toContain("Starts: 1/3.");
+		expect(retryPolicy?.textContent).not.toContain("Next automatic retry");
+		expect(retryPolicy?.querySelector("time")).toBeNull();
+	});
+
+	it("suppresses stale retry timestamps when exhausted and ignores malformed nextRetryAt values", async () => {
+		for (const automaticRetry of [
+			{
+				status: "exhausted" as const,
+				reason: "Automatic retry limit reached.",
+				starts: 3,
+				maxStarts: 3,
+				nextRetryAt: "2026-09-10T00:20:00.000Z",
+			},
+			{
+				status: "waiting" as const,
+				reason: "Transient failure pending retry.",
+				starts: 1,
+				maxStarts: 3,
+				nextRetryAt: "not-a-timestamp",
+			},
+		]) {
+			const recovery = {
+				startRecordId: `str_${automaticRetry.status}`,
+				kind: "bootstrap_failed" as const,
+				action: "retry_startup" as const,
+				defaultModelProfileId: null,
+				providerOptions: {},
+				title: "Worker startup failed",
+				summary: "Startup attempt failed.",
+				automaticRetry,
+			};
+			const detail = compactTestDetail({
+				...createProcessDetail(),
+				startup: {
+					authoritativeAttemptId: null,
+					recovery,
+					attempts: [],
+				},
+				startupRecovery: recovery,
+			});
+
+			const { target } = await mountSubject(detail);
+			await flushUi();
+
+			const retryPolicy = target.querySelector('[data-field="startup-retry-policy"]');
+			expect(retryPolicy).not.toBeNull();
+			expect(retryPolicy?.textContent).not.toContain("Invalid Date");
+			expect(retryPolicy?.textContent).not.toContain("Next automatic retry");
+			expect(retryPolicy?.querySelector("time")).toBeNull();
+		}
+	});
+
 	it("keeps the chronicle pinned to the bottom while the initial layout is still settling", async () => {
 		const { viewport } = await mountSubject(createProcessDetail());
 		const metrics = installViewportMetrics(viewport, { clientHeight: 500, scrollHeight: 1_000 });
