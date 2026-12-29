@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createFakeWorkerSupervisor } from "../test-helpers/fake-worker-supervisor.js";
 import { createOwnedTestDeps } from "../test-helpers/owned-test-deps.js";
+import { createRecoveryBackoff } from "./recovery-backoff.js";
 import { decideRecovery } from "./turn-recovery.js";
 
 function setup() {
@@ -24,10 +26,42 @@ function setup() {
 	) => decideRecovery(deps, id, { ...identity, operation, requestId, ...extra }, now, () => 0.5);
 	const event = (eventType: string, extra: Record<string, unknown> = {}) =>
 		deps.events.create({ instanceId: id, eventType, data: { ...identity, ...extra } });
-	return { decide, event, history: () => deps.events.listByTurnRecord(id, turn.id) };
+	return {
+		deps,
+		id,
+		turn,
+		decide,
+		event,
+		history: () => deps.events.listByTurnRecord(id, turn.id),
+	};
 }
 
 describe("persistent recovery authorization", () => {
+	it("keeps a planned handoff reserved when cleanup outlasts the deadline", async ({
+		onTestFinished,
+	}) => {
+		const { deps, id, turn, decide } = setup();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+		onTestFinished(() => {
+			clock.mockRestore();
+		});
+		const workers = createFakeWorkerSupervisor([id], { stopWorker: () => {} });
+		const backoff = createRecoveryBackoff(deps, () => workers, vi.fn());
+		decide("completion", "done");
+		decide("snapshot", "upload", 0, { retryAfterMs: 30000 });
+		expect(backoff.defer(id, turn.id, workers.getWorker(id)?.workerId)).toBe(true);
+		expect(workers.stopCalls).toEqual([{ instanceId: id, reason: "recovery_backoff" }]);
+		clock.mockReturnValue(31000);
+		backoff.tick();
+		expect(workers.spawnCalls).toEqual([]);
+		expect(backoff.defer(id, turn.id)).toBe(true);
+		await workers.detachAll("exited");
+		backoff.tick();
+		backoff.tick();
+		expect(workers.spawnCalls).toEqual([id]);
+		expect(backoff.defer(id, turn.id)).toBe(false);
+	});
+
 	it("reserves once across lost replies and denies a fourth persistence retry", () => {
 		const { decide, history } = setup();
 		expect(decide("completion", "initial").decision).toBe("allow");

@@ -152,7 +152,7 @@ function llmStart(root: string): WorkerStartPayload {
 function createLlmHarness(
 	tempPrefix: string,
 	overrides: Partial<WorkerRuntimeHarnessOptions["adapters"]> = {},
-	options: Pick<WorkerRuntimeHarnessOptions, "autoAllowRecovery"> = {},
+	options: Pick<WorkerRuntimeHarnessOptions, "autoAllowRecovery" | "autoAcknowledgeTerminals"> = {},
 ) {
 	const adapters: WorkerRuntimeHarnessOptions["adapters"] = {
 		piFactory: new StubPiTreeHandleFactory(),
@@ -738,6 +738,86 @@ describe("worker runtime harness", () => {
 		expect(types(harness)).not.toContain("worker.turn_started");
 		expect(harness.transportStopCount).toBe(1);
 		expect(harness.exitCodes).toEqual([1]);
+	});
+
+	it.each([
+		"inference",
+		"correction",
+	] as const)("reports the partial leaf when %s recovery is denied", async (operation) => {
+		const piFactory = new StubPiTreeHandleFactory();
+		const createHandle = piFactory.createPrimaryTreeHandle.bind(piFactory);
+		piFactory.createPrimaryTreeHandle = async (options) => {
+			const handle = await createHandle(options);
+			(handle as (typeof piFactory.sessions)[number]).beforeTurn = () => {
+				if (operation === "inference")
+					throw Object.assign(new Error("Service unavailable"), { status: 503 });
+				return false;
+			};
+			return handle;
+		};
+		const { harness } = createLlmHarness(
+			"worker-denied-",
+			{
+				piFactory,
+				resolveWorkerProcess: () =>
+					workerProcess(
+						"run",
+						llmTurn({
+							description: "Submit result",
+							prompt: "Submit result",
+							outcomes: { done: { description: "Done", parameters: {}, complete: true } },
+						}),
+					),
+			},
+			{ autoAllowRecovery: false },
+		);
+		const request = await harness.startLlmTo("worker.recovery_request");
+		expect(request.payload.operation).toBe(operation);
+		const leaf = piFactory.sessions[0]?.getLeafId();
+		expect(leaf).toBeTruthy();
+		harness.deliver("worker.recovery_decision", {
+			requestId: request.payload.requestId,
+			turnRecordId: request.payload.turnRecordId,
+			decision: "park",
+			reason: "budget_exhausted",
+		});
+		const failure = await harness.waitForMessage("worker.turn_failed");
+		expect(failure.payload).toMatchObject({
+			turnRecordId: request.payload.turnRecordId,
+			errorSummary: expect.stringContaining("budget_exhausted"),
+			resultPiEntryId: leaf,
+			recoveryContext: {
+				failureCode: operation === "correction" ? "missing_outcome_tool" : "generic_continue",
+			},
+		});
+		expect(types(harness)).not.toContain("worker.lifecycle_parked");
+	});
+
+	it("finishes terminal reconciliation across retries while draining", async () => {
+		const { harness } = createLlmHarness(
+			"worker-drain-",
+			{},
+			{
+				autoAllowRecovery: false,
+				autoAcknowledgeTerminals: false,
+			},
+		);
+		const completion = await harness.startLlmTo("worker.recovery_request");
+		harness.decideRecovery(completion, "allow");
+		await harness.waitForMessage("worker.turn_outcome");
+		await harness.scheduler.advanceBy(5000);
+		const pending = await harness.waitForMessage("worker.recovery_request", 2);
+		expect(pending.payload.operation).toBe("terminal");
+		harness.deliver("worker.stop", { reason: "server_shutdown" });
+		harness.decideRecovery(pending, "allow");
+		await harness.waitForMessage("worker.turn_outcome", 2);
+		await harness.scheduler.advanceBy(5000);
+		const retry = await harness.waitForMessage("worker.recovery_request", 3);
+		expect(types(harness)).not.toContain("worker.cleanup_started");
+		harness.decideRecovery(retry, "committed");
+		await harness.waitForMessage("worker.cleanup_completed");
+		await harness.flush();
+		expect(harness.exitCodes).toEqual([0]);
 	});
 
 	it("rechecks the same recovery request after a lost reply and a short wait", async () => {

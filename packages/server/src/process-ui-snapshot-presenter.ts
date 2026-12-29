@@ -734,7 +734,6 @@ export function buildCurrentTurnRecovery(input: {
 			? {
 					resumePersistence: true,
 					canContinue: true,
-					supportsModelOverride: false,
 					guidance:
 						"The model finished. Resume saving the recorded result without running the model again.",
 					defaultContinuePrompt: "Resume persistence",

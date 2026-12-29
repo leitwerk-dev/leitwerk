@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
 	areSemanticEntryRefsEqual,
 	isUnknownRecord,
@@ -88,6 +89,30 @@ function normalizeOutcomePayloadParams(
 	if (!outcomeSpec) return payload;
 	const params = stripNullOptionalOutcomeParameters(outcomeSpec.parameters, payload.params);
 	return params === payload.params ? payload : { ...payload, params };
+}
+
+/** Compare a replay against the original start, even after the process has advanced. @internal */
+export function matchesOutcomeParams(
+	deps: ProcessEngineDeps,
+	startId: string | null,
+	payload: TurnOutcomePayload,
+	accepted: unknown,
+): boolean {
+	if (!isUnknownRecord(accepted) || !startId) return false;
+	const process = deps.processes.getById(payload.instanceId);
+	const start = deps.turnStarts.getById(startId);
+	const registry = deps.getProcessActionRegistry?.();
+	if (!registry || !process || !start || start.instanceId !== process.id) return false;
+	try {
+		const definition = resolveDefinition(deps, registry, process, start, payload.turnId);
+		if (!definition) return false;
+		return isDeepStrictEqual(
+			normalizeOutcomePayloadParams({ ...payload, params: accepted }, definition).params,
+			normalizeOutcomePayloadParams(payload, definition).params,
+		);
+	} catch {
+		return false;
+	}
 }
 
 function resolvePublication(payload: TurnOutcomePayload, definition: TurnDefinition) {

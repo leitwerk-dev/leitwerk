@@ -38,8 +38,13 @@ export function createRecoveryBackoff(
 	}
 	function defer(id: string, turnRecordId: string, workerId?: string) {
 		const deadline = pending(id, turnRecordId);
-		if (!deadline || deadline <= Date.now() || (workerId && deadline - Date.now() < releaseAfterMs))
-			return false;
+		if (!deadline) return false;
+		// Cleanup can outlast the deadline. The watchdog still owns this wake-up.
+		const reserved = waiting.get(id);
+		if (!workerId && reserved?.turnRecordId === turnRecordId && reserved.deadline === deadline)
+			return true;
+		const remaining = deadline - Date.now();
+		if (remaining <= 0 || (workerId && remaining < releaseAfterMs)) return false;
 		waiting.set(id, { turnRecordId, deadline });
 		if (!workerId) return true;
 		const workers = supervisor();
@@ -51,13 +56,13 @@ export function createRecoveryBackoff(
 	function tick() {
 		for (const [id, wait] of waiting) {
 			if (wait.deadline > Date.now()) continue;
-			waiting.delete(id);
-			if (pending(id, wait.turnRecordId) !== wait.deadline) continue;
-			const workers = supervisor();
-			if (workers.getWorker(id)) {
-				waiting.set(id, wait);
+			if (pending(id, wait.turnRecordId) !== wait.deadline) {
+				waiting.delete(id);
 				continue;
 			}
+			const workers = supervisor();
+			if (workers.getWorker(id)) continue;
+			waiting.delete(id);
 			void workers.spawnWorker(id).catch((error) => {
 				report(error);
 				if (!waiting.has(id)) waiting.set(id, wait);

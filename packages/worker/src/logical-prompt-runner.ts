@@ -18,7 +18,11 @@ import {
 	PromptTimeoutError,
 	promptWithGuards,
 } from "./prompt-guards.js";
-import { failTurnFromError, type TurnFailureReportOptions } from "./turn-execution-error.js";
+import {
+	failTurnFromError,
+	type TurnFailureReportOptions,
+	toErrorMessage,
+} from "./turn-execution-error.js";
 import {
 	TERMINAL_ACKNOWLEDGEMENT_TIMEOUT_MS,
 	type ToolCompletionSnapshot,
@@ -283,7 +287,16 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 				!input.operatorAbortSignal?.aborted &&
 				input.piHandle.getLeafId()
 			) {
-				await input.requestInference(transient.status);
+				try {
+					await input.requestInference(transient.status);
+				} catch (denied) {
+					return failTurnFromError(denied, {
+						...failureContext(),
+						code: "turn.inference_recovery_failed",
+						messagePrefix: `Turn '${turnId}' could not resume after ${toErrorMessage(error)}`,
+						fallbackErrorClass: "llm_error",
+					});
+				}
 				currentPlan = DEFAULT_CONTINUATION_PLAN;
 				continue;
 			}
@@ -377,7 +390,15 @@ export async function runMissingToolRecovery<TOutcome extends string>(input: {
 				missingToolNames: recovery.missingToolNames,
 			},
 		});
-		await input.requestCorrection?.();
+		try {
+			await input.requestCorrection?.();
+		} catch (denied) {
+			// Preserve the latest attempt and its specific Continue guidance.
+			return {
+				finalAttempt,
+				failure: { recoveryContext, description: `${description}. ${toErrorMessage(denied)}` },
+			};
+		}
 		const previousAttempt = finalAttempt;
 		finalAttempt = await input.executeLogicalPromptPlan(
 			{

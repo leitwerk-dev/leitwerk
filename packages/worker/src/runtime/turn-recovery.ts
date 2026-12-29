@@ -26,13 +26,14 @@ export function createRecoveryBridge(
 ) {
 	const pending = new Map<string, (reply: Decision) => void>();
 	let stopped = false;
-	const cancel = new Set<() => void>();
-	async function wait(delayMs: number, message?: Request) {
-		if (stopped) throw new Error("Recovery cancelled");
+	let draining = false;
+	const cancel = new Map<() => void, Request["operation"]>();
+	async function wait(operation: Request["operation"], delayMs: number, message?: Request) {
+		if (stopped || (draining && operation !== "terminal")) throw new Error("Recovery cancelled");
 		const { promise, resolve, reject } = Promise.withResolvers<Decision | null>();
 		const abort = () => reject(new Error("Recovery cancelled"));
 		const timer = scheduler.setTimeout(() => resolve(null), delayMs);
-		cancel.add(abort);
+		cancel.set(abort, operation);
 		try {
 			if (message) {
 				pending.set(message.requestId, (reply) => {
@@ -52,14 +53,14 @@ export function createRecoveryBridge(
 		const message = { ...input, requestId: randomUUID() };
 		let lost = 0;
 		for (;;) {
-			const response = await wait(5000, message);
+			const response = await wait(input.operation, 5000, message);
 			if (!response) {
 				if (++lost >= 3) throw new Error("Recovery authority unavailable");
 				continue;
 			}
 			if (response.decision === "park") throw new Error(`Recovery blocked: ${response.reason}`);
 			if (response.decision !== "wait") return response.decision;
-			await wait(Math.min(response.delayMs ?? 1000, 60000));
+			await wait(input.operation, Math.min(response.delayMs ?? 1000, 60000));
 		}
 	};
 	return {
@@ -67,9 +68,13 @@ export function createRecoveryBridge(
 		handle(reply: Decision) {
 			pending.get(reply.requestId)?.(reply);
 		},
+		drain() {
+			draining = true;
+			for (const [abort, operation] of cancel) if (operation !== "terminal") abort();
+		},
 		stop() {
 			stopped = true;
-			for (const abort of cancel) abort();
+			for (const abort of cancel.keys()) abort();
 			cancel.clear();
 		},
 	};

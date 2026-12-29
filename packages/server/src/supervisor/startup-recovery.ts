@@ -10,10 +10,12 @@ import { automaticStartupRecovery, startupRetryState } from "../startup-retry-po
 export function createStartupRecovery(
 	repos: Pick<RepositoryBundle, "processes" | "turnStarts" | "events">,
 	commands: Pick<ProcessEngine, "retryStartupAutomatically">,
+	isClosing: () => boolean = () => false,
 ) {
 	const observations = new Map<string, ProcessObservationGuard>();
 	const checks = new Map<string, (process: ProcessInstance) => Promise<boolean>>();
-	const running = new Set<string>();
+	const running = new Map<string, Promise<void>>();
+	let stopped = false;
 	const eligibility = {
 		register(processId: string, check: (process: ProcessInstance) => Promise<boolean>) {
 			checks.set(processId, check);
@@ -62,16 +64,12 @@ export function createStartupRecovery(
 			);
 		const summary = automaticStartupRecovery(start, retry);
 		if (summary.status !== "ready" && (summary.status !== "waiting" || retry.nextRetryAt)) return;
-		running.add(id);
-		try {
-			if (validator) {
-				if (!(await validator(process))) return;
-				observation = { expected: process, expiresAt: Date.now() + 10_000 };
-			}
-			await commands.retryStartupAutomatically(id, start.id, { observation });
-		} finally {
-			running.delete(id);
+		if (validator) {
+			if (!(await validator(process))) return;
+			observation = { expected: process, expiresAt: Date.now() + 10_000 };
 		}
+		if (!stopped && !isClosing())
+			await commands.retryStartupAutomatically(id, start.id, { observation });
 	}
 	return {
 		eligibility,
@@ -80,6 +78,7 @@ export function createStartupRecovery(
 			if (validator) return Promise.resolve().then(() => validator(process));
 		},
 		tick() {
+			if (stopped || isClosing()) return;
 			const ids = new Set(observations.keys());
 			for (const processId of checks.keys()) {
 				for (const candidate of repos.turnStarts.listCurrentBootstrapFailures(processId))
@@ -87,10 +86,16 @@ export function createStartupRecovery(
 			}
 			for (const id of ids) {
 				if (running.has(id)) continue;
-				void check(id).catch(() => {
+				const work = check(id).catch(() => {
 					/* A failed read never authorizes a launch. */
 				});
+				running.set(id, work);
+				void work.finally(() => running.delete(id));
 			}
+		},
+		async stop() {
+			stopped = true;
+			await Promise.all(running.values());
 		},
 	};
 }

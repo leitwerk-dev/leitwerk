@@ -1,12 +1,13 @@
+import { automaticTurn } from "@leitwerk-dev/process-sdk";
 import { createIpcMessage, type ServerToWorkerMessage } from "@leitwerk-dev/worker-protocol";
 import { describe, expect, it, vi } from "vitest";
+import { buildProcessActionRegistry } from "../process-action-registry.js";
 import { createProcessEngine } from "../process-engine/engine.js";
 import type { ProcessEngineDeps } from "../process-engine/types.js";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { createFakeWorkerSupervisor } from "../test-helpers/fake-worker-supervisor.js";
 import { createOwnedTestDeps } from "../test-helpers/owned-test-deps.js";
 import {
-	createFixtureAutomaticTurn,
 	createFixtureProcess,
 	createProcessGraphRegistry,
 } from "../test-helpers/process-fixtures.js";
@@ -22,14 +23,29 @@ function setup(
 	const definition = createFixtureProcess({
 		id: "acknowledgement_fixture",
 		entry: "work",
-		turns: { work: createFixtureAutomaticTurn() },
+		turns: {
+			work: automaticTurn({
+				description: "Work",
+				run: () => ({ outcome: "done" }),
+				outcomes: {
+					done: {
+						description: "Done",
+						parameters: { note: { type: "string", description: "Optional note" } },
+						complete: true,
+					},
+				},
+			}),
+		},
 	});
 	const processOperations = createProcessOperationCoordinator();
 	const supervisor = createFakeWorkerSupervisor();
+	const processGraphs = createProcessGraphRegistry([definition]);
+	const registry = buildProcessActionRegistry({ processes: processGraphs });
 	const engineDeps: ProcessEngineDeps = {
 		...deps,
 		processOperations,
-		processGraphs: createProcessGraphRegistry([definition]),
+		processGraphs,
+		getProcessActionRegistry: () => registry,
 		getSupervisor: () => supervisor,
 		afterRecord: options.afterRecord,
 	};
@@ -99,6 +115,7 @@ function setup(
 	const sendTerminal = (
 		kind: "outcome" | "failure",
 		turnType: "llm" | "automatic" = "automatic",
+		params: Record<string, unknown> = {},
 	) => {
 		const correlation = {
 			turnRecordId: "turn",
@@ -114,7 +131,7 @@ function setup(
 				...(kind === "outcome"
 					? {
 							type: "worker.turn_outcome" as const,
-							payload: { ...correlation, outcome: "done", params: {} },
+							payload: { ...correlation, outcome: "done", params },
 						}
 					: {
 							type: "worker.turn_failed" as const,
@@ -141,6 +158,31 @@ function setup(
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("worker turn acknowledgements through durable recording", () => {
+	it("acknowledges optional null on replay but rejects changed and unknown parameters", async () => {
+		const s = setup();
+		s.sendStart();
+		await flush();
+		for (const params of [
+			{ note: null },
+			{ note: null },
+			{},
+			{ note: "different" },
+			{ unknown: null },
+		]) {
+			s.sendTerminal("outcome", "automatic", params);
+			await flush();
+		}
+		expect(s.deps.turnRecords.getById("turn")?.status).toBe("succeeded");
+		expect(s.send.mock.calls.map(([, , message]) => message.type)).toEqual([
+			"worker.turn_start_accepted",
+			"worker.turn_terminal_recorded",
+			"worker.turn_terminal_recorded",
+			"worker.turn_terminal_recorded",
+			"worker.turn_terminal_rejected",
+			"worker.turn_terminal_rejected",
+		]);
+	});
+
 	it("acknowledges acceptance after unlocking and before post-commit work finishes", async () => {
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();

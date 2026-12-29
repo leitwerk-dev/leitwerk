@@ -480,7 +480,8 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			return;
 		}
 		if (message.type === "worker.stop") {
-			recovery.stop();
+			if (message.payload.reason === "recovery_backoff") recovery.stop();
+			else recovery.drain();
 			resources.abortToolPreparation();
 		}
 		dispatch({ kind: "server_message", message });

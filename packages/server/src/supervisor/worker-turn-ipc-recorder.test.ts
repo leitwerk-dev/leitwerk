@@ -32,7 +32,11 @@ function createHarness(
 			turnRecords: {
 				getById: () => ({ ...outcome, instanceId: "agt_1", status: readStatus?.() ?? status }),
 			} as never,
-			commands: { recordTurnOutcome, recordWorkerFailure } as never,
+			commands: {
+				recordTurnOutcome,
+				recordWorkerFailure,
+				matchesOutcomeParams: () => false,
+			} as never,
 			eventIngestor: {
 				getLiveTurnRecordId: () => outcome.turnRecordId,
 				clearLiveTurnState: vi.fn(),

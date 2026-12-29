@@ -3131,17 +3131,35 @@ describe("ProcessDetailPage", () => {
 		detail.recovery = createFailedTurnRecovery("trn_2", {
 			resumePersistence: true,
 			defaultContinuePrompt: "Resume persistence",
-			supportsModelOverride: false,
+			defaultModelProfileId: "offline",
 		});
+		detail.modelConfiguration.effectiveSelectedTurn = {
+			turnId: "implement_fix",
+			description: "Implement fix",
+			modelProfileId: "offline",
+			source: "action_override",
+		};
+		detail.modelConfiguration.availableProfiles = [
+			{ id: "offline", label: "Offline", description: "", availability: "unavailable" },
+			{ id: "other", label: "Other", description: "", availability: "available" },
+		];
 		mockPostProcessTurnContinue.mockResolvedValue(undefined);
 		const { target } = await mountSubject(detail);
 		await flushUi();
 		expect(target.querySelector('[data-field="continue-prompt"]')).toBeNull();
-		expect(queryRecoveryAction(target, "retry-failed-turn")?.textContent?.trim()).toBe(
-			"Re-execute turn",
-		);
+		const retry = queryRecoveryAction(target, "retry-failed-turn");
+		expect(retry?.textContent?.trim()).toBe("Re-execute turn");
+		expect(retry?.disabled).toBe(true);
 		const resume = target.querySelector<HTMLButtonElement>('[data-action="resume-persistence"]');
-		expect(resume).toBeTruthy();
+		expect(resume?.disabled).toBe(false);
+		target.querySelector<HTMLButtonElement>('[data-action="toggle-retry-options"]')?.click();
+		await flushUi();
+		const model = target.querySelector<HTMLSelectElement>('[data-field="recovery-model"]');
+		if (!model) throw new Error("Missing model selector for re-execution");
+		model.value = "other";
+		model.dispatchEvent(new Event("change", { bubbles: true }));
+		await flushUi();
+		expect(retry?.disabled).toBe(false);
 		resume?.click();
 		await flushUi();
 		expect(mockPostProcessTurnContinue).toHaveBeenCalledWith(

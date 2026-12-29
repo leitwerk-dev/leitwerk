@@ -15,7 +15,6 @@ import {
 } from "../identified-pi-entry.js";
 import {
 	type LogicalTurnPromptPlan,
-	MAX_MISSING_TOOL_CALL_RECOVERY_ATTEMPTS,
 	executeLogicalPromptPlan as runLogicalPromptPlan,
 	runMissingToolRecovery,
 } from "../logical-prompt-runner.js";
@@ -481,7 +480,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		const { recoveryContext, description } = recoveryResult.failure;
 		return reportFailedTurn(
 			"protocol_error",
-			`Turn '${turnId}' did not complete within the recovery budget of ${MAX_MISSING_TOOL_CALL_RECOVERY_ATTEMPTS} attempts: ${description}`,
+			`Turn '${turnId}' stopped automatic recovery: ${description}`,
 			finalPromptResult.resultEntryId,
 			{
 				recoveryContext,

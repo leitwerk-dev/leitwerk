@@ -877,7 +877,9 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		const diagnosticTraceWriter = createDiagnosticTraceWriter(
 			path.join(config.storage.tree_files_dir, "diagnostic-traces"),
 		);
-		const startupRecovery = createStartupRecovery(baseDeps, processEngine);
+		const startupRecovery = createStartupRecovery(baseDeps, processEngine, () =>
+			lifecycle.isClosing(),
+		);
 		const backoff = createRecoveryBackoff(
 			baseDeps,
 			() => {
@@ -1156,6 +1158,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 				clearInterval(retainedVolumeCleanupTimer);
 				retainedVolumeCleanupTimer = null;
 			}
+			await startupRecovery.stop();
 			await retentionWork;
 			await Promise.allSettled([...pendingVolumeReleases]);
 		});

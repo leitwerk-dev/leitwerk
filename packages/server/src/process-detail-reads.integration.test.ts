@@ -135,7 +135,7 @@ it("keeps Resume persistence available after the completion leaves the recent ev
 	expect(detail?.recovery).toMatchObject({
 		turnRecordId: turn.id,
 		resumePersistence: true,
-		supportsModelOverride: false,
+		supportsModelOverride: true,
 	});
 });
 

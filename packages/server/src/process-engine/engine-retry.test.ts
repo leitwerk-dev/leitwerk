@@ -151,6 +151,27 @@ describe("generic process retry", () => {
 afterEach(() => vi.useRealTimers());
 
 describe("automatic startup recovery", () => {
+	it("drains pending eligibility checks without retrying during shutdown", async () => {
+		vi.useFakeTimers();
+		const s = setup();
+		const recovery = createStartupRecovery(s.deps, s.engine);
+		const eligible = Promise.withResolvers<boolean>();
+		const check = vi.fn(() => eligible.promise);
+		recovery.eligibility.register(s.process.processId, check);
+		vi.advanceTimersByTime(10_000);
+		recovery.tick();
+		const closed = vi.fn();
+		const stopping = recovery.stop().then(closed);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(closed).not.toHaveBeenCalled();
+		eligible.resolve(true);
+		await stopping;
+		recovery.tick();
+		expect(check).toHaveBeenCalledOnce();
+		expect(s.currentStart().id).toBe(s.start.id);
+		expect(s.supervisor.spawnCalls).toEqual([]);
+	});
+
 	it("rechecks registered eligibility when a failed startup becomes due", async () => {
 		vi.useFakeTimers();
 		const s = setup();

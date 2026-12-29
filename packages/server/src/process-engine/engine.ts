@@ -20,7 +20,7 @@ import { ApplyProcessObservation, observationSuperseded } from "./ops/process-ob
 import { RetryFailedTurn } from "./ops/retry-failed-turn.js";
 import { AutomaticRetryStartup, RetryStartup } from "./ops/retry-startup.js";
 import { TurnFailed } from "./ops/turn-failed.js";
-import { TurnOutcome } from "./ops/turn-outcome.js";
+import { matchesOutcomeParams, TurnOutcome } from "./ops/turn-outcome.js";
 import { RetryTurnWait } from "./ops/turn-wait.js";
 import { WorkerFailure } from "./ops/worker-failure.js";
 import { createEngineRunner } from "./runner.js";
@@ -193,6 +193,10 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 
 		acceptWorkerTurnStart(instanceId, input, options) {
 			return run(AcceptWorkerTurnStart, { instanceId, ...input, onRecorded: options?.onRecorded });
+		},
+
+		matchesOutcomeParams(startId, payload, accepted) {
+			return matchesOutcomeParams(deps, startId, payload, accepted);
 		},
 
 		async recordTurnOutcome(instanceId, payload, options) {

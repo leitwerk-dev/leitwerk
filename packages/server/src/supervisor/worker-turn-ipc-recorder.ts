@@ -136,7 +136,12 @@ export function createWorkerTurnIpcRecorder(
 					(existing.resultPiEntryId === (outcome.resultPiEntryId ?? null) &&
 						existing.turnResultMarkdown === (outcome.turnResultMarkdown ?? null))) &&
 				accepted?.outcome === outcome.outcome &&
-				isDeepStrictEqual(accepted.params ?? {}, outcome.params ?? {});
+				(isDeepStrictEqual(accepted.params ?? {}, outcome.params ?? {}) ||
+					deps.commands.matchesOutcomeParams(
+						existing.turnStartRecordId ?? null,
+						{ ...outcome, instanceId },
+						accepted.params ?? {},
+					));
 		}
 		if (matches) acknowledge(instanceId, workerId, turnRecordId);
 		else callbacks.onTurnTerminalRejected?.(instanceId, workerId, turnRecordId);

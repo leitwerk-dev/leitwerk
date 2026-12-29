@@ -277,6 +277,12 @@ export interface ProcessEngine {
 			turnRecordId: string;
 		}>
 	>;
+	/** @internal */
+	matchesOutcomeParams(
+		startId: string | null,
+		payload: TurnOutcomePayload,
+		accepted: unknown,
+	): boolean;
 	recordTurnOutcome(
 		instanceId: string,
 		payload: TurnOutcomePayload,
