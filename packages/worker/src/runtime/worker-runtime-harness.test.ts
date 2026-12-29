@@ -183,6 +183,37 @@ function createRecoveryHarness(onUpload?: (reason: string) => void) {
 	);
 }
 
+function createPromptRecoveryHarness(operation: "inference" | "correction") {
+	const piFactory = new StubPiTreeHandleFactory();
+	const createHandle = piFactory.createPrimaryTreeHandle.bind(piFactory);
+	piFactory.createPrimaryTreeHandle = async (options) => {
+		const handle = await createHandle(options);
+		(handle as (typeof piFactory.sessions)[number]).beforeTurn = () => {
+			if (operation === "inference")
+				throw Object.assign(new Error("Service unavailable"), { status: 503 });
+			return false;
+		};
+		return handle;
+	};
+	const { harness } = createLlmHarness(
+		"worker-inference-recovery-",
+		{
+			piFactory,
+			resolveWorkerProcess: () =>
+				workerProcess(
+					"run",
+					llmTurn({
+						description: "Submit result",
+						prompt: "Submit result",
+						outcomes: { done: { description: "Done", parameters: {}, complete: true } },
+					}),
+				),
+		},
+		{ autoAllowRecovery: false },
+	);
+	return { harness, piFactory };
+}
+
 function deferred(): { promise: Promise<void>; resolve(): void } {
 	let resolve!: () => void;
 	const promise = new Promise<void>((done) => {
@@ -744,33 +775,7 @@ describe("worker runtime harness", () => {
 		"inference",
 		"correction",
 	] as const)("reports the partial leaf when %s recovery is denied", async (operation) => {
-		const piFactory = new StubPiTreeHandleFactory();
-		const createHandle = piFactory.createPrimaryTreeHandle.bind(piFactory);
-		piFactory.createPrimaryTreeHandle = async (options) => {
-			const handle = await createHandle(options);
-			(handle as (typeof piFactory.sessions)[number]).beforeTurn = () => {
-				if (operation === "inference")
-					throw Object.assign(new Error("Service unavailable"), { status: 503 });
-				return false;
-			};
-			return handle;
-		};
-		const { harness } = createLlmHarness(
-			"worker-denied-",
-			{
-				piFactory,
-				resolveWorkerProcess: () =>
-					workerProcess(
-						"run",
-						llmTurn({
-							description: "Submit result",
-							prompt: "Submit result",
-							outcomes: { done: { description: "Done", parameters: {}, complete: true } },
-						}),
-					),
-			},
-			{ autoAllowRecovery: false },
-		);
+		const { harness, piFactory } = createPromptRecoveryHarness(operation);
 		const request = await harness.startLlmTo("worker.recovery_request");
 		expect(request.payload.operation).toBe(operation);
 		const leaf = piFactory.sessions[0]?.getLeafId();
@@ -791,6 +796,18 @@ describe("worker runtime harness", () => {
 			},
 		});
 		expect(types(harness)).not.toContain("worker.lifecycle_parked");
+	});
+
+	it("cancels a pending inference retry on SIGTERM without waiting for the deadline", async () => {
+		const { harness } = createPromptRecoveryHarness("inference");
+		const request = await harness.startLlmTo("worker.recovery_request");
+		expect(request.payload.operation).toBe("inference");
+		harness.decideRecovery(request, "wait", 30000);
+		await harness.flush();
+		await harness.stop("SIGTERM");
+		expect(types(harness)).toContain("worker.turn_failed");
+		expect(types(harness)).toContain("worker.cleanup_completed");
+		expect(types(harness)).not.toContain("worker.turn_outcome");
 	});
 
 	it("finishes terminal reconciliation across retries while draining", async () => {

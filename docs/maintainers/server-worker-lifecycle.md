@@ -44,7 +44,7 @@ During an LLM turn, automatic handler, or LLM preparation, `worker.integration_t
 
 The process and its reserved start share one model decision per availability revision. A readiness failure keeps the selected profile and provenance on both records. After a restart, the status cache continues from the highest revision on current preparation failures so a later restoration can wake a waiting start.
 
-Automatic startup recovery checks the captured profile under the process lock. Shutdown waits for pending eligibility checks and discards late approvals before stopping workers. If a prepared start encounters a readiness failure during recovery, the next automatic retry reuses the original inputs, including the settings snapshot and resource digest. An operator retry starts a new recovery episode and can refresh inherited choices. Accepted work keeps its capture.
+Automatic startup recovery checks the captured profile under the process lock. Once shutdown begins, the watchdog skips startup retries and replacement launches. The server waits for pending eligibility checks and discards late approvals before stopping workers. If a prepared start encounters a readiness failure during recovery, the next automatic retry reuses the original inputs, including the settings snapshot and resource digest. An operator retry starts a new recovery episode and can refresh inherited choices. Accepted work keeps its capture.
 
 Classification labels and automatic-candidate flags only affect server selection. They do not enter worker configuration or adoption fingerprints.
 
@@ -133,7 +133,7 @@ The IPC handler sends acknowledgements and integration tool results to the conne
 - **`worker.question_response`**: delivers operator answers to a paused `ask_questions` request.
 - **`worker.integration_tool_result`**: returns a correlated server-owned tool result.
 - **`input.batch`**: delivers pending FIFO steering inputs.
-- **`worker.stop`**: requests graceful cleanup and shutdown.
+- **`worker.stop`** requests graceful cleanup and shutdown. During normal shutdown, including SIGTERM and SIGINT, workers cancel pending inference retries and corrections but continue reconciling terminal reports.
 - **`worker.abort_turn`**: interrupts active LLM execution immediately.
 
 ### Worker to server

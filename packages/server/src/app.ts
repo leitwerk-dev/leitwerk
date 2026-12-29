@@ -1139,6 +1139,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			}, cleanupIntervalMs);
 			staleHeartbeatWatchdog = startStaleHeartbeatWatchdog({
 				recoverStarts: () => {
+					if (lifecycle.isClosing()) return;
 					startupRecovery.tick();
 					backoff.tick();
 				},
