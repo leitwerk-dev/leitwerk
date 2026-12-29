@@ -908,4 +908,87 @@ describe("Kubernetes manifest builders", () => {
 			]),
 		);
 	});
+
+	it("retains the deciding older ProvisioningFailed event when a newer ProvisioningFailed timeout exists", () => {
+		const newerNormalEvents = Array.from({ length: 6 }, (_, i) => ({
+			type: "Normal",
+			reason: `NormalEvent${i}`,
+			message: `normal activity ${i}`,
+			lastTimestamp: `2026-12-29T10:0${i + 2}:00Z`,
+		}));
+		const snapshot = extractKubernetesFailureSnapshot({
+			pod: { phase: "Pending" },
+			pvcPhase: "Pending",
+			podEvents: newerNormalEvents,
+			pvcEvents: [
+				{
+					type: "Warning",
+					reason: "ProvisioningFailed",
+					message: "storage provisioning timeout",
+					lastTimestamp: "2026-12-29T10:01:00Z",
+				},
+				{
+					type: "Warning",
+					reason: "ProvisioningFailed",
+					message: "storageclass not found",
+					lastTimestamp: "2026-12-29T10:00:00Z",
+				},
+			],
+		});
+		expect(snapshot).toMatchObject({
+			phase: "volume_provisioning",
+			providerReason: "ProvisioningFailed",
+			retryable: false,
+			pvcPhase: "Pending",
+		});
+		expect(snapshot?.kubernetesEvents).toHaveLength(6);
+		expect(snapshot?.kubernetesEvents).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					involvedKind: "PersistentVolumeClaim",
+					reason: "ProvisioningFailed",
+					message: "storageclass not found",
+				}),
+			]),
+		);
+	});
+
+	it("ignores resolved historical image pull warnings when the Pod is Running", () => {
+		const newerNormalEvents = Array.from({ length: 7 }, (_, i) => ({
+			type: "Normal",
+			reason: `NormalEvent${i}`,
+			message: `normal activity ${i}`,
+			lastTimestamp: `2026-12-29T10:0${i + 1}:00Z`,
+		}));
+		const snapshot = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Running",
+				containerStatuses: [
+					{
+						name: "worker",
+						state: {
+							running: { startedAt: "2026-12-29T10:08:00Z" },
+						},
+					},
+				],
+			},
+			podEvents: [
+				...newerNormalEvents,
+				{
+					type: "Warning",
+					reason: "Failed",
+					message: "Failed to pull image registry.test/worker:1: unauthorized",
+					lastTimestamp: "2026-12-29T10:00:00Z",
+				},
+			],
+		});
+		expect(snapshot).toMatchObject({
+			phase: "unknown",
+			providerReason: null,
+			retryable: false,
+			podPhase: "Running",
+		});
+		expect(snapshot?.kubernetesEvents).toHaveLength(6);
+		expect(snapshot?.summary).toBe("Pod Running");
+	});
 });

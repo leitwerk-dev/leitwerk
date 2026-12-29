@@ -234,6 +234,37 @@ describe("createWorkerSupervisor", () => {
 		expect(t.ensure).not.toHaveBeenCalled();
 		expect(t.launch).not.toHaveBeenCalled();
 	});
+
+	it("rejects spawnWorker promptly after durable bootstrap_failed even when post-commit hangs", async () => {
+		const afterRecord = vi.fn(() => new Promise<void>(() => {}));
+		const t = storageFixture({ afterRecord });
+		const startId = t.deps.processes.getById(t.process.id)?.currentExecution?.id;
+		if (!startId) throw new Error("Expected start id");
+		t.launch.mockRejectedValueOnce(new Error("pod creation failed"));
+
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			await expect(
+				Promise.race([
+					t.supervisor.spawnWorker(t.process.id),
+					new Promise<never>((_, reject) => {
+						timer = setTimeout(
+							() => reject(new Error("spawnWorker did not reject promptly")),
+							1_500,
+						);
+					}),
+				]),
+			).rejects.toThrow("pod creation failed");
+		} finally {
+			if (timer) clearTimeout(timer);
+		}
+
+		expect(afterRecord).toHaveBeenCalledOnce();
+		expect(t.deps.turnStarts.getById(startId)?.state).toMatchObject({
+			kind: "bootstrap_failed",
+			code: "worker_spawn_failed",
+		});
+	});
 });
 
 describe("runtime exit after graceful cleanup", () => {

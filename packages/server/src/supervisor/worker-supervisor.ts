@@ -507,28 +507,12 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 							providerReason: "startup_timeout",
 						});
 						logStartupFailure(instanceId, "startup_timeout", diagnostic);
-						let persistTimer: ReturnType<typeof setTimeout> | undefined;
-						try {
-							await Promise.race([
-								emitServerObservedWorkerFailureAndWait(
-									instanceId,
-									handle.workerId,
-									{
-										errorCode: "startup_timeout",
-										message,
-										errorClass: "infrastructure",
-										diagnostic,
-									},
-									{ awaitDurableOnly: true },
-								),
-								new Promise<void>((resolve) => {
-									persistTimer = setTimeout(resolve, STARTUP_FAILURE_PERSIST_TIMEOUT_MS);
-									persistTimer.unref?.();
-								}),
-							]);
-						} finally {
-							if (persistTimer) clearTimeout(persistTimer);
-						}
+						await emitServerObservedWorkerFailureAndWait(instanceId, handle.workerId, {
+							errorCode: "startup_timeout",
+							message,
+							errorClass: "infrastructure",
+							diagnostic,
+						});
 					} catch {
 						// Best-effort diagnostic persistence must never block Pod cleanup.
 					} finally {
@@ -595,18 +579,28 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 			selectedTurnId?: string | null;
 			diagnostic?: WorkerStartupDiagnostic;
 		},
-		options?: { awaitDurableOnly?: boolean },
 	): Promise<void> {
+		let persistTimer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			await deps.ipcHandler.handleWorkerFailed(
-				createServerFailureEnvelope(instanceId, workerId, payload),
-				{
+			const persistPromise = deps.ipcHandler
+				.handleWorkerFailed(createServerFailureEnvelope(instanceId, workerId, payload), {
 					skipWorkerStop: true,
-					...(options?.awaitDurableOnly ? { awaitDurableOnly: true } : {}),
-				},
-			);
+					awaitDurableOnly: true,
+				})
+				.catch(() => {
+					// During shutdown, late runtime events can arrive after the DB is closed.
+				});
+			await Promise.race([
+				persistPromise,
+				new Promise<void>((resolve) => {
+					persistTimer = setTimeout(resolve, STARTUP_FAILURE_PERSIST_TIMEOUT_MS);
+					persistTimer.unref?.();
+				}),
+			]);
 		} catch {
 			// During shutdown, late runtime events can arrive after the DB is closed.
+		} finally {
+			if (persistTimer) clearTimeout(persistTimer);
 		}
 	}
 

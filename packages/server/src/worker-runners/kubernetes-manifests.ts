@@ -1083,14 +1083,28 @@ function capKubernetesEvents(
 	events: readonly KubernetesEventDiagnostic[],
 	providerReason: string | null,
 	phase: WorkerStartupFailurePhase,
+	decidingEvent?: KubernetesEventDiagnostic,
 ): KubernetesEventDiagnostic[] {
 	if (events.length <= KUBERNETES_MAX_EVENTS) return [...events];
 	const retained = events.slice(0, KUBERNETES_MAX_EVENTS);
-	const mustKeep = selectEventToPreserve(events, providerReason, phase);
+	const mustKeep = decidingEvent ?? selectEventToPreserve(events, providerReason, phase);
 	if (mustKeep && !retained.includes(mustKeep)) {
 		retained[retained.length - 1] = mustKeep;
 	}
 	return retained;
+}
+
+function isResolvedHistoricalWarning(event: KubernetesEventDiagnostic): boolean {
+	if (event.involvedKind === "PersistentVolumeClaim") return true;
+	if (
+		IMAGE_PULL_REASONS.has(event.reason) &&
+		(event.reason !== "Failed" || /pull|image/i.test(event.message ?? ""))
+	) {
+		return true;
+	}
+	if (VOLUME_ATTACH_REASONS.has(event.reason)) return true;
+	if (event.reason === "FailedScheduling") return true;
+	return false;
 }
 
 /** @internal */
@@ -1105,10 +1119,17 @@ export function classifyKubernetesPodFailure(args: {
 	phase: WorkerStartupFailurePhase;
 	providerReason: string | null;
 	retryable: boolean;
+	decidingEvent?: KubernetesEventDiagnostic;
 } {
 	const containerStates = args.containerStates ?? [];
 	const podConditions = args.podConditions ?? [];
 	const events = args.events ?? [];
+	const containersRunning =
+		args.pod?.phase === "Running" ||
+		(Array.isArray(args.pod?.containerStatuses) &&
+			args.pod.containerStatuses.length > 0 &&
+			args.pod.containerStatuses.every((s) => Boolean(s.state?.running)));
+	const podScheduled = podConditions.some((c) => c.type === "PodScheduled" && c.status === "True");
 
 	// 1. Explicit container waiting/terminated failures take highest precedence.
 	// Prefer persistent reasons across all containers over transient ones.
@@ -1116,25 +1137,27 @@ export function classifyKubernetesPodFailure(args: {
 		phase: WorkerStartupFailurePhase;
 		providerReason: string | null;
 		retryable: boolean;
+		decidingEvent?: KubernetesEventDiagnostic;
 	} | null = null;
-	const podPullEventMessages = events
-		.filter(
-			(e) =>
-				e.involvedKind === "Pod" &&
-				(e.reason === "Failed" || e.reason === "ImagePullBackOff" || e.reason === "ErrImagePull"),
-		)
-		.map((e) => e.message);
+	const podPullEvents = events.filter(
+		(e) =>
+			e.involvedKind === "Pod" &&
+			(e.reason === "Failed" || e.reason === "ImagePullBackOff" || e.reason === "ErrImagePull"),
+	);
 	for (const state of containerStates) {
 		const reason = state.reason;
 		if (!reason) continue;
 		if (reason === "ImagePullBackOff" || reason === "ErrImagePull") {
-			const hasPersistentMessage = [state.message, ...podPullEventMessages].some((message) =>
-				isPersistentImagePullMessage(message),
+			const persistentPullEvent = podPullEvents.find((event) =>
+				isPersistentImagePullMessage(event.message),
 			);
+			const hasPersistentMessage =
+				isPersistentImagePullMessage(state.message) || persistentPullEvent !== undefined;
 			const candidate = {
 				phase: "image_pull" as const,
 				providerReason: reason,
 				retryable: !hasPersistentMessage,
+				...(persistentPullEvent ? { decidingEvent: persistentPullEvent } : {}),
 			};
 			if (!candidate.retryable) {
 				return candidate;
@@ -1168,37 +1191,41 @@ export function classifyKubernetesPodFailure(args: {
 	}
 
 	// 2. Pod warning events for image pull or volume attach/mount.
-	const podImagePullEvents = events.filter(
-		(e) =>
-			e.involvedKind === "Pod" &&
-			e.type === "Warning" &&
-			IMAGE_PULL_REASONS.has(e.reason) &&
-			(e.reason !== "Failed" || /pull|image/i.test(e.message ?? "")),
-	);
-	if (podImagePullEvents.length > 0) {
-		const persistentEvent = podImagePullEvents.find(
+	if (!containersRunning) {
+		const podImagePullEvents = events.filter(
 			(e) =>
-				e.reason === "InvalidImageName" ||
-				e.reason === "ErrImageNeverPull" ||
-				isPersistentImagePullMessage(e.message),
+				e.involvedKind === "Pod" &&
+				e.type === "Warning" &&
+				IMAGE_PULL_REASONS.has(e.reason) &&
+				(e.reason !== "Failed" || /pull|image/i.test(e.message ?? "")),
 		);
-		const chosen = persistentEvent ?? podImagePullEvents[0];
-		return {
-			phase: "image_pull",
-			providerReason: chosen.reason,
-			retryable: !persistentEvent,
-		};
-	}
+		if (podImagePullEvents.length > 0) {
+			const persistentEvent = podImagePullEvents.find(
+				(e) =>
+					e.reason === "InvalidImageName" ||
+					e.reason === "ErrImageNeverPull" ||
+					isPersistentImagePullMessage(e.message),
+			);
+			const chosen = persistentEvent ?? podImagePullEvents[0];
+			return {
+				phase: "image_pull",
+				providerReason: chosen.reason,
+				retryable: !persistentEvent,
+				decidingEvent: chosen,
+			};
+		}
 
-	const attachEvent = events.find(
-		(e) => e.type === "Warning" && VOLUME_ATTACH_REASONS.has(e.reason),
-	);
-	if (attachEvent) {
-		return {
-			phase: "volume_attachment",
-			providerReason: attachEvent.reason,
-			retryable: true,
-		};
+		const attachEvent = events.find(
+			(e) => e.type === "Warning" && VOLUME_ATTACH_REASONS.has(e.reason),
+		);
+		if (attachEvent) {
+			return {
+				phase: "volume_attachment",
+				providerReason: attachEvent.reason,
+				retryable: true,
+				decidingEvent: attachEvent,
+			};
+		}
 	}
 
 	// 3. PVC provisioning state or events (ignore historical warnings once the PVC is Bound).
@@ -1220,6 +1247,7 @@ export function classifyKubernetesPodFailure(args: {
 				phase: "volume_provisioning",
 				providerReason: chosen.reason,
 				retryable: !persistentPvcWarning,
+				decidingEvent: chosen,
 			};
 		}
 	}
@@ -1231,6 +1259,7 @@ export function classifyKubernetesPodFailure(args: {
 			phase: "volume_provisioning",
 			providerReason: podVolumeWarning?.reason ?? `PVC_${args.pvcPhase}`,
 			retryable: args.pvcPhase === "Pending",
+			...(podVolumeWarning ? { decidingEvent: podVolumeWarning } : {}),
 		};
 	}
 
@@ -1245,15 +1274,18 @@ export function classifyKubernetesPodFailure(args: {
 			retryable: true,
 		};
 	}
-	const schedulingEvent = events.find(
-		(e) => e.involvedKind === "Pod" && e.type === "Warning" && e.reason === "FailedScheduling",
-	);
-	if (schedulingEvent) {
-		return {
-			phase: "scheduling",
-			providerReason: schedulingEvent.reason,
-			retryable: true,
-		};
+	if (!podScheduled && !containersRunning) {
+		const schedulingEvent = events.find(
+			(e) => e.involvedKind === "Pod" && e.type === "Warning" && e.reason === "FailedScheduling",
+		);
+		if (schedulingEvent) {
+			return {
+				phase: "scheduling",
+				providerReason: schedulingEvent.reason,
+				retryable: true,
+				decidingEvent: schedulingEvent,
+			};
+		}
 	}
 
 	// 5. Waiting ContainerCreating without more specific event -> container_start / transient.
@@ -1336,11 +1368,15 @@ export function formatKubernetesFailureSummary(snapshot: {
 	if (snapshot.pvcPhase && snapshot.pvcPhase !== "Bound") {
 		parts.push(`PVC ${snapshot.pvcPhase}`);
 	}
+	const ignoreResolvedWarnings = snapshot.podPhase === "Running" && !snapshot.providerReason;
 	const topWarning =
 		snapshot.kubernetesEvents?.find(
-			(event) => event.type === "Warning" && event.involvedKind !== "PersistentVolumeClaim",
+			(event) =>
+				event.type === "Warning" &&
+				event.involvedKind !== "PersistentVolumeClaim" &&
+				!(ignoreResolvedWarnings && isResolvedHistoricalWarning(event)),
 		) ??
-		(snapshot.pvcPhase !== "Bound"
+		(!ignoreResolvedWarnings && snapshot.pvcPhase !== "Bound"
 			? snapshot.kubernetesEvents?.find((event) => event.type === "Warning")
 			: undefined);
 	if (topWarning) {
@@ -1403,6 +1439,7 @@ export function extractKubernetesFailureSnapshot(args: {
 		allEvents,
 		classified.providerReason,
 		classified.phase,
+		classified.decidingEvent,
 	);
 	const summary = formatKubernetesFailureSummary({
 		phase: classified.phase,
