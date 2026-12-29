@@ -25,6 +25,10 @@ export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 			payload.workerLeaseId &&
 			(!reportedLease ||
 				reportedLease.instanceId !== process.id ||
+				(activeLease !== null &&
+					activeLease !== undefined &&
+					activeLease.id !== reportedLease.id &&
+					!activeLease.exitedAt) ||
 				(reportedLease.turnStartRecordId !== null &&
 					reportedLease.turnStartRecordId !== currentStart?.id) ||
 				(reportedLease.turnStartRecordId === null && activeLease?.id !== reportedLease.id))
@@ -62,6 +66,52 @@ export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 				? deps.turnRecords.getById(currentStart.state.turnRecordId)
 				: null;
 		if (record?.status === "running") {
+			if (
+				record.turnType === "llm" &&
+				["process_exited", "stale_heartbeat_timeout", "worker_adoption_failed"].includes(
+					errorCode,
+				) &&
+				process.lifecycleStatus === "active" &&
+				(!reportedLease || !activeLease || activeLease.id === reportedLease.id)
+			) {
+				const history = deps.events.listByInstanceTurnRecordEventTypes(process.id, record.id, [
+					"recovery.resumed",
+					"recovery.replacing_worker",
+					"turn.recovery_enabled",
+					"turn_abort_requested",
+					"recovery.blocked",
+					"recovery.exhausted",
+				]);
+				const episode = history.slice(
+					history.findLastIndex((e) => e.eventType === "recovery.resumed") + 1,
+				);
+				const replacements = episode.filter((e) => e.eventType === "recovery.replacing_worker");
+				if (
+					history.some((e) => e.eventType === "turn.recovery_enabled") &&
+					replacements.length < 3 &&
+					!episode.some((e) =>
+						["turn_abort_requested", "recovery.blocked", "recovery.exhausted"].includes(
+							e.eventType,
+						),
+					) &&
+					!replacements.some((e) => e.data.leaseId === reportedLease?.id)
+				) {
+					mutation.event({
+						eventType: "recovery.replacing_worker",
+						level: "warn",
+						message: "Replacing interrupted worker",
+						data: {
+							turnRecordId: record.id,
+							leaseId: reportedLease?.id,
+							attempt: replacements.length + 1,
+							limit: 3,
+							errorCode,
+						},
+					});
+					mutation.worker = { kind: "restart_worker" };
+					return accept({ mutation });
+				}
+			}
 			failTurn(mutation, record, {
 				instanceId: process.id,
 				turnRecordId: record.id,

@@ -94,7 +94,7 @@ function fixture(config: Record<string, unknown> = enabled) {
 	};
 	const commands = {
 		applyProcessObservation: vi.fn().mockResolvedValue({ ok: true }),
-		retryStartupAutomatically: vi.fn().mockResolvedValue({ ok: true, data: { status: "retried" } }),
+		observe: vi.fn(),
 	};
 	const client = {
 		profile: { allowedOrganization: "team" },
@@ -108,6 +108,7 @@ function fixture(config: Record<string, unknown> = enabled) {
 	const logger = { info: vi.fn(), warn: vi.fn() };
 	const inspectCurrentStartupFailure = vi.fn().mockReturnValue(evidence);
 	const deps = {
+		recoveryEligibility: { observe: commands.observe },
 		processes: { getById: () => process },
 		listCurrentStartupFailures: () => [
 			{
@@ -243,7 +244,7 @@ describe("GitHub repair startup recovery", () => {
 		const f = fixture({ ...enabled, retry: "off" });
 		f.open();
 		await f.poll();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 	});
 	it.each([
 		"feedback",
@@ -282,9 +283,9 @@ describe("GitHub repair startup recovery", () => {
 				unchanged ? repair.feedbackIds : [{ kind: "conversation", id: 15 }],
 			);
 			await f.poll();
-			if (unchanged) expect(f.commands.retryStartupAutomatically).toHaveBeenCalledOnce();
+			if (unchanged) expect(f.commands.observe).toHaveBeenCalledOnce();
 			else {
-				expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+				expect(f.commands.observe).not.toHaveBeenCalled();
 				const state = f.commands.applyProcessObservation.mock.calls[0][1].state;
 				expect(readPublicationState(state, "githubRepoChange")).toMatchObject({
 					pipeline: repair.pipeline ?? null,
@@ -317,7 +318,7 @@ describe("GitHub repair startup recovery", () => {
 			return { headSha: head, status: "failure", failed: [{ url: "run" }] };
 		});
 		await f.poll();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 		const observation = f.commands.applyProcessObservation.mock.calls[0][1];
 		const state = readPublicationState(observation.state, "githubRepoChange");
 		if (change === "push") expect(state).toMatchObject({ headSha: next, pipeline: null });
@@ -360,7 +361,7 @@ describe("GitHub repair startup recovery", () => {
 			failed: [{ url: "run" }],
 		});
 		await f.poll();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 		const observation = f.commands.applyProcessObservation.mock.calls[0][1];
 		expect(readPublicationState(observation.state, "githubRepoChange").pipeline).toMatchObject(
 			pipeline,
@@ -391,7 +392,7 @@ describe("GitHub repair startup recovery", () => {
 			return { issue: f.issue };
 		});
 		await f.poll();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 		expect(f.commands.applyProcessObservation).toHaveBeenCalledOnce();
 	});
 
@@ -409,7 +410,7 @@ describe("GitHub repair startup recovery", () => {
 		if (change === "resolved") f.pr.mergeable_state = "clean";
 		if (change === "cancelled") f.client.authorizedTrigger.mockResolvedValue(null);
 		await f.poll();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 		if (change === "head" || change === "resolved") {
 			expect(f.commands.applyProcessObservation).toHaveBeenCalledWith(
 				"original",
@@ -430,7 +431,7 @@ describe("GitHub repair startup recovery", () => {
 			head: { ref: "feature", sha: head },
 		});
 		await f.poll();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 		expect(f.commands.applyProcessObservation).toHaveBeenCalledOnce();
 		expect(
 			readPublicationState(
@@ -445,16 +446,16 @@ describe("GitHub repair startup recovery", () => {
 		f.evidence.episodeStartedAt = new Date(now - 880_000).toISOString();
 		f.pr.mergeable_state = "unknown";
 		await f.poll();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 		f.pr.mergeable_state = "behind";
 		vi.advanceTimersByTime(15_000);
 		await f.poll();
-		expect(f.commands.retryStartupAutomatically).toHaveBeenCalledWith("original", "start", {
+		expect(f.commands.observe).toHaveBeenCalledWith("original", "start", {
 			observation: expect.objectContaining({ expiresAt: now + 20_000 }),
 		});
 	});
 
-	it("asks the engine to retry only after revalidating the source, PR and live base tip", async () => {
+	it("reports eligibility only after revalidating the source, PR and live base tip", async () => {
 		const f = fixture();
 		f.open();
 		await f.poll();
@@ -466,7 +467,7 @@ describe("GitHub repair startup recovery", () => {
 			"leitwerk-done",
 		);
 		expect(f.client.getCommit).toHaveBeenCalledWith("team", "repo", "main");
-		expect(f.commands.retryStartupAutomatically).toHaveBeenCalledWith("original", "start", {
+		expect(f.commands.observe).toHaveBeenCalledWith("original", "start", {
 			observation: {
 				expected: f.process,
 				projectsJson: JSON.stringify([f.project]),
@@ -487,7 +488,7 @@ describe("GitHub repair startup recovery", () => {
 		if (change === "base") f.client.getCommit.mockResolvedValue({ sha: next });
 		if (change === "resolved") f.pr.mergeable_state = "clean";
 		await f.poll();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 		expect(f.commands.applyProcessObservation).toHaveBeenCalledOnce();
 		const observation = f.commands.applyProcessObservation.mock.calls[0][1];
 		expect(observation.interrupt.turnId).toBe("deliver_change");
@@ -540,7 +541,7 @@ describe("GitHub repair startup recovery", () => {
 		if (reason === "operator") f.process.selectedTurnId = "ci_operator_action";
 		await f.poll();
 		expect(f.commands.applyProcessObservation).not.toHaveBeenCalled();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 	});
 	it.each([
 		true,
@@ -570,7 +571,7 @@ describe("GitHub repair startup recovery", () => {
 		);
 		expect(nextState.pendingEvidence).toBeNull();
 		expect(nextState.delivery.terminalPullRequest).toMatchObject({ number: 11, merged });
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 	});
 
 	it("reports historical terminal decisions without scheduling a turn", async () => {
@@ -589,6 +590,6 @@ describe("GitHub repair startup recovery", () => {
 			expect.any(String),
 		);
 		expect(f.commands.applyProcessObservation).not.toHaveBeenCalled();
-		expect(f.commands.retryStartupAutomatically).not.toHaveBeenCalled();
+		expect(f.commands.observe).not.toHaveBeenCalled();
 	});
 });

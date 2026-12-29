@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createGenericFailedTurnRecoveryContext, isTurnFailureCode } from "@leitwerk-dev/domain";
 import type {
 	WorkerTurnFailedPayload,
@@ -8,7 +9,7 @@ import type { ProcessEngine } from "../process-engine/types.js";
 import type { createWorkerEventIngestor } from "./worker-event-ingestor.js";
 
 export interface WorkerTurnIpcRecorderDeps
-	extends Pick<RepositoryBundle, "processes" | "turnRecords"> {
+	extends Pick<RepositoryBundle, "processes" | "turnRecords" | "events"> {
 	commands: ProcessEngine;
 	eventIngestor: ReturnType<typeof createWorkerEventIngestor>;
 }
@@ -206,6 +207,28 @@ export function createWorkerTurnIpcRecorder(
 			workerLeaseId: string,
 			payload: WorkerTurnOutcomePayload,
 		): void {
+			const existing = deps.turnRecords.getById(payload.turnRecordId);
+			if (existing?.status === "succeeded") {
+				const accepted = deps.events.latestByTurnRecordEventType(
+					instanceId,
+					payload.turnRecordId,
+					"turn_outcome_recorded",
+				)?.data;
+				if (
+					existing.instanceId !== instanceId ||
+					existing.turnId !== payload.turnId ||
+					(payload.turnType !== undefined && existing.turnType !== payload.turnType) ||
+					(existing.turnType === "llm" &&
+						(existing.resultPiEntryId !== (payload.resultPiEntryId ?? null) ||
+							existing.turnResultMarkdown !== (payload.turnResultMarkdown ?? null))) ||
+					!accepted ||
+					accepted.outcome !== payload.outcome ||
+					!isDeepStrictEqual(accepted.params ?? {}, payload.params ?? {})
+				) {
+					callbacks.onTurnTerminalRejected?.(instanceId, workerId, payload.turnRecordId);
+					return;
+				}
+			}
 			void recordTerminal({
 				instanceId,
 				workerId,

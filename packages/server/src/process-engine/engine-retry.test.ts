@@ -272,11 +272,17 @@ describe("automatic startup recovery", () => {
 			errorCode: "provider_startup_transient",
 			message: "Still unavailable",
 		});
-		expect(await recover()).toMatchObject({ data: { status: "exhausted", starts: 3 } });
+		vi.advanceTimersByTime(150000);
+		expect(await recover()).toMatchObject({ data: { status: "retried", starts: 4 } });
+		await s.engine.recordWorkerFailure(s.process.id, {
+			errorCode: "startup_timeout",
+			message: "Timed out",
+		});
+		expect(await recover()).toMatchObject({ data: { status: "exhausted", starts: 4 } });
 		expect(s.deps.turnRecords.listByInstance(s.process.id)).toEqual([]);
 	});
 
-	it("persists deadlines and the three-start budget across engine recreation", async () => {
+	it("persists deadlines and the three-retry budget across engine recreation", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-10-14T12:00:00Z"));
 		const s = setup();
@@ -284,20 +290,22 @@ describe("automatic startup recovery", () => {
 		const updated = vi.fn();
 		s.engineDeps.extensionHost.on("process_updated", updated);
 		const recover = () => s.engine.retryStartupAutomatically(s.process.id, s.currentStart().id);
-		expect(await recover()).toMatchObject({
-			ok: true,
-			data: { status: "waiting", starts: 1, nextRetryAt: "2026-10-14T12:00:30.000Z" },
-		});
+		const first = await recover();
+		expect(first).toMatchObject({ ok: true, data: { status: "waiting", starts: 1 } });
+		if (!first.ok || !first.data?.nextRetryAt) throw new Error("Missing retry deadline");
+		const deadline = first.data.nextRetryAt;
+		expect(Date.parse(deadline) - Date.now()).toBeGreaterThanOrEqual(5000);
+		expect(Date.parse(deadline) - Date.now()).toBeLessThanOrEqual(6000);
 		const changedFields = expect.arrayContaining(["currentExecution"]);
 		expect(updated).toHaveBeenCalledWith(expect.objectContaining({ changedFields }));
 		expect(broadcast.mock.calls[0][0]).toMatchObject({
 			type: "process.updated",
 			payload: { changedFields },
 		});
-		vi.setSystemTime(new Date("2026-10-14T12:00:20Z"));
+		vi.setSystemTime(new Date("2026-10-14T12:00:04Z"));
 		s.engine = createProcessEngine(s.engineDeps);
 		expect(await recover()).toMatchObject({
-			data: { status: "waiting", nextRetryAt: "2026-10-14T12:00:30.000Z" },
+			data: { status: "waiting", nextRetryAt: deadline },
 		});
 		expect(s.currentStart().updatedAt).toBe(s.start.updatedAt);
 		vi.setSystemTime(new Date("2026-10-14T12:00:30Z"));
@@ -307,7 +315,7 @@ describe("automatic startup recovery", () => {
 			message: "Timed out",
 		});
 		expect(await recover()).toMatchObject({
-			data: { status: "waiting", starts: 2, nextRetryAt: "2026-10-14T12:01:30.000Z" },
+			data: { status: "waiting", starts: 2, nextRetryAt: expect.any(String) },
 		});
 		vi.setSystemTime(new Date("2026-10-14T12:01:30Z"));
 		s.engine = createProcessEngine(s.engineDeps);
@@ -317,8 +325,13 @@ describe("automatic startup recovery", () => {
 			message: "Timed out",
 		});
 		vi.setSystemTime(new Date("2026-10-15T12:00:00Z"));
-		expect(await recover()).toMatchObject({ data: { status: "exhausted", starts: 3 } });
-		expect(s.deps.turnStarts.listByInstance(s.process.id)).toHaveLength(3);
+		expect(await recover()).toMatchObject({ data: { status: "retried", starts: 4 } });
+		await s.engine.recordWorkerFailure(s.process.id, {
+			errorCode: "startup_timeout",
+			message: "Timed out",
+		});
+		expect(await recover()).toMatchObject({ data: { status: "exhausted", starts: 4 } });
+		expect(s.deps.turnStarts.listByInstance(s.process.id)).toHaveLength(4);
 		expect(s.deps.turnRecords.listByInstance(s.process.id)).toEqual([]);
 		expect(await s.engine.retryProcess(s.process.id, { actor: ADMIN_ACTOR })).toMatchObject({
 			ok: true,

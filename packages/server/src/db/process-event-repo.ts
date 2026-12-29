@@ -53,6 +53,14 @@ export function createProcessEventRepo(
 			// Select identities before loading payloads. Most candidates are discarded
 			// by the combined limit, and one provider response can be megabytes.
 			const candidates = [
+				"recovery.scheduled",
+				"recovery.started",
+				"recovery.cancelled",
+				"recovery.resumed",
+				"recovery.blocked",
+				"recovery.exhausted",
+				"turn.completion_recorded",
+				"turn.snapshot_committed",
 				"worker_capacity_queued",
 				"lifecycle_parked",
 				"worker_failed",
@@ -98,6 +106,10 @@ export function createProcessEventRepo(
 							'summary', json_extract(${data}, '$.params.summary'),
 							'feedback', json_extract(${data}, '$.params.feedback')),
 						'report', json_extract(${data}, '$.report'),
+						'operation', json_extract(${data}, '$.operation'),
+						'attempt', json_extract(${data}, '$.attempt'),
+						'limit', json_extract(${data}, '$.limit'),
+						'deadline', json_extract(${data}, '$.deadline'),
 						'revision', json_extract(${data}, '$.revision'),
 						'startRecordId', json_extract(${data}, '$.startRecordId'),
 						'reason', json_extract(${data}, '$.reason'),

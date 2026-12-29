@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -54,6 +55,7 @@ async function createHarness(maxSnapshotBytes = 64) {
 		turnStarts: repos.turnStarts,
 		turnRecords: repos.turnRecords,
 		skills: repos.skills,
+		events: repos.events,
 		sessionSnapshots,
 		maxSnapshotBytes,
 	});
@@ -126,6 +128,21 @@ afterEach(async () => {
 });
 
 describe("internal worker session snapshot routes", () => {
+	it("correlates replacement failures without disclosing storage errors", async () => {
+		const { app, process, sessionSnapshots, token } = await createHarness();
+		sessionSnapshots.writeSnapshotFile = async () => {
+			throw new Error("private storage path");
+		};
+		const result = await app.inject({
+			method: "PUT",
+			url: `/internal/workers/${process.id}/session-snapshot`,
+			headers: snapshotHeaders({ token }),
+			payload: '{"type":"message"}\n',
+		});
+		expect(result.statusCode).toBe(500);
+		expect(result.json()).toEqual({ code: "snapshot_replacement", requestId: expect.any(String) });
+	});
+
 	it.each([
 		"\n",
 		"\r\n",
@@ -209,10 +226,66 @@ describe("internal worker session snapshot routes", () => {
 		expect(staleWorker.statusCode).toBe(409);
 		expect(malformed.statusCode).toBe(400);
 		expect(oversized.statusCode).toBe(413);
+		expect(oversized.json().code).toBe("snapshot_too_large");
 		expect(replacedToken.statusCode).toBe(403);
 		expect(await sessionSnapshots.readRawSnapshot(process.id)).toBeNull();
 	});
 
+	it("fences a lease replaced after upload but before the file commit", async () => {
+		const { app, process, repos, sessionSnapshots, token } = await createHarness();
+		const lease = repos.leases.getByInstance(process.id);
+		if (!lease) throw new Error("expected lease");
+		const write = sessionSnapshots.writeSnapshotFile.bind(sessionSnapshots);
+		sessionSnapshots.writeSnapshotFile = (instanceId, file, beforeCommit) =>
+			write(instanceId, file, () => {
+				repos.leases.update(lease.id, { exitedAt: new Date().toISOString() });
+				repos.leases.create({
+					instanceId,
+					workerId: "wkr_new",
+					state: "idle",
+					serverEpoch: "epoch-1",
+					snapshotTokenHash: hashWorkerConnectToken(createWorkerConnectToken()),
+				});
+				beforeCommit?.();
+			});
+		const response = await app.inject({
+			method: "PUT",
+			url: `/internal/workers/${process.id}/session-snapshot`,
+			headers: snapshotHeaders({ token }),
+			payload: '{"n":1}\n',
+		});
+		expect(response.statusCode).toBe(409);
+		expect(await sessionSnapshots.readRawSnapshot(process.id)).toBeNull();
+	});
+
+	it("rejects a mismatched session and commits only one receipt on repeated upload", async () => {
+		const { app, repos, process, sessionSnapshots, token } = await createHarness();
+		const turnRecordId = "pending";
+		seedAcceptedAutomaticTurn(repos, process.id, turnRecordId);
+		const content = '{"n":1}\n';
+		const digest = createHash("sha256").update(content).digest("hex");
+		repos.events.create({
+			instanceId: process.id,
+			eventType: "turn.completion_recorded",
+			data: { turnRecordId, digest },
+		});
+		const upload = (payload: string) =>
+			app.inject({
+				method: "PUT",
+				url: `/internal/workers/${process.id}/session-snapshot`,
+				headers: snapshotHeaders({ token, turnRecordId }),
+				payload,
+			});
+		expect((await upload('{"n":2}\n')).statusCode).toBe(409);
+		expect(await sessionSnapshots.readRawSnapshot(process.id)).toBeNull();
+		expect((await upload(content)).statusCode).toBe(204);
+		expect((await upload(content)).statusCode).toBe(204);
+		expect(
+			repos.events
+				.listByTurnRecord(process.id, turnRecordId)
+				.filter((e) => e.eventType === "turn.snapshot_committed"),
+		).toHaveLength(1);
+	});
 	it("requires the supplied turn record id to match the process current turn", async () => {
 		const { app, process, repos, sessionSnapshots, token } = await createHarness();
 		const content = `${JSON.stringify({ n: 1 })}\n`;
@@ -290,6 +363,23 @@ describe("internal worker session snapshot routes", () => {
 		const detail = repos.skills.getInstalledDetail("review");
 		expect(detail?.usage.invokedAllTime).toBe(1);
 		expect(detail?.processes[0]?.lastInvokedAt).toBe(invokedAt);
+	});
+
+	it("keeps a committed snapshot when optional invocation recording fails", async () => {
+		const { app, process, repos, sessionSnapshots, token } = await createHarness();
+		seedAcceptedAutomaticTurn(repos, process.id, "trn_current");
+		repos.skills.recordInvocations = () => {
+			throw new Error("analytics unavailable");
+		};
+		const payload = '{"type":"message"}\n';
+		const response = await app.inject({
+			method: "PUT",
+			url: `/internal/workers/${process.id}/session-snapshot`,
+			headers: snapshotHeaders({ token, turnRecordId: "trn_current" }),
+			payload,
+		});
+		expect(response.statusCode).toBe(204);
+		expect(await sessionSnapshots.readRawSnapshot(process.id)).toBe(payload);
 	});
 
 	it("accepts an uncorrelated final snapshot while the active worker is draining", async () => {

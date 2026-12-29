@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createEventBus, llmTurn, type WorkerTurnHandler } from "@leitwerk-dev/process-sdk";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
 import type { InputDelivery, WorkerStartPayload } from "@leitwerk-dev/worker-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SnapshotUploadError } from "../session-snapshot-exchange.js";
 import { automaticProcess, workerProcess } from "../test-helpers/worker-process.js";
 import { FakeGitOps } from "../workspace/fake-git-ops.test-helper.js";
 import {
@@ -705,6 +706,87 @@ describe("worker runtime harness", () => {
 		expect(types(harness)).not.toContain("worker.turn_started");
 		expect(harness.transportStopCount).toBe(1);
 		expect(harness.exitCodes).toEqual([1]);
+	});
+
+	it("releases at a long snapshot wait without failing the turn or uploading during cleanup", async () => {
+		const uploads: string[] = [];
+		const { harness, primaryTreeFile, startPayload } = createLlmHarness("worker-backoff-", {
+			sessionSnapshots: {
+				async uploadSnapshot(_file, reason) {
+					uploads.push(reason);
+					if (reason === "before_turn_outcome") throw new SnapshotUploadError(500);
+					return { kind: "uploaded", bytes: 1 };
+				},
+			},
+		});
+		mkdirSync(path.dirname(primaryTreeFile), { recursive: true });
+		writeFileSync(primaryTreeFile, '{"type":"session"}\n');
+		startPayload.recoveryVersion = 1;
+		let request = await harness.startLlmTo("worker.recovery_request");
+		for (let i = 0; i < 2; i++) {
+			harness.deliver("worker.recovery_decision", {
+				requestId: request.payload.requestId,
+				turnRecordId: "trn_1",
+				decision: "allow",
+			});
+			request = await harness.waitForMessage("worker.recovery_request", i + 2);
+			expect(request.payload).toMatchObject({ operation: "snapshot", status: 500 });
+		}
+		harness.deliver("worker.recovery_decision", {
+			requestId: request.payload.requestId,
+			turnRecordId: "trn_1",
+			decision: "wait",
+			delayMs: 30000,
+		});
+		harness.deliver("worker.stop", { reason: "recovery_backoff" });
+		await harness.waitForMessage("worker.cleanup_completed");
+		expect(uploads).toEqual(["after_worker_ready", "before_turn_outcome", "before_turn_outcome"]);
+		expect(types(harness)).not.toContain("worker.failed");
+		expect(types(harness)).not.toContain("worker.turn_failed");
+		expect(types(harness)).not.toContain("worker.turn_outcome");
+	});
+
+	it("reconciles an ambiguous upload through the completion protocol before terminal publication", async () => {
+		let uploads = 0;
+		const { harness, primaryTreeFile, startPayload } = createLlmHarness("worker-completion-", {
+			sessionSnapshots: {
+				async uploadSnapshot(_tree, reason) {
+					if (reason === "before_turn_outcome") {
+						uploads++;
+						throw new Error("Lost acknowledgement");
+					}
+					return { kind: "uploaded", bytes: 1 };
+				},
+			},
+		});
+		mkdirSync(path.dirname(primaryTreeFile), { recursive: true });
+		writeFileSync(primaryTreeFile, '{"type":"session"}\n');
+		startPayload.recoveryVersion = 1;
+		const completion = await harness.startLlmTo("worker.recovery_request");
+		expect(completion.payload).toMatchObject({
+			operation: "completion",
+			turnRecordId: "trn_1",
+			digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+		});
+		expect(uploads).toBe(0);
+		harness.deliver("worker.recovery_decision", {
+			requestId: completion.payload.requestId,
+			turnRecordId: "trn_1",
+			decision: "allow",
+		});
+		const retry = await harness.waitForMessage("worker.recovery_request", 2);
+		expect(retry.payload).toMatchObject({
+			operation: "snapshot",
+			digest: completion.payload.digest,
+		});
+		expect(types(harness)).not.toContain("worker.turn_outcome");
+		harness.deliver("worker.recovery_decision", {
+			requestId: retry.payload.requestId,
+			turnRecordId: "trn_1",
+			decision: "committed",
+		});
+		await harness.waitForMessage("worker.turn_outcome");
+		expect(uploads).toBe(1);
 	});
 
 	it("uploads ready and outcome snapshots before publishing the LLM outcome", async () => {

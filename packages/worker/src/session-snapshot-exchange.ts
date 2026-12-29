@@ -96,11 +96,45 @@ export function createWorkerSessionSnapshotExchange(input: {
 				throw new Error("Session snapshot transport failed", { cause });
 			});
 			if (!response.ok) {
-				throw new Error(`Session snapshot upload failed with HTTP ${response.status}`);
+				const diagnostic = await response.json().catch(() => null);
+				const code =
+					typeof diagnostic?.code === "string" &&
+					/^snapshot_(ingestion|too_large|validation|replacement)$/.test(diagnostic.code)
+						? diagnostic.code
+						: undefined;
+				const requestId =
+					typeof diagnostic?.requestId === "string" && /^[\w.-]{1,128}$/.test(diagnostic.requestId)
+						? diagnostic.requestId
+						: undefined;
+				const value = response.headers.get("retry-after");
+				const delay = value
+					? /^\d+$/.test(value)
+						? Number(value) * 1000
+						: Date.parse(value) - Date.now()
+					: 0;
+				throw new SnapshotUploadError(
+					response.status,
+					code,
+					requestId,
+					Number.isFinite(delay) && delay > 0 ? delay : undefined,
+				);
 			}
 			return { kind: "uploaded", bytes: Buffer.byteLength(content, "utf8") };
 		},
 	};
+}
+
+export class SnapshotUploadError extends Error {
+	constructor(
+		readonly status: number,
+		readonly code?: string,
+		readonly requestId?: string,
+		readonly retryAfterMs?: number,
+	) {
+		super(
+			`Session snapshot upload failed with HTTP ${status}${code ? ` ${code}` : ""}${requestId ? ` request=${requestId}` : ""}`,
+		);
+	}
 }
 
 export const disabledWorkerSessionSnapshotExchange: WorkerSessionSnapshotExchange = {

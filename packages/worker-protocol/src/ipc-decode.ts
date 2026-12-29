@@ -19,6 +19,7 @@ export type IpcDecodeResult<TMessage> =
 const SERVER_TO_WORKER_TYPES = [
 	"worker.start",
 	"worker.turn_start_accepted",
+	"worker.recovery_decision",
 	"worker.turn_terminal_recorded",
 	"worker.turn_terminal_rejected",
 	"worker.credential_update_accepted",
@@ -40,6 +41,7 @@ const WORKER_TO_SERVER_TYPES = [
 	"worker.input_consumed",
 	"worker.event",
 	"worker.turn_started",
+	"worker.recovery_request",
 	"worker.question_requested",
 	"worker.integration_tool_request",
 	"worker.integration_tool_cancel",

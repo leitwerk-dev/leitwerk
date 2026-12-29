@@ -1084,6 +1084,7 @@ export interface CurrentErrorSummary {
 
 /** @internal */
 export interface CurrentTurnRecoverySummary extends CurrentErrorSummary {
+	resumePersistence?: boolean;
 	turnRecordId: string;
 	defaultContinuePrompt: string;
 	canContinue: boolean;
@@ -1237,6 +1238,8 @@ export interface ProcessDetailUiSnapshotResponseBody {
 	instanceTree: ProcessInstanceTreeResponseBody;
 	/** @internal */
 	recovery: CurrentTurnRecoverySummary | null;
+	automaticRecovery?: { operation: string; attempt: number; limit: number; nextAt: string | null };
+	recoveryExpiresAt?: string;
 	/** Authoritative startup history and current remediation. @internal */
 	startup: ProcessStartupSummary;
 	/** Compatibility alias for startup.recovery. @internal */

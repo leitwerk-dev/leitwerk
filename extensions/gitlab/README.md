@@ -188,7 +188,7 @@ adapter handles replies and reactions through maintenance, not delivery workers.
 delivers process-specific terminal writes and retries them after the process ends.
 
 Eligible, owned bindings request server-managed recovery for failed unaccepted
-worker starts. The server allows three starts per episode, with 30/60 second
+worker starts. The server allows three retries after the initial start, with 5/30/120 second
 retry delays for known transient failures. Configuration errors, OOMs and unknown
 failures require manual recovery. Accepted failed turns are never retried by
 maintenance. Recovery does not consume the process's business repair budget.

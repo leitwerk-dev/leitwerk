@@ -100,6 +100,8 @@ function createTestOperatorChannelDeps(
 	overrides: Partial<OperatorChannelDeps> = {},
 ): OperatorChannelDeps {
 	return {
+		retryProcess: async () => ({ ok: true, process: null }),
+		continueFailedTurn: async () => ({ ok: true, process: null }),
 		processActions: {
 			listVisibleActions: () => [],
 			executeAction: async () => ({ ok: true, process: null }),
@@ -173,12 +175,12 @@ function createDeps(input: {
 		commands: {
 			startProcess: async () => ({ ok: true as const, process: input.process }),
 			abortProcess,
-			retryProcess,
-			continueFailedTurn,
 			queueInputs,
 		},
 	});
 	const operatorChannel = createTestOperatorChannelDeps({
+		retryProcess,
+		continueFailedTurn,
 		processActions: { listVisibleActions: () => input.actions ?? [], executeAction },
 		...(input.resultImages ? { resultImages: input.resultImages } : {}),
 		...(input.processQuestions ? { processQuestions: input.processQuestions } : {}),

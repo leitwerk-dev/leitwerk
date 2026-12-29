@@ -20,6 +20,7 @@ import { accept, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { selectTurn } from "../transitions.js";
 import type { ParkProcessLifecyclePayload } from "../types.js";
+import { failTurn } from "./turn-failed.js";
 
 export interface StartProcessInput {
 	instanceId: string;
@@ -116,13 +117,49 @@ export const AbortTurn: OperationSpec<AbortTurnInput> = {
 		if (currentTurnRecord?.status !== "running" || currentTurnRecord.turnType !== "llm") {
 			return reject("invalid_transition", "This process has no running LLM turn to stop");
 		}
-		if (!supervisor.getWorker(ctx.process.id)) {
+		const milestone = ctx.deps.events.latestByTurnRecordEventType(
+			ctx.process.id,
+			currentTurnRecord.id,
+			"turn.completion_recorded",
+		);
+		if (!milestone && !supervisor.getWorker(ctx.process.id)) {
 			return reject("worker_unavailable", "No active worker is available to stop this turn");
 		}
 
 		const actor = input.actor ?? SYSTEM_ACTOR;
 		const mutation = new Mutation(ctx.process);
-		mutation.worker = { kind: "abort_turn", reason: input.reason };
+		if (milestone) {
+			failTurn(mutation, currentTurnRecord, {
+				instanceId: ctx.process.id,
+				turnRecordId: currentTurnRecord.id,
+				turnId: currentTurnRecord.turnId,
+				turnType: "llm",
+				pathType: currentTurnRecord.pathType,
+				errorSummary: "Saving the completed result was stopped by an operator.",
+				resultPiEntryId:
+					typeof milestone.data.resultPiEntryId === "string"
+						? milestone.data.resultPiEntryId
+						: null,
+			});
+			mutation.worker = { kind: "stop_with_reason", reason: "operator_stopped_persistence" };
+		} else mutation.worker = { kind: "abort_turn", reason: input.reason };
+		if (
+			milestone ||
+			ctx.deps.events.latestByTurnRecordEventType(
+				ctx.process.id,
+				currentTurnRecord.id,
+				"recovery.scheduled",
+			)
+		)
+			mutation.event(
+				{
+					eventType: "recovery.cancelled",
+					level: "info",
+					message: "Automatic recovery stopped",
+					data: { turnRecordId: currentTurnRecord.id, reason: input.reason },
+				},
+				actor,
+			);
 		mutation.event({
 			eventType: "turn_abort_requested",
 			level: "info",

@@ -21,6 +21,7 @@ import type { ProcessQuestionService } from "../process-question-service.js";
 import { deriveInputConsumedProductRefPatch } from "../product-ref-state.js";
 import { deriveInputConsumedSemanticEntryRefPatch } from "../semantic-entry-ref-state.js";
 import type { Broadcaster } from "../ws/broadcast.js";
+import { decideRecovery } from "./turn-recovery.js";
 import { createWorkerEventIngestor, type WorkerEventLogEntry } from "./worker-event-ingestor.js";
 import {
 	applyWorkerLeaseObservation,
@@ -59,6 +60,10 @@ export interface IpcHandlerDeps
 		RepositoryBundle,
 		"processes" | "projects" | "inputs" | "events" | "leases" | "turnRecords"
 	> {
+	deferRecovery?: (id: string, turnRecordId: string, workerId: string) => boolean;
+	piRetriesEnabled?: boolean;
+	processOperations?: import("../process-operation-coordinator.js").ProcessOperationCoordinator;
+	checkRecovery?: (process: import("@leitwerk-dev/domain").ProcessInstance) => Promise<boolean>;
 	startupObservations?: RepositoryBundle["startupObservations"];
 	executionInspections?: RepositoryBundle["executionInspections"];
 	getLaunchCoordinator?: () => LaunchCoordinator | undefined;
@@ -351,6 +356,16 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 					break;
 				}
 				case "worker.event": {
+					// Recovery reservations and commit receipts are exclusively server facts.
+					if (
+						msg.payload.eventType.startsWith("recovery.") ||
+						[
+							"turn.recovery_enabled",
+							"turn.completion_recorded",
+							"turn.snapshot_committed",
+						].includes(msg.payload.eventType)
+					)
+						break;
 					eventIngestor.ingestWorkerEvent({ instanceId, workerId, payload: msg.payload });
 					break;
 				}
@@ -403,8 +418,131 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 						});
 					break;
 				}
+				case "worker.recovery_request": {
+					const request = msg.payload;
+					const decide = (eligible: boolean) => {
+						if (resolveActiveWorkerLease(deps.leases, instanceId, workerId)?.id !== activeLease.id)
+							return;
+						const decision = eligible
+							? decideRecovery(
+									deps,
+									instanceId,
+									request,
+									Date.now(),
+									Math.random,
+									deps.piRetriesEnabled,
+								)
+							: {
+									turnRecordId: request.turnRecordId,
+									requestId: request.requestId,
+									decision: "park" as const,
+									reason: "input_not_eligible",
+								};
+						sendToWorker(instanceId, workerId, {
+							type: "worker.recovery_decision",
+							payload: decision,
+						});
+						if (decision.decision === "wait" && (decision.delayMs ?? 0) >= 20000)
+							deps.deferRecovery?.(instanceId, request.turnRecordId, workerId);
+						if (request.operation !== "completion" && process)
+							deps.broadcaster.broadcast(
+								createDurableWsFrame({
+									type: "process.updated",
+									instanceId,
+									payload: {
+										process: { currentExecution: process.currentExecution },
+										changedFields: ["currentExecution"],
+									},
+								}),
+							);
+					};
+					const process = deps.processes.getById(instanceId);
+					const answer = (eligible: boolean) => {
+						if (!deps.processOperations) return decide(eligible);
+						void deps.processOperations
+							.runExclusive(instanceId, () => {
+								const latest = deps.processes.getById(instanceId);
+								decide(
+									eligible &&
+										latest?.planRevision === process?.planRevision &&
+										latest?.paramsJson === process?.paramsJson,
+								);
+							})
+							.catch(() =>
+								callbacks.onWorkerFailed?.(
+									instanceId,
+									workerId,
+									"Recovery decision could not be recorded",
+								),
+							);
+					};
+					if (
+						process &&
+						deps.checkRecovery &&
+						(request.operation === "correction" || request.operation === "inference")
+					)
+						void deps.checkRecovery(process).then(answer, () => answer(false));
+					else answer(true);
+					break;
+				}
 				case "worker.turn_outcome": {
-					turnRecorder.recordTurnOutcome(instanceId, workerId, activeLease.id, msg.payload);
+					const { turnRecordId, resultPiEntryId } = msg.payload;
+					const milestone = deps.events.latestByTurnRecordEventType(
+						instanceId,
+						turnRecordId,
+						"turn.completion_recorded",
+					);
+					if (
+						milestone &&
+						(milestone.data.resultPiEntryId !== resultPiEntryId ||
+							deps.events.latestByTurnRecordEventType(
+								instanceId,
+								turnRecordId,
+								"turn.snapshot_committed",
+							)?.data.digest !== milestone.data.digest)
+					) {
+						sendToWorker(instanceId, workerId, {
+							type: "worker.turn_terminal_rejected",
+							payload: { turnRecordId },
+						});
+						break;
+					}
+					const commit = () => {
+						if (resolveActiveWorkerLease(deps.leases, instanceId, workerId)?.id === activeLease.id)
+							turnRecorder.recordTurnOutcome(instanceId, workerId, activeLease.id, msg.payload);
+					};
+					const process = deps.processes.getById(instanceId);
+					const recovering =
+						milestone &&
+						deps.events.listByInstanceTurnRecordEventTypes(instanceId, turnRecordId, [
+							"recovery.started",
+							"recovery.resumed",
+							"recovery.replacing_worker",
+						]).length > 0;
+					if (
+						recovering &&
+						process &&
+						deps.checkRecovery &&
+						deps.turnRecords.getById(turnRecordId)?.status === "running"
+					) {
+						const park = () => {
+							if (
+								resolveActiveWorkerLease(deps.leases, instanceId, workerId)?.id !== activeLease.id
+							)
+								return;
+							turnRecorder.recordTurnFailed(instanceId, workerId, activeLease.id, {
+								turnRecordId,
+								turnId: msg.payload.turnId,
+								turnType: "llm",
+								pathType: msg.payload.pathType ?? "primary",
+								resultPiEntryId,
+								errorClass: "infrastructure",
+								errorSummary:
+									"Completed work retained. Input is no longer eligible or could not be verified.",
+							});
+						};
+						void deps.checkRecovery(process).then((ok) => (ok ? commit() : park()), park);
+					} else commit();
 					break;
 				}
 				case "worker.turn_failed": {

@@ -3126,6 +3126,34 @@ describe("ProcessDetailPage", () => {
 		);
 	});
 
+	it("resumes persistence without offering a new prompt or retrying inference", async () => {
+		const detail = createContinuableFailedDetail();
+		detail.recovery = createFailedTurnRecovery("trn_2", {
+			resumePersistence: true,
+			defaultContinuePrompt: "Resume persistence",
+			supportsModelOverride: false,
+		});
+		mockPostProcessTurnContinue.mockResolvedValue(undefined);
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		expect(target.querySelector('[data-field="continue-prompt"]')).toBeNull();
+		expect(queryRecoveryAction(target, "retry-failed-turn")?.textContent?.trim()).toBe(
+			"Re-execute turn",
+		);
+		const resume = target.querySelector<HTMLButtonElement>('[data-action="resume-persistence"]');
+		expect(resume).toBeTruthy();
+		resume?.click();
+		await flushUi();
+		expect(mockPostProcessTurnContinue).toHaveBeenCalledWith(
+			"agt_1",
+			"trn_2",
+			"Resume persistence",
+			undefined,
+			undefined,
+		);
+		expect(mockPostProcessRetry).not.toHaveBeenCalled();
+	});
+
 	it("hides retry model controls when recovery does not support an override", async () => {
 		mockPostProcessRetry.mockResolvedValue(undefined);
 		const detail = createContinuableFailedDetail();

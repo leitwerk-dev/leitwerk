@@ -709,7 +709,9 @@ export function createGitLabMaintenance(
 							fresh.currentExecution?.kind === "worker_start"
 						) {
 							await service.assertOwnership(fresh.id, binding.projectKey, ctx.signal);
-							await deps.commands.retryStartupAutomatically(fresh.id, fresh.currentExecution.id);
+							deps.recoveryEligibility?.observe(fresh.id, fresh.currentExecution.id, {
+								observation: { expected: fresh },
+							});
 						} else if (
 							fresh?.lifecycleStatus === "waiting" &&
 							!fresh.currentExecution &&

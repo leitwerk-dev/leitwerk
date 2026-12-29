@@ -38,6 +38,7 @@ import {
 	createTurnOutcomeToolSession,
 	type ToolCompletionSnapshot,
 } from "../turn-outcome-tool-session.js";
+import { finalizeTurnResultMarkdown } from "../turn-result-markdown.js";
 import {
 	positionHandleForTurn,
 	resolveAcceptedTurnTreePlan,
@@ -47,6 +48,8 @@ import {
 } from "../turn-tree-planning.js";
 import { readProcessProductRefs, readProcessSemanticEntryRefs } from "../worker-payloads.js";
 import type { ResultImageToolFactory, WorkerRuntimeScheduler } from "./adapters.js";
+import type { RecordedOutcome } from "./recorded-outcome.js";
+import type { AppliedTargetedInput } from "./turn-execution.js";
 
 export {
 	shouldAutoContinueAfterCompactionError,
@@ -90,6 +93,8 @@ function appendGuidanceToLastTargetedInput(
 }
 
 export interface LlmTurnExecutorCallbacks {
+	requestCorrection?: () => Promise<void>;
+	requestInference?: (status?: number) => Promise<void>;
 	requestQuestions?: (request: WorkerQuestionRequest) => Promise<string[]>;
 	onPreTurnTargetedInputApplied?(
 		inputId: string,
@@ -105,6 +110,7 @@ export interface LlmTurnExecutorCallbacks {
 export async function executeLlmTurn<TOutcome extends string>(input: {
 	ctx: WorkerProcessContext;
 	prepared?: unknown;
+	recoveryInputs?: readonly AppliedTargetedInput[];
 	piHandle: PiTreeHandle;
 	turnDef: LlmTurnDefinition<TOutcome, unknown, unknown>;
 	turnId: string;
@@ -163,6 +169,34 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		turnId,
 		turnRecordId,
 		turnDef: input.turnDef,
+		recoveryEvidence: input.recoveryInputs
+			? (selection, state, toolCallId) => {
+					const behavior = input.turnDef.turnResultMarkdown;
+					const presentation = finalizeTurnResultMarkdown({ behavior, state });
+					return {
+						instanceId: input.ctx.process.id,
+						startRecordId,
+						toolCallId,
+						incomplete: Boolean(presentation.errorMessage) || behavior?.mode === "assistant_output",
+						result: {
+							kind: "outcome",
+							turnId,
+							...selection,
+							appliedTargetedInputs: input.recoveryInputs ?? [],
+							meta: {
+								turnRecordId,
+								turnType,
+								pathType,
+								forkPiEntryId: treePlan.forkPiEntryId,
+								resultPiEntryId: null,
+								rootEntryId: rootEntryId ?? resolveRootEntryIdFromHandle(activePiHandle),
+								turnResultMarkdown: presentation.markdown,
+								resultSummary: state.resultSummary,
+							},
+						} satisfies RecordedOutcome,
+					};
+				}
+			: undefined,
 		questionsEnabled: input.turnDef.resolveAskQuestions?.({
 			...input.ctx,
 			prepared: input.prepared,
@@ -410,6 +444,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		options: { baseState?: ToolCompletionSnapshot<TOutcome> } = {},
 	) =>
 		runLogicalPromptPlan({
+			requestInference: input.callbacks.requestInference,
 			plan,
 			baseState: options.baseState,
 			turnId,
@@ -428,6 +463,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 
 	const initialAttempt = await executeLogicalPromptPlan(initialPromptPlan);
 	const recoveryResult = await runMissingToolRecovery({
+		requestCorrection: input.callbacks.requestCorrection,
 		turnId,
 		turnRecordId,
 		piHandle: activePiHandle,

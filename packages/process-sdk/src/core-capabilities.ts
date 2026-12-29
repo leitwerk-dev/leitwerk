@@ -418,48 +418,6 @@ export interface ProcessEngineLike {
 			actor?: Actor;
 		},
 	): Promise<ProcessEngineResultLike>;
-	/** Retries the current failed startup or accepted turn; startup retries consume no attempt. @public */
-	retryProcess(
-		instanceId: string,
-		opts?: {
-			/** @internal */
-			nextTurnModelProfileId?: string | null;
-			/** @internal */
-			actor?: Actor;
-		},
-	): Promise<ProcessEngineResultLike>;
-	/** Retry a specific accepted failed turn and commit the caller's retry budget with the restart. @internal */
-	retryFailedTurnAutomatically?(
-		instanceId: string,
-		input: AutomaticFailedTurnRetry,
-	): Promise<ProcessEngineResultLike>;
-	/** Recover only the expected unaccepted startup, using the server's durable retry budget. @public */
-	retryStartupAutomatically(
-		instanceId: string,
-		startRecordId: string,
-		options?: {
-			/** Guard maintenance decisions against concurrent process or project edits. @internal */
-			observation?: ProcessObservationGuard;
-		},
-	): Promise<
-		Omit<ProcessEngineResultLike, "data"> & {
-			/** Recovery disposition when the request succeeds. @public */
-			data?: AutomaticStartupRecoverySummary;
-		}
-	>;
-	/** @internal */
-	continueFailedTurn(
-		instanceId: string,
-		turnRecordId: string,
-		options?: {
-			/** @internal */
-			prompt?: string | null;
-			/** @internal */
-			nextTurnModelProfileId?: string | null;
-			/** @internal */
-			actor?: Actor;
-		},
-	): Promise<ProcessEngineResultLike>;
 	/** @internal */
 	queueInputs(
 		instanceId: string,
@@ -706,6 +664,15 @@ export interface CurrentTurnFailureEvidence {
 
 /** @public */
 export interface CoreServerSetupDeps {
+	/** Domain facts only. Neither method can start work. @internal */
+	recoveryEligibility?: {
+		register(processId: string, check: (process: ProcessInstance) => Promise<boolean>): void;
+		observe(
+			instanceId: string,
+			startId: string,
+			facts: { observation: ProcessObservationGuard },
+		): void;
+	};
 	/** Trusted server maintenance may reuse project-bound durable operations without a worker. @internal */
 	callIntegrationTool?(
 		process: ProcessInstance,
@@ -747,6 +714,23 @@ export interface CoreServerSetupDeps {
 
 /** Host capabilities exposed to operator-channel extensions. @internal */
 export interface OperatorChannelDeps {
+	continueFailedTurn(
+		instanceId: string,
+		turnRecordId: string,
+		options?: {
+			/** @internal */
+			prompt?: string | null;
+			/** @internal */
+			nextTurnModelProfileId?: string | null;
+			/** @internal */
+			actor?: Actor;
+		},
+	): Promise<ProcessEngineResultLike>;
+	/** Explicit operator request only. */
+	retryProcess(
+		instanceId: string,
+		opts: { actor: Actor; nextTurnModelProfileId?: string | null },
+	): Promise<ProcessEngineResultLike>;
 	processActions: ProcessActionServiceLike;
 	launcherService: ProcessLauncherService;
 	launcherRecentValues: LauncherRecentValuesServiceLike;

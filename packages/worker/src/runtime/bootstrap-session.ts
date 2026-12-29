@@ -14,7 +14,10 @@ import type { WorkerDiagnosticPayload } from "../diagnostics.js";
 import { DockerRegistryCredentials } from "../docker-registry-credentials.js";
 import type { InputItem } from "../input-consumer.js";
 import type { PiTreeHandle, PiTreeHandleFactory } from "../pi-adapter.js";
-import type { WorkerSessionSnapshotExchange } from "../session-snapshot-exchange.js";
+import {
+	SnapshotUploadError,
+	type WorkerSessionSnapshotExchange,
+} from "../session-snapshot-exchange.js";
 import { transportErrorDetails } from "../transport-error.js";
 import { isLlmWorkerStartPayload } from "../worker-start-payload.js";
 import type { RunRootGitOps } from "../workspace/run-root.js";
@@ -24,9 +27,12 @@ import {
 	type BootstrapWorkerRuntimeResult,
 	bootstrapWorkerRuntime,
 } from "./bootstrap.js";
+import { type RecordedOutcome, readRetainedOutcome } from "./recorded-outcome.js";
 import type { WorkerRuntimeSettings } from "./settings.js";
+import { type RequestRecovery, snapshotDigest } from "./turn-recovery.js";
 
 interface PreparedSessionBase {
+	recoveryVersion?: 1;
 	outcomeContract?: Record<string, unknown>;
 	scopedSettings?: import("@leitwerk-dev/domain").ScopedSettingsSnapshot;
 	processSnapshot: ProcessInstance;
@@ -53,6 +59,7 @@ export interface PreparedAutomaticSession extends PreparedSessionBase {
 }
 
 export interface PreparedLlmSession extends PreparedSessionBase {
+	recordedOutcome?: RecordedOutcome;
 	kind: "llm";
 	preparedTurnStart: PreparedTurnStart;
 	piAvailable: boolean;
@@ -96,6 +103,7 @@ function prepareSession(
 		);
 	}
 	const base = {
+		recoveryVersion: payload.recoveryVersion,
 		outcomeContract:
 			turnStartState.start?.kind === "llm" ? turnStartState.start.outcomeContract : undefined,
 		processSnapshot: bootstrapped.processSnapshot,
@@ -200,6 +208,8 @@ export class WorkerLiveResources {
 				resolveWorkerProcess: this.deps.resolveWorkerProcess,
 			});
 			const session = prepareSession(bootstrapped, settings);
+			if (session.kind === "llm" && session.recoveryVersion && session.startAccepted)
+				session.recordedOutcome = await readRetainedOutcome(session);
 			this.#provisional.set(session.startRecordId, bootstrapped);
 			return {
 				session,
@@ -225,6 +235,7 @@ export class WorkerLiveResources {
 		const activation = this.#provisional.get(startRecordId);
 		if (!activation) throw new Error("Prepared worker start activation is unavailable");
 		this.#provisional.delete(startRecordId);
+		if (session.kind === "llm" && session.recordedOutcome) return { diagnostics: [] };
 		const activated = await activatePreparedStart({
 			instanceId: this.deps.instanceId,
 			piFactory: this.deps.piFactory,
@@ -237,11 +248,25 @@ export class WorkerLiveResources {
 	async uploadSnapshot(
 		treeFile: string,
 		reason: string,
-		metadata: { turnRecordId: string | null; required: boolean },
+		metadata: { turnRecordId: string | null; required: boolean; resultPiEntryId?: string | null },
+		requestRecovery?: RequestRecovery,
 	): Promise<void> {
 		if (!this.deps.sessionSnapshots) throw new Error("Session snapshot exchange is unavailable");
+		const identity =
+			requestRecovery && metadata.turnRecordId && reason === "before_turn_outcome"
+				? {
+						turnRecordId: metadata.turnRecordId,
+						resultPiEntryId: metadata.resultPiEntryId,
+						digest: await snapshotDigest(treeFile),
+					}
+				: undefined;
+		if (
+			identity &&
+			(await requestRecovery?.({ ...identity, operation: "completion" })) === "committed"
+		)
+			return;
 		let lastError: unknown;
-		for (let attempt = 1; attempt <= 3; attempt++) {
+		for (let attempt = 1; ; attempt++) {
 			try {
 				const result = await this.deps.sessionSnapshots.uploadSnapshot(treeFile, reason, {
 					turnRecordId: metadata.turnRecordId,
@@ -255,8 +280,38 @@ export class WorkerLiveResources {
 					level: "warn",
 					code: "session_snapshot.upload_failed",
 					message: `Session snapshot upload failed: ${error instanceof Error ? error.message : String(error)}`,
-					details: { attempt, reason, transport: transportErrorDetails(error) },
+					details: {
+						attempt,
+						reason,
+						transport: transportErrorDetails(error),
+						...(error instanceof SnapshotUploadError
+							? { status: error.status, diagnosticCode: error.code, requestId: error.requestId }
+							: {}),
+					},
 				});
+				if (identity && requestRecovery) {
+					try {
+						const result = await requestRecovery({
+							...identity,
+							operation: "snapshot",
+							...(error instanceof SnapshotUploadError
+								? {
+										status: error.status,
+										diagnosticCode: error.code,
+										correlationId: error.requestId,
+										retryAfterMs: error.retryAfterMs,
+									}
+								: {}),
+						});
+						if (result === "committed") return;
+						continue;
+					} catch {
+						break;
+					}
+				}
+				if (attempt >= 3) break;
+				if (error instanceof SnapshotUploadError && error.status < 500 && error.status !== 429)
+					break;
 				if (attempt < 3) await this.deps.scheduler.sleep(100 * attempt);
 			}
 		}

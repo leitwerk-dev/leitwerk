@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,6 +20,8 @@ import { authenticateActiveWorker, headerValue } from "./internal-worker-auth.js
 const DEFAULT_SESSION_SNAPSHOT_BODY_LIMIT_BYTES = 128 * 1024 * 1024;
 
 interface ParsedSnapshotBody {
+	digest: string;
+	bytes: number;
 	path: string;
 }
 
@@ -39,6 +42,7 @@ async function streamSnapshotToTempFile(
 ): Promise<ParsedSnapshotBody> {
 	const dir = await mkdtemp(path.join(tmpdir(), "leitwerk-session-snapshot-"));
 	const file = path.join(dir, "snapshot.jsonl");
+	const digest = createHash("sha256");
 	let bytes = 0;
 	const decoder = new StringDecoder("utf8");
 	let pendingLine = "";
@@ -47,6 +51,7 @@ async function streamSnapshotToTempFile(
 		for await (const chunk of payload) {
 			const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 			bytes += buffer.length;
+			digest.update(buffer);
 			if (bytes > bodyLimit) {
 				throw Object.assign(new Error("Session snapshot exceeds the configured maximum size"), {
 					statusCode: 413,
@@ -64,7 +69,7 @@ async function streamSnapshotToTempFile(
 		}
 		pendingLine += decoder.end();
 		validateJsonLine(pendingLine, lineNumber);
-		return { path: file };
+		return { path: file, bytes, digest: digest.digest("hex") };
 	} catch (error) {
 		await rm(dir, { recursive: true, force: true });
 		throw error;
@@ -126,6 +131,7 @@ export function registerInternalWorkerSessionSnapshotRoutes(input: {
 	turnStarts: Pick<RepositoryBundle, "turnStarts">["turnStarts"];
 	turnRecords: Pick<RepositoryBundle, "turnRecords">["turnRecords"];
 	skills: Pick<RepositoryBundle, "skills">["skills"];
+	events?: RepositoryBundle["events"];
 	maxSnapshotBytes?: number;
 }): void {
 	const bodyLimit = input.maxSnapshotBytes ?? DEFAULT_SESSION_SNAPSHOT_BODY_LIMIT_BYTES;
@@ -133,10 +139,41 @@ export function registerInternalWorkerSessionSnapshotRoutes(input: {
 
 	input.app.put<{ Params: { instanceId: string }; Body: ParsedSnapshotBody }>(
 		"/internal/workers/:instanceId/session-snapshot",
-		{ bodyLimit },
+		{
+			bodyLimit,
+			errorHandler(error, request, reply) {
+				const status = error instanceof Error && "statusCode" in error ? error.statusCode : 500;
+				const statusCode = status === 413 || status === 400 ? status : 500;
+				const code = statusCode === 413 ? "snapshot_too_large" : "snapshot_ingestion";
+				request.log.warn(
+					{ code, statusCode, requestId: request.id, limit: bodyLimit },
+					"Snapshot ingestion failed",
+				);
+				return reply.code(statusCode).send({ code, requestId: request.id });
+			},
+		},
 		async (request, reply) => {
 			const { instanceId } = request.params;
 			const body = request.body;
+			const turnRecordId = headerValue(
+				request.headers[WORKER_SESSION_SNAPSHOT_TURN_RECORD_ID_HEADER],
+			);
+			let stage = "validation";
+			function report(failureStage: string, error: unknown) {
+				const code = `snapshot_${failureStage}`;
+				request.log.error(
+					{
+						code,
+						instanceId,
+						turnRecordId,
+						requestId: request.id,
+						bytes: body?.bytes,
+						exception: error instanceof Error ? error.constructor.name : "Unknown",
+					},
+					"Session snapshot operation failed",
+				);
+				return code;
+			}
 			try {
 				const auth = authenticateActiveWorker({
 					request,
@@ -163,23 +200,16 @@ export function registerInternalWorkerSessionSnapshotRoutes(input: {
 				) {
 					return reply;
 				}
-				// Re-check the active lease immediately before the atomic overwrite so a
-				// replaced worker cannot upload after a newer worker has taken the lease.
-				if (
-					!authenticateActiveWorker({
-						request,
-						reply,
-						instanceId,
-						leases: input.leases,
-						workerIdHeader: WORKER_SESSION_SNAPSHOT_WORKER_ID_HEADER,
-						operation: "snapshot",
-					})
-				) {
-					return reply;
-				}
-				const turnRecordId = headerValue(
-					request.headers[WORKER_SESSION_SNAPSHOT_TURN_RECORD_ID_HEADER],
-				);
+				const milestone = turnRecordId
+					? input.events?.latestByTurnRecordEventType(
+							instanceId,
+							turnRecordId,
+							"turn.completion_recorded",
+						)
+					: null;
+				if (milestone && milestone.data.digest !== body.digest)
+					return reply.code(409).send({ code: "snapshot_mismatch", requestId: request.id });
+				let invocations: Awaited<ReturnType<typeof detectSkillInvocations>> | undefined;
 				if (turnRecordId) {
 					const turnRecord = input.turnRecords.getById(turnRecordId);
 					if (!turnRecord || turnRecord.instanceId !== instanceId) {
@@ -189,16 +219,76 @@ export function registerInternalWorkerSessionSnapshotRoutes(input: {
 					if (!lease) {
 						return reply.code(409).send({ error: "Snapshot has no active worker lease" });
 					}
-					const invocations = await detectSkillInvocations(body.path, {
-						since: turnRecord.startedAt,
-						managedAgentDir: { instanceId, leaseId: lease.id },
-					});
-					input.skills.recordInvocations({ instanceId, turnRecordId, invocations });
+					try {
+						invocations = await detectSkillInvocations(body.path, {
+							since: turnRecord.startedAt,
+							managedAgentDir: { instanceId, leaseId: lease.id },
+						});
+					} catch (error) {
+						report("skill_detection", error);
+					}
 				}
-				await input.sessionSnapshots.writeSnapshotFile(instanceId, body.path);
+				// Both projection queues and file copies can outlive the lease.
+				stage = "replacement";
+				await input.sessionSnapshots.writeSnapshotFile(instanceId, body.path, () => {
+					stage = "validation";
+					if (
+						!authenticateActiveWorker({
+							request,
+							reply,
+							instanceId,
+							leases: input.leases,
+							workerIdHeader: WORKER_SESSION_SNAPSHOT_WORKER_ID_HEADER,
+							operation: "snapshot",
+						}) ||
+						!validateTurnRecord({
+							request,
+							reply,
+							instanceId,
+							processes: input.processes,
+							turnStarts: input.turnStarts,
+							leases: input.leases,
+						})
+					)
+						throw new Error("Snapshot ownership changed");
+					stage = "replacement";
+				});
+				if (
+					milestone &&
+					turnRecordId &&
+					input.events &&
+					input.events.latestByTurnRecordEventType(
+						instanceId,
+						turnRecordId,
+						"turn.snapshot_committed",
+					)?.data.digest !== body.digest
+				) {
+					input.events.create({
+						instanceId,
+						eventType: "turn.snapshot_committed",
+						data: { turnRecordId, digest: body.digest, bytes: body.bytes },
+					});
+				}
+				if (turnRecordId && invocations) {
+					try {
+						input.skills.recordInvocations({ instanceId, turnRecordId, invocations });
+					} catch (error) {
+						report("invocation_recording", error);
+					}
+				}
 				reply.code(204).send();
+			} catch (error) {
+				if (reply.sent) return reply;
+				const code = report(stage, error);
+				return reply.code(500).send({ code, requestId: request.id });
 			} finally {
-				if (body?.path) await rm(path.dirname(body.path), { recursive: true, force: true });
+				if (body?.path) {
+					try {
+						await rm(path.dirname(body.path), { recursive: true, force: true });
+					} catch (error) {
+						report("cleanup", error);
+					}
+				}
 			}
 			return reply;
 		},

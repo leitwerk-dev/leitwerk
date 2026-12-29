@@ -166,7 +166,7 @@ const review = humanTurn({
 
 The form fields `primaryPrompt` and `publish` in this example are internal APIs. Their behavior can change between releases.
 
-Leitwerk supplies Retry and Continue. A server extension can request a retry through `deps.commands.retryProcess(instanceId)` under the process lock.
+Leitwerk supplies Retry and Continue. Discovery must not restart failed work. The server setup capability does not expose `retryProcess`; explicit retry requests belong to operator channels.
 
 ### External actions
 

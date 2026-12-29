@@ -72,6 +72,8 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 	let poll: (() => Promise<unknown>) | undefined;
 	let fakeNow = Date.now();
 	let spawnCount = 0;
+	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+	onTestFinished(() => vi.useRealTimers());
 	const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
 	onTestFinished(() => nowSpy.mockRestore());
 
@@ -94,7 +96,7 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 	onTestFinished(() => storage.dispose());
 
 	const harness = await storage.open({
-		listen: false,
+		listen: true,
 		inProcessWorkers: false,
 		appOverrides: {
 			// Hold spawned workers pending so the test drives startup failures deterministically.
@@ -198,8 +200,8 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 		});
 
 	// 2. Transient startup failure (bootstrap_failed: startup_timeout) must use core automatic
-	//    startup recovery (retrySource: "automatic") and stop after MAX_STARTUP_STARTS (3).
-	for (let attempt = 1; attempt <= 3; attempt++) {
+	//    startup recovery (retrySource: "automatic") and stop after MAX_STARTUP_STARTS (4).
+	for (let attempt = 1; attempt <= 4; attempt++) {
 		await waitForAnnounceStart(attempt);
 		const res = await deps.processEngine.recordWorkerFailure(instanceId, {
 			errorCode: "startup_timeout",
@@ -208,21 +210,24 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 		});
 		expect(res.ok).toBe(true);
 		expect(deps.processes.getById(instanceId)?.lifecycleStatus).toBe("error");
-		// Advance past exponential startup backoff (30s, 60s, 120s).
-		fakeNow += 120_000;
+		// Polling supplies evidence; only a supervisor tick can act on it.
+		fakeNow += 150_000;
 		expect(await poll()).toMatchObject({ errors: [] });
+		expect(spawnCount).toBe(attempt);
+		await vi.advanceTimersByTimeAsync(5000);
 	}
 	const starts = deps.turnStarts.listByInstance(instanceId);
-	expect(starts).toHaveLength(3);
+	expect(starts).toHaveLength(4);
 	const retryEvents = deps.events
 		.listByInstance(instanceId, 50)
 		.filter((event) => event.eventType === "startup_retry_scheduled");
-	expect(retryEvents).toHaveLength(2);
+	expect(retryEvents).toHaveLength(3);
 	expect(retryEvents.every((event) => event.data.retrySource === "automatic")).toBe(true);
 	// Polling again after exhaustion must NOT reset the startup budget via retryProcess.
 	fakeNow += 600_000;
 	expect(await poll()).toMatchObject({ errors: [] });
-	expect(deps.turnStarts.listByInstance(instanceId)).toHaveLength(3);
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(deps.turnStarts.listByInstance(instanceId)).toHaveLength(4);
 	expect(deps.processes.getById(instanceId)?.lifecycleStatus).toBe("error");
 
 	// 3. A newer PR commit while errored interrupts via applyProcessObservation to announce.
@@ -237,7 +242,7 @@ it("coordinates admission, automatic startup recovery, error interruption, and r
 	});
 
 	// The spawned worker acknowledges its start and reports a paused PR.
-	const start = await waitForAnnounceStart(4);
+	const start = await waitForAnnounceStart(5);
 	const lease = deps.leases.getByInstance(instanceId);
 	if (!lease) throw new Error("Expected announce worker lease");
 	expect(

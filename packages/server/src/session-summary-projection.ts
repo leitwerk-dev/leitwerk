@@ -73,9 +73,9 @@ export function createProjectedSessionSnapshotStore(
 				return result;
 			});
 		},
-		writeSnapshotFile(instanceId, contentPath) {
+		writeSnapshotFile(instanceId, contentPath, beforeCommit) {
 			return serial(instanceId, async () => {
-				const result = await source.writeSnapshotFile(instanceId, contentPath);
+				const result = await source.writeSnapshotFile(instanceId, contentPath, beforeCommit);
 				await project(instanceId);
 				return result;
 			});

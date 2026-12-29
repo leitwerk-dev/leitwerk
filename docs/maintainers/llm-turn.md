@@ -33,6 +33,12 @@ sequenceDiagram
     I->>WS: primary_path.* live frame
     WS->>UI: incremental update
 
+    opt Validated outcome
+        W->>W: Record validated result in the Pi session
+        W->>I: worker.recovery_request (completion)
+        I->>DB: Record result entry ID and snapshot digest
+        I->>W: worker.recovery_decision
+    end
     W->>I: upload tree snapshot
     W->>I: worker.turn_outcome or worker.turn_failed
     I->>E: TurnOutcome or TurnFailed
@@ -40,6 +46,12 @@ sequenceDiagram
     E->>WS: durable frames
     I->>W: worker.turn_terminal_recorded
 ```
+
+Pi stores the validated parameters, presentation and turn identity in the successful outcome tool's result details, outside the model-facing response. If the worker dies before the final session marker, the replacement matches the tool call on its branch and uses the result or its terminal acknowledgement as the result entry. It never reruns validation. Incomplete or conflicting evidence requires intervention.
+
+The completion milestone contains no outcome payload. A replacement worker reads the validated result from the retained Pi session, verifies its start, turn, branch and result entry, then reconciles the snapshot digest. A matching receipt skips retransmission. A missing or conflicting result after completion blocks inference. The server accepts the outcome only after matching the mandatory snapshot. A repeated matching terminal report returns the recorded decision.
+
+The server reserves timed recovery in process history. Workers recheck short waits using the same request ID. For snapshot or terminal waits of at least 20 seconds, the supervisor releases the worker without a cleanup upload. Its existing watchdog wakes the accepted start at the persisted deadline; startup reconciliation restores outstanding waits. Inference waits retain the worker because uncommitted tool and prompt state may still be live. Replacing a worker does not reset the budget. The limits are three snapshot retries, three corrections, three terminal retries and one interrupted inference continuation (three if Pi retries are disabled), with eight additional attempts overall including startup. Stop fences pending acceptance. Resuming persistence opens a new bounded episode for the same accepted turn.
 
 Before acceptance, LLM bootstrap may inspect the retained session tree to produce `preparedStart` without prompting Pi or mutating the tree. After acceptance, `worker.turn_start_accepted` is sent once the durable commit and lock release complete, and execution uses that recorded fork provenance. Tree snapshot upload must succeed before `worker.turn_outcome` / `worker.turn_failed`; upload failures become infrastructure failures. The server rejects [mismatched terminal reports](server-worker-lifecycle.md) without changing the current attempt. Recording errors for a matching report become infrastructure failures and preserve any produced result entry and continuation metadata for Continue and Retry. Session-global Pi events and unknown SDK events are stored as `worker.trace`, not turn-local `pi.*` activity.
 

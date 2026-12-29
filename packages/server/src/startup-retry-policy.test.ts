@@ -40,8 +40,10 @@ describe("startup retry policy", () => {
 		})) as ProcessEvent[];
 		const retry = startupRetryState(latest, starts, events);
 		expect(retry).toMatchObject({ episodeStartRecordId: "s1", starts: 3 });
-		expect(automaticStartupRecovery(latest, retry)).toMatchObject({ status: "exhausted" });
-		expect(startupRetryState(latest, [], [])).toMatchObject({ starts: 3 });
+		expect(automaticStartupRecovery(latest, retry, Date.parse(latest.updatedAt))).toMatchObject({
+			status: "waiting",
+		});
+		expect(startupRetryState(latest, [], [])).toMatchObject({ starts: 4 });
 	});
 	it("does not reset exhausted budgets when model availability returns", () => {
 		const failed = start("s3", "startup_retry");
@@ -52,7 +54,7 @@ describe("startup retry policy", () => {
 			code: "model_unavailable",
 			safeSummary: "Unavailable",
 		};
-		const retry = { episodeStartRecordId: "s1", starts: 3, nextRetryAt: null };
+		const retry = { episodeStartRecordId: "s1", starts: 4, nextRetryAt: null };
 		expect(automaticStartupRecovery(failed, retry, Date.now(), true)).toMatchObject({
 			status: "exhausted",
 		});

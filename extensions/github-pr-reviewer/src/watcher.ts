@@ -1,4 +1,4 @@
-import { isTransientWorkerStartupCode, type ProcessInstance } from "@leitwerk-dev/domain";
+import type { ProcessInstance } from "@leitwerk-dev/domain";
 import { createGitSshPreparationCheck, type GitSshIntegration } from "@leitwerk-dev/git-ssh";
 import {
 	type GitHubRepository,
@@ -21,7 +21,6 @@ import {
 	admissionId,
 	matchedTags,
 	PROCESS_ID,
-	RETRY,
 	type ReviewTarget,
 	source,
 	WATCHER_TICK_MS,
@@ -135,7 +134,7 @@ export function registerReviewerWatcher(
 						if (target.config.profile !== config.profile) continue;
 						const current = await readTarget(client, target);
 						observed.set(id, { target, current });
-						await reconcile(deps, client, process, target, current, now);
+						await reconcile(deps, client, process, target, current);
 					} catch (error) {
 						result.errors.push(`${process.externalId}: ${errorText(error)}`);
 					}
@@ -340,7 +339,6 @@ async function reconcile(
 	process: ProcessInstance,
 	target: ReturnType<typeof paramsCodec.parse>,
 	current: Awaited<ReturnType<typeof readTarget>>,
-	now: () => number,
 ) {
 	const projects = deps.projects.listByInstance(process.id);
 	const project = projects.find(({ key }) => key === "repo");
@@ -380,7 +378,6 @@ async function reconcile(
 	const previous = state.baseline ?? state.revision;
 	const waiting = process.lifecycleStatus === "waiting" && process.selectedTurnId === AWAIT;
 	const errored = process.lifecycleStatus === "error";
-	const recovered = waiting && process.metadata?.[RETRY] != null;
 	let baseline: typeof state.baseline;
 	if (
 		(waiting || errored) &&
@@ -424,82 +421,18 @@ async function reconcile(
 		// Leave the captured cycle alone until it has published or explicitly discarded its result.
 		if (waiting) baseline = next;
 	}
-	if (baseline || recovered)
+	if (baseline)
 		await deps.commands.applyProcessObservation(process.id, {
 			expected: process,
-			...(baseline ? { state: { ...state, baseline } } : {}),
-			...(recovered ? { metadata: { [RETRY]: null } } : {}),
+			state: { ...state, baseline },
 			preserveUpdatedAt: true,
 		});
-	if (process.lifecycleStatus === "error") await retry(deps, process, state.cycle, now());
-}
-
-const failureEvents = new Set(["turn_failed", "worker_failed", "lifecycle_parked"]);
-const progressEvents = new Set([
-	"turn_selected",
-	"turn_outcome_recorded",
-	"turn.prepared",
-	"retry_scheduled",
-	"startup_retry_scheduled",
-	"maintenance_interrupted",
-]);
-const maxRetries = 5;
-
-async function retry(
-	deps: CoreServerSetupDeps,
-	process: ProcessInstance,
-	cycle: number,
-	now: number,
-) {
-	if (process.currentExecution?.kind !== "worker_start") return;
-	const startup = await deps.commands.retryStartupAutomatically(
-		process.id,
-		process.currentExecution.id,
-	);
-	// An existing startup failure belongs to core recovery, including when its policy blocks retry.
-	if (startup.ok || startup.code !== "retry_target_missing") return;
-	// Newest-first: never fall through a newer failure or execution boundary to an old episode.
-	const event = deps.events
-		.listByInstance(process.id, 30)
-		.find(({ eventType }) => failureEvents.has(eventType) || progressEvents.has(eventType));
-	if (!event || !failureEvents.has(event.eventType)) return;
-	const { errorCode, reason, errorSummary, message, selectedTurnId, turnId, turnRecordId } =
-		event.data;
-	if (typeof turnRecordId !== "string" || (turnId ?? selectedTurnId) !== process.selectedTurnId)
-		return;
-	const details = String(reason ?? errorSummary ?? message ?? "");
-	const permanent =
-		/permission denied|authentication failed|host key verification failed|invalid pinned|merge base is not an ancestor|repository not found|couldn.t find remote ref/i;
-	const transient =
-		/Transient GitHub PR reviewer|rate.limit|timeout|timed out|network unreachable|network error|fetch failed|temporarily unavailable|overloaded|could not resolve host|connection reset|connection refused|ECONNRESET|EAI_AGAIN|HTTP (?:429|50[0234])/i;
 	if (
-		permanent.test(details) ||
-		(!isTransientWorkerStartupCode(errorCode) && !transient.test(details))
+		errored &&
+		matchesPullRequestRevision(pr, previous) &&
+		process.currentExecution?.kind === "worker_start"
 	)
-		return;
-	const saved = process.metadata?.[RETRY] as
-		| { cycle: number; turnId: string; count: number; nextAt: number }
-		| undefined;
-	const previous =
-		saved?.cycle === cycle && saved.turnId === process.selectedTurnId ? saved : undefined;
-	const count = previous?.count ?? 0;
-	if (count >= maxRetries) return;
-	const failureAt = Date.parse(event.createdAt);
-	if (
-		!Number.isFinite(failureAt) ||
-		Math.max(previous?.nextAt ?? 0, failureAt + retryDelay(count)) > now
-	)
-		return;
-	await deps.commands.retryFailedTurnAutomatically?.(process.id, {
-		expected: process,
-		turnRecordId,
-		metadata: {
-			[RETRY]: {
-				cycle,
-				turnId: process.selectedTurnId,
-				count: count + 1,
-				nextAt: now + retryDelay(count + 1),
-			},
-		},
-	});
+		deps.recoveryEligibility?.observe(process.id, process.currentExecution.id, {
+			observation: { expected: process },
+		});
 }

@@ -63,7 +63,7 @@ The worker fetches the PR head from the base repository and checks out the captu
 
 The process waits without a worker between revisions. Added or amended work triggers another cycle. Changing the base branch can change the diff even when the head commit stays the same. The watcher checks both commits and compares the changes if the merge base moves. Rebases and base merges can update the comparison baseline without another review when GitHub's file trees establish that the PR changes are identical. Incomplete or unavailable trees count as new work.
 
-If a force-push removes the captured commit before publication, the reviewer skips that result. If GitHub accepted a review before publication failed, the reviewer recovers its open findings before starting a newer cycle. The server handles startup failures before a worker accepts a turn. After acceptance, the watcher retries transient failures with backoff while the PR remains eligible, up to five retries per failing turn in a cycle.
+If a force-push removes the captured commit before publication, the reviewer skips that result. If GitHub accepted a review before publication failed, the reviewer recovers its open findings before starting a newer cycle. The watcher reports eligibility for the observed revision. Only the server can authorize recovery. A poll never restarts a failed review.
 
 ### Follow-up and completion
 

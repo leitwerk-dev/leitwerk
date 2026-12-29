@@ -24,10 +24,12 @@ import { createWorkerWebSocketIpcManager } from "./worker-websocket-ipc.js";
 
 function storageFixture({
 	extensionSize = "50Gi",
+	deferRecovery,
 	afterRecord,
 	docker = false,
 }: {
 	extensionSize?: string;
+	deferRecovery?: (id: string, turn: string) => boolean;
 	afterRecord?: () => Promise<void>;
 	docker?: boolean;
 } = {}) {
@@ -85,6 +87,7 @@ function storageFixture({
 	const webSocketIpc = createWorkerWebSocketIpcManager();
 	const ipcHandler = createIpcHandler({ ...deps, commands, webSocketIpc }, {});
 	const supervisor = createWorkerSupervisor({
+		deferRecovery,
 		...deps,
 		config,
 		processGraphs,
@@ -240,14 +243,13 @@ describe("runtime exit after graceful cleanup", () => {
 	it.each([
 		{ state: "cleanup", terminal: false, owning: true },
 		{ state: "draining", terminal: false, owning: true },
+		{ state: "cleanup", terminal: false, owning: true, deferred: true },
 		{ state: "cleanup", terminal: true, owning: true },
 		{ state: "cleanup", terminal: false, owning: false },
-	] as const)("reconciles exit after $state with terminal=$terminal owning=$owning", async ({
-		state,
-		terminal,
-		owning,
-	}) => {
-		const t = storageFixture();
+	] as const)("reconciles exit after $state with terminal=$terminal owning=$owning", async (example) => {
+		const { state, terminal, owning } = example;
+		const deferred = "deferred" in example && example.deferred;
+		const t = storageFixture({ deferRecovery: (_id, turn) => deferred && turn === "turn-storage" });
 		let exit: ((info: WorkerExitInfo) => void) | undefined;
 		t.launch.mockImplementation(async ({ instanceId, workerId }) => ({
 			instanceId,
@@ -315,14 +317,14 @@ describe("runtime exit after graceful cleanup", () => {
 		await vi.waitFor(() => expect(t.deps.leases.getById(lease.id)?.state).toBe("exited"));
 		await vi.waitFor(() =>
 			expect(t.deps.processes.getById(t.process.id)?.lifecycleStatus).toBe(
-				terminal || !owning ? "active" : "error",
+				terminal || !owning || deferred ? "active" : "error",
 			),
 		);
 		expect(t.deps.turnRecords.getById("turn-storage")).toMatchObject({
-			status: terminal ? "succeeded" : owning ? "failed" : "running",
+			status: terminal ? "succeeded" : owning && !deferred ? "failed" : "running",
 			acceptedWorkerLeaseId: owning ? lease.id : otherLease?.id,
 		});
-		if (!terminal && owning)
+		if (!terminal && owning && !deferred)
 			expect(t.deps.turnRecords.getById("turn-storage")?.errorClass).toBe("infrastructure");
 		expect(t.deps.processes.getById(t.process.id)?.selectedTurnId).toBe("start");
 	});

@@ -52,6 +52,49 @@ export const ContinueFailedTurn: OperationSpec<ContinueFailedTurnInput> = {
 			return reject("invalid_transition", "Only failed LLM turns can be continued");
 		}
 
+		const milestone = deps.events.latestByTurnRecordEventType(
+			process.id,
+			failedRun.id,
+			"turn.completion_recorded",
+		);
+		if (milestone) {
+			if (
+				process.selectedTurnId !== failedRun.turnId ||
+				failedRun.turnStartRecordId !== acceptedStart.id
+			)
+				return reject("stale_turn_record", "Completed result belongs to an older turn");
+			const mutation = new Mutation(process);
+			mutation.patch.lifecycleStatus = "active";
+			mutation.worker = { kind: "restart_worker" };
+			mutation.write((tx) => {
+				tx.updateTurn(failedRun.id, {
+					status: "running",
+					endedAt: null,
+					errorClass: null,
+					errorSummary: null,
+				});
+			});
+			const history = deps.events.listByInstanceTurnRecordEventTypes(process.id, failedRun.id, [
+				"recovery.scheduled",
+			]);
+			mutation.event(
+				{
+					eventType: "recovery.resumed",
+					level: "info",
+					message: "Operator resumed completed work",
+					data: {
+						turnRecordId: failedRun.id,
+						operation: "snapshot",
+						reason: "operator_resume",
+						previousFailure: failedRun.errorClass,
+						previousReservations: history.filter((e) => e.eventType === "recovery.scheduled")
+							.length,
+					},
+				},
+				input.options?.actor,
+			);
+			return accept({ mutation });
+		}
 		const recovery =
 			readFailedTurnRecoveryContext(process.metadata, failedRun.id) ??
 			inferTerminalRecordingFailedTurnRecoveryContext(failedRun);

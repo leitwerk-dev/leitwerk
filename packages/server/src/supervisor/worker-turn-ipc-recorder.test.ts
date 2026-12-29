@@ -27,6 +27,7 @@ function createHarness(
 	const recorder = createWorkerTurnIpcRecorder(
 		{
 			processes: {} as never,
+			events: { latestByTurnRecordEventType: () => null } as never,
 			turnRecords: {
 				getById: () => ({ status: readStatus?.() ?? status }),
 			} as never,

@@ -7,15 +7,11 @@ import {
 	type GitHubReviewClient,
 	GitHubSearchThrottle,
 } from "@leitwerk-dev/github";
-import {
-	type AutomaticFailedTurnRetry,
-	type CoreServerSetupDeps,
-	IntegrationHttpError,
-} from "@leitwerk-dev/process-sdk";
+import { type CoreServerSetupDeps, IntegrationHttpError } from "@leitwerk-dev/process-sdk";
 import { createTestServerSetupCapability } from "@leitwerk-dev/test-support";
 import { expect, it } from "vitest";
 import { process as reviewProcess } from "./process.js";
-import { type Admission, AWAIT, PROCESS_ID, RETRY, source } from "./scope.js";
+import { type Admission, AWAIT, PROCESS_ID, source } from "./scope.js";
 import { initialState, stateCodec } from "./state.js";
 import { registerReviewerWatcher } from "./watcher.js";
 
@@ -151,12 +147,8 @@ function fixture() {
 	const restarts: string[] = [];
 	const projects = new Map<string, ProcessProject[]>();
 	const events: ProcessEvent[] = [];
-	const retries: Array<{ instanceId: string; turnRecordId: string }> = [];
 	const reservedStarts = new Map<string, { id: string; turnId: string }>();
-	const startupRetries: Array<{ instanceId: string; startRecordId: string }> = [];
-	const missingStartup = async () => ({ ok: false, code: "retry_target_missing", process: null });
-	let startupRecovery: CoreServerSetupDeps["commands"]["retryStartupAutomatically"] =
-		missingStartup;
+	const observations: string[] = [];
 	const watcher = { enabled: true, config, watcherId: "review", processId: PROCESS_ID };
 	const definition = reviewProcess.watchers?.find(({ id }) => id === watcher.watcherId);
 	const startWatcher: CoreServerSetupDeps["launchRuns"]["startWatcher"] = async (
@@ -185,14 +177,15 @@ function fixture() {
 		processes.push(process);
 		return { launchRunId: id, process, error: null, committedNewProcess: true };
 	};
-	let retryResult: Awaited<
-		ReturnType<NonNullable<CoreServerSetupDeps["commands"]["retryFailedTurnAutomatically"]>>
-	> = {
-		ok: true,
-	};
 	const checks: Array<{ matched: number | null; started: number | null; error: string | null }> =
 		[];
 	const deps = createTestServerSetupCapability({
+		recoveryEligibility: {
+			register() {},
+			observe(id) {
+				observations.push(id);
+			},
+		},
 		watcherChecks: {
 			begin: () => ({ started: () => {}, finish: (check) => checks.push(check) }),
 		},
@@ -234,21 +227,6 @@ function fixture() {
 				}
 				processes[index] = next;
 				return { ok: true, process: next };
-			},
-			retryStartupAutomatically: async (instanceId: string, startRecordId: string) => {
-				startupRetries.push({ instanceId, startRecordId });
-				return startupRecovery(instanceId, startRecordId);
-			},
-			retryProcess: async () => {
-				throw new Error("Watcher must not request an operator retry");
-			},
-			retryFailedTurnAutomatically: async (id: string, input: AutomaticFailedTurnRetry) => {
-				retries.push({ instanceId: id, turnRecordId: input.turnRecordId });
-				if (retryResult.ok) {
-					const process = processes[Number(id)];
-					process.metadata = { ...process.metadata, ...input.metadata };
-				}
-				return retryResult;
 			},
 			startProcess: async (id, turn, opts) => {
 				const restart = opts?.restart;
@@ -310,14 +288,7 @@ function fixture() {
 		projects,
 		reservedStarts,
 		restarts,
-		retries,
-		setRetryResult: (result: typeof retryResult) => {
-			retryResult = result;
-		},
-		startupRetries,
-		setStartupRecovery: (fn: typeof startupRecovery = missingStartup) => {
-			startupRecovery = fn;
-		},
+		observations,
 		events,
 		sha,
 		ssh,
@@ -473,75 +444,17 @@ it("keeps a manually aborted PR parked until a watched label is reapplied after 
 	expect(f.processes).toHaveLength(3);
 });
 
-it("backs off transient turn failures, delegates startup recovery, and resets after success", async () => {
+it("reports eligible work without reserving a replacement or retrying", async () => {
 	const f = fixture();
-	f.config.pollInterval = "1s";
 	await f.poll();
-	const current = () => f.processes[0];
-	current().selectedTurnId = "announce";
-	current().lifecycleStatus = "error";
-	current().currentExecution = { kind: "worker_start", id: "tsr_1" };
-	const park = (id: string, errorCode: string, reason: string) =>
-		f.events.unshift({
-			id,
-			instanceId: current().id,
-			eventType: "lifecycle_parked",
-			createdAt: new Date(f.now()).toISOString(),
-			data: {
-				errorCode,
-				reason,
-				errorClass: "infrastructure",
-				selectedTurnId: "announce",
-				turnRecordId: `trn:${id}`,
-			},
-		});
-	// Core startup recovery owns transient startup failures and must not be reset by retryProcess.
-	const startupStatus = (status: "waiting" | "blocked") => async () => ({
-		ok: true,
-		process: current(),
-		data: { starts: 1, maxStarts: 3, status, reason: status, nextRetryAt: null },
-	});
-	f.setStartupRecovery(startupStatus("waiting"));
-	park("startup-core", "startup_timeout", "Worker startup timed out");
-	await f.poll(60_000);
-	expect(f.startupRetries).toEqual([{ instanceId: current().id, startRecordId: "tsr_1" }]);
-	expect(f.retries).toEqual([]);
-	expect(current().metadata?.[RETRY]).toBeUndefined();
-
-	// Accepted-turn failures return retry_target_missing from startup recovery and use watcher backoff.
-	f.setStartupRecovery();
-	park("timeout-1", "startup_timeout", "Worker startup timed out");
-	await f.poll(29_000);
-	expect(f.retries).toEqual([]);
-	await f.poll(1_000);
-	expect(f.retries).toEqual([{ instanceId: current().id, turnRecordId: "trn:timeout-1" }]);
-	park("timeout-2", "startup_timeout", "Worker startup timed out again");
-	await f.poll(59_000);
-	expect(f.retries).toHaveLength(1);
-	await f.poll(1_000);
-	expect(f.retries).toHaveLength(2);
-	park("ssh-auth", "bootstrap_failed", "git fetch: Permission denied (publickey)");
-	await f.poll(300_000);
-	expect(f.retries).toHaveLength(2);
-	// Even a transient-looking startup failure cannot bypass a block from core recovery.
-	f.setStartupRecovery(startupStatus("blocked"));
-	park("git-reset", "bootstrap_failed", "git fetch: Connection reset by peer");
-	await f.poll(120_000);
-	expect(f.retries).toHaveLength(2);
-	current().selectedTurnId = AWAIT;
-	current().lifecycleStatus = "waiting";
-	await f.poll();
-	expect(current().metadata?.[RETRY]).toBeNull();
-	f.setStartupRecovery();
-	current().selectedTurnId = "announce";
-	current().lifecycleStatus = "error";
-	park("restart", "process_exited", "Worker exited during turn");
-	await f.poll(30_000);
-	expect(f.retries).toHaveLength(3);
-	f.list[0].state = "closed";
-	await f.poll(300_000);
-	expect(current().lifecycleStatus).toBe("aborted");
-	expect(f.retries).toHaveLength(3);
+	const process = f.processes[0];
+	process.lifecycleStatus = "error";
+	process.selectedTurnId = "announce";
+	process.currentExecution = { kind: "worker_start", id: "failed" };
+	await f.poll(60000);
+	expect(f.observations).toEqual([process.id]);
+	expect(f.reservedStarts.size).toBe(0);
+	expect(process.lifecycleStatus).toBe("error");
 });
 
 it("records unchanged comparisons as the baseline after base updates and harmless rebases", async () => {
@@ -619,7 +532,7 @@ it("restarts a superseded review and interrupts an errored process after a pure 
 		currentExecution: { kind: "worker_start", id: "replacement:0" },
 	});
 	expect(f.reservedStarts.get(current().id)).toEqual({ id: "replacement:0", turnId: "announce" });
-	expect(f.retries).toEqual([]);
+	expect(f.observations).toEqual([]);
 });
 
 it("admits results before a rate limit and includes them in the completed Search check", async () => {
@@ -758,30 +671,4 @@ it("recovers accepted blocking findings before replacing a failed publication", 
 		cycle: 2,
 		open: [{ ...finding, commentId: 9, commentNodeId: "comment-9" }],
 	});
-});
-
-it("leaves retry budget available when the engine rejects the restart", async () => {
-	const f = fixture();
-	await f.poll();
-	const process = f.processes[0];
-	process.lifecycleStatus = "error";
-	process.selectedTurnId = "publish";
-	process.currentExecution = { kind: "worker_start", id: "failed-start" };
-	f.events.unshift({
-		eventType: "turn_failed",
-		data: {
-			errorSummary: "Transient GitHub PR reviewer failure",
-			turnId: "publish",
-			turnRecordId: "failed-turn",
-		},
-		createdAt: new Date(f.now()).toISOString(),
-	} as ProcessEvent);
-	f.setRetryResult({ ok: false, code: "retry_target_missing" });
-	await f.poll();
-	expect(f.retries).toHaveLength(1);
-	expect(f.processes[0].metadata?.[RETRY]).toBeUndefined();
-	f.setRetryResult({ ok: true });
-	await f.poll();
-	expect(f.retries).toHaveLength(2);
-	expect(f.processes[0].metadata?.[RETRY]).toMatchObject({ count: 1, turnId: "publish" });
 });

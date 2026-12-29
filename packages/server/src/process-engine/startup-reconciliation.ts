@@ -18,6 +18,7 @@ interface LoggerLike {
 /** @internal */
 export interface StartupReconciliationDeps
 	extends Pick<RepositoryBundle, "processes" | "leases" | "turnStarts" | "turnRecords"> {
+	deferRecovery?: (id: string, turnRecordId: string) => boolean;
 	config: LeitwerkConfig;
 	broadcaster: Broadcaster;
 	supervisor: WorkerSupervisor;
@@ -139,6 +140,11 @@ export async function reconcileProcessesOnStartup(deps: StartupReconciliationDep
 				// current effective runtime model and worker-consumed Pi configuration.
 				continue;
 			}
+			if (
+				start.state.kind === "accepted" &&
+				deps.deferRecovery?.(process.id, start.state.turnRecordId)
+			)
+				continue;
 			await deps.supervisor.spawnWorker(process.id);
 			resumedCount += 1;
 		} catch (error) {

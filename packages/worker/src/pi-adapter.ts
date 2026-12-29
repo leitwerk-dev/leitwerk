@@ -49,6 +49,7 @@ import { ProviderStartupFailure } from "./provider-startup-failure.js";
 import { createRepositoryBashTool } from "./repository-bash-tool.js";
 import { buildLeitwerkResourceLoaderOptions } from "./resource-loader-factory.js";
 import { installStrictOutcomeSchemas } from "./strict-outcome-schema.js";
+import { persistentToolDetails } from "./turn-outcome-tool-session.js";
 
 const LEITWERK_TOOL_BOOTSTRAP_NAME = "__leitwerk_runtime_bootstrap__";
 
@@ -322,7 +323,7 @@ function toToolDefinition(
 							stringifyToolResult(result),
 					},
 				],
-				details: result,
+				details: persistentToolDetails(result),
 			};
 		},
 	};
@@ -1259,6 +1260,19 @@ export class SdkPiTreeHandle implements PiTreeHandle {
 	}
 
 	/** @internal */
+	recoveryEntries() {
+		return this.session.sessionManager.getEntries();
+	}
+
+	/** Keep recovery metadata out of model context and off the visible branch. */
+	appendRecoveryEntry(key: string, data: unknown): void {
+		const manager = this.session.sessionManager;
+		const leaf = manager.getLeafId();
+		manager.appendCustomEntry(key, data);
+		if (leaf) manager.branch(leaf);
+		else manager.resetLeaf();
+	}
+
 	getBranch(fromId?: string): PiTreeEntry[] {
 		return this.session.sessionManager.getBranch(fromId) as PiTreeEntry[];
 	}

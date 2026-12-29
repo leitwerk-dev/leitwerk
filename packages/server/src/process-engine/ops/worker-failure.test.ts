@@ -50,6 +50,70 @@ function runningTurn() {
 }
 
 describe("parking a process", () => {
+	it("fences a stopped publication before a late worker outcome can advance", async () => {
+		const { id, deps, engine, turn, correlation } = runningTurn();
+		deps.events.create({
+			instanceId: id,
+			eventType: "turn.completion_recorded",
+			data: { turnRecordId: turn.id, resultPiEntryId: "completed", digest: "a".repeat(64) },
+		});
+		expect(await engine.abortTurn(id)).toMatchObject({ ok: true });
+		expect(
+			await engine.recordTurnOutcome(id, {
+				...correlation,
+				outcome: "done",
+				params: {},
+				resultPiEntryId: "completed",
+			}),
+		).toMatchObject({ ok: false });
+		expect(deps.turnRecords.getById(turn.id)).toMatchObject({
+			status: "failed",
+			resultPiEntryId: "completed",
+		});
+		expect(
+			deps.events.latestByTurnRecordEventType(id, turn.id, "recovery.cancelled"),
+		).not.toBeNull();
+	});
+
+	it("resumes persistence with the accepted start and original turn identity", async () => {
+		const { id, deps, engine, turn, correlation } = runningTurn();
+		deps.events.create({
+			instanceId: id,
+			eventType: "turn.completion_recorded",
+			data: { turnRecordId: turn.id, resultPiEntryId: "completed", digest: "a".repeat(64) },
+		});
+		await engine.recordTurnFailed(id, {
+			...correlation,
+			errorClass: "infrastructure",
+			errorSummary: "Upload failed",
+			resultPiEntryId: "completed",
+		});
+		const result = await engine.continueFailedTurn(id, turn.id);
+		expect(result).toMatchObject({
+			ok: true,
+			process: { lifecycleStatus: "active", currentExecution: { id: turn.turnStartRecordId } },
+		});
+		expect(deps.turnRecords.listByInstance(id)).toMatchObject([{ id: turn.id, status: "running" }]);
+		expect(deps.events.latestByTurnRecordEventType(id, turn.id, "recovery.resumed")).not.toBeNull();
+	});
+	it("replaces a lost worker on the same recovery-enabled turn", async () => {
+		const { id, deps, engine, turn } = runningTurn();
+		deps.events.create({
+			instanceId: id,
+			eventType: "turn.recovery_enabled",
+			data: { turnRecordId: turn.id, version: 1 },
+		});
+		const result = await engine.recordWorkerFailure(id, {
+			errorCode: "process_exited",
+			errorClass: "infrastructure",
+			message: "Interrupted",
+		});
+		expect(result).toMatchObject({ ok: true, process: { lifecycleStatus: "active" } });
+		expect(deps.turnRecords.getById(turn.id)?.status).toBe("running");
+		expect(
+			deps.events.latestByTurnRecordEventType(id, turn.id, "recovery.replacing_worker"),
+		).not.toBeNull();
+	});
 	it.each([
 		"implement",
 		"plan_review",
