@@ -48,7 +48,7 @@ processes, and launch history survive the upgrade.
 
 ### Upgrade checklist
 
-1. Review target release compatibility notes and keep server/worker versions compatible; keep previous image digests.
+1. Keep previous image digests and check the target release for compatibility changes. Turn recovery requires matching server and worker images with API version `2026-12-29`. Drain active turns before upgrading from an earlier API version. Older workers cannot reconcile completed results.
 2. Take a consistent backup of server storage, config, and the encryption key (plus process volumes if needed).
 3. Validate candidate configuration and extensions; in Kubernetes, run the `pre-upgrade` [preflight Job](deploy-kubernetes.md#safe-singleton-upgrades).
 4. Replace the singleton server, then verify `/api/ready`, authentication, startup recovery, and one test process before reopening traffic.

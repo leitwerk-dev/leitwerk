@@ -12,7 +12,6 @@ export const PROCESS_ID = "github_pr_reviewer_process";
 /** @internal */
 export const AWAIT = "await_revision";
 /** @internal */
-export const RETRY = "githubPrReviewerRetry";
 /** @internal */
 export const WATCHER_TICK_MS = 5_000;
 

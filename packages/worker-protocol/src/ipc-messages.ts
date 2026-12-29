@@ -141,8 +141,6 @@ export interface WorkerMappedItem extends MappedTurnItemRef {
 /** @internal */
 interface WorkerStartPayloadBase extends WorkerRuntimeContextSnapshot {
 	/** @internal */
-	recoveryVersion?: 1;
-	/** @internal */
 	workerLeaseId: string;
 	/** @internal */
 	turnStart: TurnStartRecord;

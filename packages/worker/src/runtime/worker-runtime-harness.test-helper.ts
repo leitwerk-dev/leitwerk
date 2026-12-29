@@ -43,6 +43,8 @@ export interface WorkerRuntimeHarnessOptions {
 	startPayload?: WorkerStartPayload;
 	/** Model the server's durable terminal acknowledgement. Defaults to true. @internal */
 	autoAcknowledgeTerminals?: boolean;
+	/** Set false to drive recovery decisions explicitly. @internal */
+	autoAllowRecovery?: boolean;
 	/** Optional transport close handshake. @internal */
 	transportClosed?: Promise<void>;
 	/** @internal */
@@ -116,12 +118,23 @@ export function createWorkerRuntimeHarness(options: WorkerRuntimeHarnessOptions)
 			} as never) as ServerToWorkerMessage,
 		);
 	};
+	const decideRecovery = (
+		request: WorkerMessageByType<"worker.recovery_request">,
+		decision: ServerMessagePayloadByType["worker.recovery_decision"]["decision"],
+		delayMs?: number,
+	) => {
+		const { requestId, turnRecordId } = request.payload;
+		deliver("worker.recovery_decision", { requestId, turnRecordId, decision, delayMs });
+	};
 	const scheduler = createManualWorkerRuntimeScheduler();
 	const transport: WorkerRuntimeAdapters["transport"] = {
 		send(message) {
 			outgoing.push(message);
 			observations.push({ kind: "ipc", type: message.type });
 			notifyWaiters();
+			if (options.autoAllowRecovery !== false && message.type === "worker.recovery_request") {
+				queueMicrotask(() => decideRecovery(message, "allow"));
+			}
 			if (
 				options.autoAcknowledgeTerminals !== false &&
 				(message.type === "worker.turn_outcome" || message.type === "worker.turn_failed")
@@ -214,6 +227,7 @@ export function createWorkerRuntimeHarness(options: WorkerRuntimeHarnessOptions)
 		},
 		/** @internal */
 		deliver,
+		decideRecovery,
 		/** @internal */
 		async connect() {
 			await runtime.start();

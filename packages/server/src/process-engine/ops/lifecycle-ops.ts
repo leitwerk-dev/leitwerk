@@ -16,6 +16,7 @@ import {
 	mergeSemanticEntryRefPatchIntoStateJson as applySemanticEntryRefPatch,
 	type ProcessSemanticEntryRefPatch,
 } from "../../semantic-entry-ref-state.js";
+import { readTurnRecovery } from "../../turn-recovery-history.js";
 import { accept, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { selectTurn } from "../transitions.js";
@@ -117,10 +118,10 @@ export const AbortTurn: OperationSpec<AbortTurnInput> = {
 		if (currentTurnRecord?.status !== "running" || currentTurnRecord.turnType !== "llm") {
 			return reject("invalid_transition", "This process has no running LLM turn to stop");
 		}
-		const milestone = ctx.deps.events.latestByTurnRecordEventType(
+		const { milestone, totalReservations } = readTurnRecovery(
+			ctx.deps.events,
 			ctx.process.id,
 			currentTurnRecord.id,
-			"turn.completion_recorded",
 		);
 		if (!milestone && !supervisor.getWorker(ctx.process.id)) {
 			return reject("worker_unavailable", "No active worker is available to stop this turn");
@@ -137,20 +138,11 @@ export const AbortTurn: OperationSpec<AbortTurnInput> = {
 				pathType: currentTurnRecord.pathType,
 				errorSummary: "Saving the completed result was stopped by an operator.",
 				resultPiEntryId:
-					typeof milestone.data.resultPiEntryId === "string"
-						? milestone.data.resultPiEntryId
-						: null,
+					typeof milestone.resultPiEntryId === "string" ? milestone.resultPiEntryId : null,
 			});
 			mutation.worker = { kind: "stop_with_reason", reason: "operator_stopped_persistence" };
 		} else mutation.worker = { kind: "abort_turn", reason: input.reason };
-		if (
-			milestone ||
-			ctx.deps.events.latestByTurnRecordEventType(
-				ctx.process.id,
-				currentTurnRecord.id,
-				"recovery.scheduled",
-			)
-		)
+		if (milestone || totalReservations > 0)
 			mutation.event(
 				{
 					eventType: "recovery.cancelled",

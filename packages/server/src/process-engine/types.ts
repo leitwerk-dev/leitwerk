@@ -12,7 +12,6 @@ import type {
 } from "@leitwerk-dev/domain";
 import type {
 	ActionExecutionResultLike,
-	AutomaticFailedTurnRetry,
 	ProcessActionServiceLike,
 	ProcessObservationGuard,
 	ProcessObservationUpdate,
@@ -213,10 +212,6 @@ export interface ProcessEngine {
 			providerOptions?: Readonly<Record<string, string>>;
 			actor?: Actor;
 		},
-	): Promise<EngineResult<void>>;
-	retryFailedTurnAutomatically(
-		instanceId: string,
-		input: AutomaticFailedTurnRetry,
 	): Promise<EngineResult<void>>;
 	retryStartup(
 		instanceId: string,

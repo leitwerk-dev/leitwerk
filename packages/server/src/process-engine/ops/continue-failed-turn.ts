@@ -16,6 +16,7 @@ import {
 } from "@leitwerk-dev/protocol";
 import type { ReadonlyPiSessionTree } from "../../pi-session-tree.js";
 import { isTurnAvailableForProcessGraph } from "../../process-graph.js";
+import { readTurnRecovery } from "../../turn-recovery-history.js";
 import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { reserveRecoveryStart } from "../transitions.js";
@@ -52,10 +53,10 @@ export const ContinueFailedTurn: OperationSpec<ContinueFailedTurnInput> = {
 			return reject("invalid_transition", "Only failed LLM turns can be continued");
 		}
 
-		const milestone = deps.events.latestByTurnRecordEventType(
+		const { milestone, totalReservations } = readTurnRecovery(
+			deps.events,
 			process.id,
 			failedRun.id,
-			"turn.completion_recorded",
 		);
 		if (milestone) {
 			if (
@@ -74,9 +75,6 @@ export const ContinueFailedTurn: OperationSpec<ContinueFailedTurnInput> = {
 					errorSummary: null,
 				});
 			});
-			const history = deps.events.listByInstanceTurnRecordEventTypes(process.id, failedRun.id, [
-				"recovery.scheduled",
-			]);
 			mutation.event(
 				{
 					eventType: "recovery.resumed",
@@ -87,8 +85,7 @@ export const ContinueFailedTurn: OperationSpec<ContinueFailedTurnInput> = {
 						operation: "snapshot",
 						reason: "operator_resume",
 						previousFailure: failedRun.errorClass,
-						previousReservations: history.filter((e) => e.eventType === "recovery.scheduled")
-							.length,
+						previousReservations: totalReservations,
 					},
 				},
 				input.options?.actor,

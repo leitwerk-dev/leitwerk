@@ -372,7 +372,7 @@ function publishTerminalAndAwaitAcknowledgement(
 	outputs: WorkerRuntimeOutput[],
 ): WorkerRuntimeStateMachine {
 	if (
-		state.session?.recoveryVersion &&
+		state.session?.kind === "llm" &&
 		terminal.type === "worker.turn_outcome" &&
 		state.work.publication.kind === "terminal_pending_ack"
 	) {

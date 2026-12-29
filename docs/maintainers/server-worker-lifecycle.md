@@ -36,9 +36,9 @@ The worker requires a nonblank start ID and reserved turn record ID. The start m
 3. **Attempt increment** uses compare-and-set acceptance to create one `ProcessTurnRecord` and increment `attemptNumber` once. The server sends `worker.turn_start_accepted` before updating Launch Run projections. Replaying the same acceptance returns the acknowledgement without adding an attempt.
 4. **Accepted-start reconciliation:** Durable acceptance remains desired server state until the worker reports `busy`; outbound messages across a closing connection remain queued for reconnect. An idle reconnect or watchdog replays `worker.turn_start_accepted`; if the worker stays idle past a second timeout, the watchdog records an infrastructure failure and stops the worker.
 5. **Terminal acknowledgement:** The worker retries `worker.turn_outcome` or `worker.turn_failed` even during shutdown. A mandatory snapshot failure follows the same acknowledgement rules as other turn failures. A matching `worker.turn_terminal_recorded` confirms durable commit. If the attempt ID, turn ID or type mismatches, the server sends `worker.turn_terminal_rejected` and leaves the running attempt unchanged. Only the worker awaiting that report stops retrying and shuts down. Normal exit recovery applies if it still owns an unfinished attempt. Other recording failures become infrastructure turn failures. The server preserves result and continuation metadata for Continue and Retry, and retains the admitted lease ID so late failures cannot park a newer start.
-6. **Recovery** preserves `selectedTurnId` and parks failures in `lifecycleStatus = error`. An owning runtime exit during `draining` or `cleanup` still fails an accepted running turn if no terminal outcome was recorded. Exits from other workers leave that turn alone. `retryProcess()` prepares unaccepted starts again without incrementing attempts and retries accepted failures as new attempts. Explicit `abort_turn` reports `llm_error` with its reason and keeps Continue and Retry available.
+6. **Recovery** preserves `selectedTurnId`. For [recovery-enabled LLM turns](llm-turn.md), the server can replace an interrupted worker up to three times on the same accepted attempt. This includes an owning worker that exits unexpectedly during draining or cleanup. A planned handoff during backoff consumes no replacement. Other workers' exits leave the attempt alone. Unrecoverable failures park the process in `error`. An explicit retry prepares an unaccepted start again or creates a new attempt for an accepted failure.
 
-Only the running attempt linked to the accepted start can record a terminal result. The report must match the selected turn and its recorded type. The accepted record supplies the branch and any omitted turn type. A correlated failure parks the process in the same transaction, so the worker sends no separate parking request. Later reports cannot overwrite the result. Continue requires a usable saved leaf for the current failed LLM attempt. This includes older infrastructure failures recorded while saving a terminal outcome, even when the record lacks explicit recovery metadata.
+Only the running attempt linked to the accepted start can record a terminal result. The report must match the selected turn and its recorded type. The accepted record supplies the branch and any omitted turn type. A correlated failure parks the process in the same transaction, so the worker sends no separate parking request. Later reports cannot overwrite the result. Stop prevents acceptance of a pending result. After completion, **Resume persistence** reopens the same attempt and requires the retained result. Otherwise, Continue requires a usable saved leaf for the current failed LLM attempt. This includes older infrastructure failures recorded while saving a terminal outcome, even when the record lacks explicit recovery metadata.
 
 During an LLM turn, automatic handler, or LLM preparation, `worker.integration_tool_request` validates the active turn record, selected turn, project, and tool authorization, replaying identical tool-call identities across reconnects. When stopped, `worker.integration_tool_cancel` aborts `ctx.signal`; committed external writes are not rolled back (see [External writes](../extensions/external-writes-and-adapters.md#typed-external-writes)).
 
@@ -58,7 +58,7 @@ LLM workers upload the JSONL tree via `PUT /internal/workers/:instanceId/session
 
 - Best effort after `worker.ready` and before `worker.failed`.
 - Mandatory (correlated to `turnRecordId`) before `worker.turn_outcome` or `worker.turn_failed`.
-- Mandatory before `worker.cleanup_completed` when Pi is initialized.
+- Mandatory before `worker.cleanup_completed` when Pi is initialized, except during a planned `recovery_backoff` handoff. The replacement worker reconciles the recorded snapshot digest.
 
 Mandatory upload failures become infrastructure failures. Automatic turns do not upload snapshots. If restoring the saved leaf fails during activation, the worker closes the provisional Pi handle before reporting the failure. Shutdown waits only for work still in progress.
 
@@ -118,7 +118,7 @@ Terminal worker observations trigger idempotent physical unit removal before per
 
 ## Worker IPC
 
-Worker messages use WebSocket (`/internal/workers/connect`) and `@leitwerk-dev/worker-protocol`. Server and worker artifacts must match the protocol API version (`2026-09-16`).
+Worker messages use WebSocket (`/internal/workers/connect`) and `@leitwerk-dev/worker-protocol`. Server and worker artifacts must match the protocol API version (`2026-12-29`).
 
 The IPC handler sends acknowledgements and integration tool results to the connection identified by the incoming process and worker IDs. A replacement worker never receives replies intended for its predecessor. The supervisor handles worker startup and replays accepted starts on reconnect.
 
@@ -126,6 +126,7 @@ The IPC handler sends acknowledgements and integration tool results to the conne
 
 - **`worker.start`**: process state, prepared turn start, non-secret runtime settings, authorized integration-tool schemas, and LLM resource snapshot or model-provider credentials (numbered durable revisions or null-revision generated bootstrap material).
 - **`worker.turn_start_accepted`**: acknowledges worker acceptance and authorizes execution.
+- **`worker.recovery_decision`** authorizes a request, sets a wait, confirms a commit or requires intervention.
 - **`worker.turn_terminal_recorded`**: confirms durable recording of a correlated turn outcome or failure.
 - **`worker.turn_terminal_rejected`** stops replay for a mismatched terminal report. The recipient checks the pending `turnRecordId` before shutting down.
 - **`worker.credential_update_accepted`**: acknowledges compare-and-set provider credential updates.
@@ -147,6 +148,7 @@ The IPC handler sends acknowledgements and integration tool results to the conne
 - **`worker.input_consumed`**: acknowledges delivery of `input.batch` items.
 - **`worker.integration_tool_request` / `worker.integration_tool_cancel`**: invokes or cancels an authorized server-owned integration tool.
 - **`worker.credential_update`**: compare-and-set update for changed durable provider credentials (never emitted for null-revision generated material).
+- **`worker.recovery_request`** records completion or asks to retry an operation on the accepted turn. A repeated request ID identifies the same reservation.
 - **`worker.turn_outcome` / `worker.turn_failed`**: reports correlated terminal result or failure.
 - **`worker.cleanup_started` / `worker.cleanup_completed` / `worker.lifecycle_parked` / `worker.failed`**: reports graceful cleanup stages, parked lifecycle, and worker-level failure.
 

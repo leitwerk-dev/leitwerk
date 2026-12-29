@@ -431,20 +431,12 @@ export interface ProcessEngineLike {
 	): Promise<ProcessEngineResultLike>;
 }
 
-/** @internal */
-export interface AutomaticFailedTurnRetry {
-	/** Process snapshot on which the watcher based its eligibility and budget checks. @internal */
-	expected: ProcessInstance;
-	turnRecordId: string;
-	/** Namespaced budget entries to compare against the snapshot and commit only with a retry. @internal */
-	metadata: Record<string, unknown>;
-}
-
-/** Rechecked under the process lock before applying an integration's decision. @internal */
+/** Conditions the server rechecks before using an observation. @public */
 export interface ProcessObservationGuard {
-	/** @internal */ expected: ProcessInstance;
+	/** Unmodified process snapshot captured before reading the external source. @public */
+	expected: ProcessInstance;
 	/** @internal */ projectsJson?: string;
-	/** Exclusive deadline in milliseconds since the Unix epoch. @internal */
+	/** Exclusive deadline in milliseconds since the Unix epoch. @public */
 	expiresAt?: number;
 }
 
@@ -664,9 +656,11 @@ export interface CurrentTurnFailureEvidence {
 
 /** @public */
 export interface CoreServerSetupDeps {
-	/** Domain facts only. Neither method can start work. @internal */
+	/** Supply evidence for server-managed recovery. Neither method starts work. @public */
 	recoveryEligibility?: {
+		/** Register a read-only check for a process definition. It takes precedence over observations. @public */
 		register(processId: string, check: (process: ProcessInstance) => Promise<boolean>): void;
+		/** Report eligibility for one check of an unaccepted failed start. Expires within 60 seconds. @public */
 		observe(
 			instanceId: string,
 			startId: string,
@@ -685,11 +679,11 @@ export interface CoreServerSetupDeps {
 	inspectCurrentTurnFailure?(instanceId: string): CurrentTurnFailureEvidence | null;
 	/** Inspect a failed bootstrap before the selected turn was accepted. @internal */
 	inspectCurrentStartupFailure?(instanceId: string): CurrentStartupFailureEvidence | null;
-	/** Enumerate current failures without loading process state or prompts. @internal */
+	/** List current unaccepted bootstrap failures for a process definition. @public */
 	listCurrentStartupFailures?(processId: string): Array<{
-		/** @internal */ instanceId: string;
-		/** @internal */ startRecordId: string;
-		/** @internal */ turnId: TurnId;
+		instanceId: string;
+		startRecordId: string;
+		turnId: TurnId;
 	}>;
 	/** @internal */
 	serverBaseUrl: string;

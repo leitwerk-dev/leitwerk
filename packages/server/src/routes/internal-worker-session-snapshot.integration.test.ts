@@ -169,6 +169,18 @@ describe("internal worker session snapshot routes", () => {
 		expect(await sessionSnapshots.readRawSnapshot(process.id)).toBe(second);
 	});
 
+	it("accepts only snapshots produced by the JSONL parser", async () => {
+		const { app, process, token, sessionSnapshots } = await createHarness(2048);
+		const response = await app.inject({
+			method: "PUT",
+			url: `/internal/workers/${process.id}/session-snapshot`,
+			headers: { ...snapshotHeaders({ token }), "content-type": "application/json" },
+			payload: { path: path.join(await createTempRoot(), "ignored"), bytes: 0 },
+		});
+		expect(response.statusCode).toBe(400);
+		expect(await sessionSnapshots.readRawSnapshot(process.id)).toBeNull();
+	});
+
 	it("rejects the WebSocket connect token for snapshot authentication", async () => {
 		const { app, process, connectToken } = await createHarness();
 		const content = `${JSON.stringify({ ok: true })}\n`;

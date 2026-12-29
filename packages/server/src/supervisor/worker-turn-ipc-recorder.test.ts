@@ -19,6 +19,7 @@ function createHarness(
 ) {
 	let status: "running" | "failed" | "succeeded" = "running";
 	const onTurnTerminalRecorded = vi.fn();
+	const onTurnTerminalRejected = vi.fn();
 	const onTurnTerminalRecordingFailed = vi.fn();
 	const recordWorkerFailure = vi.fn(async () => {
 		status = "failed";
@@ -27,9 +28,9 @@ function createHarness(
 	const recorder = createWorkerTurnIpcRecorder(
 		{
 			processes: {} as never,
-			events: { latestByTurnRecordEventType: () => null } as never,
+			events: { latestByTurnRecordEventType: () => ({ data: outcome }) } as never,
 			turnRecords: {
-				getById: () => ({ status: readStatus?.() ?? status }),
+				getById: () => ({ ...outcome, instanceId: "agt_1", status: readStatus?.() ?? status }),
 			} as never,
 			commands: { recordTurnOutcome, recordWorkerFailure } as never,
 			eventIngestor: {
@@ -37,11 +38,12 @@ function createHarness(
 				clearLiveTurnState: vi.fn(),
 			} as never,
 		},
-		{ onTurnTerminalRecorded, onTurnTerminalRecordingFailed },
+		{ onTurnTerminalRecorded, onTurnTerminalRejected, onTurnTerminalRecordingFailed },
 	);
 	return {
 		recorder,
 		recordWorkerFailure,
+		onTurnTerminalRejected,
 		onTurnTerminalRecorded,
 		onTurnTerminalRecordingFailed,
 	};
@@ -53,6 +55,27 @@ async function flushAsyncWork(): Promise<void> {
 }
 
 describe("worker turn IPC recording", () => {
+	it("rejects conflicting results even when another report commits while waiting for the lock", async () => {
+		let committed = false;
+		const harness = createHarness(
+			async () => {
+				committed = true;
+				return { ok: false, code: "stale_turn_record", message: "Already recorded" };
+			},
+			() => (committed ? "succeeded" : "running"),
+		);
+		harness.recorder.recordTurnOutcome("agt_1", "wkr_1", "lease_1", {
+			...outcome,
+			params: { changed: true },
+		});
+		await flushAsyncWork();
+		expect(harness.onTurnTerminalRejected).toHaveBeenCalledOnce();
+		expect(harness.onTurnTerminalRecorded).not.toHaveBeenCalled();
+		expect(harness.recordWorkerFailure).not.toHaveBeenCalled();
+		harness.recorder.recordTurnOutcome("agt_1", "wkr_1", "lease_1", outcome);
+		expect(harness.onTurnTerminalRecorded).toHaveBeenCalledOnce();
+	});
+
 	it("parks and acknowledges when outcome recording is rejected", async () => {
 		const harness = createHarness(async () => ({
 			ok: false as const,

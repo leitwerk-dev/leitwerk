@@ -31,6 +31,7 @@ import {
 	deriveTurnOutcomeSemanticEntryRefPatch,
 	mergeSemanticEntryRefPatchIntoStateJson,
 } from "../../semantic-entry-ref-state.js";
+import { readTurnRecovery } from "../../turn-recovery-history.js";
 import {
 	accept,
 	admitTerminalReport,
@@ -345,35 +346,12 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 		const { start, record } = admission;
 		const { processId } = process;
 		const { turnId, turnRecordId } = input.payload;
-		const completionEvent = deps.events.latestByTurnRecordEventType(
-			process.id,
-			turnRecordId,
-			"turn.completion_recorded",
-		);
-		if (completionEvent) {
-			const resume = deps.events.latestByTurnRecordEventType(
-				process.id,
-				turnRecordId,
-				"recovery.resumed",
+		const recovery = readTurnRecovery(deps.events, process.id, turnRecordId);
+		if (!recovery.acceptsOutcome(input.payload.resultPiEntryId))
+			return reject(
+				"stale_turn_record",
+				"Missing or mismatched completed snapshot, or turn stopped",
 			);
-			const stopped = deps.events.latestByTurnRecordEventType(
-				process.id,
-				turnRecordId,
-				"turn_abort_requested",
-			);
-			if ((stopped?.eventSequence ?? 0) > (resume?.eventSequence ?? 0))
-				return reject("stale_turn_record", "Stopped before acceptance");
-			const persisted = deps.events.latestByTurnRecordEventType(
-				process.id,
-				turnRecordId,
-				"turn.snapshot_committed",
-			);
-			if (
-				persisted?.data.digest !== completionEvent.data.digest ||
-				input.payload.resultPiEntryId !== completionEvent.data.resultPiEntryId
-			)
-				return reject("stale_turn_record", "Snapshot does not match completed outcome");
-		}
 		const leitwerkMetadata = process.metadata?._leitwerk as Record<string, unknown> | undefined;
 		if (
 			leitwerkMetadata?.requiresExternalReceipt === true &&
@@ -441,10 +419,7 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 			definition?.kind === "llm" ? definition.forEach : undefined,
 		);
 		if (failure) return failure;
-		if (
-			completionEvent &&
-			deps.events.latestByTurnRecordEventType(process.id, turnRecordId, "recovery.started")
-		)
+		if (recovery.milestone && recovery.episode.some((e) => e.eventType === "recovery.started"))
 			mutation.event({
 				eventType: "recovery.succeeded",
 				level: "info",

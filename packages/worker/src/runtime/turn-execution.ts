@@ -27,7 +27,7 @@ import { readProcessSemanticEntryRefs } from "../worker-payloads.js";
 import type { ResultImageToolFactory, WorkerRuntimeScheduler } from "./adapters.js";
 import type { PreparedWorkerSession } from "./bootstrap-session.js";
 import { executeLlmTurn } from "./llm-turn-execution.js";
-import { readRecordedOutcome, recordOutcome } from "./recorded-outcome.js";
+import { recordOutcome } from "./recorded-outcome.js";
 import type { RequestRecovery } from "./turn-recovery.js";
 
 export interface AppliedTargetedInput {
@@ -109,9 +109,7 @@ export async function executeSelectedTurn(
 			`Turn '${currentTurnId}' requires a Pi handle`,
 		);
 	}
-	if (input.session.recoveryVersion && piHandle && input.session.startAccepted) {
-		const recorded = readRecordedOutcome(piHandle, input.session, turnRecordId);
-		if (recorded) return recorded;
+	if (selectedTurnType === "llm" && input.session.startAccepted) {
 		if (!input.requestRecovery) throw new Error("Recovery authority unavailable");
 		await input.requestRecovery({ operation: "inference", turnRecordId });
 	}
@@ -277,7 +275,7 @@ export async function executeSelectedTurn(
 				}
 			}
 			const completed = await executeLlmTurn({
-				recoveryInputs: input.session.recoveryVersion ? appliedTargetedInputs : undefined,
+				recoveryInputs: appliedTargetedInputs,
 				ctx,
 				...(turnDef.prepare ? { prepared } : {}),
 				piHandle,
@@ -377,7 +375,7 @@ export async function executeSelectedTurn(
 					: `Selected turn '${currentTurnId}' returned without an outcome or park`,
 			);
 		}
-		if (input.session.recoveryVersion && piHandle) recordOutcome(piHandle, input.session, terminal);
+		if (selectedTurnType === "llm" && piHandle) recordOutcome(piHandle, input.session, terminal);
 		return terminal;
 	} catch (error) {
 		const failedProgressReport = latestProgressReport as TurnProgressReport | null;

@@ -56,9 +56,9 @@ export function resolveRootEntryId(input: {
 /** @internal */
 export function resolveRootEntryIdFromHandle(
 	piHandle: Pick<PiTreeHandle, "getLeafId" | "getBranch" | "getTree">,
+	leafId = piHandle.getLeafId(),
 ): string | null {
-	const currentLeafId = piHandle.getLeafId();
-	const currentBranch = piHandle.getBranch(currentLeafId ?? undefined);
+	const currentBranch = leafId ? piHandle.getBranch(leafId) : [];
 	const topLevelNodes = piHandle.getTree();
 	return resolveRootEntryId({ currentBranch, topLevelNodes });
 }

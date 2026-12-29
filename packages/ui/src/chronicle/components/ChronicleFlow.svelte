@@ -310,8 +310,6 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 	{#if detail.automaticRecovery}
 		{@const retry = detail.automaticRecovery}
 		<p role="status">Recovering {retry.operation} · Attempt {retry.attempt} of {retry.limit}{#if retry.nextAt} · Scheduled for {new Date(retry.nextAt).toLocaleTimeString()}{/if}</p>
-	{:else if detail.recoveryExpiresAt}
-		<p role="status">Saved work is eligible for cleanup after {new Date(detail.recoveryExpiresAt).toLocaleString()}.</p>
 	{/if}
 	{#if detail.startup}<ChronicleStartupHistory startup={detail.startup} />{/if}
 	{#if actionsController.actionConfirmation && (recovery || startupRecovery || processError)}

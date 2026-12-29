@@ -18,7 +18,7 @@ import {
 	type TurnStartRecord,
 	type WorkerLease,
 } from "@leitwerk-dev/domain";
-import { parseDurationMs, parseStructuralProcessState } from "@leitwerk-dev/process-sdk";
+import { parseStructuralProcessState } from "@leitwerk-dev/process-sdk";
 import {
 	buildActiveTimelineTurnSummary,
 	buildUsageSnapshotsByTurnRecordId,
@@ -1191,14 +1191,6 @@ export class ProcessUiSnapshotAssembler {
 								: null,
 					}
 				: undefined;
-		const expires =
-			process.closedAt && process.lifecycleStatus === "error"
-				? Date.parse(process.closedAt) +
-					parseDurationMs(
-						this.deps.config?.workers?.cleanup?.error_process_retention ?? "",
-						Infinity,
-					)
-				: Infinity;
 		const projections = buildProcessUiSnapshotProjections({
 			process,
 			turnStarts: this.deps.turnStarts,
@@ -1252,9 +1244,6 @@ export class ProcessUiSnapshotAssembler {
 		return {
 			...projections,
 			...(automaticRecovery ? { automaticRecovery } : {}),
-			...(Number.isFinite(expires) && projections.recovery?.resumePersistence
-				? { recoveryExpiresAt: new Date(expires).toISOString() }
-				: {}),
 			timeline: {
 				...projections.timeline,
 				turns: navigation.turns,

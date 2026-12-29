@@ -366,6 +366,28 @@ describe("turn outcomes", () => {
 		});
 	});
 
+	it("requires the completion and matching snapshot for recovery-enabled LLM turns", async () => {
+		const { deps, id, submit } = fixture(createTicketFixture(), "address_review");
+		const resultPiEntryId = "result";
+		const report = () =>
+			submit("comments_addressed", { summary: "Addressed comments" }, { resultPiEntryId });
+		const record = (eventType: string, digest?: string) =>
+			deps.events.create({
+				instanceId: id,
+				eventType,
+				data: { turnRecordId: "attempt", resultPiEntryId, digest },
+			});
+		record("turn.recovery_enabled");
+		expect(await report()).toMatchObject({ ok: false, code: "stale_turn_record" });
+		record("turn.completion_recorded", "a".repeat(64));
+		expect(await report()).toMatchObject({ ok: false, code: "stale_turn_record" });
+		record("turn.snapshot_committed", "b".repeat(64));
+		expect(await report()).toMatchObject({ ok: false, code: "stale_turn_record" });
+		expect(deps.turnRecords.getById("attempt")?.status).toBe("running");
+		record("turn.snapshot_committed", "a".repeat(64));
+		expect(await report()).toMatchObject({ ok: true });
+	});
+
 	it("reopens SQLite during snapshot backoff and reconciles a lost terminal reply without a second transition", async ({
 		onTestFinished,
 	}) => {

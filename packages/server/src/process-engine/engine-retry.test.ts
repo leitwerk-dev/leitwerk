@@ -2,6 +2,7 @@ import { ADMIN_ACTOR } from "@leitwerk-dev/domain";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createExtensionHost } from "../extensions/extension-host.js";
 import { createProcessOperationCoordinator } from "../process-operation-coordinator.js";
+import { createStartupRecovery } from "../supervisor/startup-recovery.js";
 import { createFakeWorkerSupervisor } from "../test-helpers/fake-worker-supervisor.js";
 import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
 import {
@@ -147,58 +148,90 @@ describe("generic process retry", () => {
 	});
 });
 
-describe("automatic accepted-turn recovery", () => {
-	it("rejects an unaccepted failed start without spending the caller's budget", async () => {
-		const s = setup();
-		const expected = s.currentProcess();
-		expect(
-			await s.engine.retryFailedTurnAutomatically(s.process.id, {
-				expected,
-				turnRecordId: s.start.proposedTurnRecordId,
-				metadata: { watcherRetryCount: 1 },
-			}),
-		).toMatchObject({ ok: false, code: "retry_target_missing" });
-		expect(s.currentStart().id).toBe(s.start.id);
-		expect(s.deps.processes.getById(s.process.id)?.metadata?.watcherRetryCount).toBeUndefined();
-		expect(s.supervisor.spawnCalls).toEqual([]);
-	});
-
-	it("checks the failed record and commits the budget with one replacement start", async () => {
-		const s = setup();
-		const failed = s.deps.turnRecords.create({
-			instanceId: s.process.id,
-			turnId: "assess",
-			turnType: "automatic",
-			status: "failed",
-		});
-		const prior = s.currentProcess();
-		const retry = (turnRecordId: string, expected = prior) =>
-			s.engine.retryFailedTurnAutomatically(s.process.id, {
-				expected,
-				turnRecordId,
-				metadata: { watcherRetryCount: Number(expected.metadata?.watcherRetryCount ?? 0) + 1 },
-			});
-		expect(await retry("replaced-turn-record")).toMatchObject({
-			ok: false,
-			code: "retry_target_missing",
-		});
-		expect(s.deps.processes.getById(s.process.id)?.metadata?.watcherRetryCount).toBeUndefined();
-		s.deps.processes.update(s.process.id, { metadata: { watcherRetryCount: 1 } });
-		expect(await retry(failed.id)).toMatchObject({ ok: false, code: "retry_target_missing" });
-		expect(s.currentProcess().metadata?.watcherRetryCount).toBe(1);
-		const current = s.currentProcess();
-		const results = await Promise.all([retry(failed.id, current), retry(failed.id, current)]);
-		expect(results.filter(({ ok }) => ok)).toHaveLength(1);
-		expect(s.currentStart()).toMatchObject({ startKind: "retry", recoveryTurnRecordId: failed.id });
-		expect(s.currentProcess().metadata?.watcherRetryCount).toBe(2);
-		expect(s.deps.turnRecords.listByInstance(s.process.id)).toHaveLength(1);
-		expect(s.supervisor.spawnCalls).toEqual([s.process.id]);
-	});
-});
-
 afterEach(() => vi.useRealTimers());
 
 describe("automatic startup recovery", () => {
+	it("rechecks registered eligibility when a failed startup becomes due", async () => {
+		vi.useFakeTimers();
+		const s = setup();
+		const recovery = createStartupRecovery(s.deps, s.engine);
+		let eligible = true;
+		expect(recovery.relevant(s.currentProcess())).toBeUndefined();
+		recovery.eligibility.register(s.process.processId, async () => eligible);
+		recovery.tick();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.currentStart().state.automaticRetry?.nextRetryAt).toEqual(expect.any(String));
+		vi.advanceTimersByTime(10_000);
+		eligible = false;
+		recovery.tick();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.supervisor.spawnCalls).toEqual([]);
+		eligible = true;
+		recovery.tick();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.supervisor.spawnCalls).toEqual([s.process.id]);
+	});
+
+	it("does not fall back to an observation when the registered check rejects", async () => {
+		vi.useFakeTimers();
+		const s = setup();
+		const recovery = createStartupRecovery(s.deps, s.engine);
+		vi.advanceTimersByTime(10_000);
+		recovery.eligibility.register(s.process.processId, async () => {
+			throw new Error("Source unavailable");
+		});
+		recovery.eligibility.observe(s.process.id, s.start.id, {
+			observation: { expected: s.currentProcess() },
+		});
+		recovery.tick();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.currentStart().id).toBe(s.start.id);
+		expect(s.supervisor.spawnCalls).toEqual([]);
+		await expect(recovery.relevant(s.currentProcess())).rejects.toThrow("Source unavailable");
+	});
+
+	it("requires fresh eligibility after a rejected retry even when the model recovers", async () => {
+		vi.useFakeTimers();
+		const s = setup();
+		vi.advanceTimersByTime(10_000);
+		const recovery = createStartupRecovery(s.deps, s.engine);
+		const observe = () =>
+			recovery.eligibility.observe(s.process.id, s.start.id, {
+				observation: { expected: s.currentProcess() },
+			});
+		vi.spyOn(s.engine, "retryStartupAutomatically").mockResolvedValueOnce({
+			ok: false,
+			code: "model_unavailable",
+			message: "Model unavailable",
+		});
+		observe();
+		recovery.tick();
+		await vi.advanceTimersByTimeAsync(5000);
+		recovery.tick();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.supervisor.spawnCalls).toEqual([]);
+		observe();
+		recovery.tick();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.supervisor.spawnCalls).toEqual([s.process.id]);
+	});
+
+	it("does not use a pre-deadline observation to launch after the source stops reporting eligibility", async () => {
+		vi.useFakeTimers();
+		const s = setup();
+		const recovery = createStartupRecovery(s.deps, s.engine);
+		recovery.eligibility.observe(s.process.id, s.start.id, {
+			observation: { expected: s.currentProcess() },
+		});
+		recovery.tick();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.currentStart().state.automaticRetry?.nextRetryAt).toEqual(expect.any(String));
+		vi.advanceTimersByTime(10_000);
+		recovery.tick();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.supervisor.spawnCalls).toEqual([]);
+	});
+
 	it("does not reserve a retry when the observation expires in the process queue", async () => {
 		vi.useFakeTimers();
 		const s = setup();

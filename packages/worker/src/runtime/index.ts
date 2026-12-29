@@ -258,7 +258,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 					.runTurn((signal) =>
 						executeSelectedTurn({
 							session: command.session,
-							requestRecovery: command.session.recoveryVersion ? recovery.request : undefined,
+							requestRecovery: command.session.kind === "llm" ? recovery.request : undefined,
 							requestQuestions: (request) => questionBridge.request(request),
 							integrationTools: [
 								...integrationToolBridge.createTools(
@@ -346,7 +346,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 						command.treeFile,
 						command.point,
 						command,
-						state.session?.recoveryVersion ? recovery.request : undefined,
+						state.session?.kind === "llm" ? recovery.request : undefined,
 					)
 					.then(() =>
 						complete({
@@ -464,7 +464,6 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			recovery.handle(message.payload);
 			return;
 		}
-		if (message.type === "worker.stop" || message.type === "worker.abort_turn") recovery.stop();
 		if (message.type === "worker.integration_tool_result") {
 			integrationToolBridge.handle(message);
 			return;
@@ -474,11 +473,16 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			return;
 		}
 		if (message.type === "worker.abort_turn") {
+			if (state.phase.kind === "init" || state.phase.kind === "waiting_for_start") return;
+			recovery.stop();
 			if (!resources.abortActiveTurn()) void resources.abortTurn();
 			dispatch({ kind: "operator_abort_observed" });
 			return;
 		}
-		if (message.type === "worker.stop") resources.abortToolPreparation();
+		if (message.type === "worker.stop") {
+			recovery.stop();
+			resources.abortToolPreparation();
+		}
 		dispatch({ kind: "server_message", message });
 	};
 

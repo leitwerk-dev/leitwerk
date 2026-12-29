@@ -1239,7 +1239,6 @@ export interface ProcessDetailUiSnapshotResponseBody {
 	/** @internal */
 	recovery: CurrentTurnRecoverySummary | null;
 	automaticRecovery?: { operation: string; attempt: number; limit: number; nextAt: string | null };
-	recoveryExpiresAt?: string;
 	/** Authoritative startup history and current remediation. @internal */
 	startup: ProcessStartupSummary;
 	/** Compatibility alias for startup.recovery. @internal */

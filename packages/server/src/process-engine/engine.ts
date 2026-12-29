@@ -140,10 +140,6 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 			return run(RetryFailedTurn, { instanceId, ...opts });
 		},
 
-		retryFailedTurnAutomatically(instanceId, automatic) {
-			return run(RetryFailedTurn, { instanceId, automatic });
-		},
-
 		retryStartup(instanceId, startRecordId, opts) {
 			return run(RetryStartup, { instanceId, startRecordId, ...opts });
 		},

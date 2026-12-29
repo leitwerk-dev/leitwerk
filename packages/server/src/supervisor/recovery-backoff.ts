@@ -1,8 +1,10 @@
 import type { RepositoryBundle } from "../db/repositories.js";
+import { readTurnRecovery } from "../turn-recovery-history.js";
 import type { WorkerSupervisor } from "./worker-supervisor.js";
 
 // Only release at a publication barrier: Pi has finished, its tree is durable,
 // and the server has the exact digest needed to reconcile the replacement.
+/** @internal */
 export function createRecoveryBackoff(
 	repos: Pick<RepositoryBundle, "processes" | "turnRecords" | "events">,
 	supervisor: () => Pick<WorkerSupervisor, "getWorker" | "stopWorker" | "spawnWorker">,
@@ -22,16 +24,11 @@ export function createRecoveryBackoff(
 			record.instanceId !== id
 		)
 			return;
-		const last = repos.events
-			.listByInstanceTurnRecordEventTypes(id, turnRecordId, [
-				"recovery.scheduled",
-				"recovery.started",
-				"recovery.resumed",
-				"recovery.blocked",
-				"recovery.exhausted",
-				"turn_abort_requested",
-			])
-			.at(-1);
+		const { episode, stopped, blocked } = readTurnRecovery(repos.events, id, turnRecordId);
+		if (stopped || blocked) return;
+		const last = episode.findLast(
+			(e) => e.eventType === "recovery.scheduled" || e.eventType === "recovery.started",
+		);
 		if (
 			last?.eventType !== "recovery.scheduled" ||
 			!["snapshot", "terminal"].includes(String(last.data.operation))

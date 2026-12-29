@@ -124,6 +124,7 @@ export function createWorkerSessionSnapshotExchange(input: {
 	};
 }
 
+/** @internal */
 export class SnapshotUploadError extends Error {
 	constructor(
 		readonly status: number,

@@ -18,11 +18,15 @@ import {
 	StubPiTreeHandleFactory,
 } from "@leitwerk-dev/test-support/worker-testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { executeLogicalPromptPlan } from "./logical-prompt-runner.js";
 import {
 	SdkPiTreeHandle,
 	TERMINAL_ACKNOWLEDGEMENT_INSTRUCTION,
 	translateAgentSessionEventEnvelope,
 } from "./pi-adapter.js";
+import { createTestLlmTurn } from "./test-helpers/llm-turn.js";
+import { createManualWorkerRuntimeScheduler } from "./test-helpers/manual-scheduler.test-helper.js";
+import { createTurnOutcomeToolSession } from "./turn-outcome-tool-session.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -1995,6 +1999,61 @@ describe("SdkPiTreeHandle", () => {
 		expect(activeToolsDuringCompactionContinue).toEqual(["read", "done"]);
 		expect(harness.getActiveToolNames()).toEqual(["read"]);
 		expect(harness.session.waitForIdle).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		["OpenAI API error (503): Service unavailable", 503],
+		["429: Too many requests", 429],
+		["Connection error.: read ECONNRESET", undefined],
+		["429: insufficient_quota", null],
+		["400: invalid schema at offset 503", null],
+		["Invalid tool schema", null],
+	] as const)("checks recovery before continuing a Pi assistant error %s", async (errorMessage, status) => {
+		const turnDef = createTestLlmTurn();
+		const requestInference = vi.fn(async () => {});
+		const harness = createFakeSdkHandle({
+			customMessageImpl: () => {
+				const failure = {
+					...messageEntry("error", "user-1"),
+					message: { role: "assistant", content: [], stopReason: "error", errorMessage },
+				};
+				harness.setEntries([messageEntry("user-1", null), failure]);
+				harness.setLeafId("error");
+			},
+			userMessageImpl: () => {
+				expect(requestInference).toHaveBeenCalledExactlyOnceWith(status);
+				harness.setEntries([
+					...harness.sessionManager.getEntries(),
+					messageEntry("user-2", "error"),
+					messageEntry("success", "user-2"),
+				]);
+				harness.setLeafId("success");
+			},
+		});
+		const attempt = executeLogicalPromptPlan({
+			plan: {
+				continueUserPrompt: "Create a plan",
+				identifiedPrompt: { kind: "turn_prompt", startRecordId: "start", purpose: "kickoff" },
+			},
+			turnId: "plan",
+			turnRecordId: "record",
+			piHandle: harness.handle,
+			turnDef,
+			toolSession: createTurnOutcomeToolSession({ turnId: "plan", turnDef }),
+			scheduler: createManualWorkerRuntimeScheduler(),
+			requestInference,
+			reportFailedTurn: async (_, reason) => {
+				throw new Error(reason);
+			},
+		});
+		if (status === null) {
+			await expect(attempt).rejects.toThrow(errorMessage);
+			expect(requestInference).not.toHaveBeenCalled();
+		} else {
+			await expect(attempt).resolves.toMatchObject({ promptResult: { resultEntryId: "success" } });
+			expect(harness.session.sendCustomMessage).toHaveBeenCalledOnce();
+			expect(harness.session.sendUserMessage).toHaveBeenCalledOnce();
+		}
 	});
 
 	it("rejects prompts when Pi records an assistant stopReason error", async () => {

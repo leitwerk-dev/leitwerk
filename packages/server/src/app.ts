@@ -1069,18 +1069,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 					volume: runnerRuntime.volume,
 					processes: [process],
 					now: new Date(),
-					policy:
-						process.lifecycleStatus === "aborted" &&
-						baseDeps.events.listByInstanceEventTypes(
-							instanceId,
-							["turn.completion_recorded", "turn_outcome_recorded"],
-							1,
-						)[0]?.eventType === "turn.completion_recorded"
-							? {
-									...volumeRetentionPolicy,
-									abortedProcessRetention: retentionPolicy.errorProcessRetention,
-								}
-							: volumeRetentionPolicy,
+					policy: volumeRetentionPolicy,
 					reclaimTerminalBackingStorage: reclaimTerminalStorage,
 				});
 			});

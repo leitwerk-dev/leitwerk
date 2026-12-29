@@ -47,6 +47,8 @@ sequenceDiagram
     I->>W: worker.turn_terminal_recorded
 ```
 
+Every new LLM turn uses the recovery protocol. Automatic turns do not participate.
+
 Pi stores the validated parameters, presentation and turn identity in the successful outcome tool's result details, outside the model-facing response. If the worker dies before the final session marker, the replacement matches the tool call on its branch and uses the result or its terminal acknowledgement as the result entry. It never reruns validation. Incomplete or conflicting evidence requires intervention.
 
 The completion milestone contains no outcome payload. A replacement worker reads the validated result from the retained Pi session, verifies its start, turn, branch and result entry, then reconciles the snapshot digest. A matching receipt skips retransmission. A missing or conflicting result after completion blocks inference. The server accepts the outcome only after matching the mandatory snapshot. A repeated matching terminal report returns the recorded decision.

@@ -32,7 +32,6 @@ import type { WorkerRuntimeSettings } from "./settings.js";
 import { type RequestRecovery, snapshotDigest } from "./turn-recovery.js";
 
 interface PreparedSessionBase {
-	recoveryVersion?: 1;
 	outcomeContract?: Record<string, unknown>;
 	scopedSettings?: import("@leitwerk-dev/domain").ScopedSettingsSnapshot;
 	processSnapshot: ProcessInstance;
@@ -103,7 +102,6 @@ function prepareSession(
 		);
 	}
 	const base = {
-		recoveryVersion: payload.recoveryVersion,
 		outcomeContract:
 			turnStartState.start?.kind === "llm" ? turnStartState.start.outcomeContract : undefined,
 		processSnapshot: bootstrapped.processSnapshot,
@@ -208,7 +206,7 @@ export class WorkerLiveResources {
 				resolveWorkerProcess: this.deps.resolveWorkerProcess,
 			});
 			const session = prepareSession(bootstrapped, settings);
-			if (session.kind === "llm" && session.recoveryVersion && session.startAccepted)
+			if (session.kind === "llm" && session.startAccepted)
 				session.recordedOutcome = await readRetainedOutcome(session);
 			this.#provisional.set(session.startRecordId, bootstrapped);
 			return {

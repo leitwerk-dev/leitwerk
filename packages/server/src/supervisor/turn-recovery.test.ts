@@ -79,6 +79,15 @@ describe("persistent recovery authorization", () => {
 		expect(decide("inference", "interrupted", 30000).decision).toBe("allow");
 		expect(decide("inference", "replaced", 30001).reason).toBe("budget_exhausted");
 	});
+	it("parks an unrepresentable retry deadline without scheduling an unwakeable turn", () => {
+		const { decide, history } = setup();
+		decide("completion", "done");
+		expect(decide("snapshot", "delayed", 0, { status: 429, retryAfterMs: 1e17 })).toMatchObject({
+			decision: "park",
+			reason: "invalid_deadline",
+		});
+		expect(history().some((e) => e.eventType === "recovery.scheduled")).toBe(false);
+	});
 	it("honors provider deadlines, Stop and explicit operator resumption", () => {
 		const { decide, event } = setup();
 		decide("completion", "done");

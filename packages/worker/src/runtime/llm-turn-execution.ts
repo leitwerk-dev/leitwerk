@@ -110,7 +110,7 @@ export interface LlmTurnExecutorCallbacks {
 export async function executeLlmTurn<TOutcome extends string>(input: {
 	ctx: WorkerProcessContext;
 	prepared?: unknown;
-	recoveryInputs?: readonly AppliedTargetedInput[];
+	recoveryInputs: readonly AppliedTargetedInput[];
 	piHandle: PiTreeHandle;
 	turnDef: LlmTurnDefinition<TOutcome, unknown, unknown>;
 	turnId: string;
@@ -169,34 +169,36 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		turnId,
 		turnRecordId,
 		turnDef: input.turnDef,
-		recoveryEvidence: input.recoveryInputs
-			? (selection, state, toolCallId) => {
-					const behavior = input.turnDef.turnResultMarkdown;
-					const presentation = finalizeTurnResultMarkdown({ behavior, state });
-					return {
-						instanceId: input.ctx.process.id,
-						startRecordId,
-						toolCallId,
-						incomplete: Boolean(presentation.errorMessage) || behavior?.mode === "assistant_output",
-						result: {
-							kind: "outcome",
-							turnId,
-							...selection,
-							appliedTargetedInputs: input.recoveryInputs ?? [],
-							meta: {
-								turnRecordId,
-								turnType,
-								pathType,
-								forkPiEntryId: treePlan.forkPiEntryId,
-								resultPiEntryId: null,
-								rootEntryId: rootEntryId ?? resolveRootEntryIdFromHandle(activePiHandle),
-								turnResultMarkdown: presentation.markdown,
-								resultSummary: state.resultSummary,
-							},
-						} satisfies RecordedOutcome,
-					};
-				}
-			: undefined,
+		recoveryEvidence(selection, state, toolCallId) {
+			const behavior = input.turnDef.turnResultMarkdown;
+			const presentation = finalizeTurnResultMarkdown({ behavior, state });
+			return {
+				instanceId: input.ctx.process.id,
+				startRecordId,
+				toolCallId,
+				incomplete: Boolean(presentation.errorMessage) || behavior?.mode === "assistant_output",
+				result: {
+					kind: "outcome",
+					turnId,
+					...selection,
+					appliedTargetedInputs: input.recoveryInputs,
+					meta: {
+						turnRecordId,
+						turnType,
+						pathType,
+						forkPiEntryId: treePlan.forkPiEntryId,
+						resultPiEntryId: null,
+						// Match the branch that will be active after restoreHandleAfterTurn.
+						rootEntryId: resolveRootEntryIdFromHandle(
+							activePiHandle,
+							treePlan.restorePrimaryLeafAfterTurn ? treePlan.savedPrimaryLeafId : undefined,
+						),
+						turnResultMarkdown: presentation.markdown,
+						resultSummary: state.resultSummary,
+					},
+				} satisfies RecordedOutcome,
+			};
+		},
 		questionsEnabled: input.turnDef.resolveAskQuestions?.({
 			...input.ctx,
 			prepared: input.prepared,

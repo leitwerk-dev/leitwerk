@@ -331,7 +331,6 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 				...contextSnapshot,
 				workerLeaseId: lease.id,
 				turnStart: start,
-				...(start.turnType === "llm" ? { recoveryVersion: 1 as const } : {}),
 				...(start.state.kind === "accepted" ? { acceptedPreparedStart } : {}),
 				pendingInputs,
 				treePaths: {

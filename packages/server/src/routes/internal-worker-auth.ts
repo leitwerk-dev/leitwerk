@@ -15,7 +15,7 @@ export function authenticateActiveWorker(input: {
 	workerIdHeader: string;
 	leases: Pick<RepositoryBundle, "leases">["leases"];
 	operation: string;
-}): { workerId: string } | null {
+}) {
 	if (!isSafeSessionInstanceId(input.instanceId)) {
 		input.reply.code(400).send({ error: "Invalid process instance id" });
 		return null;
@@ -40,5 +40,5 @@ export function authenticateActiveWorker(input: {
 		input.reply.code(403).send({ error: `Invalid worker ${input.operation} token` });
 		return null;
 	}
-	return { workerId };
+	return { workerId, leaseId: lease.id, state: lease.state };
 }

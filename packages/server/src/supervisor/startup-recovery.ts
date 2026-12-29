@@ -6,6 +6,7 @@ import { automaticStartupRecovery, startupRetryState } from "../startup-retry-po
 
 // Integration observations are short-lived facts, never durable retry permissions.
 // Only the supervisor tick can reserve a start, through the engine's process lock.
+/** @internal */
 export function createStartupRecovery(
 	repos: Pick<RepositoryBundle, "processes" | "turnStarts" | "events">,
 	commands: Pick<ProcessEngine, "retryStartupAutomatically">,
@@ -35,27 +36,32 @@ export function createStartupRecovery(
 			});
 		},
 	};
-	async function check(process: ProcessInstance) {
-		const id = process.id;
+	async function check(id: string) {
+		// Waiting or failed preparation requires a fresh source observation.
+		let observation = observations.get(id);
+		observations.delete(id);
+		const process = repos.processes.getById(id);
+		if (process?.lifecycleStatus !== "error" || process.currentExecution?.kind !== "worker_start")
+			return;
+		const validator = checks.get(process.processId);
 		if (
-			running.has(id) ||
-			process.lifecycleStatus !== "error" ||
-			process.currentExecution?.kind !== "worker_start"
+			!validator &&
+			(!observation ||
+				observation.expected.currentExecution?.id !== process.currentExecution.id ||
+				(observation.expiresAt ?? 0) <= Date.now())
 		)
 			return;
 		const start = repos.turnStarts.getById(process.currentExecution.id);
 		if (!start || start.state.kind !== "bootstrap_failed") return;
-		const retry = startupRetryState(
-			start,
-			repos.turnStarts.listByInstance(id),
-			repos.events.listByInstanceEventTypes(id, ["startup_retry_scheduled"], -1),
-		);
+		const retry =
+			start.state.automaticRetry ??
+			startupRetryState(
+				start,
+				repos.turnStarts.listByInstance(id),
+				repos.events.listByInstanceEventTypes(id, ["startup_retry_scheduled"], -1),
+			);
 		const summary = automaticStartupRecovery(start, retry);
 		if (summary.status !== "ready" && (summary.status !== "waiting" || retry.nextRetryAt)) return;
-		const validator = checks.get(process.processId);
-		let observation = observations.get(id);
-		if (!validator && (!observation || observation.expected.currentExecution?.id !== start.id))
-			return;
 		running.add(id);
 		try {
 			if (validator) {
@@ -69,23 +75,21 @@ export function createStartupRecovery(
 	}
 	return {
 		eligibility,
-		async relevant(process: ProcessInstance) {
-			return (await checks.get(process.processId)?.(process)) ?? true;
+		relevant(process: ProcessInstance): Promise<boolean> | undefined {
+			const validator = checks.get(process.processId);
+			if (validator) return Promise.resolve().then(() => validator(process));
 		},
 		tick() {
-			for (const [id, value] of observations)
-				if ((value.expiresAt ?? 0) <= Date.now()) observations.delete(id);
 			const ids = new Set(observations.keys());
 			for (const processId of checks.keys()) {
 				for (const candidate of repos.turnStarts.listCurrentBootstrapFailures(processId))
 					ids.add(candidate.instanceId);
 			}
 			for (const id of ids) {
-				const process = repos.processes.getById(id);
-				if (process)
-					void check(process).catch(() => {
-						/* A failed read never authorizes a launch. */
-					});
+				if (running.has(id)) continue;
+				void check(id).catch(() => {
+					/* A failed read never authorizes a launch. */
+				});
 			}
 		},
 	};

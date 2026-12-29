@@ -38,6 +38,7 @@ import {
 
 // Keep recovery metadata out of the model-facing tool response.
 const validated = new WeakMap<object, unknown>();
+/** @internal */
 export function persistentToolDetails(result: unknown) {
 	return result && typeof result === "object" && validated.has(result)
 		? { ...result, leitwerkOutcome: validated.get(result) }

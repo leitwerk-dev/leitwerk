@@ -1,3 +1,4 @@
+import { readTurnRecovery } from "../../turn-recovery-history.js";
 import { accept, type OperationSpec } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { selectedTurnRequiresWorker } from "../transitions.js";
@@ -74,26 +75,15 @@ export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 				process.lifecycleStatus === "active" &&
 				(!reportedLease || !activeLease || activeLease.id === reportedLease.id)
 			) {
-				const history = deps.events.listByInstanceTurnRecordEventTypes(process.id, record.id, [
-					"recovery.resumed",
-					"recovery.replacing_worker",
-					"turn.recovery_enabled",
-					"turn_abort_requested",
-					"recovery.blocked",
-					"recovery.exhausted",
-				]);
-				const episode = history.slice(
-					history.findLastIndex((e) => e.eventType === "recovery.resumed") + 1,
+				const recovery = readTurnRecovery(deps.events, process.id, record.id);
+				const replacements = recovery.episode.filter(
+					(e) => e.eventType === "recovery.replacing_worker",
 				);
-				const replacements = episode.filter((e) => e.eventType === "recovery.replacing_worker");
 				if (
-					history.some((e) => e.eventType === "turn.recovery_enabled") &&
+					recovery.enabled &&
+					!recovery.stopped &&
+					!recovery.blocked &&
 					replacements.length < 3 &&
-					!episode.some((e) =>
-						["turn_abort_requested", "recovery.blocked", "recovery.exhausted"].includes(
-							e.eventType,
-						),
-					) &&
 					!replacements.some((e) => e.data.leaseId === reportedLease?.id)
 				) {
 					mutation.event({

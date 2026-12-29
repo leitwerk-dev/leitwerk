@@ -9,8 +9,8 @@ import {
 	type TurnStartRecordState,
 } from "@leitwerk-dev/domain";
 
-/** @internal */
 const startupDelays = [5000, 30000, 120000];
+/** @internal */
 export const MAX_STARTUP_STARTS = startupDelays.length + 1;
 
 const legacy = { kind: "inherited", source: "legacy_persisted" } as const;

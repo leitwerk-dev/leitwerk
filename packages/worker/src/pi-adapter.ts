@@ -497,15 +497,27 @@ function findFinalAssistantMarkdown(entries: readonly PiTreeEntry[]): string | n
 	return null;
 }
 
-function findFinalAssistantPromptError(entries: readonly PiTreeEntry[]): Error | null {
-	for (let index = entries.length - 1; index >= 0; index -= 1) {
-		const entry = entries[index];
-		if (!isAssistantEntry(entry)) {
-			continue;
-		}
-		return extractAssistantPromptError(entry);
-	}
-	return null;
+async function findFinalAssistantPromptError(
+	entries: readonly PiTreeEntry[],
+): Promise<Error | null> {
+	const entry = entries.findLast(isAssistantEntry);
+	if (!entry) return null;
+	const error = extractAssistantPromptError(entry);
+	if (!error) return null;
+
+	// Pi flattens provider failures into errorMessage. Respect its quota exclusions
+	// and only recover status prefixes and socket codes in known transport formats.
+	const { isRetryableAssistantError } = await import("@earendil-works/pi-ai");
+	if (!isRetryableAssistantError(entry.message as AssistantMessage)) return error;
+	const status =
+		/^(?:HTTP )?(\d{3})(?=[:\s]|$)/.exec(error.message)?.[1] ??
+		/^[\w.-]+ API error \((\d{3})\):/.exec(error.message)?.[1];
+	if (status) return Object.assign(error, { status: Number(status) });
+	const code =
+		/^(?:(?:Connection error\.?|fetch failed): )?(?:(?:read|write|connect|getaddrinfo) )?(E[A-Z_]+)\b/.exec(
+			error.message,
+		)?.[1];
+	return code ? Object.assign(error, { code }) : error;
 }
 
 const TERMINAL_ACKNOWLEDGEMENT_CLEANUP_TIMEOUT_MS = 1_000;
@@ -1259,11 +1271,6 @@ export class SdkPiTreeHandle implements PiTreeHandle {
 		return this.session.sessionManager.getEntry(id) as PiTreeEntry | undefined;
 	}
 
-	/** @internal */
-	recoveryEntries() {
-		return this.session.sessionManager.getEntries();
-	}
-
 	/** Keep recovery metadata out of model context and off the visible branch. */
 	appendRecoveryEntry(key: string, data: unknown): void {
 		const manager = this.session.sessionManager;
@@ -1580,7 +1587,7 @@ export class SdkPiTreeHandle implements PiTreeHandle {
 		const branchCreatedEntries = createdEntries.filter((entry) =>
 			resultBranchEntryIds.has(entry.id),
 		);
-		const promptError = findFinalAssistantPromptError(branchCreatedEntries);
+		const promptError = await findFinalAssistantPromptError(branchCreatedEntries);
 		if (promptError && terminalAcknowledgement?.state() !== "acknowledgement_failed_ignored") {
 			throw promptError;
 		}

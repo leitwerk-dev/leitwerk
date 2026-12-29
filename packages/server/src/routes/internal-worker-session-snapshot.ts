@@ -10,7 +10,7 @@ import {
 	WORKER_SESSION_SNAPSHOT_TURN_RECORD_ID_HEADER,
 	WORKER_SESSION_SNAPSHOT_WORKER_ID_HEADER,
 } from "@leitwerk-dev/worker-protocol";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { resolveCurrentExecutionTurnRecordId } from "../process-execution.js";
 import type { ProcessSessionSnapshotStore } from "../process-session-store.js";
@@ -19,10 +19,13 @@ import { authenticateActiveWorker, headerValue } from "./internal-worker-auth.js
 
 const DEFAULT_SESSION_SNAPSHOT_BODY_LIMIT_BYTES = 128 * 1024 * 1024;
 
-interface ParsedSnapshotBody {
-	digest: string;
-	bytes: number;
-	path: string;
+// Only files created by the snapshot parser belong to this request.
+class ParsedSnapshotBody {
+	constructor(
+		readonly path: string,
+		readonly bytes: number,
+		readonly digest: string,
+	) {}
 }
 
 function validateJsonLine(line: string, lineNumber: number): void {
@@ -69,7 +72,7 @@ async function streamSnapshotToTempFile(
 		}
 		pendingLine += decoder.end();
 		validateJsonLine(pendingLine, lineNumber);
-		return { path: file, bytes, digest: digest.digest("hex") };
+		return new ParsedSnapshotBody(file, bytes, digest.digest("hex"));
 	} catch (error) {
 		await rm(dir, { recursive: true, force: true });
 		throw error;
@@ -87,53 +90,17 @@ function registerSnapshotContentTypeParser(app: FastifyInstance, bodyLimit: numb
 	}
 }
 
-function validateTurnRecord(input: {
-	request: FastifyRequest;
-	reply: FastifyReply;
-	instanceId: string;
-	processes: Pick<RepositoryBundle, "processes">["processes"];
-	turnStarts: Pick<RepositoryBundle, "turnStarts">["turnStarts"];
-	leases: Pick<RepositoryBundle, "leases">["leases"];
-}): boolean {
-	const currentProcess = input.processes.getById(input.instanceId);
-	if (!currentProcess) {
-		input.reply.code(404).send({ error: "Process instance not found" });
-		return false;
-	}
-	const suppliedTurnRecordId = headerValue(
-		input.request.headers[WORKER_SESSION_SNAPSHOT_TURN_RECORD_ID_HEADER],
-	);
-	const expectedTurnRecordId = resolveCurrentExecutionTurnRecordId(
-		currentProcess,
-		input.turnStarts,
-	);
-	if ((suppliedTurnRecordId ?? null) !== expectedTurnRecordId) {
-		const reason = headerValue(input.request.headers[WORKER_SESSION_SNAPSHOT_REASON_HEADER]);
-		const lease = input.leases.getByInstance(input.instanceId);
-		const isDrainingCleanupSnapshot =
-			suppliedTurnRecordId === null &&
-			reason === "before_cleanup_completed" &&
-			lease?.state === "draining";
-		if (isDrainingCleanupSnapshot) return true;
-		input.reply
-			.code(409)
-			.send({ error: "Session snapshot turn record does not match current process turn" });
-		return false;
-	}
-	return true;
-}
-
-export function registerInternalWorkerSessionSnapshotRoutes(input: {
-	app: FastifyInstance;
-	sessionSnapshots: ProcessSessionSnapshotStore;
-	leases: Pick<RepositoryBundle, "leases">["leases"];
-	processes: Pick<RepositoryBundle, "processes">["processes"];
-	turnStarts: Pick<RepositoryBundle, "turnStarts">["turnStarts"];
-	turnRecords: Pick<RepositoryBundle, "turnRecords">["turnRecords"];
-	skills: Pick<RepositoryBundle, "skills">["skills"];
-	events?: RepositoryBundle["events"];
-	maxSnapshotBytes?: number;
-}): void {
+/** @internal */
+export function registerInternalWorkerSessionSnapshotRoutes(
+	input: Pick<
+		RepositoryBundle,
+		"leases" | "processes" | "turnStarts" | "turnRecords" | "skills" | "events"
+	> & {
+		app: FastifyInstance;
+		sessionSnapshots: ProcessSessionSnapshotStore;
+		maxSnapshotBytes?: number;
+	},
+): void {
 	const bodyLimit = input.maxSnapshotBytes ?? DEFAULT_SESSION_SNAPSHOT_BODY_LIMIT_BYTES;
 	registerSnapshotContentTypeParser(input.app, bodyLimit);
 
@@ -174,7 +141,7 @@ export function registerInternalWorkerSessionSnapshotRoutes(input: {
 				);
 				return code;
 			}
-			try {
+			function validateOwner() {
 				const auth = authenticateActiveWorker({
 					request,
 					reply,
@@ -183,25 +150,35 @@ export function registerInternalWorkerSessionSnapshotRoutes(input: {
 					workerIdHeader: WORKER_SESSION_SNAPSHOT_WORKER_ID_HEADER,
 					operation: "snapshot",
 				});
-				if (!auth) return reply;
-				if (!body || typeof body.path !== "string") {
-					reply.code(400).send({ error: "Session snapshot body must be text" });
-					return reply;
+				if (!auth) return null;
+				const process = input.processes.getById(instanceId);
+				if (!process) {
+					reply.code(404).send({ error: "Process instance not found" });
+					return null;
 				}
+				const drainingCleanup =
+					turnRecordId === null &&
+					auth.state === "draining" &&
+					headerValue(request.headers[WORKER_SESSION_SNAPSHOT_REASON_HEADER]) ===
+						"before_cleanup_completed";
 				if (
-					!validateTurnRecord({
-						request,
-						reply,
-						instanceId,
-						processes: input.processes,
-						turnStarts: input.turnStarts,
-						leases: input.leases,
-					})
+					!drainingCleanup &&
+					turnRecordId !== resolveCurrentExecutionTurnRecordId(process, input.turnStarts)
 				) {
-					return reply;
+					reply
+						.code(409)
+						.send({ error: "Session snapshot turn record does not match current process turn" });
+					return null;
 				}
+				return auth;
+			}
+			try {
+				const owner = validateOwner();
+				if (!owner) return reply;
+				if (!(body instanceof ParsedSnapshotBody))
+					return reply.code(400).send({ error: "Session snapshot body must be text" });
 				const milestone = turnRecordId
-					? input.events?.latestByTurnRecordEventType(
+					? input.events.latestByTurnRecordEventType(
 							instanceId,
 							turnRecordId,
 							"turn.completion_recorded",
@@ -215,14 +192,10 @@ export function registerInternalWorkerSessionSnapshotRoutes(input: {
 					if (!turnRecord || turnRecord.instanceId !== instanceId) {
 						return reply.code(409).send({ error: "Snapshot turn record was not found" });
 					}
-					const lease = input.leases.getByInstance(instanceId);
-					if (!lease) {
-						return reply.code(409).send({ error: "Snapshot has no active worker lease" });
-					}
 					try {
 						invocations = await detectSkillInvocations(body.path, {
 							since: turnRecord.startedAt,
-							managedAgentDir: { instanceId, leaseId: lease.id },
+							managedAgentDir: { instanceId, leaseId: owner.leaseId },
 						});
 					} catch (error) {
 						report("skill_detection", error);
@@ -232,31 +205,12 @@ export function registerInternalWorkerSessionSnapshotRoutes(input: {
 				stage = "replacement";
 				await input.sessionSnapshots.writeSnapshotFile(instanceId, body.path, () => {
 					stage = "validation";
-					if (
-						!authenticateActiveWorker({
-							request,
-							reply,
-							instanceId,
-							leases: input.leases,
-							workerIdHeader: WORKER_SESSION_SNAPSHOT_WORKER_ID_HEADER,
-							operation: "snapshot",
-						}) ||
-						!validateTurnRecord({
-							request,
-							reply,
-							instanceId,
-							processes: input.processes,
-							turnStarts: input.turnStarts,
-							leases: input.leases,
-						})
-					)
-						throw new Error("Snapshot ownership changed");
+					if (!validateOwner()) throw new Error("Snapshot ownership changed");
 					stage = "replacement";
 				});
 				if (
 					milestone &&
 					turnRecordId &&
-					input.events &&
 					input.events.latestByTurnRecordEventType(
 						instanceId,
 						turnRecordId,
@@ -282,7 +236,7 @@ export function registerInternalWorkerSessionSnapshotRoutes(input: {
 				const code = report(stage, error);
 				return reply.code(500).send({ code, requestId: request.id });
 			} finally {
-				if (body?.path) {
+				if (body instanceof ParsedSnapshotBody) {
 					try {
 						await rm(path.dirname(body.path), { recursive: true, force: true });
 					} catch (error) {

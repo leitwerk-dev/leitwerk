@@ -1,29 +1,42 @@
-import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createTestProcessInstance } from "@leitwerk-dev/extension-runtime/testing";
-import { StubPiTreeHandle } from "@leitwerk-dev/test-support/worker-testing";
+import { FakeLlmProvider } from "@leitwerk-dev/test-support";
 import { expect, it, vi } from "vitest";
-import { SdkPiTreeHandle } from "../pi-adapter.js";
+import { createPiProviderFixture } from "../test-helpers/pi-provider.js";
 import { workerProcess } from "../test-helpers/worker-process.js";
-import { persistentToolDetails } from "../turn-outcome-tool-session.js";
+import { nodeWorkerRuntimeScheduler } from "./adapters.js";
 import type { PreparedWorkerSession } from "./bootstrap-session.js";
-import { readRecordedOutcome, readRetainedOutcome, recordOutcome } from "./recorded-outcome.js";
+import { readRetainedOutcome, recordOutcome } from "./recorded-outcome.js";
 import { executeSelectedTurn } from "./turn-execution.js";
-import { snapshotDigest } from "./turn-recovery.js";
 
-it("reopens the tool write before the separate outcome marker, without revalidating or inferring twice", async ({
-	onTestFinished,
-}) => {
-	const root = await mkdtemp(path.join(tmpdir(), "pi-crash-"));
-	onTestFinished(() => rm(root, { recursive: true, force: true }));
-	const treeFile = path.join(root, "primary.jsonl");
+type ReviewBranch = "primary" | "root_branch";
+
+async function completeReview(
+	mode: "assistant_output" | "outcome_tool_argument",
+	branchType: ReviewBranch = "primary",
+) {
+	const llm = new FakeLlmProvider();
+	llm.onPrompt(() => ({
+		content: "",
+		toolCalls: [
+			{
+				name: "done",
+				arguments:
+					mode === "assistant_output"
+						? { count: 2 }
+						: { count: 2, markdown: "Reviewed", resultSummary: "Two findings" },
+			},
+		],
+	}));
+	llm.onPrompt(() => ({ content: "Reviewed" }));
+	const piHandle = await createPiProviderFixture((_request, body) => llm.respond(body));
+	const { treeFile } = piHandle;
 	const validateOutcome = vi.fn(async () => []);
 	const session: PreparedWorkerSession = {
 		kind: "llm",
 		startAccepted: false,
-		recoveryVersion: 1,
 		selectedTurnId: "review",
 		startRecordId: "start",
 		proposedTurnRecordId: "attempt",
@@ -31,7 +44,7 @@ it("reopens the tool write before the separate outcome marker, without revalidat
 		resolvedWorkerProcess: workerProcess("review", {
 			kind: "llm",
 			description: "Review",
-			branchType: "primary",
+			branchType,
 			context: "fresh",
 			availableTools: [],
 			prompt: () => "Review",
@@ -39,19 +52,18 @@ it("reopens the tool write before the separate outcome marker, without revalidat
 			outcomes: {
 				done: { description: "Finish", parameters: { count: { type: "number" } }, complete: true },
 			},
-			turnResultMarkdown: {
-				mode: "outcome_tool_argument",
-				parameterName: "markdown",
-				required: true,
-			},
+			turnResultMarkdown:
+				mode === "assistant_output"
+					? { mode, required: true }
+					: { mode, parameterName: "markdown", required: true },
 		}),
 		treeFile,
-		workspaceRoot: root,
+		workspaceRoot: path.dirname(treeFile),
 		piAvailable: true,
 		projectSnapshots: [],
 		integrationTools: [],
 		preparedTurnStart: {
-			pathType: "primary",
+			pathType: branchType,
 			contextMode: "fresh",
 			startTarget: { kind: "root" },
 			forkPiEntryId: null,
@@ -63,36 +75,13 @@ it("reopens the tool write before the separate outcome marker, without revalidat
 			turnAbortGracePeriodMs: 1000,
 		},
 	};
-	let details: unknown;
-	const infer = vi.fn(() => ({
-		calls: [
-			{ toolName: "done", args: { count: 2, markdown: "Reviewed", resultSummary: "Two findings" } },
-		],
-		afterToolResult(_call: unknown, result: unknown) {
-			details = persistentToolDetails(result);
-			return undefined;
-		},
-	}));
-	const piHandle = new StubPiTreeHandle({
-		treeFile,
-		sessionId: "fixture",
-		isResumed: false,
-		recordSessionTrace: true,
-		toolCallScriptResolver: infer,
-	});
+
 	const input = {
 		session,
 		piHandle,
 		turnRecordId: "attempt",
 		targetedInputs: [],
-		scheduler: {
-			setTimeout,
-			clearTimeout,
-			setInterval,
-			clearInterval,
-			now: () => new Date(),
-			sleep: async () => {},
-		},
+		scheduler: nodeWorkerRuntimeScheduler,
 		resultImageTools: { create: () => null },
 		signal: new AbortController().signal,
 		emit: () => {},
@@ -101,33 +90,70 @@ it("reopens the tool write before the separate outcome marker, without revalidat
 	expect(live).toMatchObject({
 		kind: "outcome",
 		params: { count: 2 },
-		meta: { turnResultMarkdown: "Reviewed", resultSummary: "Two findings" },
+		meta: { turnResultMarkdown: "Reviewed" },
 	});
-	const entries = piHandle
-		.getBranch()
-		.map((entry) =>
-			entry.type === "message" && entry.message?.role === "toolResult"
-				? { ...entry, message: { ...entry.message, details } }
-				: entry,
-		);
-	const save = async (data: unknown[]) =>
+	if (live.kind !== "outcome") throw new Error("Missing outcome");
+	return { input, live, replacement: { ...session, startAccepted: true }, llm, validateOutcome };
+}
+
+it("reopens the completed Pi session without moving the leaf or changing the snapshot", async () => {
+	const { input, live, replacement } = await completeReview("assistant_output");
+	const before = await readFile(replacement.treeFile);
+	expect(input.piHandle.getLeafId()).toBe(live.meta.resultPiEntryId);
+	const recordedOutcome = await readRetainedOutcome(replacement);
+	expect(recordedOutcome).toEqual(live);
+	const requestRecovery = vi.fn();
+	expect(
+		await executeSelectedTurn({
+			...input,
+			session: { ...replacement, recordedOutcome },
+			piHandle: null,
+			requestRecovery,
+		}),
+	).toEqual(live);
+	expect(requestRecovery).not.toHaveBeenCalled();
+	expect(await readFile(replacement.treeFile)).toEqual(before);
+});
+
+it("ignores other starts and rejects mismatched or duplicate outcome markers", async () => {
+	const { input, live, replacement } = await completeReview("assistant_output");
+	await expect(
+		readRetainedOutcome({ ...replacement, startRecordId: "other", proposedTurnRecordId: "other" }),
+	).resolves.toBeUndefined();
+	await expect(
+		readRetainedOutcome({ ...replacement, proposedTurnRecordId: "wrong" }),
+	).rejects.toThrow(/Inconsistent/);
+	recordOutcome(input.piHandle, replacement, live);
+	await expect(readRetainedOutcome(replacement)).rejects.toThrow(/Inconsistent/);
+});
+
+async function interruptBeforeMarker(branchType: ReviewBranch = "primary") {
+	const review = await completeReview("outcome_tool_argument", branchType);
+	const { live, replacement } = review;
+	const { treeFile } = replacement;
+	const history = SessionManager.open(treeFile);
+	const all = history.getEntries();
+	const resultIndex = all.findIndex((entry) => entry.id === live.meta.resultPiEntryId);
+	expect(resultIndex).toBeGreaterThan(0);
+	const entries = all.slice(0, resultIndex + 1);
+	const save = (data: unknown[]) =>
 		writeFile(
 			treeFile,
-			`${[
-				{
-					type: "session",
-					version: 3,
-					id: "fixture",
-					cwd: root,
-					timestamp: new Date().toISOString(),
-				},
-				...data,
-			]
-				.map((e) => JSON.stringify(e))
-				.join("\n")}\n`,
+			`${[history.getHeader(), ...data].map((e) => JSON.stringify(e)).join("\n")}\n`,
 		);
+	const tool = entries.find((e) => e.type === "message" && e.message.role === "toolResult");
+	if (tool?.type !== "message") throw new Error("Missing tool result");
 	await save(entries);
-	const replacement = { ...session, startAccepted: true };
+	return { ...review, entries, save, tool };
+}
+
+it.each([
+	"primary",
+	"root_branch",
+] as const)("recovers the %s tool write before the final marker without repeating validation or inference", async (branchType) => {
+	const { input, live, replacement, llm, validateOutcome, entries, save, tool } =
+		await interruptBeforeMarker(branchType);
+	expect(live.meta.resultSummary).toBe("Two findings");
 	const recordedOutcome = await readRetainedOutcome(replacement);
 	const requestRecovery = vi.fn();
 	expect(
@@ -138,13 +164,19 @@ it("reopens the tool write before the separate outcome marker, without revalidat
 			session: { ...replacement, recordedOutcome },
 		}),
 	).toEqual(live);
-	expect(infer).toHaveBeenCalledOnce();
+	expect(llm.calls).toHaveLength(2);
 	expect(validateOutcome).toHaveBeenCalledOnce();
 	expect(requestRecovery).not.toHaveBeenCalled();
-	const tool = entries.find((e) => e.type === "message" && e.message?.role === "toolResult");
-	if (tool?.type !== "message") throw new Error("missing result");
+
 	await save(entries.slice(0, entries.indexOf(tool) + 1));
-	expect((await readRetainedOutcome(replacement))?.meta.resultPiEntryId).toBe(tool.id);
+	expect(await readRetainedOutcome(replacement)).toEqual({
+		...live,
+		meta: { ...live.meta, resultPiEntryId: tool.id },
+	});
+});
+
+it("blocks conflicting or incomplete evidence and ignores rejected tool calls", async () => {
+	const { replacement, entries, save, tool } = await interruptBeforeMarker();
 	await save([...entries, { ...entries.at(-1), id: "other-ack", parentId: tool.id }]);
 	await expect(readRetainedOutcome(replacement)).rejects.toThrow(/Ambiguous/);
 	await save([...entries, { ...tool, id: "conflict" }]);
@@ -159,77 +191,6 @@ it("reopens the tool write before the separate outcome marker, without revalidat
 		{ ...tool, message: { ...tool.message, details: { ok: false, status: "invalid" } } },
 	]);
 	expect(await readRetainedOutcome(replacement)).toBeUndefined();
-	await appendFile(treeFile, '{"type":');
+	await appendFile(replacement.treeFile, '{"type":');
 	await expect(readRetainedOutcome(replacement)).rejects.toThrow(/Incomplete/);
-});
-
-it("recovers validated parameters and presentation from reopened Pi JSONL without changing the snapshot", async ({
-	onTestFinished,
-}) => {
-	const root = await mkdtemp(path.join(tmpdir(), "turn-recovery-"));
-	onTestFinished(() => rm(root, { recursive: true, force: true }));
-	const original = SessionManager.create(root, root);
-	const fork = original.appendMessage({
-		role: "user",
-		content: "Review this change",
-		timestamp: Date.now(),
-	});
-	const result = original.appendMessage({
-		role: "assistant",
-		content: [{ type: "text", text: "Finished" }],
-		provider: "test",
-		api: "openai-completions",
-		model: "fixture",
-		stopReason: "stop",
-		timestamp: Date.now(),
-		usage: {
-			input: 1,
-			output: 1,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 2,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		},
-	});
-	const file = original.getSessionFile();
-	if (!file) throw new Error("no session");
-	function handle(manager: SessionManager): SdkPiTreeHandle {
-		const adapter = Object.create(SdkPiTreeHandle.prototype) as SdkPiTreeHandle;
-		Object.defineProperty(adapter, "session", { value: { sessionManager: manager } });
-		return adapter;
-	}
-	const session = {
-		kind: "llm",
-		processSnapshot: { id: "p" },
-		selectedTurnId: "review",
-		startRecordId: "s",
-		preparedTurnStart: { pathType: "primary" },
-	} as PreparedWorkerSession;
-	recordOutcome(handle(original), session, {
-		kind: "outcome",
-		turnId: "review",
-		outcome: "done",
-		params: { findings: [] },
-		meta: {
-			turnRecordId: "t",
-			turnType: "llm",
-			pathType: "primary",
-			forkPiEntryId: fork,
-			resultPiEntryId: result,
-			turnResultMarkdown: "Finished",
-		},
-		appliedTargetedInputs: [],
-	});
-	expect(original.getLeafId()).toBe(result);
-	const digest = await snapshotDigest(file);
-	const replacement = SessionManager.open(file, root, root);
-	expect(readRecordedOutcome(handle(replacement), session, "t")).toMatchObject({
-		outcome: "done",
-		params: { findings: [] },
-		meta: { turnResultMarkdown: "Finished", resultPiEntryId: result },
-	});
-	expect(
-		await readRetainedOutcome({ ...session, treeFile: file, proposedTurnRecordId: "t" }),
-	).toMatchObject({ outcome: "done", params: { findings: [] } });
-	expect(await snapshotDigest(file)).toBe(digest);
 });

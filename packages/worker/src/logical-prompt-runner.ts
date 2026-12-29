@@ -62,6 +62,19 @@ function currentLeafIsCompaction(piHandle: Pick<PiTreeHandle, "getLeafId" | "get
 	return leafId ? piHandle.getEntry(leafId)?.type === "compaction" : false;
 }
 
+function transientInferenceFailure(error: unknown): { status?: number } | null {
+	if (!(error instanceof Error) || isContextWindowError(error)) return null;
+	if ("status" in error && typeof error.status === "number") {
+		const { status } = error;
+		return status === 429 || (status >= 500 && status < 600) ? { status } : null;
+	}
+	return "code" in error &&
+		typeof error.code === "string" &&
+		["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ECONNREFUSED"].includes(error.code)
+		? {}
+		: null;
+}
+
 export function shouldAutoContinueAfterCompactionError(input: {
 	error: unknown;
 	piHandle: Pick<PiTreeHandle, "getLeafId" | "getEntry">;
@@ -261,16 +274,7 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 			};
 		} catch (error: unknown) {
 			const { abortReason, selectedOutcome } = input.toolSession.getCompletionState();
-			const status =
-				error instanceof Error && "status" in error && typeof error.status === "number"
-					? error.status
-					: undefined;
-			const code = error instanceof Error && "code" in error ? error.code : undefined;
-			const transient =
-				status !== undefined
-					? status === 429 || (status >= 500 && status < 600)
-					: typeof code === "string" &&
-						["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ECONNREFUSED"].includes(code);
+			const transient = transientInferenceFailure(error);
 			if (
 				input.requestInference &&
 				transient &&
@@ -279,7 +283,7 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 				!input.operatorAbortSignal?.aborted &&
 				input.piHandle.getLeafId()
 			) {
-				await input.requestInference(status);
+				await input.requestInference(transient.status);
 				currentPlan = DEFAULT_CONTINUATION_PLAN;
 				continue;
 			}
