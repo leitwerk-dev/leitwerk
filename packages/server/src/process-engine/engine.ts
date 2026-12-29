@@ -190,8 +190,12 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 			return maybeBroadcastErrorAttentionToast(result);
 		},
 
-		async recordWorkerFailure(instanceId, payload) {
-			const result = await run(WorkerFailure, { instanceId, payload });
+		async recordWorkerFailure(instanceId, payload, options) {
+			const result = await run(WorkerFailure, {
+				instanceId,
+				payload,
+				onRecorded: options?.onRecorded,
+			});
 			return maybeBroadcastErrorAttentionToast(result, { errorCode: payload.errorCode });
 		},
 

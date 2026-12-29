@@ -269,6 +269,10 @@ export interface ProcessEngine {
 			/** Internal: skip post-commit stop reconciliation when caller already owns teardown. @internal */
 			skipWorkerStop?: boolean;
 		},
+		options?: {
+			/** Runs after durable failure recording and lock release, before reactions. @internal */
+			onRecorded?: () => void;
+		},
 	): Promise<EngineResult<void>>;
 	acceptWorkerTurnStart(
 		instanceId: string,

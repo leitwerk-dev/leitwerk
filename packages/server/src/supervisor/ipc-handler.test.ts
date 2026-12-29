@@ -1836,6 +1836,174 @@ describe("createIpcHandler", () => {
 			"Failed to record worker failure",
 		);
 	});
+
+	it("logs a warning when recordWorkerFailure resolves with ok: false", async () => {
+		const process = t.processes.create({
+			processId: "ticket_issue_process",
+			selectedTurnId: "generate_plan",
+			lifecycleStatus: "active",
+		});
+		const workerId = "wkr_engine_err";
+		t.leases.create({ instanceId: process.id, workerId, state: "bootstrapping" });
+		const warn = vi.fn();
+		const refresh = vi.fn();
+		const recordWorkerFailure = vi.fn().mockResolvedValue({
+			ok: false,
+			stage: "pre_commit",
+			code: "record_failed",
+			message: "Could not record worker failure",
+		});
+		const handler = createIpcHandler(
+			{
+				processes: t.processes,
+				projects: t.projects,
+				inputs: t.inputs,
+				events: t.events,
+				leases: t.leases,
+				turnRecords: t.turnRecords,
+				broadcaster: t.broadcaster,
+				logger: { warn },
+				getLaunchCoordinator: () => ({ refresh }) as never,
+				commands: { recordWorkerFailure } as never,
+				webSocketIpc: { send() {} },
+			},
+			{},
+		);
+
+		handler.handleMessage(
+			baseEnvelope("worker.failed", process.id, workerId, {
+				state: "bootstrapping",
+				errorCode: "bootstrap_error",
+				message: "boom",
+				errorClass: "infrastructure",
+				selectedTurnId: "generate_plan",
+				correlationId: "corr-engine-err",
+			}),
+		);
+		await flushAsyncWork();
+
+		expect(warn).toHaveBeenCalledWith(
+			expect.objectContaining({
+				instanceId: process.id,
+				workerId,
+				errorCode: "bootstrap_error",
+				correlationId: "corr-engine-err",
+				code: "record_failed",
+				stage: "pre_commit",
+			}),
+			"Worker failure recording returned error result",
+		);
+		expect(refresh).toHaveBeenCalledWith(process.id);
+	});
+
+	it("contains lifecycle-event throw without unhandledRejection and still calls recordWorkerFailure", async () => {
+		const process = t.processes.create({
+			processId: "ticket_issue_process",
+			selectedTurnId: "generate_plan",
+			lifecycleStatus: "active",
+		});
+		const workerId = "wkr_event_throw";
+		t.leases.create({ instanceId: process.id, workerId, state: "bootstrapping" });
+		const warn = vi.fn();
+		const recordWorkerFailure = vi.fn().mockResolvedValue({ ok: true, process, data: undefined });
+		const throwingEvents = {
+			...t.events,
+			create: vi.fn(() => {
+				throw new Error("events store Bearer secret-ev-tok failed");
+			}),
+		};
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => {
+			unhandled.push(reason);
+		};
+		globalThis.process.on("unhandledRejection", onUnhandled);
+		try {
+			const handler = createIpcHandler(
+				{
+					processes: t.processes,
+					projects: t.projects,
+					inputs: t.inputs,
+					events: throwingEvents as never,
+					leases: t.leases,
+					turnRecords: t.turnRecords,
+					broadcaster: t.broadcaster,
+					logger: { warn },
+					commands: { recordWorkerFailure } as never,
+					webSocketIpc: { send() {} },
+				},
+				{},
+			);
+
+			handler.handleMessage(
+				baseEnvelope("worker.failed", process.id, workerId, {
+					state: "bootstrapping",
+					errorCode: "bootstrap_error",
+					message: "boom",
+					errorClass: "infrastructure",
+					selectedTurnId: "generate_plan",
+				}),
+			);
+			await flushAsyncWork();
+		} finally {
+			globalThis.process.off("unhandledRejection", onUnhandled);
+		}
+
+		expect(unhandled).toEqual([]);
+		expect(recordWorkerFailure).toHaveBeenCalledOnce();
+		expect(warn).toHaveBeenCalledWith(
+			expect.objectContaining({
+				instanceId: process.id,
+				workerId,
+				errorCode: "bootstrap_error",
+				exceptionClass: "Error",
+				message: "events store Bearer <redacted> failed",
+			}),
+			"Failed to record worker_failed lifecycle event",
+		);
+	});
+
+	it("resolves handleWorkerFailed with awaitDurableOnly as soon as onRecorded fires", async () => {
+		const process = t.processes.create({
+			processId: "ticket_issue_process",
+			selectedTurnId: "generate_plan",
+			lifecycleStatus: "active",
+		});
+		const workerId = "wkr_durable_only";
+		t.leases.create({ instanceId: process.id, workerId, state: "bootstrapping" });
+		const recordWorkerFailure = vi.fn(
+			(_instanceId: string, _payload: unknown, options?: { onRecorded?: () => void }) => {
+				options?.onRecorded?.();
+				return new Promise<never>(() => {
+					// Simulate a post-commit extension handler that never settles.
+				});
+			},
+		);
+		const handler = createIpcHandler(
+			{
+				processes: t.processes,
+				projects: t.projects,
+				inputs: t.inputs,
+				events: t.events,
+				leases: t.leases,
+				turnRecords: t.turnRecords,
+				broadcaster: t.broadcaster,
+				commands: { recordWorkerFailure } as never,
+				webSocketIpc: { send() {} },
+			},
+			{},
+		);
+
+		const msg = baseEnvelope("worker.failed", process.id, workerId, {
+			state: "bootstrapping",
+			errorCode: "startup_timeout",
+			message: "timed out",
+			errorClass: "infrastructure",
+			selectedTurnId: "generate_plan",
+		}) as Parameters<typeof handler.handleWorkerFailed>[0];
+		await handler.handleWorkerFailed(msg, { skipWorkerStop: true, awaitDurableOnly: true });
+
+		expect(recordWorkerFailure).toHaveBeenCalledOnce();
+	});
 });
 
 describe("diagnostic trace writer", () => {

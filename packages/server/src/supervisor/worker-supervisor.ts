@@ -182,6 +182,35 @@ function isLiveWorkerLease(lease: WorkerLease | null, workerId: string): lease i
 	);
 }
 
+const STARTUP_FAILURE_PERSIST_TIMEOUT_MS = 5_000;
+
+function isLocalDockerPreflightTimeout(error: unknown): boolean {
+	if (!(error instanceof Error) || !error.message.startsWith("Local Docker preflight failed")) {
+		return false;
+	}
+	let current: unknown = error.cause;
+	for (let depth = 0; depth < 3 && current !== undefined && current !== null; depth += 1) {
+		if (typeof current === "object") {
+			if ("killed" in current && current.killed === true) return true;
+			if ("code" in current && current.code === "ETIMEDOUT") return true;
+			if ("name" in current && current.name === "AbortError") return true;
+			if (
+				"message" in current &&
+				typeof current.message === "string" &&
+				/\b(timed out|deadline expired)\b/i.test(current.message)
+			) {
+				return true;
+			}
+			current = "cause" in current ? current.cause : undefined;
+		} else if (typeof current === "string") {
+			return /\b(timed out|deadline expired|ETIMEDOUT)\b/i.test(current);
+		} else {
+			break;
+		}
+	}
+	return false;
+}
+
 function generateWorkerId(): string {
 	const ts = Date.now().toString(36);
 	const rand = Math.random().toString(36).slice(2, 10);
@@ -478,12 +507,28 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 							providerReason: "startup_timeout",
 						});
 						logStartupFailure(instanceId, "startup_timeout", diagnostic);
-						await emitServerObservedWorkerFailureAndWait(instanceId, handle.workerId, {
-							errorCode: "startup_timeout",
-							message,
-							errorClass: "infrastructure",
-							diagnostic,
-						});
+						let persistTimer: ReturnType<typeof setTimeout> | undefined;
+						try {
+							await Promise.race([
+								emitServerObservedWorkerFailureAndWait(
+									instanceId,
+									handle.workerId,
+									{
+										errorCode: "startup_timeout",
+										message,
+										errorClass: "infrastructure",
+										diagnostic,
+									},
+									{ awaitDurableOnly: true },
+								),
+								new Promise<void>((resolve) => {
+									persistTimer = setTimeout(resolve, STARTUP_FAILURE_PERSIST_TIMEOUT_MS);
+									persistTimer.unref?.();
+								}),
+							]);
+						} finally {
+							if (persistTimer) clearTimeout(persistTimer);
+						}
 					} catch {
 						// Best-effort diagnostic persistence must never block Pod cleanup.
 					} finally {
@@ -550,11 +595,15 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 			selectedTurnId?: string | null;
 			diagnostic?: WorkerStartupDiagnostic;
 		},
+		options?: { awaitDurableOnly?: boolean },
 	): Promise<void> {
 		try {
 			await deps.ipcHandler.handleWorkerFailed(
 				createServerFailureEnvelope(instanceId, workerId, payload),
-				{ skipWorkerStop: true },
+				{
+					skipWorkerStop: true,
+					...(options?.awaitDurableOnly ? { awaitDurableOnly: true } : {}),
+				},
 			);
 		} catch {
 			// During shutdown, late runtime events can arrive after the DB is closed.
@@ -1116,16 +1165,25 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 		} catch (error) {
 			unregisterStartRegistration?.();
 			const isDiagnosticError = error instanceof WorkerStartDiagnosticError;
+			const isPreflightTimeout = !isDiagnosticError && isLocalDockerPreflightTimeout(error);
 			const detail = isDiagnosticError ? ` ${error.publicDiagnostic}` : "";
 			const message = `Process was created, but the worker could not be started cleanly. Review the process error and retry startup.${detail}`;
 			const currentLease = safeGetLeaseByInstance(instanceId);
 			const diagnostic: WorkerStartupDiagnostic = {
-				phase: isDiagnosticError ? (error.phase ?? "unknown") : "unknown",
+				phase: isDiagnosticError
+					? (error.phase ?? "unknown")
+					: isPreflightTimeout
+						? "container_start"
+						: "unknown",
 				exceptionClass: isDiagnosticError
 					? (error.exceptionClass ?? sanitizeExceptionClass(error.cause ?? error))
 					: sanitizeExceptionClass(error),
-				providerReason: isDiagnosticError ? (error.providerReason ?? null) : null,
-				retryable: isDiagnosticError ? (error.retryable ?? false) : false,
+				providerReason: isDiagnosticError
+					? (error.providerReason ?? null)
+					: isPreflightTimeout
+						? "docker_preflight_timeout"
+						: null,
+				retryable: isDiagnosticError ? (error.retryable ?? false) : isPreflightTimeout,
 				workerId,
 				workerLeaseId: currentLease?.id ?? null,
 				startRecordId: resolveStartRecordId(instanceId, currentLease),

@@ -8,10 +8,15 @@ import { failTurn } from "./turn-failed.js";
 export interface WorkerFailureInput {
 	instanceId: string;
 	payload: Parameters<ProcessEngine["recordWorkerFailure"]>[1];
+	/** @internal */
+	onRecorded?: () => void;
 }
 
 export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 	kind: "worker_failure",
+	afterRecord(input) {
+		input.onRecorded?.();
+	},
 	decide({ process, deps }, { payload }) {
 		const activeLease = deps.leases.getByInstance(process.id);
 		const reportedLease = payload.workerLeaseId

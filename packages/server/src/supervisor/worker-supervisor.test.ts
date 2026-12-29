@@ -532,4 +532,145 @@ describe("startup timeout diagnostics", () => {
 			},
 		});
 	});
+
+	it("calls handle.kill('SIGKILL') promptly after durable bootstrap_failed even when post-commit hangs", async () => {
+		const t = storageFixture({
+			afterRecord: () => new Promise<void>(() => {}),
+		});
+		t.config.workers.startup_timeout = "60ms";
+		const stop = vi.fn(async () => {});
+		const deps = t.deps;
+		const definition = createFixtureProcess({
+			id: "hanging_post_commit_process",
+			entry: "start",
+			turns: { start: createFixtureAutomaticTurn() },
+		});
+		const processGraphs = createProcessGraphRegistry([definition]);
+		const proc = deps.processes.create({
+			processId: definition.id,
+			selectedTurnId: "start",
+			lifecycleStatus: "active",
+		});
+		const start = createSelectedTurnStart(deps, {
+			instanceId: proc.id,
+			turnId: "start",
+			turnType: "automatic",
+			proposedTurnRecordId: "trn-hang",
+			state: { kind: "starting", start: { kind: "automatic" } },
+		});
+		const webSocketIpc = createWorkerWebSocketIpcManager();
+		let supervisor: ReturnType<typeof createWorkerSupervisor>;
+		const commands = createProcessEngine({
+			...deps,
+			processGraphs,
+			processOperations: createProcessOperationCoordinator(),
+			getSupervisor: () => supervisor,
+			afterRecord: () => new Promise<void>(() => {}),
+		});
+		const ipcHandler = createIpcHandler({ ...deps, commands, webSocketIpc }, {});
+		supervisor = createWorkerSupervisor({
+			...deps,
+			config: t.config,
+			processGraphs,
+			processActionRegistry: buildProcessActionRegistry({ processes: processGraphs }),
+			ipcHandler,
+			runnerRuntime: {
+				webSocketIpc,
+				volume: {
+					ensure: async (instanceId) => ({ instanceId, id: "pvc", mountPath: "/state" }),
+					async release() {},
+					async deleteProcessResources() {},
+				},
+				runner: {
+					start: async ({ instanceId, workerId }) => ({
+						instanceId,
+						workerId,
+						unitId: "pod-hang",
+						onExit() {},
+					}),
+					stop,
+					async list() {
+						return [];
+					},
+					async adopt() {
+						throw new Error("unexpected adoption");
+					},
+				},
+			},
+		});
+		onTestFinished(() => supervisor.detachAll("test complete"));
+
+		await supervisor.spawnWorker(proc.id);
+		await vi.waitFor(
+			() => {
+				expect(deps.turnStarts.getById(start.id)?.state.kind).toBe("bootstrap_failed");
+				expect(stop).toHaveBeenCalledOnce();
+			},
+			{ timeout: 1_500 },
+		);
+		expect(stop).toHaveBeenCalledWith(expect.objectContaining({ unitId: "pod-hang" }), {
+			graceMs: 0,
+		});
+	});
+
+	it.each([
+		{
+			label: "timed out",
+			error: new Error("Local Docker preflight failed: Docker CLI or daemon is unavailable", {
+				cause: new Error("Docker preflight timed out after 500ms"),
+			}),
+			expectedRetryable: true,
+			expectedPhase: "container_start",
+			expectedReason: "docker_preflight_timeout",
+		},
+		{
+			label: "deadline expired",
+			error: new Error("Local Docker preflight failed: Docker CLI or daemon is unavailable", {
+				cause: new Error("Worker startup deadline expired before Docker preflight"),
+			}),
+			expectedRetryable: true,
+			expectedPhase: "container_start",
+			expectedReason: "docker_preflight_timeout",
+		},
+		{
+			label: "non-timeout unavailable",
+			error: new Error("Local Docker preflight failed: Docker CLI or daemon is unavailable", {
+				cause: new Error("Cannot connect to the Docker daemon"),
+			}),
+			expectedRetryable: false,
+			expectedPhase: "unknown",
+			expectedReason: "worker_spawn_failed",
+		},
+		{
+			label: "allow_host_docker config error",
+			error: new Error("Docker-requiring processes need local_worker.allow_host_docker: true"),
+			expectedRetryable: false,
+			expectedPhase: "unknown",
+			expectedReason: "worker_spawn_failed",
+		},
+	])("classifies local Docker preflight error ($label) retryable=$expectedRetryable", async ({
+		error,
+		expectedRetryable,
+		expectedPhase,
+		expectedReason,
+	}) => {
+		const t = storageFixture({ docker: true });
+		t.config.workers.runner = "local";
+		t.launch.mockRejectedValueOnce(error);
+		const startId = t.deps.processes.getById(t.process.id)?.currentExecution?.id;
+		if (!startId) throw new Error("Expected start id");
+
+		await expect(t.supervisor.spawnWorker(t.process.id)).rejects.toThrow(error.message);
+
+		const state = t.deps.turnStarts.getById(startId)?.state;
+		expect(state).toMatchObject({
+			kind: "bootstrap_failed",
+			code: "worker_spawn_failed",
+			diagnostic: {
+				phase: expectedPhase,
+				providerReason: expectedReason,
+				retryable: expectedRetryable,
+			},
+		});
+	});
 });

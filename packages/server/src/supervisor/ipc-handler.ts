@@ -434,7 +434,7 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 	async function handleWorkerFailedMessage(
 		msg: Extract<WorkerToServerMessage, { type: "worker.failed" }>,
 		activeLease: WorkerLease,
-		options?: { skipWorkerStop?: boolean },
+		options?: { skipWorkerStop?: boolean; awaitDurableOnly?: boolean },
 	): Promise<void> {
 		const instanceId = msg.instanceId;
 		const workerId = msg.workerId;
@@ -453,58 +453,39 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 		);
 		let diagnostic: WorkerStartupDiagnostic | undefined;
 		let recordPromise: Promise<unknown> | undefined;
+		let resolveDurableRecorded: (() => void) | undefined;
+		const durableRecorded = new Promise<void>((resolve) => {
+			resolveDurableRecorded = resolve;
+		});
 		if (process) {
 			const startRecordId =
 				process.currentExecution?.kind === "worker_start"
 					? process.currentExecution.id
 					: (activeLease.turnStartRecordId ?? null);
 			diagnostic = normalizeWorkerStartupDiagnosticFromMessage(msg, activeLease, startRecordId);
-			recordWorkerLifecycleEvent(deps, {
-				instanceId,
-				eventType: "worker_failed",
-				level: "error",
-				message: `Worker failed: ${safeMessage}`,
-				data: {
-					message: safeMessage,
-					errorCode: msg.payload.errorCode,
-					errorClass: msg.payload.errorClass,
-					selectedTurnId: msg.payload.selectedTurnId,
-					workerId,
-					...(diagnostic
-						? {
-								correlationId: diagnostic.correlationId,
-								phase: diagnostic.phase,
-								providerReason: diagnostic.providerReason,
-								exceptionClass: diagnostic.exceptionClass,
-								retryable: diagnostic.retryable,
-							}
-						: {}),
-				},
-			});
-
-			const workerFailureErrorClass = isWorkerErrorClass(msg.payload.errorClass)
-				? msg.payload.errorClass
-				: "infrastructure";
 			try {
-				recordPromise = deps.commands.recordWorkerFailure(instanceId, {
-					errorCode: msg.payload.errorCode,
-					retryAt: msg.payload.retryAt,
-					message: safeMessage,
-					errorClass: workerFailureErrorClass,
-					workerLeaseId: activeLease.id,
-					...(diagnostic ? { diagnostic } : {}),
-					...(options?.skipWorkerStop ? { skipWorkerStop: true } : {}),
+				recordWorkerLifecycleEvent(deps, {
+					instanceId,
+					eventType: "worker_failed",
+					level: "error",
+					message: `Worker failed: ${safeMessage}`,
+					data: {
+						message: safeMessage,
+						errorCode: msg.payload.errorCode,
+						errorClass: msg.payload.errorClass,
+						selectedTurnId: msg.payload.selectedTurnId,
+						workerId,
+						...(diagnostic
+							? {
+									correlationId: diagnostic.correlationId,
+									phase: diagnostic.phase,
+									providerReason: diagnostic.providerReason,
+									exceptionClass: diagnostic.exceptionClass,
+									retryable: diagnostic.retryable,
+								}
+							: {}),
+					},
 				});
-			} catch (error) {
-				recordPromise = Promise.reject(error);
-			}
-		}
-		callbacks.onWorkerFailed?.(instanceId, workerId, msg.payload.message);
-		if (recordPromise) {
-			try {
-				await recordPromise;
-				// Worker-failure state must be durable before launch projection.
-				launchCoordinator?.refresh(instanceId);
 			} catch (error) {
 				deps.logger?.warn?.(
 					{
@@ -517,8 +498,85 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 							error instanceof Error ? error.message : String(error),
 						),
 					},
-					"Failed to record worker failure",
+					"Failed to record worker_failed lifecycle event",
 				);
+			}
+
+			const workerFailureErrorClass = isWorkerErrorClass(msg.payload.errorClass)
+				? msg.payload.errorClass
+				: "infrastructure";
+			try {
+				recordPromise = deps.commands.recordWorkerFailure(
+					instanceId,
+					{
+						errorCode: msg.payload.errorCode,
+						retryAt: msg.payload.retryAt,
+						message: safeMessage,
+						errorClass: workerFailureErrorClass,
+						workerLeaseId: activeLease.id,
+						...(diagnostic ? { diagnostic } : {}),
+						...(options?.skipWorkerStop ? { skipWorkerStop: true } : {}),
+					},
+					{
+						onRecorded: () => {
+							resolveDurableRecorded?.();
+						},
+					},
+				);
+			} catch (error) {
+				recordPromise = Promise.reject(error);
+			}
+		}
+		callbacks.onWorkerFailed?.(instanceId, workerId, msg.payload.message);
+		if (recordPromise) {
+			const settledPromise = recordPromise.then(
+				(recordResult) => {
+					if (
+						recordResult &&
+						typeof recordResult === "object" &&
+						"ok" in recordResult &&
+						recordResult.ok === false
+					) {
+						const failedResult = recordResult as {
+							ok: false;
+							code?: unknown;
+							stage?: unknown;
+						};
+						deps.logger?.warn?.(
+							{
+								instanceId,
+								workerId,
+								errorCode: msg.payload.errorCode,
+								...(diagnostic ? { correlationId: diagnostic.correlationId } : {}),
+								code: failedResult.code,
+								stage: failedResult.stage,
+							},
+							"Worker failure recording returned error result",
+						);
+					}
+					// Worker-failure state must be durable before launch projection.
+					launchCoordinator?.refresh(instanceId);
+				},
+				(error) => {
+					deps.logger?.warn?.(
+						{
+							instanceId,
+							workerId,
+							errorCode: msg.payload.errorCode,
+							...(diagnostic ? { correlationId: diagnostic.correlationId } : {}),
+							exceptionClass: sanitizeExceptionClass(error),
+							message: boundedKubernetesDiagnostic(
+								error instanceof Error ? error.message : String(error),
+							),
+						},
+						"Failed to record worker failure",
+					);
+				},
+			);
+			if (options?.awaitDurableOnly) {
+				await Promise.race([durableRecorded, settledPromise]);
+			} else {
+				await settledPromise;
 			}
 		}
 	}
@@ -527,7 +585,7 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 		/** Persists a server-observed worker.failed message and resolves once recorded. @internal */
 		async handleWorkerFailed(
 			msg: Extract<WorkerToServerMessage, { type: "worker.failed" }>,
-			options?: { skipWorkerStop?: boolean },
+			options?: { skipWorkerStop?: boolean; awaitDurableOnly?: boolean },
 		): Promise<void> {
 			const activeLease = resolveActiveWorkerLease(deps.leases, msg.instanceId, msg.workerId);
 			if (!activeLease) return;
@@ -784,7 +842,20 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 					break;
 				}
 				case "worker.failed": {
-					void handleWorkerFailedMessage(msg, activeLease);
+					void handleWorkerFailedMessage(msg, activeLease).catch((error) => {
+						deps.logger?.warn?.(
+							{
+								instanceId,
+								workerId,
+								errorCode: msg.payload.errorCode,
+								exceptionClass: sanitizeExceptionClass(error),
+								message: boundedKubernetesDiagnostic(
+									error instanceof Error ? error.message : String(error),
+								),
+							},
+							"Unhandled error while handling worker.failed message",
+						);
+					});
 					break;
 				}
 			}

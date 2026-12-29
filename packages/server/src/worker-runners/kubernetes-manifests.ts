@@ -994,6 +994,7 @@ function extractStructuredEvents(
 	podEvents: readonly KubernetesPodEventSummary[] | undefined,
 	pvcEvents: readonly KubernetesPodEventSummary[] | undefined,
 	sensitiveValues: readonly string[],
+	maxEvents = KUBERNETES_MAX_EVENTS,
 ): KubernetesEventDiagnostic[] {
 	const tagged: Array<{
 		event: KubernetesPodEventSummary;
@@ -1052,9 +1053,44 @@ function extractStructuredEvents(
 			involvedKind: entry.involvedKind,
 			...(entry.lastObservedAt ? { lastObservedAt: entry.lastObservedAt } : {}),
 		});
-		if (result.length >= KUBERNETES_MAX_EVENTS) break;
+		if (result.length >= maxEvents) break;
 	}
 	return result;
+}
+
+function selectEventToPreserve(
+	events: readonly KubernetesEventDiagnostic[],
+	providerReason: string | null,
+	phase: WorkerStartupFailurePhase,
+): KubernetesEventDiagnostic | undefined {
+	if (phase === "image_pull") {
+		const persistentPull = events.find(
+			(event) =>
+				event.involvedKind === "Pod" &&
+				event.type === "Warning" &&
+				IMAGE_PULL_REASONS.has(event.reason) &&
+				(event.reason === "InvalidImageName" ||
+					event.reason === "ErrImageNeverPull" ||
+					isPersistentImagePullMessage(event.message)),
+		);
+		if (persistentPull) return persistentPull;
+	}
+	if (!providerReason) return undefined;
+	return events.find((event) => event.reason === providerReason);
+}
+
+function capKubernetesEvents(
+	events: readonly KubernetesEventDiagnostic[],
+	providerReason: string | null,
+	phase: WorkerStartupFailurePhase,
+): KubernetesEventDiagnostic[] {
+	if (events.length <= KUBERNETES_MAX_EVENTS) return [...events];
+	const retained = events.slice(0, KUBERNETES_MAX_EVENTS);
+	const mustKeep = selectEventToPreserve(events, providerReason, phase);
+	if (mustKeep && !retained.includes(mustKeep)) {
+		retained[retained.length - 1] = mustKeep;
+	}
+	return retained;
 }
 
 /** @internal */
@@ -1165,25 +1201,27 @@ export function classifyKubernetesPodFailure(args: {
 		};
 	}
 
-	// 3. PVC provisioning state or events.
-	const pvcWarnings = events.filter(
-		(e) =>
-			e.involvedKind === "PersistentVolumeClaim" &&
-			e.type === "Warning" &&
-			VOLUME_EVENT_REASONS.has(e.reason),
-	);
-	if (pvcWarnings.length > 0) {
-		const persistentPvcWarning = pvcWarnings.find(
+	// 3. PVC provisioning state or events (ignore historical warnings once the PVC is Bound).
+	if (args.pvcPhase !== "Bound") {
+		const pvcWarnings = events.filter(
 			(e) =>
-				e.reason === "ProvisioningFailed" &&
-				PERSISTENT_PROVISIONING_MESSAGE_PATTERNS.some((pattern) => pattern.test(e.message ?? "")),
+				e.involvedKind === "PersistentVolumeClaim" &&
+				e.type === "Warning" &&
+				VOLUME_EVENT_REASONS.has(e.reason),
 		);
-		const chosen = persistentPvcWarning ?? pvcWarnings[0];
-		return {
-			phase: "volume_provisioning",
-			providerReason: chosen.reason,
-			retryable: !persistentPvcWarning,
-		};
+		if (pvcWarnings.length > 0) {
+			const persistentPvcWarning = pvcWarnings.find(
+				(e) =>
+					e.reason === "ProvisioningFailed" &&
+					PERSISTENT_PROVISIONING_MESSAGE_PATTERNS.some((pattern) => pattern.test(e.message ?? "")),
+			);
+			const chosen = persistentPvcWarning ?? pvcWarnings[0];
+			return {
+				phase: "volume_provisioning",
+				providerReason: chosen.reason,
+				retryable: !persistentPvcWarning,
+			};
+		}
 	}
 	if (args.pvcPhase === "Pending" || args.pvcPhase === "Lost") {
 		const podVolumeWarning = events.find(
@@ -1298,7 +1336,13 @@ export function formatKubernetesFailureSummary(snapshot: {
 	if (snapshot.pvcPhase && snapshot.pvcPhase !== "Bound") {
 		parts.push(`PVC ${snapshot.pvcPhase}`);
 	}
-	const topWarning = snapshot.kubernetesEvents?.find((event) => event.type === "Warning");
+	const topWarning =
+		snapshot.kubernetesEvents?.find(
+			(event) => event.type === "Warning" && event.involvedKind !== "PersistentVolumeClaim",
+		) ??
+		(snapshot.pvcPhase !== "Bound"
+			? snapshot.kubernetesEvents?.find((event) => event.type === "Warning")
+			: undefined);
 	if (topWarning) {
 		const countSuffix = topWarning.count && topWarning.count > 1 ? ` x${topWarning.count}` : "";
 		const prefix = topWarning.involvedKind === "PersistentVolumeClaim" ? "PVC " : "";
@@ -1327,7 +1371,12 @@ export function extractKubernetesFailureSnapshot(args: {
 	const sensitiveValues = args.sensitiveValues ?? [];
 	const podConditions = extractConditionDiagnostics(args.pod?.conditions, sensitiveValues);
 	const containerStates = extractContainerStateDiagnostics(args.pod, sensitiveValues);
-	const kubernetesEvents = extractStructuredEvents(args.podEvents, args.pvcEvents, sensitiveValues);
+	const allEvents = extractStructuredEvents(
+		args.podEvents,
+		args.pvcEvents,
+		sensitiveValues,
+		Number.POSITIVE_INFINITY,
+	);
 	const podPhase = boundedField(args.pod?.phase, sensitiveValues);
 	const pvcPhase = boundedField(args.pvcPhase, sensitiveValues);
 
@@ -1336,7 +1385,7 @@ export function extractKubernetesFailureSnapshot(args: {
 		!pvcPhase &&
 		podConditions.length === 0 &&
 		containerStates.length === 0 &&
-		kubernetesEvents.length === 0 &&
+		allEvents.length === 0 &&
 		!args.pod?.reason
 	) {
 		return null;
@@ -1345,11 +1394,16 @@ export function extractKubernetesFailureSnapshot(args: {
 	const classified = classifyKubernetesPodFailure({
 		pod: args.pod,
 		pvcPhase,
-		events: kubernetesEvents,
+		events: allEvents,
 		containerStates,
 		podConditions,
 		defaultPhase: args.defaultPhase,
 	});
+	const kubernetesEvents = capKubernetesEvents(
+		allEvents,
+		classified.providerReason,
+		classified.phase,
+	);
 	const summary = formatKubernetesFailureSummary({
 		phase: classified.phase,
 		providerReason: classified.providerReason,

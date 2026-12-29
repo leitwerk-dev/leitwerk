@@ -828,4 +828,84 @@ describe("Kubernetes manifest builders", () => {
 			retryable: true,
 		});
 	});
+
+	it("ignores resolved historical PVC ProvisioningFailed warnings once the PVC is Bound", () => {
+		const snapshot = extractKubernetesFailureSnapshot({
+			pod: { phase: "Running" },
+			pvcPhase: "Bound",
+			pvcEvents: [
+				{
+					type: "Warning",
+					reason: "ProvisioningFailed",
+					message: "storageclass not found",
+					lastTimestamp: "2026-12-29T10:00:00Z",
+				},
+			],
+		});
+		expect(snapshot).toMatchObject({
+			phase: "unknown",
+			providerReason: null,
+			retryable: false,
+			podPhase: "Running",
+			pvcPhase: "Bound",
+		});
+		expect(snapshot?.kubernetesEvents).toEqual([
+			expect.objectContaining({
+				involvedKind: "PersistentVolumeClaim",
+				type: "Warning",
+				reason: "ProvisioningFailed",
+				message: "storageclass not found",
+			}),
+		]);
+		expect(snapshot?.summary).not.toContain("ProvisioningFailed");
+		expect(snapshot?.summary).toContain("Pod Running");
+	});
+
+	it("classifies buried ImagePullBackOff unauthorized events before applying the 6-event cap", () => {
+		const newerNormalEvents = Array.from({ length: 7 }, (_, i) => ({
+			type: "Normal",
+			reason: `NormalEvent${i}`,
+			message: `normal activity ${i}`,
+			lastTimestamp: `2026-12-29T10:0${i + 1}:00Z`,
+		}));
+		const snapshot = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Pending",
+				containerStatuses: [
+					{
+						name: "worker",
+						state: {
+							waiting: {
+								reason: "ImagePullBackOff",
+								message: "Back-off pulling image",
+							},
+						},
+					},
+				],
+			},
+			podEvents: [
+				...newerNormalEvents,
+				{
+					type: "Warning",
+					reason: "Failed",
+					message: "Failed to pull image registry.test/worker:1: unauthorized",
+					lastTimestamp: "2026-12-29T10:00:00Z",
+				},
+			],
+		});
+		expect(snapshot).toMatchObject({
+			phase: "image_pull",
+			providerReason: "ImagePullBackOff",
+			retryable: false,
+		});
+		expect(snapshot?.kubernetesEvents).toHaveLength(6);
+		expect(snapshot?.kubernetesEvents).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					reason: "Failed",
+					message: expect.stringContaining("unauthorized"),
+				}),
+			]),
+		);
+	});
 });
