@@ -10,6 +10,7 @@ export interface StaleHeartbeatWatchdogDeps
 	ipcHandler: IpcHandler;
 	supervisor: WorkerSupervisor;
 	staleHeartbeatTimeout: string;
+	recoverStarts?: () => void;
 	checkIntervalMs?: number;
 	now?: () => number;
 	setIntervalImpl?: typeof setInterval;
@@ -35,6 +36,7 @@ export function startStaleHeartbeatWatchdog(
 	>();
 
 	const tick = () => {
+		deps.recoverStarts?.();
 		const observedReconciliations = new Set<string>();
 		for (const lease of deps.leases.listActive()) {
 			if (deps.supervisor.isAdoptionPending?.(lease.instanceId)) {

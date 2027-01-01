@@ -50,6 +50,11 @@ export function createProcessEventRepo(
 					.orderBy(desc(s.processEvents.eventSequence))
 					.limit(limit)
 					.all();
+			const newestOfType = (eventType: string, limit: number) =>
+				newestIds(
+					and(eq(s.processEvents.instanceId, instanceId), eq(s.processEvents.eventType, eventType)),
+					limit,
+				);
 			// Select identities before loading payloads. Most candidates are discarded
 			// by the combined limit, and one provider response can be megabytes.
 			const candidates = [
@@ -62,14 +67,23 @@ export function createProcessEventRepo(
 				"external_source_failed",
 				"external_trigger_consumed",
 				"external_source_consumed",
-			].flatMap((eventType) =>
-				newestIds(
-					and(eq(s.processEvents.instanceId, instanceId), eq(s.processEvents.eventType, eventType)),
-					40,
-				),
-			);
+			].flatMap((eventType) => newestOfType(eventType, 40));
 			candidates.sort((left, right) => right.sequence - left.sequence);
 			const selected = candidates.slice(0, 40);
+			// A long recovery must not displace the completion that makes Resume persistence available.
+			// Only the latest occurrence of each kind can describe the current turn.
+			for (const eventType of [
+				"recovery.scheduled",
+				"recovery.started",
+				"recovery.cancelled",
+				"recovery.resumed",
+				"recovery.blocked",
+				"recovery.exhausted",
+				"turn.completion_recorded",
+				"recovery.reconciled",
+			]) {
+				selected.push(...newestOfType(eventType, 1));
+			}
 			for (const turnRecordId of turnRecordIds) {
 				for (const eventType of ["turn.progress", "turn_outcome_recorded"]) {
 					selected.push(
@@ -98,6 +112,10 @@ export function createProcessEventRepo(
 							'summary', json_extract(${data}, '$.params.summary'),
 							'feedback', json_extract(${data}, '$.params.feedback')),
 						'report', json_extract(${data}, '$.report'),
+						'operation', json_extract(${data}, '$.operation'),
+						'attempt', json_extract(${data}, '$.attempt'),
+						'limit', json_extract(${data}, '$.limit'),
+						'deadline', json_extract(${data}, '$.deadline'),
 						'revision', json_extract(${data}, '$.revision'),
 						'startRecordId', json_extract(${data}, '$.startRecordId'),
 						'reason', json_extract(${data}, '$.reason'),

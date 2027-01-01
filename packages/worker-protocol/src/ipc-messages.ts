@@ -293,6 +293,16 @@ export type ServerToWorkerMessage =
 	  })
 	| (Omit<IpcEnvelope, "type" | "payload"> & {
 			/** @internal */
+			type: "worker.recovery_decision";
+			payload: {
+				requestId: string;
+				turnRecordId: string;
+				decision: "allow" | "park" | "committed" | "wait";
+				delayMs?: number;
+				reason?: string;
+			};
+	  })
+	| (Omit<IpcEnvelope, "type" | "payload"> & {
 			type: "worker.turn_terminal_recorded";
 			/** @internal */
 			payload: WorkerTurnTerminalRecordedPayload;
@@ -569,6 +579,20 @@ export type WorkerToServerMessage =
 	  })
 	| (Omit<IpcEnvelope, "type" | "payload"> & {
 			/** @internal */
+			type: "worker.recovery_request";
+			payload: {
+				requestId: string;
+				turnRecordId: string;
+				operation: "completion" | "snapshot" | "correction" | "inference" | "terminal";
+				resultPiEntryId?: string | null;
+				digest?: string;
+				status?: number;
+				retryAfterMs?: number;
+				diagnosticCode?: string;
+				correlationId?: string;
+			};
+	  })
+	| (Omit<IpcEnvelope, "type" | "payload"> & {
 			type: "worker.turn_outcome";
 			/** @internal */
 			payload: WorkerTurnOutcomePayload;

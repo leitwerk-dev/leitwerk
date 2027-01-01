@@ -274,10 +274,19 @@ describe("worker runtime reducer", () => {
 		);
 		expect(outputsOfKind(published.outputs, "upload_snapshot")).toHaveLength(0);
 
-		const retried = reduceWorkerRuntime(published.state, {
+		const timedOut = reduceWorkerRuntime(published.state, {
 			kind: "timer_fired",
 			name: "terminal_ack",
 			correlation: "record_1",
+		});
+		expect(protocolTypes(timedOut.outputs)).not.toContain("worker.turn_outcome");
+		expect(outputsOfKind(timedOut.outputs, "reconcile_terminal")).toMatchObject([
+			{ turnRecordId: "record_1" },
+		]);
+		const retried = reduceWorkerRuntime(timedOut.state, {
+			kind: "terminal_reconciled",
+			turnRecordId: "record_1",
+			committed: false,
 		});
 		expect(protocolTypes(retried.outputs)).toContain("worker.turn_outcome");
 
@@ -299,7 +308,14 @@ describe("worker runtime reducer", () => {
 		).not.toContain("worker.turn_outcome");
 
 		const reconnected = reduceWorkerRuntime(retried.state, { kind: "transport_connected" });
-		expect(protocolTypes(reconnected.outputs)).toContain("worker.turn_outcome");
+		expect(outputsOfKind(reconnected.outputs, "reconcile_terminal")).toHaveLength(1);
+		const committed = reduceWorkerRuntime(reconnected.state, {
+			kind: "terminal_reconciled",
+			turnRecordId: "record_1",
+			committed: true,
+		});
+		expect(committed.state.work.publication).toEqual({ kind: "none" });
+		expect(protocolTypes(committed.outputs)).not.toContain("worker.turn_outcome");
 
 		const stale = reduceWorkerRuntime(reconnected.state, {
 			kind: "server_message",
@@ -388,7 +404,9 @@ describe("worker runtime reducer", () => {
 			name: "terminal_ack",
 			correlation: "record_1",
 		});
-		expect(protocolTypes(retry.outputs)).toContain(report);
+		if (report === "worker.turn_outcome")
+			expect(outputsOfKind(retry.outputs, "reconcile_terminal")).toHaveLength(1);
+		else expect(protocolTypes(retry.outputs)).toContain(report);
 
 		const acknowledged = reduceWorkerRuntime(retry.state, {
 			kind: "server_message",

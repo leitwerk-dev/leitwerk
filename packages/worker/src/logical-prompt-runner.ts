@@ -18,7 +18,11 @@ import {
 	PromptTimeoutError,
 	promptWithGuards,
 } from "./prompt-guards.js";
-import { failTurnFromError, type TurnFailureReportOptions } from "./turn-execution-error.js";
+import {
+	failTurnFromError,
+	type TurnFailureReportOptions,
+	toErrorMessage,
+} from "./turn-execution-error.js";
 import {
 	TERMINAL_ACKNOWLEDGEMENT_TIMEOUT_MS,
 	type ToolCompletionSnapshot,
@@ -62,6 +66,19 @@ function currentLeafIsCompaction(piHandle: Pick<PiTreeHandle, "getLeafId" | "get
 	return leafId ? piHandle.getEntry(leafId)?.type === "compaction" : false;
 }
 
+function transientInferenceFailure(error: unknown): { status?: number } | null {
+	if (!(error instanceof Error) || isContextWindowError(error)) return null;
+	if ("status" in error && typeof error.status === "number") {
+		const { status } = error;
+		return status === 429 || (status >= 500 && status < 600) ? { status } : null;
+	}
+	return "code" in error &&
+		typeof error.code === "string" &&
+		["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ECONNREFUSED"].includes(error.code)
+		? {}
+		: null;
+}
+
 export function shouldAutoContinueAfterCompactionError(input: {
 	error: unknown;
 	piHandle: Pick<PiTreeHandle, "getLeafId" | "getEntry">;
@@ -75,6 +92,7 @@ export function shouldAutoContinueAfterCompactionError(input: {
 }
 
 export interface LogicalTurnPromptPlan {
+	submissionTools?: readonly string[];
 	continueUserPrompt: string | null;
 	identifiedPrompt?: LeitwerkPromptIdentity;
 	prepareForContinuation?: () => Promise<void>;
@@ -93,6 +111,7 @@ export interface LogicalPromptAttempt<TOutcome extends string> {
 export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 	plan: LogicalTurnPromptPlan;
 	baseState?: ToolCompletionSnapshot<TOutcome>;
+	requestInference?: (status?: number) => Promise<void>;
 	turnId: string;
 	turnRecordId: string;
 	piHandle: PiTreeHandle;
@@ -141,10 +160,16 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 	for (;;) {
 		const plan = currentPlan;
 		const guardSuspension = new PromptGuardSuspension();
+		const submission = input.plan.submissionTools;
 		const promptOptions = {
-			tools: input.toolSession.tools,
-			activeTools: input.toolSession.activeTools,
-			shouldBlockToolCall: (toolName: string) => input.toolSession.shouldBlockToolCall(toolName),
+			tools: submission
+				? input.toolSession.tools.filter((tool) => submission.includes(tool.name))
+				: input.toolSession.tools,
+			activeTools: submission ? [] : input.toolSession.activeTools,
+			shouldBlockToolCall: (toolName: string) =>
+				submission && !submission.includes(toolName)
+					? "Only the outstanding submission is allowed."
+					: input.toolSession.shouldBlockToolCall(toolName),
 			shouldStopAfterTurn: (toolResults: readonly unknown[]) => {
 				let rejected = false;
 				for (const message of toolResults) {
@@ -252,7 +277,29 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 				resolvedOutcome,
 			};
 		} catch (error: unknown) {
-			const { abortReason } = input.toolSession.getCompletionState();
+			const { abortReason, selectedOutcome } = input.toolSession.getCompletionState();
+			const transient = transientInferenceFailure(error);
+			if (
+				input.requestInference &&
+				transient &&
+				!selectedOutcome &&
+				!abortReason &&
+				!input.operatorAbortSignal?.aborted &&
+				input.piHandle.getLeafId()
+			) {
+				try {
+					await input.requestInference(transient.status);
+				} catch (denied) {
+					return failTurnFromError(denied, {
+						...failureContext(),
+						code: "turn.inference_recovery_failed",
+						messagePrefix: `Turn '${turnId}' could not resume after ${toErrorMessage(error)}`,
+						fallbackErrorClass: "llm_error",
+					});
+				}
+				currentPlan = DEFAULT_CONTINUATION_PLAN;
+				continue;
+			}
 			if (abortReason)
 				return input.reportFailedTurn(
 					"llm_error",
@@ -291,6 +338,7 @@ export async function runMissingToolRecovery<TOutcome extends string>(input: {
 	turnRecordId: string;
 	piHandle: PiTreeHandle;
 	initialAttempt: LogicalPromptAttempt<TOutcome>;
+	requestCorrection?: () => Promise<void>;
 	toolSession: TurnOutcomeToolSession<TOutcome>;
 	emit?: WorkerOperationEmitter;
 	executeLogicalPromptPlan(
@@ -342,10 +390,20 @@ export async function runMissingToolRecovery<TOutcome extends string>(input: {
 				missingToolNames: recovery.missingToolNames,
 			},
 		});
+		try {
+			await input.requestCorrection?.();
+		} catch (denied) {
+			// Preserve the latest attempt and its specific Continue guidance.
+			return {
+				finalAttempt,
+				failure: { recoveryContext, description: `${description}. ${toErrorMessage(denied)}` },
+			};
+		}
 		const previousAttempt = finalAttempt;
 		finalAttempt = await input.executeLogicalPromptPlan(
 			{
 				continueUserPrompt: recoveryContext.suggestedContinuePrompt,
+				submissionTools: [...recovery.missingToolNames, "abort_turn"],
 				prepareForContinuation: async () =>
 					await input.piHandle.branch(previousAttempt.promptResult.resultEntryId),
 			},

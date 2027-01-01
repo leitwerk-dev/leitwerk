@@ -655,6 +655,7 @@ export function formatProcessErrorPresentation(
 
 /** @internal */
 export function buildCurrentTurnRecovery(input: {
+	events?: readonly ProcessEvent[];
 	/** @internal */
 	process: ProcessInstance;
 	/** @internal */
@@ -726,6 +727,18 @@ export function buildCurrentTurnRecovery(input: {
 			DEFAULT_CONTINUE_PROMPT,
 		canContinue,
 		supportsModelOverride: failedTurnRecord.turnType === "llm",
+		...(input.events?.some(
+			(e) =>
+				e.eventType === "turn.completion_recorded" && e.data.turnRecordId === failedTurnRecord.id,
+		)
+			? {
+					resumePersistence: true,
+					canContinue: true,
+					guidance:
+						"The model finished. Resume saving the recorded result without running the model again.",
+					defaultContinuePrompt: "Resume persistence",
+				}
+			: {}),
 		defaultModelProfileId: acceptedLlmStart?.model.profileId ?? failedTurnRecord.modelProfileId,
 		providerOptions: acceptedLlmStart ? { ...acceptedLlmStart.providerOptions } : {},
 	};
@@ -914,6 +927,7 @@ export function buildProcessUiSnapshotProjections(input: {
 		input.turnStarts ?? { getById: () => null },
 	);
 	const recovery = buildCurrentTurnRecovery({
+		events: input.events,
 		process: input.process,
 		turnRecords: input.turnRecords,
 		selectedTurnDescription: input.selectedTurn?.description ?? null,
@@ -1156,6 +1170,26 @@ export class ProcessUiSnapshotAssembler {
 				activeTurn,
 			},
 		};
+		const recoveryEvent = events
+			.filter(
+				(e) => e.data.turnRecordId === currentTurnRecordId && e.eventType.startsWith("recovery."),
+			)
+			.sort((a, b) => (b.eventSequence ?? 0) - (a.eventSequence ?? 0))[0];
+		const automaticRecovery =
+			process.lifecycleStatus === "active" &&
+			recoveryEvent &&
+			["recovery.scheduled", "recovery.started"].includes(recoveryEvent.eventType)
+				? {
+						operation: String(recoveryEvent.data.operation),
+						attempt: Number(recoveryEvent.data.attempt),
+						limit: Number(recoveryEvent.data.limit),
+						nextAt:
+							recoveryEvent.eventType === "recovery.scheduled" &&
+							typeof recoveryEvent.data.deadline === "number"
+								? new Date(recoveryEvent.data.deadline).toISOString()
+								: null,
+					}
+				: undefined;
 		const projections = buildProcessUiSnapshotProjections({
 			process,
 			turnStarts: this.deps.turnStarts,
@@ -1208,6 +1242,7 @@ export class ProcessUiSnapshotAssembler {
 
 		return {
 			...projections,
+			...(automaticRecovery ? { automaticRecovery } : {}),
 			timeline: {
 				...projections.timeline,
 				turns: navigation.turns,

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
 	areSemanticEntryRefsEqual,
 	isUnknownRecord,
@@ -31,6 +32,7 @@ import {
 	deriveTurnOutcomeSemanticEntryRefPatch,
 	mergeSemanticEntryRefPatchIntoStateJson,
 } from "../../semantic-entry-ref-state.js";
+import { readTurnRecovery } from "../../turn-recovery-history.js";
 import {
 	accept,
 	admitTerminalReport,
@@ -87,6 +89,30 @@ function normalizeOutcomePayloadParams(
 	if (!outcomeSpec) return payload;
 	const params = stripNullOptionalOutcomeParameters(outcomeSpec.parameters, payload.params);
 	return params === payload.params ? payload : { ...payload, params };
+}
+
+/** Compare a replay against the original start, even after the process has advanced. @internal */
+export function matchesOutcomeParams(
+	deps: ProcessEngineDeps,
+	startId: string | null,
+	payload: TurnOutcomePayload,
+	accepted: unknown,
+): boolean {
+	if (!isUnknownRecord(accepted) || !startId) return false;
+	const process = deps.processes.getById(payload.instanceId);
+	const start = deps.turnStarts.getById(startId);
+	const registry = deps.getProcessActionRegistry?.();
+	if (!registry || !process || !start || start.instanceId !== process.id) return false;
+	try {
+		const definition = resolveDefinition(deps, registry, process, start, payload.turnId);
+		if (!definition) return false;
+		return isDeepStrictEqual(
+			normalizeOutcomePayloadParams({ ...payload, params: accepted }, definition).params,
+			normalizeOutcomePayloadParams(payload, definition).params,
+		);
+	} catch {
+		return false;
+	}
 }
 
 function resolvePublication(payload: TurnOutcomePayload, definition: TurnDefinition) {
@@ -345,6 +371,12 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 		const { start, record } = admission;
 		const { processId } = process;
 		const { turnId, turnRecordId } = input.payload;
+		const recovery = readTurnRecovery(deps.events, process.id, turnRecordId);
+		if (!recovery.acceptsOutcome(input.payload.resultPiEntryId))
+			return reject(
+				"stale_turn_record",
+				"Missing or mismatched completed snapshot, or turn stopped",
+			);
 		const leitwerkMetadata = process.metadata?._leitwerk as Record<string, unknown> | undefined;
 		if (
 			leitwerkMetadata?.requiresExternalReceipt === true &&
@@ -412,6 +444,13 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 			definition?.kind === "llm" ? definition.forEach : undefined,
 		);
 		if (failure) return failure;
+		if (recovery.milestone && recovery.episode.some((e) => e.eventType === "recovery.started"))
+			mutation.event({
+				eventType: "recovery.succeeded",
+				level: "info",
+				message: "Recovered turn accepted",
+				data: { turnRecordId },
+			});
 		recordMilestone(mutation, payload, resultSemanticRef);
 		updateReferences(mutation, payload, resultSemanticRef, publishedProduct);
 		await captureLeaf(

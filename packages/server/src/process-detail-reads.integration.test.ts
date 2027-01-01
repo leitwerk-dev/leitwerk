@@ -118,6 +118,27 @@ function createRunningTurn() {
 	return { process, turn, leaseId };
 }
 
+it("keeps Resume persistence available after the completion leaves the recent event window", async () => {
+	const { deps } = fixture;
+	const { process, turn } = createRunningTurn();
+	const record = (eventType: string) =>
+		deps.events.create({
+			instanceId: process.id,
+			eventType,
+			data: { turnRecordId: turn.id },
+		});
+	record("turn.completion_recorded");
+	for (let i = 0; i < 41; i++) record("worker_capacity_queued");
+	deps.processes.update(process.id, { lifecycleStatus: "error" });
+	deps.turnRecords.update(turn.id, { status: "failed", endedAt: new Date().toISOString() });
+	const detail = await new ProcessUiSnapshotAssembler(deps).assemble(process.id);
+	expect(detail?.recovery).toMatchObject({
+		turnRecordId: turn.id,
+		resumePersistence: true,
+		supportsModelOverride: true,
+	});
+});
+
 it("retains server integration activity in repeated process snapshots and broadcasts updates", async () => {
 	const { deps } = fixture;
 	const { process, turn } = createRunningTurn();

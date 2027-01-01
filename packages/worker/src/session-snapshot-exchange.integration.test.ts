@@ -130,6 +130,40 @@ describe("worker session snapshot exchange", () => {
 		}
 	});
 
+	it("propagates only safe snapshot diagnostics", async () => {
+		const treeFile = path.join(await createTempRoot(), "primary.jsonl");
+		await writeFile(treeFile, "snapshot");
+		const server = await listen(async (request, response) => {
+			await readRequestBody(request);
+			response.statusCode = 500;
+			response.end(
+				JSON.stringify({
+					code: "snapshot_replacement",
+					requestId: "req-123",
+					error: "private path",
+				}),
+			);
+		});
+		try {
+			const exchange = createWorkerSessionSnapshotExchangeFromEnv({
+				env: snapshotEnv(server.url),
+				instanceId: "agt_1",
+				workerId: "wkr_1",
+			});
+			await expect(
+				exchange.uploadSnapshot(treeFile, "before_turn_outcome", { turnRecordId: "trn_1" }),
+			).rejects.toMatchObject({
+				status: 500,
+				code: "snapshot_replacement",
+				requestId: "req-123",
+				message:
+					"Session snapshot upload failed with HTTP 500 snapshot_replacement request=req-123",
+			});
+		} finally {
+			await server.close();
+		}
+	});
+
 	it("skips uploads when the local snapshot is missing or empty", async () => {
 		const root = await createTempRoot();
 		const missingTreeFile = path.join(root, "missing.jsonl");

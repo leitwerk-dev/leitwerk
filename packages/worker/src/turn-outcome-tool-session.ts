@@ -36,6 +36,15 @@ import {
 	type TurnResultMarkdownState,
 } from "./turn-result-markdown.js";
 
+// Keep recovery metadata out of the model-facing tool response.
+const validated = new WeakMap<object, unknown>();
+/** @internal */
+export function persistentToolDetails(result: unknown) {
+	return result && typeof result === "object" && validated.has(result)
+		? { ...result, leitwerkOutcome: validated.get(result) }
+		: result;
+}
+
 export type TurnOutcomeSelection<TOutcome extends string> = {
 	outcome: TOutcome;
 	params: Record<string, unknown>;
@@ -105,6 +114,11 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 	turnRecordId?: string;
 	turnDef: LlmTurnDefinition<TOutcome, unknown, unknown>;
 	questionsEnabled?: boolean;
+	recoveryEvidence?: (
+		selection: TurnOutcomeSelection<TOutcome>,
+		state: TurnResultMarkdownState,
+		toolCallId: string | undefined,
+	) => unknown;
 	validateOutcome?: (outcome: TurnOutcomeSelection<TOutcome>) => Promise<readonly string[]>;
 	resultImageTool?: PiCustomTool | null;
 	requestQuestions?: (request: WorkerQuestionRequest) => Promise<string[]>;
@@ -154,7 +168,10 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 				unknown
 			>,
 			executionMode: "sequential" as const,
-			execute: async (args: Record<string, unknown>) => {
+			execute: async (
+				args: Record<string, unknown>,
+				context?: Parameters<PiCustomTool["execute"]>[1],
+			) => {
 				if (abortReason) return { ok: false, status: "aborted", reason: abortReason };
 				const result = { status: "ok", outcome };
 				const acceptsOutcome = selectedOutcome === null;
@@ -226,6 +243,15 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 					result,
 				});
 				if (acceptsOutcome) {
+					if (selectedOutcome && input.recoveryEvidence)
+						validated.set(
+							result,
+							input.recoveryEvidence(
+								selectedOutcome,
+								turnResultMarkdownStateRef.current,
+								context?.toolCallId,
+							),
+						);
 					terminalAcknowledgement = { kind: "outcome_accepted" };
 				}
 				return result;

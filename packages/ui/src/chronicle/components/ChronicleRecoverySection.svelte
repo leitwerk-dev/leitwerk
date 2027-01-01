@@ -17,6 +17,7 @@ interface Props {
 	technicalDetail?: string | null;
 	turnRecordId: string;
 	canContinue: boolean;
+	resumePersistence?: boolean;
 	supportsModelOverride: boolean;
 	continueBusy?: boolean;
 	continueError?: string | null;
@@ -52,6 +53,7 @@ let {
 	technicalDetail = null,
 	turnRecordId,
 	canContinue,
+	resumePersistence = false,
 	supportsModelOverride,
 	continueBusy = false,
 	continueError = null,
@@ -100,7 +102,11 @@ let optionsExpanded = $state(false);
  {#if !embedded}<ChronicleEntryHeader {title} kind="llm" failed />{/if}
  <ChronicleFailureMessage {summary} {technicalDetail} />
 
- {#if canContinue}
+ {#if resumePersistence}
+  <button type="button" class="recovery-button continue-button" data-action="resume-persistence" disabled={controlsBusy} onclick={() => onContinue(continuePromptDraft, undefined, undefined)}>
+   {continueBusy ? "Resuming…" : "Resume persistence"}
+  </button>
+ {:else if canContinue}
   <div class="continue-editor">
    <label class="continue-label" for={`continue-prompt-${turnRecordId}`}>Message before continuing</label>
    <textarea id={`continue-prompt-${turnRecordId}`} class="continue-textarea" data-field="continue-prompt" rows="3" bind:value={continuePromptDraft} disabled={controlsBusy}></textarea>
@@ -113,13 +119,13 @@ let optionsExpanded = $state(false);
 
  <div class="recovery-footer">
   <div class="recovery-note">
-   <p>Retry will restart this turn.</p>
+   <p>{resumePersistence ? "Re-execution runs the model again." : "Retry will restart this turn."}</p>
    <p class="recovery-guidance">{guidance}</p>
    {#if !canContinue}<p class="recovery-guidance" data-section="continue-unavailable">There isn't enough saved progress to resume from the failure point.</p>{/if}
   </div>
   <div class="recovery-actions" role="group" aria-label="Recovery actions">
    <button type="button" class="recovery-button" data-action="retry-failed-turn" data-turn-record-id={turnRecordId} data-pressable="true" disabled={controlsBusy || !selectedModelUsable} onclick={() => onRetry(modelProfileDraft, providerOptionsDraft)}>
-    {retryBusy ? "Retrying failed turn…" : "Retry failed turn"}
+    {retryBusy ? "Retrying failed turn…" : resumePersistence ? "Re-execute turn" : "Retry failed turn"}
    </button>
    <RecoveryActionButtons
     actions={recoveryActions}

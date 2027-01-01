@@ -2061,7 +2061,7 @@ export class TelegramBridge {
 					sessionKey: key,
 					thread,
 					execute: (opts) =>
-						this.input.deps.commands
+						this.input.operatorChannel
 							.retryProcess(process.id, {
 								...(opts?.nextTurnModelProfileId !== undefined ? opts : {}),
 								actor: TELEGRAM_ACTOR,
@@ -2377,7 +2377,7 @@ export class TelegramBridge {
 		if (session.kind === "continue") {
 			const prompt = name === "skip" ? null : text;
 			this.sessions.delete(key);
-			const result = await this.input.deps.commands.continueFailedTurn(
+			const result = await this.input.operatorChannel.continueFailedTurn(
 				session.instanceId,
 				session.turnRecordId,
 				{
@@ -2516,7 +2516,7 @@ export class TelegramBridge {
 				...(opts?.nextTurnModelProfileId !== undefined ? opts : {}),
 				actor: TELEGRAM_ACTOR,
 			};
-			void this.input.deps.commands.retryProcess(session.instanceId, retryOpts).then((result) => {
+			void this.input.operatorChannel.retryProcess(session.instanceId, retryOpts).then((result) => {
 				this.sendCommandResult(thread, result, "Retry started.", "Retry failed");
 			});
 		} else {

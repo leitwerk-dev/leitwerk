@@ -202,7 +202,7 @@ async function fixture(
 	};
 }
 
-it("delegates eligible startup failures to the server budget without a process retry policy", async ({
+it("does not directly restart eligible or ineligible startup failures", async ({
 	onTestFinished,
 }) => {
 	const f = await fixture(onTestFinished);
@@ -240,28 +240,9 @@ it("delegates eligible startup failures to the server budget without a process r
 	f.setEligible(true);
 	f.advance(1000);
 	expect((await f.provider.poll()).errors).toEqual([]);
-	expect(recover).toHaveBeenCalledExactlyOnceWith(f.instance.id, start.id);
-	const retained = deps.turnStarts.getById(start.id)?.state.automaticRetry;
-	expect(retained).toMatchObject({ episodeStartRecordId: start.id, starts: 1 });
-	expect(retained?.nextRetryAt).toEqual(expect.any(String));
-	expect(deps.turnStarts.listByInstance(f.instance.id)).toHaveLength(1);
+	expect(recover).not.toHaveBeenCalled();
 	expect(retryProcess).not.toHaveBeenCalled();
-
-	const failed = deps.turnStarts.getById(start.id);
-	if (!failed || !retained) throw new Error("Expected retained startup recovery budget");
-	deps.turnStarts.compareAndSetState({
-		id: start.id,
-		expectedKind: "bootstrap_failed",
-		state: { ...failed.state, automaticRetry: { ...retained, starts: 3 } },
-	});
-	await f.restart();
-	f.advance(1000);
-	expect((await f.provider.poll()).errors).toEqual([]);
-	expect(f.harness.ctx.deps.turnStarts.listByInstance(f.instance.id)).toHaveLength(1);
-	expect(f.harness.ctx.deps.turnStarts.getById(start.id)?.state.automaticRetry).toMatchObject({
-		starts: 3,
-		nextRetryAt: null,
-	});
+	expect(deps.turnStarts.listByInstance(f.instance.id)).toHaveLength(1);
 });
 
 it("never retries accepted failed turns even with a legacy maintenance retry policy", async ({

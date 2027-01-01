@@ -35,6 +35,7 @@ export function buildHostCapabilities(input: {
 	baseDeps: RepositoryBundle;
 	projectMutations: ProjectMutationService;
 	commands: ProcessEngine;
+	recoveryEligibility?: import("@leitwerk-dev/process-sdk").CoreServerSetupDeps["recoveryEligibility"];
 	integrationTools: IntegrationToolRegistry;
 	listVisibleActionsForProcess: ProcessActionServiceLike["listVisibleActions"];
 	launcherService: ProcessLauncherService;
@@ -101,7 +102,13 @@ export function buildHostCapabilities(input: {
 		processes: input.baseDeps.processes,
 		projects: input.projectMutations,
 		events: input.baseDeps.events,
-		commands: input.commands,
+		recoveryEligibility: input.recoveryEligibility,
+		commands: {
+			applyProcessObservation: input.commands.applyProcessObservation,
+			startProcess: input.commands.startProcess,
+			abortProcess: input.commands.abortProcess,
+			queueInputs: input.commands.queueInputs,
+		},
 		externalSources: input.externalSourceService,
 		processWatchers: input.processWatcherService,
 		watcherChecks: input.watcherChecks,
@@ -113,6 +120,8 @@ export function buildHostCapabilities(input: {
 		repositoryCredentials: input.repositoryCredentials,
 	});
 	hostCapabilities.provide(coreHostCapabilities.operatorChannel, {
+		retryProcess: input.commands.retryProcess,
+		continueFailedTurn: input.commands.continueFailedTurn,
 		processActions: {
 			listVisibleActions: input.listVisibleActionsForProcess,
 			executeAction: input.commands.executeProcessAction,

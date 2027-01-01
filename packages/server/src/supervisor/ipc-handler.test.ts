@@ -1310,6 +1310,67 @@ describe("createIpcHandler", () => {
 		);
 	});
 
+	it("rechecks eligibility before continuing inference and accepting a recovered outcome", async () => {
+		const { id } = t.processes.create({
+			processId: "ticket_issue_process",
+			selectedTurnId: "generate_plan",
+			lifecycleStatus: "active",
+		});
+		const workerId = "worker";
+		const turnRecordId = "review";
+		const turnId = "generate_plan";
+		setupAcceptedTurn({ instanceId: id, workerId, turnRecordId, turnId });
+		const send = vi.fn();
+		const checkRecovery = vi
+			.fn()
+			.mockResolvedValueOnce(false)
+			.mockResolvedValueOnce(true)
+			.mockRejectedValueOnce(new Error("Source unavailable"));
+		const handler = createTestIpcHandler(t, {}, { checkRecovery, webSocketIpc: { send } });
+		const request = async (operation: "correction" | "inference") => {
+			handler.handleMessage(
+				baseEnvelope("worker.recovery_request", id, workerId, {
+					operation,
+					requestId: operation,
+					turnRecordId,
+				}),
+			);
+			await flushAsyncWork();
+			return send.mock.lastCall?.[2].payload;
+		};
+		t.events.create({ instanceId: id, eventType: "turn.recovery_enabled", data: { turnRecordId } });
+		expect(await request("inference")).toMatchObject({
+			decision: "park",
+			reason: "input_not_eligible",
+		});
+		expect(await request("correction")).toMatchObject({ decision: "allow" });
+
+		const resultPiEntryId = "completed";
+		for (const eventType of ["turn.completion_recorded", "turn.snapshot_committed"]) {
+			t.events.create({
+				instanceId: id,
+				eventType,
+				data: { turnRecordId, resultPiEntryId, digest: "a".repeat(64) },
+			});
+		}
+		handler.handleMessage(
+			baseEnvelope("worker.turn_outcome", id, workerId, {
+				turnRecordId,
+				turnId,
+				resultPiEntryId,
+				outcome: "plan_saved",
+				params: {},
+			}),
+		);
+		await flushAsyncWork();
+		expect(t.processes.getById(id)?.lifecycleStatus).toBe("error");
+		expect(t.turnRecords.getById(turnRecordId)).toMatchObject({
+			status: "failed",
+			resultPiEntryId,
+			errorSummary: expect.stringContaining("Completed work retained"),
+		});
+	});
+
 	it("records successful outcomes and acknowledges terminal replay for an accepted turn", async () => {
 		const process = t.processes.create({
 			processId: "ticket_issue_process",

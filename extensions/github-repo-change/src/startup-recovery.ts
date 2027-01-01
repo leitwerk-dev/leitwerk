@@ -416,24 +416,24 @@ async function apply(
 			? { expiresAt: Date.parse(start.episodeStartedAt) + freshForMs }
 			: {}),
 	};
+	if (decision.action === "retry") {
+		deps.recoveryEligibility?.observe(process.id, start.startRecordId, { observation });
+		return "eligible";
+	}
 	const result =
-		decision.action === "retry"
-			? await deps.commands.retryStartupAutomatically(process.id, start.startRecordId, {
-					observation,
+		"state" in decision
+			? await deps.commands.applyProcessObservation(process.id, {
+					...observation,
+					state: decision.state,
+					interrupt: {
+						turnId: "deliver_change",
+						reason:
+							decision.action === "rearm"
+								? "GitHub repair evidence changed"
+								: "Tracked GitHub pull request reached a terminal state",
+					},
 				})
-			: "state" in decision
-				? await deps.commands.applyProcessObservation(process.id, {
-						...observation,
-						state: decision.state,
-						interrupt: {
-							turnId: "deliver_change",
-							reason:
-								decision.action === "rearm"
-									? "GitHub repair evidence changed"
-									: "Tracked GitHub pull request reached a terminal state",
-						},
-					})
-				: null;
+			: null;
 	if (!result || result.ok) return decision.action;
 	if (
 		result.code === "model_unavailable" ||

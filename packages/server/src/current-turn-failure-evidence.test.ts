@@ -39,7 +39,7 @@ it("offers recovery only for the current unaccepted bootstrap failure", () => {
 		turnId: "repair",
 		code: "provider_startup_transient",
 		episodeStartedAt: start.createdAt,
-		automaticRetry: expect.objectContaining({ starts: 1, maxStarts: 3, status: "waiting" }),
+		automaticRetry: expect.objectContaining({ starts: 1, maxStarts: 4, status: "waiting" }),
 	});
 	deps.processes.update(process.id, { lifecycleStatus: "active" });
 	expect(deps.turnStarts.listCurrentBootstrapFailures("sample_process")).toEqual([]);

@@ -9,8 +9,9 @@ import {
 	type TurnStartRecordState,
 } from "@leitwerk-dev/domain";
 
+const startupDelays = [5000, 30000, 120000];
 /** @internal */
-export const MAX_STARTUP_STARTS = 3;
+export const MAX_STARTUP_STARTS = startupDelays.length + 1;
 
 const legacy = { kind: "inherited", source: "legacy_persisted" } as const;
 
@@ -131,9 +132,12 @@ export function automaticStartupRecovery(
 			: 0;
 	if (!isProviderRetryAt(retryAt))
 		return summary("blocked", "Invalid provider retry time. Retry manually.");
+	// Stable jitter: computing the projection again must not move a due deadline.
+	const seed = Array.from(start.id).reduce((n, c) => (Math.imul(n, 31) + c.charCodeAt(0)) >>> 0, 0);
+	const delay = startupDelays[retry.starts - 1] ?? 120000;
+	const jitter = Math.floor((delay * (seed % 201)) / 1000);
 	const nextRetryAt =
-		retry.nextRetryAt ??
-		new Date(Math.max(failureAt + 30_000 * 2 ** (retry.starts - 1), retryAt)).toISOString();
+		retry.nextRetryAt ?? new Date(Math.max(failureAt + delay + jitter, retryAt)).toISOString();
 	return summary(
 		Date.parse(nextRetryAt) > now ? "waiting" : "ready",
 		"A transient worker startup failure is eligible for automatic recovery.",

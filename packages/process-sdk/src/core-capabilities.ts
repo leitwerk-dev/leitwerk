@@ -418,48 +418,6 @@ export interface ProcessEngineLike {
 			actor?: Actor;
 		},
 	): Promise<ProcessEngineResultLike>;
-	/** Retries the current failed startup or accepted turn; startup retries consume no attempt. @public */
-	retryProcess(
-		instanceId: string,
-		opts?: {
-			/** @internal */
-			nextTurnModelProfileId?: string | null;
-			/** @internal */
-			actor?: Actor;
-		},
-	): Promise<ProcessEngineResultLike>;
-	/** Retry a specific accepted failed turn and commit the caller's retry budget with the restart. @internal */
-	retryFailedTurnAutomatically?(
-		instanceId: string,
-		input: AutomaticFailedTurnRetry,
-	): Promise<ProcessEngineResultLike>;
-	/** Recover only the expected unaccepted startup, using the server's durable retry budget. @public */
-	retryStartupAutomatically(
-		instanceId: string,
-		startRecordId: string,
-		options?: {
-			/** Guard maintenance decisions against concurrent process or project edits. @internal */
-			observation?: ProcessObservationGuard;
-		},
-	): Promise<
-		Omit<ProcessEngineResultLike, "data"> & {
-			/** Recovery disposition when the request succeeds. @public */
-			data?: AutomaticStartupRecoverySummary;
-		}
-	>;
-	/** @internal */
-	continueFailedTurn(
-		instanceId: string,
-		turnRecordId: string,
-		options?: {
-			/** @internal */
-			prompt?: string | null;
-			/** @internal */
-			nextTurnModelProfileId?: string | null;
-			/** @internal */
-			actor?: Actor;
-		},
-	): Promise<ProcessEngineResultLike>;
 	/** @internal */
 	queueInputs(
 		instanceId: string,
@@ -473,20 +431,12 @@ export interface ProcessEngineLike {
 	): Promise<ProcessEngineResultLike>;
 }
 
-/** @internal */
-export interface AutomaticFailedTurnRetry {
-	/** Process snapshot on which the watcher based its eligibility and budget checks. @internal */
-	expected: ProcessInstance;
-	turnRecordId: string;
-	/** Namespaced budget entries to compare against the snapshot and commit only with a retry. @internal */
-	metadata: Record<string, unknown>;
-}
-
-/** Rechecked under the process lock before applying an integration's decision. @internal */
+/** Conditions the server rechecks before using an observation. @public */
 export interface ProcessObservationGuard {
-	/** @internal */ expected: ProcessInstance;
+	/** Unmodified process snapshot captured before reading the external source. @public */
+	expected: ProcessInstance;
 	/** @internal */ projectsJson?: string;
-	/** Exclusive deadline in milliseconds since the Unix epoch. @internal */
+	/** Exclusive deadline in milliseconds since the Unix epoch. @public */
 	expiresAt?: number;
 }
 
@@ -706,6 +656,17 @@ export interface CurrentTurnFailureEvidence {
 
 /** @public */
 export interface CoreServerSetupDeps {
+	/** Supply evidence for server-managed recovery. Neither method starts work. @public */
+	recoveryEligibility?: {
+		/** Register a read-only check for a process definition. It takes precedence over observations. @public */
+		register(processId: string, check: (process: ProcessInstance) => Promise<boolean>): void;
+		/** Report eligibility for one check of an unaccepted failed start. Expires within 60 seconds. @public */
+		observe(
+			instanceId: string,
+			startId: string,
+			facts: { observation: ProcessObservationGuard },
+		): void;
+	};
 	/** Trusted server maintenance may reuse project-bound durable operations without a worker. @internal */
 	callIntegrationTool?(
 		process: ProcessInstance,
@@ -718,11 +679,11 @@ export interface CoreServerSetupDeps {
 	inspectCurrentTurnFailure?(instanceId: string): CurrentTurnFailureEvidence | null;
 	/** Inspect a failed bootstrap before the selected turn was accepted. @internal */
 	inspectCurrentStartupFailure?(instanceId: string): CurrentStartupFailureEvidence | null;
-	/** Enumerate current failures without loading process state or prompts. @internal */
+	/** List current unaccepted bootstrap failures for a process definition. @public */
 	listCurrentStartupFailures?(processId: string): Array<{
-		/** @internal */ instanceId: string;
-		/** @internal */ startRecordId: string;
-		/** @internal */ turnId: TurnId;
+		instanceId: string;
+		startRecordId: string;
+		turnId: TurnId;
 	}>;
 	/** @internal */
 	serverBaseUrl: string;
@@ -747,6 +708,23 @@ export interface CoreServerSetupDeps {
 
 /** Host capabilities exposed to operator-channel extensions. @internal */
 export interface OperatorChannelDeps {
+	continueFailedTurn(
+		instanceId: string,
+		turnRecordId: string,
+		options?: {
+			/** @internal */
+			prompt?: string | null;
+			/** @internal */
+			nextTurnModelProfileId?: string | null;
+			/** @internal */
+			actor?: Actor;
+		},
+	): Promise<ProcessEngineResultLike>;
+	/** Explicit operator request only. */
+	retryProcess(
+		instanceId: string,
+		opts: { actor: Actor; nextTurnModelProfileId?: string | null },
+	): Promise<ProcessEngineResultLike>;
 	processActions: ProcessActionServiceLike;
 	launcherService: ProcessLauncherService;
 	launcherRecentValues: LauncherRecentValuesServiceLike;

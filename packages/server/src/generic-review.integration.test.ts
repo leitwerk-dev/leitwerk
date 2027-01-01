@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
 import {
 	createEmptyStructuralProcessState,
@@ -16,8 +16,16 @@ import {
 	type IntegrationHarness,
 	waitForValue as waitFor,
 } from "@leitwerk-dev/test-support/integration";
-import { createIpcMessage } from "@leitwerk-dev/worker-protocol";
+import {
+	buildWorkerSessionSnapshotPath,
+	createIpcMessage,
+	WORKER_SESSION_SNAPSHOT_CONTENT_TYPE,
+	WORKER_SESSION_SNAPSHOT_REASON_HEADER,
+	WORKER_SESSION_SNAPSHOT_TURN_RECORD_ID_HEADER,
+	WORKER_SESSION_SNAPSHOT_WORKER_ID_HEADER,
+} from "@leitwerk-dev/worker-protocol";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { hashWorkerConnectToken } from "./supervisor/worker-websocket-ipc.js";
 import { withActionOverrides } from "./test-helpers/process-fixtures.js";
 
 function createLlmTurn<TOutcome extends string>(
@@ -278,7 +286,9 @@ function createStartingLlmTurn(input: {
 	});
 }
 
-function attachWorkerReceipt(input: {
+async function completeLlmTurn(input: {
+	outcome: string;
+	params: Record<string, unknown>;
 	instanceId: string;
 	workerId: string;
 	startRecordId: string;
@@ -287,7 +297,9 @@ function attachWorkerReceipt(input: {
 	if (!start || start.state.kind !== "starting" || start.state.start.kind !== "llm") {
 		throw new Error(`Expected starting LLM turn '${input.startRecordId}'`);
 	}
+	const token = randomUUID();
 	const lease = app.ctx.deps.leases.create({
+		snapshotTokenHash: hashWorkerConnectToken(token),
 		instanceId: input.instanceId,
 		workerId: input.workerId,
 		state: "bootstrapping",
@@ -313,7 +325,81 @@ function attachWorkerReceipt(input: {
 		readyAt: new Date().toISOString(),
 	});
 	app.ctx.deps.leases.update(lease.id, { state: "busy" });
-	return { lease, start };
+	const { instanceId, workerId, startRecordId, outcome, params } = input;
+	const turnRecordId = start.proposedTurnRecordId;
+	const envelope = { instanceId, workerId };
+	app.ctx.ipcHandler.handleMessage(
+		createIpcMessage({
+			...envelope,
+			type: "worker.turn_started",
+			messageId: randomUUID(),
+			payload: { startRecordId, proposedTurnRecordId: turnRecordId },
+		}),
+	);
+	await waitFor(
+		() => app.ctx.deps.turnStarts.getById(startRecordId),
+		(current) => current?.state.kind === "accepted",
+	);
+
+	const resultPiEntryId = randomUUID();
+	const body = JSON.stringify({
+		type: "custom",
+		id: resultPiEntryId,
+		parentId: null,
+		customType: "fixture",
+		data: { outcome, params },
+	});
+	const digest = createHash("sha256").update(body).digest("hex");
+	app.ctx.ipcHandler.handleMessage(
+		createIpcMessage({
+			...envelope,
+			type: "worker.recovery_request",
+			messageId: randomUUID(),
+			payload: {
+				operation: "completion",
+				requestId: randomUUID(),
+				turnRecordId,
+				resultPiEntryId,
+				digest,
+			},
+		}),
+	);
+	await waitFor(
+		() =>
+			app.ctx.deps.events.latestByTurnRecordEventType(
+				instanceId,
+				turnRecordId,
+				"turn.completion_recorded",
+			),
+		(event) => event?.data.digest === digest,
+	);
+	const response = await fetch(app.address + buildWorkerSessionSnapshotPath(instanceId), {
+		method: "PUT",
+		headers: {
+			authorization: `Bearer ${token}`,
+			"content-type": WORKER_SESSION_SNAPSHOT_CONTENT_TYPE,
+			[WORKER_SESSION_SNAPSHOT_WORKER_ID_HEADER]: workerId,
+			[WORKER_SESSION_SNAPSHOT_TURN_RECORD_ID_HEADER]: turnRecordId,
+			[WORKER_SESSION_SNAPSHOT_REASON_HEADER]: "before_turn_outcome",
+		},
+		body,
+	});
+	expect(response.status).toBe(204);
+	app.ctx.ipcHandler.handleMessage(
+		createIpcMessage({
+			...envelope,
+			type: "worker.turn_outcome",
+			messageId: randomUUID(),
+			payload: {
+				turnRecordId,
+				turnId: start.turnId,
+				pathType: "primary",
+				resultPiEntryId,
+				outcome,
+				params,
+			},
+		}),
+	);
 }
 
 beforeAll(async () => {
@@ -429,44 +515,17 @@ describe("generic review integration", () => {
 		app.ctx.deps.processes.update(process.id, {
 			currentExecution: { kind: "worker_start", id: planStart.id },
 		});
-		attachWorkerReceipt({ instanceId: process.id, workerId, startRecordId: planStart.id });
-
-		app.ctx.ipcHandler.handleMessage(
-			createIpcMessage({
-				type: "worker.turn_started",
-				messageId: randomUUID(),
-				instanceId: process.id,
-				workerId,
-				payload: {
-					startRecordId: planStart.id,
-					proposedTurnRecordId: "trn_plan_1",
-				},
-			}),
-		);
-		await waitFor(
-			() => app.ctx.deps.turnStarts.getById(planStart.id),
-			(start) => start?.state.kind === "accepted",
-		);
-
-		app.ctx.ipcHandler.handleMessage(
-			createIpcMessage({
-				type: "worker.turn_outcome",
-				messageId: randomUUID(),
-				instanceId: process.id,
-				workerId,
-				payload: {
-					turnRecordId: "trn_plan_1",
-					turnId: "generate_plan",
-					outcome: "plan_saved",
-					pathType: "primary",
-					params: {
-						summary: "Draft the rollout plan",
-						acceptanceCriteria: ["Ship safely"],
-						planMarkdown: "## Plan\n\n- Step 1",
-					},
-				},
-			}),
-		);
+		await completeLlmTurn({
+			instanceId: process.id,
+			workerId,
+			startRecordId: planStart.id,
+			outcome: "plan_saved",
+			params: {
+				summary: "Draft the rollout plan",
+				acceptanceCriteria: ["Ship safely"],
+				planMarkdown: "## Plan\n\n- Step 1",
+			},
+		});
 
 		const llmReviewProcess = await waitFor(
 			() => app.ctx.deps.processes.getById(process.id),
@@ -497,44 +556,13 @@ describe("generic review integration", () => {
 			});
 		}
 		const reviewWorkerId = workerHandles.get(process.id)?.workerId ?? workerId;
-		attachWorkerReceipt({
+		await completeLlmTurn({
 			instanceId: process.id,
 			workerId: reviewWorkerId,
 			startRecordId: reviewStart.id,
+			outcome: "no_issues",
+			params: {},
 		});
-
-		app.ctx.ipcHandler.handleMessage(
-			createIpcMessage({
-				type: "worker.turn_started",
-				messageId: randomUUID(),
-				instanceId: process.id,
-				workerId: reviewWorkerId,
-				payload: {
-					startRecordId: reviewStart.id,
-					proposedTurnRecordId: reviewStart.proposedTurnRecordId,
-				},
-			}),
-		);
-		await waitFor(
-			() => app.ctx.deps.turnStarts.getById(reviewStart.id),
-			(start) => start?.state.kind === "accepted",
-		);
-
-		app.ctx.ipcHandler.handleMessage(
-			createIpcMessage({
-				type: "worker.turn_outcome",
-				messageId: randomUUID(),
-				instanceId: process.id,
-				workerId: reviewWorkerId,
-				payload: {
-					turnRecordId: reviewStart.proposedTurnRecordId,
-					turnId: "run_llm_review",
-					outcome: "no_issues",
-					pathType: "primary",
-					params: {},
-				},
-			}),
-		);
 
 		await waitFor(
 			() => app.ctx.deps.processes.getById(process.id),

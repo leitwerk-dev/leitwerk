@@ -53,6 +53,7 @@ export function registerHttp(input: {
 		turnStarts: input.deps.turnStarts,
 		turnRecords: input.deps.turnRecords,
 		skills: input.deps.skills,
+		events: input.deps.events,
 		sessionSnapshots: input.sessionSnapshots,
 		maxSnapshotBytes: input.maxSessionSnapshotBytes,
 	});

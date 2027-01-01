@@ -118,6 +118,18 @@ export const AcceptWorkerTurnStart: OperationSpec<
 		const acceptedLlmStart = preparedStart.kind === "llm" ? preparedStart : null;
 		const mutation = new Mutation(ctx.process);
 		if (start.startKind === "continue") mutation.updateMetadata(["continuation"]);
+		if (acceptedLlmStart)
+			mutation.event({
+				eventType: "turn.recovery_enabled",
+				level: "info",
+				message: "Turn uses session recovery",
+				data: {
+					turnRecordId: start.proposedTurnRecordId,
+					version: 1,
+					startupRetries: Math.max(0, (start.state.automaticRetry?.starts ?? 1) - 1),
+					planRevision: ctx.process.planRevision,
+				},
+			});
 		mutation.write((tx) => {
 			tx.changeStart({
 				id: start.id,

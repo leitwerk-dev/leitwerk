@@ -1,5 +1,4 @@
 import { type Actor, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
-import type { AutomaticFailedTurnRetry } from "@leitwerk-dev/process-sdk";
 import { getProcessTurnGraph } from "../../process-graph.js";
 import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
@@ -10,7 +9,6 @@ export interface RetryFailedTurnInput {
 	nextTurnModelProfileId?: string | null;
 	providerOptions?: Readonly<Record<string, string>>;
 	actor?: Actor;
-	automatic?: AutomaticFailedTurnRetry;
 }
 
 export const RetryFailedTurn: OperationSpec<RetryFailedTurnInput> = {
@@ -37,28 +35,6 @@ export const RetryFailedTurn: OperationSpec<RetryFailedTurnInput> = {
 			return reject("invalid_transition", "Process is not in an error state");
 		}
 
-		const automatic = input.automatic;
-		if (automatic) {
-			const { expected, turnRecordId, metadata } = automatic;
-			if (
-				failedRun.id !== turnRecordId ||
-				failedRun.turnId !== process.selectedTurnId ||
-				expected.id !== process.id ||
-				expected.currentExecution?.kind !== "worker_start" ||
-				expected.currentExecution.id !== currentStart.id ||
-				expected.lifecycleStatus !== process.lifecycleStatus ||
-				expected.selectedTurnId !== process.selectedTurnId ||
-				expected.planRevision !== process.planRevision ||
-				expected.paramsJson !== process.paramsJson ||
-				expected.stateJson !== process.stateJson ||
-				Object.keys(metadata).some(
-					(key) =>
-						JSON.stringify(expected.metadata?.[key]) !== JSON.stringify(process.metadata?.[key]),
-				)
-			)
-				return reject("retry_target_missing", "The observed failed turn is no longer current");
-		}
-
 		const target = getProcessTurnGraph(deps.processGraphs, process.processId, failedRun.turnId);
 		if (target?.turnType !== "llm" && target?.turnType !== "automatic") {
 			return reject("invalid_transition", "Only worker turns can be retried");
@@ -74,7 +50,6 @@ export const RetryFailedTurn: OperationSpec<RetryFailedTurnInput> = {
 				metadata.retryForkPiEntryId = failedRun.forkPiEntryId;
 				metadata.retryFromTurnRecordId = failedRun.id;
 			}
-			if (automatic) Object.assign(metadata, automatic.metadata);
 		});
 		mutation.event(
 			{

@@ -100,7 +100,7 @@ individually. Switch either control back to `report` or `off` to stop its action
   has elapsed. Recovery checks the PR again after reading repair evidence.
   If the model is unavailable, the original failure stays under observation
   and a later poll checks the PR again before retrying. The shared budget
-  allows three starts in total, with waits of at least 30 and 60 seconds. The server
+  allows three retries after the initial start, with waits of at least 5, 30 and 120 seconds. The server
   checks the 15-minute window again under the process lock before reserving a
   retry or returning an open PR to delivery checks.
 

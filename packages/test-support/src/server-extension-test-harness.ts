@@ -174,10 +174,6 @@ function createDefaultServerSetupDeps(): CoreServerSetupDeps {
 			applyProcessObservation: async () => ({ ok: true, process: null }),
 			startProcess: async () => ({ ok: true, process: null }),
 			abortProcess: async () => ({ ok: true, process: null }),
-			retryProcess: async () => ({ ok: true, process: null }),
-			retryFailedTurnAutomatically: async () => ({ ok: true, process: null }),
-			retryStartupAutomatically: async () => ({ ok: true, process: null }),
-			continueFailedTurn: async () => ({ ok: true, process: null }),
 			queueInputs: async () => ({ ok: true, process: null }),
 		},
 		externalSources: {

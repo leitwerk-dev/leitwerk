@@ -174,6 +174,8 @@ it("adds sharper guidance when a retry repeats the same validation rejection", a
 		},
 		toolSession,
 		executeLogicalPromptPlan: async (plan) => {
+			expect(plan.submissionTools).toContain("abort_turn");
+			expect(plan.submissionTools).not.toContain("bash");
 			seenPrompts.push(plan.continueUserPrompt ?? "");
 			toolSession.reset();
 			await changesReady?.execute({ titleChange: { title: "" } }, {} as never);

@@ -137,9 +137,11 @@ export type WorkerRuntimeCommand =
 			kind: "upload_snapshot";
 			point: WorkerSnapshotPoint;
 			turnRecordId: string | null;
+			resultPiEntryId?: string | null;
 			required: boolean;
 			treeFile: string;
 	  }
+	| { kind: "reconcile_terminal"; turnRecordId: string; resultPiEntryId: string | null }
 	| { kind: "sample_credentials"; descriptor: CredentialRefreshDescriptor; baseline: boolean }
 	| { kind: "cleanup" }
 	| { kind: "arm_timer"; name: WorkerTimerName; delayMs: number; correlation: string }
@@ -155,6 +157,7 @@ export type WorkerRuntimeOutput =
 	| WorkerRuntimeCommand;
 
 export type WorkerRuntimeEvent =
+	| { kind: "terminal_reconciled"; turnRecordId: string; committed: boolean }
 	| { kind: "runtime_started" }
 	| { kind: "transport_connected" }
 	| { kind: "transport_failed"; error: Error }
@@ -350,6 +353,10 @@ function beginSnapshot(
 	outputs.push({
 		kind: "upload_snapshot",
 		point: publication.kind,
+		...(publication.kind === "before_turn_outcome" &&
+		publication.terminal.type === "worker.turn_outcome"
+			? { resultPiEntryId: publication.terminal.payload.resultPiEntryId }
+			: {}),
 		turnRecordId: "terminal" in publication ? publication.terminal.payload.turnRecordId : null,
 		required: "terminal" in publication || publication.kind === "before_cleanup_completed",
 		treeFile,
@@ -364,6 +371,18 @@ function publishTerminalAndAwaitAcknowledgement(
 	terminal: PendingTerminal,
 	outputs: WorkerRuntimeOutput[],
 ): WorkerRuntimeStateMachine {
+	if (
+		state.session?.kind === "llm" &&
+		terminal.type === "worker.turn_outcome" &&
+		state.work.publication.kind === "terminal_pending_ack"
+	) {
+		outputs.push({
+			kind: "reconcile_terminal",
+			turnRecordId: terminal.payload.turnRecordId,
+			resultPiEntryId: terminal.payload.resultPiEntryId ?? null,
+		});
+		return state;
+	}
 	outputs.push(terminal);
 	return armTimer(
 		{
@@ -613,7 +632,7 @@ function advance(
 	if (next.phase.kind === "draining" && noActiveWork(next)) {
 		const { reason, exitAfterCleanup } = next.phase;
 		outputs.push(protocol("worker.cleanup_started", { reason }));
-		if (next.session?.piAvailable) {
+		if (next.session?.piAvailable && reason !== "recovery_backoff") {
 			next = beginSnapshot(
 				{
 					...next,
@@ -640,6 +659,16 @@ function advance(
 		return next;
 	const mayStartTurn = next.phase.kind === "active" && next.phase.turnStatus === "pending";
 	if (next.phase.kind === "waiting_for_acceptance" && next.session?.kind === "llm") return next;
+	if (next.session?.kind === "llm" && next.session.recordedOutcome) {
+		if (next.phase.kind !== "active" || !mayStartTurn) return next;
+		outputs.push({
+			kind: "execute_turn",
+			turnRecordId: next.phase.turnRecordId,
+			session: next.session,
+			targetedInputs: [],
+		});
+		return { ...next, phase: { ...next.phase, turnStatus: "executing" } };
+	}
 	const decision = decideWorkerInputEffect({
 		items: next.inputQueue,
 		sessionTainted: next.sessionTainted,
@@ -778,7 +807,19 @@ export function reduceWorkerRuntime(
 		case "server_message": {
 			const message = event.message;
 			if (message.type === "worker.stop") {
-				next = beginDraining(state, outputs, message.payload.reason);
+				// The supervisor has reserved a replacement. Cancelling the waiter
+				// must not publish a failure or trigger a second cleanup upload.
+				if (
+					message.payload.reason === "recovery_backoff" &&
+					(state.work.publication.kind === "before_turn_outcome" ||
+						state.work.publication.kind === "terminal_pending_ack")
+				) {
+					next = beginDraining(
+						{ ...state, work: { ...state.work, publication: { kind: "none" } } },
+						outputs,
+						message.payload.reason,
+					);
+				} else next = beginDraining(state, outputs, message.payload.reason);
 				break;
 			}
 			if (message.type === "worker.abort_turn") break;
@@ -931,7 +972,7 @@ export function reduceWorkerRuntime(
 			outputs.push(protocol("worker.bootstrap_progress", { phase: "preparing_turn" }));
 			outputs.push(protocol("worker.ready", completion.readyPayload));
 			if (wasDraining) break;
-			if (completion.session.kind === "llm")
+			if (completion.session.kind === "llm" && !completion.session.recordedOutcome)
 				next = beginSnapshot(
 					next,
 					{ kind: "after_worker_ready" },
@@ -1193,6 +1234,26 @@ export function reduceWorkerRuntime(
 						};
 					}
 					break;
+			}
+			break;
+		}
+		case "terminal_reconciled": {
+			const pending = state.work.publication;
+			if (
+				pending.kind !== "terminal_pending_ack" ||
+				pending.terminal.payload.turnRecordId !== event.turnRecordId
+			)
+				break;
+			if (event.committed) {
+				outputs.push({ kind: "cancel_timer", name: "terminal_ack" });
+				next = {
+					...state,
+					work: { ...state.work, publication: { kind: "none" } },
+					timers: { ...state.timers, terminal_ack: null },
+				};
+			} else {
+				outputs.push(pending.terminal);
+				next = armTimer(state, outputs, "terminal_ack", TERMINAL_ACK_RETRY_MS, event.turnRecordId);
 			}
 			break;
 		}

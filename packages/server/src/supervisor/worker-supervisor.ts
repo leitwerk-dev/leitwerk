@@ -78,6 +78,7 @@ export interface SupervisorDeps
 		RepositoryBundle,
 		"leases" | "processes" | "projects" | "inputs" | "turnRecords" | "turnStarts" | "events"
 	> {
+	deferRecovery?: (instanceId: string, turnRecordId: string) => boolean;
 	startupObservations?: RepositoryBundle["startupObservations"];
 	executionInspections?: RepositoryBundle["executionInspections"];
 	mappedRuns?: RepositoryBundle["mappedRuns"];
@@ -599,7 +600,9 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 			acceptedTurnBeforeExit?.instanceId === instanceId &&
 			acceptedTurnBeforeExit.turnStartRecordId === startBeforeExit.id &&
 			acceptedTurnBeforeExit.acceptedWorkerLeaseId === leaseBeforeExit.id &&
-			acceptedTurnBeforeExit.status === "running";
+			acceptedTurnBeforeExit.status === "running" &&
+			// A graceful handoff does not spend an interrupted-worker retry.
+			!deps.deferRecovery?.(instanceId, acceptedTurnBeforeExit.id);
 		if (isLiveWorkerLease(leaseBeforeExit, workerId) || unfinishedOwningTurn) {
 			const diagnostics = formatWorkerExitDiagnostics(info);
 			emitServerObservedWorkerFailure(instanceId, workerId, {

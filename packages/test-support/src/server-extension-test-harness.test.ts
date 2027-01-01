@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
 	createInMemoryExternalWriteLog,
 	createTestServerSetupCapability,
@@ -20,6 +20,11 @@ describe("server extension test harness helpers", () => {
 			commands: { startProcess },
 		});
 
+		expectTypeOf(setup.commands).not.toHaveProperty("retryProcess");
+		expectTypeOf(setup.commands).not.toHaveProperty("retryStartupAutomatically");
+		expectTypeOf(setup.commands).not.toHaveProperty("retryFailedTurnAutomatically");
+		expectTypeOf(setup.commands).not.toHaveProperty("continueFailedTurn");
+		expect(setup.commands).not.toHaveProperty("retryProcess");
 		expect(setup.serverBaseUrl).toBe("https://custom.example");
 		await setup.commands.startProcess("agt_1", "generate_plan");
 		expect(startProcess).toHaveBeenCalledWith("agt_1", "generate_plan");

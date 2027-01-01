@@ -1,15 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { BigIntStats } from "node:fs";
-import {
-	copyFile,
-	type FileHandle,
-	mkdir,
-	open,
-	readFile,
-	rename,
-	stat,
-	unlink,
-} from "node:fs/promises";
+import { type BigIntStats, renameSync } from "node:fs";
+import { copyFile, type FileHandle, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { atomicWriteUtf8, isEnoent } from "@leitwerk-dev/process-sdk";
 import {
@@ -60,6 +51,7 @@ export interface ProcessSessionSnapshotStore extends ProcessSessionSource {
 	writeSnapshotFile(
 		instanceId: string,
 		contentPath: string,
+		beforeCommit?: () => void,
 	): Promise<WriteProcessSessionSnapshotResult>;
 	/** Reads the raw latest snapshot, or `null` when no snapshot has been stored. */
 	readRawSnapshot(instanceId: string): Promise<string | null>;
@@ -184,7 +176,11 @@ function resolveSessionSnapshotPath(rootDir: string, instanceId: string): string
 	return path.join(rootDir, `${instanceId}.jsonl`);
 }
 
-async function atomicCopyFile(sourcePath: string, targetPath: string): Promise<void> {
+async function atomicCopyFile(
+	sourcePath: string,
+	targetPath: string,
+	beforeCommit?: () => void,
+): Promise<number> {
 	await mkdir(path.dirname(targetPath), { recursive: true });
 	const tempPath = path.join(
 		path.dirname(targetPath),
@@ -192,7 +188,11 @@ async function atomicCopyFile(sourcePath: string, targetPath: string): Promise<v
 	);
 	try {
 		await copyFile(sourcePath, tempPath);
-		await rename(tempPath, targetPath);
+		const { size } = await stat(tempPath);
+		// No event-loop turn between the lease check and the metadata-only rename.
+		beforeCommit?.();
+		renameSync(tempPath, targetPath);
+		return size;
 	} catch (error) {
 		await unlink(tempPath).catch(() => undefined);
 		throw error;
@@ -265,10 +265,9 @@ export function createFileBackedProcessSessionSnapshotStore(
 			await atomicWriteUtf8(treeFile, content);
 			return { bytes: Buffer.byteLength(content, "utf8") };
 		},
-		async writeSnapshotFile(instanceId, contentPath) {
+		async writeSnapshotFile(instanceId, contentPath, beforeCommit) {
 			const treeFile = resolveTreeFile(instanceId);
-			await atomicCopyFile(contentPath, treeFile);
-			return { bytes: (await stat(treeFile)).size };
+			return { bytes: await atomicCopyFile(contentPath, treeFile, beforeCommit) };
 		},
 		async readRawSnapshot(instanceId) {
 			const treeFile = resolveTreeFile(instanceId);

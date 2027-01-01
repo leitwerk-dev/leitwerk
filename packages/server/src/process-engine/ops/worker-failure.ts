@@ -1,3 +1,4 @@
+import { readTurnRecovery } from "../../turn-recovery-history.js";
 import { accept, type OperationSpec } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { selectedTurnRequiresWorker } from "../transitions.js";
@@ -25,6 +26,10 @@ export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 			payload.workerLeaseId &&
 			(!reportedLease ||
 				reportedLease.instanceId !== process.id ||
+				(activeLease !== null &&
+					activeLease !== undefined &&
+					activeLease.id !== reportedLease.id &&
+					!activeLease.exitedAt) ||
 				(reportedLease.turnStartRecordId !== null &&
 					reportedLease.turnStartRecordId !== currentStart?.id) ||
 				(reportedLease.turnStartRecordId === null && activeLease?.id !== reportedLease.id))
@@ -62,6 +67,41 @@ export const WorkerFailure: OperationSpec<WorkerFailureInput> = {
 				? deps.turnRecords.getById(currentStart.state.turnRecordId)
 				: null;
 		if (record?.status === "running") {
+			if (
+				record.turnType === "llm" &&
+				["process_exited", "stale_heartbeat_timeout", "worker_adoption_failed"].includes(
+					errorCode,
+				) &&
+				process.lifecycleStatus === "active" &&
+				(!reportedLease || !activeLease || activeLease.id === reportedLease.id)
+			) {
+				const recovery = readTurnRecovery(deps.events, process.id, record.id);
+				const replacements = recovery.episode.filter(
+					(e) => e.eventType === "recovery.replacing_worker",
+				);
+				if (
+					recovery.enabled &&
+					!recovery.stopped &&
+					!recovery.blocked &&
+					replacements.length < 3 &&
+					!replacements.some((e) => e.data.leaseId === reportedLease?.id)
+				) {
+					mutation.event({
+						eventType: "recovery.replacing_worker",
+						level: "warn",
+						message: "Replacing interrupted worker",
+						data: {
+							turnRecordId: record.id,
+							leaseId: reportedLease?.id,
+							attempt: replacements.length + 1,
+							limit: 3,
+							errorCode,
+						},
+					});
+					mutation.worker = { kind: "restart_worker" };
+					return accept({ mutation });
+				}
+			}
 			failTurn(mutation, record, {
 				instanceId: process.id,
 				turnRecordId: record.id,

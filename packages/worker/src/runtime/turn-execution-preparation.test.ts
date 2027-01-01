@@ -26,7 +26,7 @@ function session(process: ResolvedWorkerProcess, checkpoint?: unknown): Prepared
 		selectedTurnId: "analyze",
 		startRecordId: "start_1",
 		proposedTurnRecordId: "turn_1",
-		startAccepted: true,
+		startAccepted: checkpoint !== undefined,
 		...(checkpoint === undefined
 			? {}
 			: { llmPreparation: { sourceTurnRecordId: "turn_1", data: checkpoint } }),
@@ -63,6 +63,7 @@ async function run(definition: LlmTurnDefinition, checkpoint?: unknown) {
 	const process = workerProcess("analyze", definition);
 	const result = await executeSelectedTurn({
 		session: session(process, checkpoint),
+		requestRecovery: async () => "allow",
 		piHandle: {} as never,
 		turnRecordId: "turn_1",
 		targetedInputs: [],

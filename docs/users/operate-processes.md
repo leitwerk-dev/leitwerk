@@ -102,7 +102,8 @@ The **Dashboard** shows **Configuration issues** with links to the affected work
 Open the failed turn in the Chronicle and read the error. If the turn was creating an issue or changing something in another system, check whether that change already happened before retrying.
 
 - **Continue from saved work** resumes from the saved point when enough progress is available. You can edit **Message before continuing** to guide the resumed turn.
-- **Retry failed turn** runs that step again from the beginning.
+- **Resume persistence** finishes saving a completed result. It does not ask the model to repeat the work. Fix the reported storage or access problem first. The retained session must still be available.
+- **Retry failed turn** or **Re-execute turn** runs that step again from the beginning. This can repeat external writes. Use **Retry options** to choose another available model for re-execution. These settings have no effect on **Resume persistence**.
 - **Retry startup** or **Choose model and retry startup** appears when the run fails before the turn starts. If you see **Waiting for worker capacity**, the process is already queued to start.
 
 ## Stop, restart, or delete a process

@@ -26,6 +26,7 @@ import {
 } from "./lifecycle-reducer.js";
 import { resolveWorkerRuntimeSettings } from "./settings.js";
 import { executeSelectedTurn } from "./turn-execution.js";
+import { createRecoveryBridge } from "./turn-recovery.js";
 
 export {
 	nodeWorkerRuntimeScheduler,
@@ -88,6 +89,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 		send: (message) => ipc.send(redactValue(message)),
 		emitExtensionEvent,
 	});
+	const recovery = createRecoveryBridge(reporter, adapters.scheduler);
 	const questionBridge = new WorkerQuestionBridge(reporter);
 	const integrationToolBridge = new WorkerIntegrationToolBridge(reporter);
 	const reportInspection = (
@@ -256,6 +258,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 					.runTurn((signal) =>
 						executeSelectedTurn({
 							session: command.session,
+							requestRecovery: command.session.kind === "llm" ? recovery.request : undefined,
 							requestQuestions: (request) => questionBridge.request(request),
 							integrationTools: [
 								...integrationToolBridge.createTools(
@@ -318,9 +321,33 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 						complete({ kind: "turn_defect", turnRecordId: command.turnRecordId, error }),
 					);
 				return;
+			case "reconcile_terminal": {
+				const { turnRecordId, resultPiEntryId } = command;
+				void recovery.request({ operation: "terminal", turnRecordId, resultPiEntryId }).then(
+					(result) =>
+						complete({
+							kind: "terminal_reconciled",
+							turnRecordId,
+							committed: result === "committed",
+						}),
+					(error) => {
+						if (
+							state.work.publication.kind === "terminal_pending_ack" &&
+							state.work.publication.terminal.payload.turnRecordId === turnRecordId
+						)
+							complete({ kind: "transport_failed", error });
+					},
+				);
+				return;
+			}
 			case "upload_snapshot":
 				void resources
-					.uploadSnapshot(command.treeFile, command.point, command)
+					.uploadSnapshot(
+						command.treeFile,
+						command.point,
+						command,
+						state.session?.kind === "llm" ? recovery.request : undefined,
+					)
 					.then(() =>
 						complete({
 							kind: "snapshot_succeeded",
@@ -433,6 +460,10 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			for (const secret of extractDockerRegistrySecretValues(message.payload))
 				deliveredSecrets.add(secret);
 		}
+		if (message.type === "worker.recovery_decision") {
+			recovery.handle(message.payload);
+			return;
+		}
 		if (message.type === "worker.integration_tool_result") {
 			integrationToolBridge.handle(message);
 			return;
@@ -442,11 +473,17 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			return;
 		}
 		if (message.type === "worker.abort_turn") {
+			if (state.phase.kind === "init" || state.phase.kind === "waiting_for_start") return;
+			recovery.stop();
 			if (!resources.abortActiveTurn()) void resources.abortTurn();
 			dispatch({ kind: "operator_abort_observed" });
 			return;
 		}
-		if (message.type === "worker.stop") resources.abortToolPreparation();
+		if (message.type === "worker.stop") {
+			if (message.payload.reason === "recovery_backoff") recovery.stop();
+			else recovery.drain();
+			resources.abortToolPreparation();
+		}
 		dispatch({ kind: "server_message", message });
 	};
 
@@ -466,6 +503,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 		},
 		async stop(reason: string) {
 			if (state.phase.kind === "exited") return closed;
+			recovery.drain();
 			questionBridge.cancelAll(`Question request cancelled: ${reason}`);
 			integrationToolBridge.cancelAll(`Integration tool request cancelled: ${reason}`);
 			dispatch({ kind: "stop_requested", reason, exitAfterCleanup: false });

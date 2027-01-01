@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { isWorkerErrorClass } from "@leitwerk-dev/domain";
+import { isWorkerErrorClass, type ProcessInstance } from "@leitwerk-dev/domain";
 import { createDurableWsFrame } from "@leitwerk-dev/protocol";
 import {
 	createIpcMessage,
@@ -20,7 +20,9 @@ import type { ProcessEngine } from "../process-engine/types.js";
 import type { ProcessQuestionService } from "../process-question-service.js";
 import { deriveInputConsumedProductRefPatch } from "../product-ref-state.js";
 import { deriveInputConsumedSemanticEntryRefPatch } from "../semantic-entry-ref-state.js";
+import { readTurnRecovery } from "../turn-recovery-history.js";
 import type { Broadcaster } from "../ws/broadcast.js";
+import { decideRecovery } from "./turn-recovery.js";
 import { createWorkerEventIngestor, type WorkerEventLogEntry } from "./worker-event-ingestor.js";
 import {
 	applyWorkerLeaseObservation,
@@ -59,6 +61,10 @@ export interface IpcHandlerDeps
 		RepositoryBundle,
 		"processes" | "projects" | "inputs" | "events" | "leases" | "turnRecords"
 	> {
+	deferRecovery?: (id: string, turnRecordId: string, workerId: string) => boolean;
+	piRetriesEnabled?: boolean;
+	checkRecovery?: (process: ProcessInstance) => Promise<boolean> | undefined;
+	processOperations?: import("../process-operation-coordinator.js").ProcessOperationCoordinator;
 	startupObservations?: RepositoryBundle["startupObservations"];
 	executionInspections?: RepositoryBundle["executionInspections"];
 	getLaunchCoordinator?: () => LaunchCoordinator | undefined;
@@ -174,8 +180,22 @@ function handleWorkerInputConsumed(
 	}
 }
 
+// A registered check reads external state outside the process lock. A failed
+// read cannot authorize recovery. Unregistered processes need no extra wait.
+function afterEligibility(check: Promise<boolean> | undefined, apply: (eligible: boolean) => void) {
+	if (check) void check.then(apply, () => apply(false));
+	else apply(true);
+}
+
 /** @internal */
 export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCallbacks) {
+	function inputUnchanged(process: ProcessInstance) {
+		const latest = deps.processes.getById(process.id);
+		return (
+			latest?.planRevision === process.planRevision && latest.paramsJson === process.paramsJson
+		);
+	}
+
 	const sendToWorker = (
 		instanceId: string,
 		workerId: string,
@@ -351,6 +371,16 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 					break;
 				}
 				case "worker.event": {
+					// Recovery reservations and commit receipts are exclusively server facts.
+					if (
+						msg.payload.eventType.startsWith("recovery.") ||
+						[
+							"turn.recovery_enabled",
+							"turn.completion_recorded",
+							"turn.snapshot_committed",
+						].includes(msg.payload.eventType)
+					)
+						break;
 					eventIngestor.ingestWorkerEvent({ instanceId, workerId, payload: msg.payload });
 					break;
 				}
@@ -403,8 +433,103 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 						});
 					break;
 				}
+				case "worker.recovery_request": {
+					const request = msg.payload;
+					const process = deps.processes.getById(instanceId);
+					const decide = (allowed: boolean) => {
+						if (resolveActiveWorkerLease(deps.leases, instanceId, workerId)?.id !== activeLease.id)
+							return;
+						const eligible = allowed && process && inputUnchanged(process);
+						const decision = eligible
+							? decideRecovery(
+									deps,
+									instanceId,
+									request,
+									Date.now(),
+									Math.random,
+									deps.piRetriesEnabled,
+								)
+							: {
+									turnRecordId: request.turnRecordId,
+									requestId: request.requestId,
+									decision: "park" as const,
+									reason: "input_not_eligible",
+								};
+						sendToWorker(instanceId, workerId, {
+							type: "worker.recovery_decision",
+							payload: decision,
+						});
+						if (decision.decision === "wait")
+							deps.deferRecovery?.(instanceId, request.turnRecordId, workerId);
+						if (request.operation !== "completion" && process)
+							deps.broadcaster.broadcast(
+								createDurableWsFrame({
+									type: "process.updated",
+									instanceId,
+									payload: {
+										process: { currentExecution: process.currentExecution },
+										changedFields: ["currentExecution"],
+									},
+								}),
+							);
+					};
+					const check =
+						process && (request.operation === "inference" || request.operation === "correction")
+							? deps.checkRecovery?.(process)
+							: undefined;
+					afterEligibility(check, (allowed) => {
+						if (!deps.processOperations) return decide(allowed);
+						void deps.processOperations
+							.runExclusive(instanceId, () => decide(allowed))
+							.catch(() =>
+								callbacks.onWorkerFailed?.(
+									instanceId,
+									workerId,
+									"Recovery decision could not be recorded",
+								),
+							);
+					});
+					break;
+				}
 				case "worker.turn_outcome": {
-					turnRecorder.recordTurnOutcome(instanceId, workerId, activeLease.id, msg.payload);
+					const { turnRecordId, resultPiEntryId } = msg.payload;
+					if (typeof turnRecordId !== "string" || !turnRecordId.trim()) break;
+					const recovery = readTurnRecovery(deps.events, instanceId, turnRecordId);
+					if (!recovery.acceptsOutcome(resultPiEntryId)) {
+						sendToWorker(instanceId, workerId, {
+							type: "worker.turn_terminal_rejected",
+							payload: { turnRecordId },
+						});
+						break;
+					}
+					const process =
+						recovery.milestone &&
+						recovery.recovering &&
+						deps.turnRecords.getById(turnRecordId)?.status === "running"
+							? deps.processes.getById(instanceId)
+							: undefined;
+					const check = process ? deps.checkRecovery?.(process) : undefined;
+					afterEligibility(check, (allowed) => {
+						if (
+							check &&
+							resolveActiveWorkerLease(deps.leases, instanceId, workerId)?.id !== activeLease.id
+						)
+							return;
+						if (!check || (allowed && process && inputUnchanged(process))) {
+							turnRecorder.recordTurnOutcome(instanceId, workerId, activeLease.id, msg.payload);
+							return;
+						}
+						turnRecorder.recordTurnFailed(instanceId, workerId, activeLease.id, {
+							turnRecordId,
+							turnId: msg.payload.turnId,
+							turnType: "llm",
+							pathType: msg.payload.pathType ?? "primary",
+							resultPiEntryId,
+							errorClass: "infrastructure",
+							errorSummary:
+								"Completed work retained. Input is no longer eligible or could not be verified.",
+						});
+					});
 					break;
 				}
 				case "worker.turn_failed": {

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ResolvedTurnStart, TurnOutcomePayload } from "@leitwerk-dev/domain";
 import {
 	automaticTurn,
@@ -10,9 +13,12 @@ import {
 	SafeOutcomePlanningError,
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it, vi } from "vitest";
+import { getDefaultConfig } from "../../config/config-loader.js";
 import { createExtensionHost } from "../../extensions/extension-host.js";
 import { buildProcessActionRegistry } from "../../process-action-registry.js";
 import { createProcessOperationCoordinator } from "../../process-operation-coordinator.js";
+import { createRecoveryBackoff } from "../../supervisor/recovery-backoff.js";
+import { decideRecovery } from "../../supervisor/turn-recovery.js";
 import { createAcceptedWorkerTurn } from "../../test-helpers/accepted-turn-start.js";
 import { createFakeWorkerSupervisor } from "../../test-helpers/fake-worker-supervisor.js";
 import { createOwnedTestDeps } from "../../test-helpers/owned-test-deps.js";
@@ -22,7 +28,9 @@ import {
 	createProcessGraphRegistry,
 	createTicketFixture,
 } from "../../test-helpers/process-fixtures.js";
+import { createTestDeps } from "../../test-helpers/unit-deps.js";
 import { createProcessEngine } from "../engine.js";
+import { reconcileProcessesOnStartup } from "../startup-reconciliation.js";
 
 function fixture(
 	definition: ExtensionProcessDefinition,
@@ -356,6 +364,131 @@ describe("turn outcomes", () => {
 			targetStartId: start?.id,
 			targetTurnRecordId: start?.proposedTurnRecordId,
 		});
+	});
+
+	it("requires the completion and matching snapshot for recovery-enabled LLM turns", async () => {
+		const { deps, id, submit } = fixture(createTicketFixture(), "address_review");
+		const resultPiEntryId = "result";
+		const report = () =>
+			submit("comments_addressed", { summary: "Addressed comments" }, { resultPiEntryId });
+		const record = (eventType: string, digest?: string) =>
+			deps.events.create({
+				instanceId: id,
+				eventType,
+				data: { turnRecordId: "attempt", resultPiEntryId, digest },
+			});
+		record("turn.recovery_enabled");
+		expect(await report()).toMatchObject({ ok: false, code: "stale_turn_record" });
+		record("turn.completion_recorded", "a".repeat(64));
+		expect(await report()).toMatchObject({ ok: false, code: "stale_turn_record" });
+		record("turn.snapshot_committed", "b".repeat(64));
+		expect(await report()).toMatchObject({ ok: false, code: "stale_turn_record" });
+		expect(deps.turnRecords.getById("attempt")?.status).toBe("running");
+		record("turn.snapshot_committed", "a".repeat(64));
+		expect(await report()).toMatchObject({ ok: true });
+	});
+
+	it("reopens SQLite during snapshot backoff and reconciles a lost terminal reply without a second transition", async ({
+		onTestFinished,
+	}) => {
+		const dir = mkdtempSync(join(tmpdir(), "lw-restart-"));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		const sqlitePath = join(dir, "state.sqlite");
+		const original = createTestDeps({ sqlitePath });
+		const definition = createTicketFixture();
+		const turnId = "address_review";
+		const { id } = original.processes.create({
+			processId: definition.id,
+			selectedTurnId: turnId,
+			lifecycleStatus: "active",
+		});
+		const turn = createAcceptedWorkerTurn(
+			{ deps: original },
+			{ instanceId: id, id: "attempt", turnId, turnType: "llm", status: "running" },
+		);
+		const identity = {
+			turnRecordId: turn.id,
+			resultPiEntryId: "pi-result",
+			digest: "a".repeat(64),
+		};
+		const clock = vi.spyOn(Date, "now").mockReturnValue(100000);
+		onTestFinished(() => {
+			clock.mockRestore();
+		});
+		const supervisor = createFakeWorkerSupervisor([id]);
+		const report = vi.fn();
+		const request = (
+			repos: typeof original,
+			operation: "snapshot" | "completion" | "terminal",
+			requestId: string,
+		) =>
+			decideRecovery(
+				repos,
+				id,
+				{ ...identity, operation, requestId, ...(operation === "snapshot" ? { status: 500 } : {}) },
+				Date.now(),
+				() => 0.5,
+			);
+		expect(request(original, "completion", "done").decision).toBe("allow");
+		expect(request(original, "snapshot", "first").delayMs).toBe(5000);
+		clock.mockReturnValue(105000);
+		expect(request(original, "snapshot", "first").decision).toBe("allow");
+		expect(request(original, "snapshot", "second").delayMs).toBe(30000);
+		const first = createRecoveryBackoff(original, () => supervisor, report);
+		expect(first.defer(id, turn.id, supervisor.getWorker(id)?.workerId)).toBe(true);
+		expect(supervisor.getWorker(id)).toBeUndefined();
+		original.db.$client.close();
+		const deps = createOwnedTestDeps({ sqlitePath });
+		const restarted = createRecoveryBackoff(deps, () => supervisor, report);
+		const processGraphs = createProcessGraphRegistry([definition]);
+		const registry = buildProcessActionRegistry({ processes: processGraphs });
+		const config = getDefaultConfig();
+		config.workers.resume_on_boot = true;
+		await reconcileProcessesOnStartup({
+			...deps,
+			config,
+			supervisor,
+			commands: {},
+			processActionRegistry: registry,
+			deferRecovery: restarted.defer,
+		});
+		clock.mockReturnValue(134999);
+		restarted.tick();
+		expect(supervisor.getWorker(id)).toBeUndefined();
+		clock.mockReturnValue(135000);
+		restarted.tick();
+		restarted.tick();
+		expect(supervisor.spawnCalls).toEqual([id]);
+		expect(request(deps, "completion", "replacement").decision).toBe("allow");
+		deps.events.create({ instanceId: id, eventType: "turn.snapshot_committed", data: identity });
+		const extensionHost = createExtensionHost();
+		const emit = vi.spyOn(extensionHost, "emit");
+		const engine = createProcessEngine({
+			...deps,
+			processGraphs,
+			extensionHost,
+			processOperations: createProcessOperationCoordinator(),
+			getSupervisor: () => supervisor,
+			getProcessActionRegistry: () => registry,
+		});
+		expect(
+			await engine.recordTurnOutcome(id, {
+				instanceId: id,
+				turnRecordId: turn.id,
+				turnId,
+				turnType: "llm",
+				resultPiEntryId: identity.resultPiEntryId,
+				outcome: "comments_addressed",
+				params: { summary: "Addressed comments" },
+				turnResultMarkdown: "Result",
+			}),
+		).toMatchObject({ ok: true });
+		expect(request(deps, "terminal", "lost").decision).toBe("committed");
+		expect(emit.mock.calls.filter(([name]) => name === "turn_outcome")).toHaveLength(1);
+		expect(
+			deps.turnStarts.listByInstance(id).filter((s) => s.turnId === "verify_build"),
+		).toHaveLength(1);
+		expect(report).not.toHaveBeenCalled();
 	});
 
 	it("reserves the next LLM start without creating an attempt when no handler overrides the route", async () => {

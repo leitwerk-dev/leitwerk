@@ -127,7 +127,9 @@ import {
 	createIpcHandler,
 	type IpcHandler,
 } from "./supervisor/ipc-handler.js";
+import { createRecoveryBackoff } from "./supervisor/recovery-backoff.js";
 import { startStaleHeartbeatWatchdog } from "./supervisor/stale-heartbeat-watchdog.js";
+import { createStartupRecovery } from "./supervisor/startup-recovery.js";
 import { createWorkerSupervisor, type WorkerSupervisor } from "./supervisor/worker-supervisor.js";
 import {
 	createWorkerWebSocketIpcManager,
@@ -761,6 +763,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 				await supervisor.adoptRegisteredWorkers();
 				assertOpen();
 				await reconcileProcessesOnStartup({
+					deferRecovery: backoff.defer,
 					config,
 					processes: baseDeps.processes,
 					leases: baseDeps.leases,
@@ -874,6 +877,17 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		const diagnosticTraceWriter = createDiagnosticTraceWriter(
 			path.join(config.storage.tree_files_dir, "diagnostic-traces"),
 		);
+		const startupRecovery = createStartupRecovery(baseDeps, processEngine, () =>
+			lifecycle.isClosing(),
+		);
+		const backoff = createRecoveryBackoff(
+			baseDeps,
+			() => {
+				if (!supervisor) throw new Error("Worker supervisor unavailable");
+				return supervisor;
+			},
+			(err) => app.log.warn({ err }, "Recovery worker handoff failed"),
+		);
 		const ipcHandler = createIpcHandler(
 			{
 				executionInspections: baseDeps.executionInspections,
@@ -917,6 +931,10 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 						app.log.warn({ error, instanceId }, "Could not append worker diagnostic trace");
 					}
 				},
+				processOperations,
+				piRetriesEnabled: config.pi.retry.enabled,
+				checkRecovery: startupRecovery.relevant,
+				deferRecovery: backoff.defer,
 				workerEventLogger: config.workers.log_worker_events_to_stdout
 					? (entry) => {
 							// Worker IPC is WebSocket-only; terminal visibility comes from mirroring
@@ -989,6 +1007,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 		}
 		markStartup("worker_runner");
 		supervisor = createWorkerSupervisor({
+			deferRecovery: backoff.defer,
 			executionInspections: baseDeps.executionInspections,
 			startupObservations: baseDeps.startupObservations,
 			config: supervisorConfig,
@@ -1119,6 +1138,11 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 				if (!retainedVolumeCleanupRunning) retentionWork = runRetainedVolumeCleanup();
 			}, cleanupIntervalMs);
 			staleHeartbeatWatchdog = startStaleHeartbeatWatchdog({
+				recoverStarts: () => {
+					if (lifecycle.isClosing()) return;
+					startupRecovery.tick();
+					backoff.tick();
+				},
 				leases: baseDeps.leases,
 				processes: baseDeps.processes,
 				turnRecords: baseDeps.turnRecords,
@@ -1135,6 +1159,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 				clearInterval(retainedVolumeCleanupTimer);
 				retainedVolumeCleanupTimer = null;
 			}
+			await startupRecovery.stop();
 			await retentionWork;
 			await Promise.allSettled([...pendingVolumeReleases]);
 		});
@@ -1321,6 +1346,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			modelStatusCache,
 		});
 		const hostCapabilities = buildHostCapabilities({
+			recoveryEligibility: startupRecovery.eligibility,
 			integrationTools,
 			config,
 			baseDeps,

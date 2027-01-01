@@ -16,6 +16,7 @@ import {
 } from "@leitwerk-dev/protocol";
 import type { ReadonlyPiSessionTree } from "../../pi-session-tree.js";
 import { isTurnAvailableForProcessGraph } from "../../process-graph.js";
+import { readTurnRecovery } from "../../turn-recovery-history.js";
 import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { reserveRecoveryStart } from "../transitions.js";
@@ -52,6 +53,45 @@ export const ContinueFailedTurn: OperationSpec<ContinueFailedTurnInput> = {
 			return reject("invalid_transition", "Only failed LLM turns can be continued");
 		}
 
+		const { milestone, totalReservations } = readTurnRecovery(
+			deps.events,
+			process.id,
+			failedRun.id,
+		);
+		if (milestone) {
+			if (
+				process.selectedTurnId !== failedRun.turnId ||
+				failedRun.turnStartRecordId !== acceptedStart.id
+			)
+				return reject("stale_turn_record", "Completed result belongs to an older turn");
+			const mutation = new Mutation(process);
+			mutation.patch.lifecycleStatus = "active";
+			mutation.worker = { kind: "restart_worker" };
+			mutation.write((tx) => {
+				tx.updateTurn(failedRun.id, {
+					status: "running",
+					endedAt: null,
+					errorClass: null,
+					errorSummary: null,
+				});
+			});
+			mutation.event(
+				{
+					eventType: "recovery.resumed",
+					level: "info",
+					message: "Operator resumed completed work",
+					data: {
+						turnRecordId: failedRun.id,
+						operation: "snapshot",
+						reason: "operator_resume",
+						previousFailure: failedRun.errorClass,
+						previousReservations: totalReservations,
+					},
+				},
+				input.options?.actor,
+			);
+			return accept({ mutation });
+		}
 		const recovery =
 			readFailedTurnRecoveryContext(process.metadata, failedRun.id) ??
 			inferTerminalRecordingFailedTurnRecoveryContext(failedRun);

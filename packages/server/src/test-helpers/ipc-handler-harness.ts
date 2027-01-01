@@ -105,6 +105,7 @@ export function createTestIpcHandler(
 	} = {},
 	opts: {
 		toastTtlMs?: number;
+		checkRecovery?: Parameters<typeof createIpcHandler>[0]["checkRecovery"];
 		workerEventLogger?: Parameters<typeof createIpcHandler>[0]["workerEventLogger"];
 		appendDiagnosticTrace?: Parameters<typeof createIpcHandler>[0]["appendDiagnosticTrace"];
 		getLaunchCoordinator?: Parameters<typeof createIpcHandler>[0]["getLaunchCoordinator"];
@@ -175,6 +176,8 @@ export function createTestIpcHandler(
 			events: deps.events,
 			leases: deps.leases,
 			turnRecords: deps.turnRecords,
+			processOperations,
+			checkRecovery: opts.checkRecovery,
 			getLaunchCoordinator: opts.getLaunchCoordinator,
 			handleIntegrationToolCancel: opts.handleIntegrationToolCancel,
 			processQuestions,

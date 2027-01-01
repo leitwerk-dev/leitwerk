@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createGenericFailedTurnRecoveryContext, isTurnFailureCode } from "@leitwerk-dev/domain";
 import type {
 	WorkerTurnFailedPayload,
@@ -8,7 +9,7 @@ import type { ProcessEngine } from "../process-engine/types.js";
 import type { createWorkerEventIngestor } from "./worker-event-ingestor.js";
 
 export interface WorkerTurnIpcRecorderDeps
-	extends Pick<RepositoryBundle, "processes" | "turnRecords"> {
+	extends Pick<RepositoryBundle, "processes" | "turnRecords" | "events"> {
 	commands: ProcessEngine;
 	eventIngestor: ReturnType<typeof createWorkerEventIngestor>;
 }
@@ -51,16 +52,17 @@ export interface WorkerTurnIpcRecorderCallbacks {
 	}) => void;
 }
 
-type TerminalType = "outcome" | "failure";
-
-function terminalWasAlreadyRecorded(
-	deps: Pick<WorkerTurnIpcRecorderDeps, "turnRecords">,
-	turnRecordId: string,
-	terminalType: TerminalType,
-): boolean {
-	const record = deps.turnRecords.getById(turnRecordId);
-	return terminalType === "outcome" ? record?.status === "succeeded" : record?.status === "failed";
-}
+type TerminalReport = {
+	instanceId: string;
+	workerId: string;
+	workerLeaseId: string;
+	turnRecordId: string;
+	resultPiEntryId?: string | null;
+	recoveryContext?: import("@leitwerk-dev/domain").FailedTurnRecoveryContext | null;
+} & (
+	| { terminalType: "outcome"; outcome: WorkerTurnOutcomePayload }
+	| { terminalType: "failure"; outcome?: never }
+);
 
 function failureDetails(result: unknown): {
 	code: string;
@@ -113,16 +115,41 @@ export function createWorkerTurnIpcRecorder(
 		}
 	};
 
-	const recoverRecordingFailure = async (input: {
-		instanceId: string;
-		workerId: string;
-		workerLeaseId: string;
-		turnRecordId: string;
-		terminalType: TerminalType;
-		failure: unknown;
-		resultPiEntryId?: string | null;
-		recoveryContext?: import("@leitwerk-dev/domain").FailedTurnRecoveryContext | null;
-	}): Promise<void> => {
+	// Recheck after a rejected write too. A concurrent report can commit while
+	// this one waits for the process lock.
+	const handleReplay = (input: TerminalReport): boolean => {
+		const { instanceId, workerId, turnRecordId, outcome } = input;
+		const existing = deps.turnRecords.getById(turnRecordId);
+		if (existing?.status !== (outcome ? "succeeded" : "failed")) return false;
+		let matches = existing.instanceId === instanceId;
+		if (outcome) {
+			const accepted = deps.events.latestByTurnRecordEventType(
+				instanceId,
+				turnRecordId,
+				"turn_outcome_recorded",
+			)?.data;
+			matches =
+				matches &&
+				existing.turnId === outcome.turnId &&
+				(outcome.turnType === undefined || existing.turnType === outcome.turnType) &&
+				(existing.turnType !== "llm" ||
+					(existing.resultPiEntryId === (outcome.resultPiEntryId ?? null) &&
+						existing.turnResultMarkdown === (outcome.turnResultMarkdown ?? null))) &&
+				accepted?.outcome === outcome.outcome &&
+				(isDeepStrictEqual(accepted.params ?? {}, outcome.params ?? {}) ||
+					deps.commands.matchesOutcomeParams(
+						existing.turnStartRecordId ?? null,
+						{ ...outcome, instanceId },
+						accepted.params ?? {},
+					));
+		}
+		if (matches) acknowledge(instanceId, workerId, turnRecordId);
+		else callbacks.onTurnTerminalRejected?.(instanceId, workerId, turnRecordId);
+		return true;
+	};
+	const recoverRecordingFailure = async (
+		input: TerminalReport & { failure: unknown },
+	): Promise<void> => {
 		const details = failureDetails(input.failure);
 		reportRecordingFailure({
 			instanceId: input.instanceId,
@@ -132,10 +159,7 @@ export function createWorkerTurnIpcRecorder(
 			...details,
 		});
 		try {
-			if (terminalWasAlreadyRecorded(deps, input.turnRecordId, input.terminalType)) {
-				acknowledge(input.instanceId, input.workerId, input.turnRecordId);
-				return;
-			}
+			if (handleReplay(input)) return;
 			// A rejected correlation cannot authorize failure recovery for the running attempt.
 			if (["stale_turn", "stale_turn_record", "missing_turn_record_id"].includes(details.code)) {
 				callbacks.onTurnTerminalRejected?.(input.instanceId, input.workerId, input.turnRecordId);
@@ -149,7 +173,7 @@ export function createWorkerTurnIpcRecorder(
 				resultPiEntryId: input.resultPiEntryId,
 				recoveryContext: input.recoveryContext,
 			});
-			if (fallback.ok || terminalWasAlreadyRecorded(deps, input.turnRecordId, "failure")) {
+			if (fallback.ok || deps.turnRecords.getById(input.turnRecordId)?.status === "failed") {
 				acknowledge(input.instanceId, input.workerId, input.turnRecordId);
 			} else {
 				reportRecordingFailure({
@@ -173,21 +197,15 @@ export function createWorkerTurnIpcRecorder(
 			});
 		}
 	};
-	const recordTerminal = async (input: {
-		instanceId: string;
-		workerId: string;
-		workerLeaseId: string;
-		turnRecordId: string;
-		terminalType: TerminalType;
-		record: (options: { onRecorded: () => void }) => Promise<{ ok: boolean }>;
-		onSuccess?: () => void;
-		resultPiEntryId?: string | null;
-		recoveryContext?: import("@leitwerk-dev/domain").FailedTurnRecoveryContext | null;
-	}): Promise<void> => {
+	const recordTerminal = async (
+		input: TerminalReport & {
+			record: (options: { onRecorded: () => void }) => Promise<{ ok: boolean }>;
+			onSuccess?: () => void;
+		},
+	): Promise<void> => {
 		try {
-			const { instanceId, workerId, turnRecordId, terminalType } = input;
-			const onRecorded = () => acknowledge(instanceId, workerId, turnRecordId);
-			if (terminalWasAlreadyRecorded(deps, turnRecordId, terminalType)) return onRecorded();
+			if (handleReplay(input)) return;
+			const onRecorded = () => acknowledge(input.instanceId, input.workerId, input.turnRecordId);
 			const result = await input.record({ onRecorded });
 			if (!result.ok) {
 				await recoverRecordingFailure({ ...input, failure: result });
@@ -212,6 +230,7 @@ export function createWorkerTurnIpcRecorder(
 				workerLeaseId,
 				turnRecordId: payload.turnRecordId,
 				terminalType: "outcome",
+				outcome: payload,
 				record: (options) =>
 					deps.commands.recordTurnOutcome(instanceId, { ...payload, instanceId }, options),
 				resultPiEntryId: payload.resultPiEntryId,

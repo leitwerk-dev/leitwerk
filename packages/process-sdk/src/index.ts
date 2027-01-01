@@ -25,7 +25,6 @@ export {
 } from "./commit-message.js";
 export {
 	type ActionExecutionResultLike,
-	type AutomaticFailedTurnRetry,
 	type CoreServerSetupDeps,
 	type CurrentStartupFailureEvidence,
 	type CurrentTurnFailureEvidence,

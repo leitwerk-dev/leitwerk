@@ -5,6 +5,7 @@ import { createEventBus, llmTurn, type WorkerTurnHandler } from "@leitwerk-dev/p
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
 import type { InputDelivery, WorkerStartPayload } from "@leitwerk-dev/worker-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SnapshotUploadError } from "../session-snapshot-exchange.js";
 import { automaticProcess, workerProcess } from "../test-helpers/worker-process.js";
 import { FakeGitOps } from "../workspace/fake-git-ops.test-helper.js";
 import {
@@ -151,6 +152,7 @@ function llmStart(root: string): WorkerStartPayload {
 function createLlmHarness(
 	tempPrefix: string,
 	overrides: Partial<WorkerRuntimeHarnessOptions["adapters"]> = {},
+	options: Pick<WorkerRuntimeHarnessOptions, "autoAllowRecovery" | "autoAcknowledgeTerminals"> = {},
 ) {
 	const adapters: WorkerRuntimeHarnessOptions["adapters"] = {
 		piFactory: new StubPiTreeHandleFactory(),
@@ -160,11 +162,56 @@ function createLlmHarness(
 	};
 	const root = createTempRoot(tempPrefix);
 	const workspaceRoot = path.join(root, "workspace");
-	const primaryTreeFile = path.join(root, "tree", "primary.jsonl");
 	mkdirSync(workspaceRoot, { recursive: true });
 	const startPayload = llmStart(root);
-	const harness = createWorkerRuntimeHarness({ adapters, startPayload });
-	return { harness, root, workspaceRoot, primaryTreeFile, startPayload };
+	const harness = createWorkerRuntimeHarness({ adapters, startPayload, ...options });
+	return { harness, root, workspaceRoot, startPayload };
+}
+
+function createRecoveryHarness(onUpload?: (reason: string) => void) {
+	return createLlmHarness(
+		"worker-recovery-",
+		{
+			sessionSnapshots: {
+				async uploadSnapshot(_file, reason) {
+					onUpload?.(reason);
+					return { kind: "uploaded", bytes: 1 };
+				},
+			},
+		},
+		{ autoAllowRecovery: false },
+	);
+}
+
+function createPromptRecoveryHarness(operation: "inference" | "correction") {
+	const piFactory = new StubPiTreeHandleFactory();
+	const createHandle = piFactory.createPrimaryTreeHandle.bind(piFactory);
+	piFactory.createPrimaryTreeHandle = async (options) => {
+		const handle = await createHandle(options);
+		(handle as (typeof piFactory.sessions)[number]).beforeTurn = () => {
+			if (operation === "inference")
+				throw Object.assign(new Error("Service unavailable"), { status: 503 });
+			return false;
+		};
+		return handle;
+	};
+	const { harness } = createLlmHarness(
+		"worker-inference-recovery-",
+		{
+			piFactory,
+			resolveWorkerProcess: () =>
+				workerProcess(
+					"run",
+					llmTurn({
+						description: "Submit result",
+						prompt: "Submit result",
+						outcomes: { done: { description: "Done", parameters: {}, complete: true } },
+					}),
+				),
+		},
+		{ autoAllowRecovery: false },
+	);
+	return { harness, piFactory };
 }
 
 function deferred(): { promise: Promise<void>; resolve(): void } {
@@ -375,6 +422,23 @@ describe("worker runtime harness", () => {
 		});
 		await harness.flush();
 		expect(types(harness)).toEqual(["worker.hello", "worker.bootstrap_progress"]);
+	});
+
+	it("allows an LLM outcome to be saved after a stale abort before worker.start", async () => {
+		const { harness, startPayload } = createRecoveryHarness();
+		await harness.connect();
+		harness.deliver("worker.abort_turn", { reason: "stale" });
+		harness.deliver("worker.start", startPayload);
+		await harness.waitForMessage("worker.turn_started");
+		await harness.acceptStart();
+		const request = await Promise.race([
+			harness.waitForMessage("worker.recovery_request"),
+			harness.waitForMessage("worker.turn_failed"),
+		]);
+		if (request.type === "worker.turn_failed") throw new Error(request.payload.errorSummary);
+		expect(request.payload.operation).toBe("completion");
+		harness.decideRecovery(request, "allow");
+		await harness.waitForMessage("worker.turn_outcome");
 	});
 
 	it.each([
@@ -707,6 +771,138 @@ describe("worker runtime harness", () => {
 		expect(harness.exitCodes).toEqual([1]);
 	});
 
+	it.each([
+		"inference",
+		"correction",
+	] as const)("reports the partial leaf when %s recovery is denied", async (operation) => {
+		const { harness, piFactory } = createPromptRecoveryHarness(operation);
+		const request = await harness.startLlmTo("worker.recovery_request");
+		expect(request.payload.operation).toBe(operation);
+		const leaf = piFactory.sessions[0]?.getLeafId();
+		expect(leaf).toBeTruthy();
+		harness.deliver("worker.recovery_decision", {
+			requestId: request.payload.requestId,
+			turnRecordId: request.payload.turnRecordId,
+			decision: "park",
+			reason: "budget_exhausted",
+		});
+		const failure = await harness.waitForMessage("worker.turn_failed");
+		expect(failure.payload).toMatchObject({
+			turnRecordId: request.payload.turnRecordId,
+			errorSummary: expect.stringContaining("budget_exhausted"),
+			resultPiEntryId: leaf,
+			recoveryContext: {
+				failureCode: operation === "correction" ? "missing_outcome_tool" : "generic_continue",
+			},
+		});
+		expect(types(harness)).not.toContain("worker.lifecycle_parked");
+	});
+
+	it("cancels a pending inference retry on SIGTERM without waiting for the deadline", async () => {
+		const { harness } = createPromptRecoveryHarness("inference");
+		const request = await harness.startLlmTo("worker.recovery_request");
+		expect(request.payload.operation).toBe("inference");
+		harness.decideRecovery(request, "wait", 30000);
+		await harness.flush();
+		await harness.stop("SIGTERM");
+		expect(types(harness)).toContain("worker.turn_failed");
+		expect(types(harness)).toContain("worker.cleanup_completed");
+		expect(types(harness)).not.toContain("worker.turn_outcome");
+	});
+
+	it("finishes terminal reconciliation across retries while draining", async () => {
+		const { harness } = createLlmHarness(
+			"worker-drain-",
+			{},
+			{
+				autoAllowRecovery: false,
+				autoAcknowledgeTerminals: false,
+			},
+		);
+		const completion = await harness.startLlmTo("worker.recovery_request");
+		harness.decideRecovery(completion, "allow");
+		await harness.waitForMessage("worker.turn_outcome");
+		await harness.scheduler.advanceBy(5000);
+		const pending = await harness.waitForMessage("worker.recovery_request", 2);
+		expect(pending.payload.operation).toBe("terminal");
+		harness.deliver("worker.stop", { reason: "server_shutdown" });
+		harness.decideRecovery(pending, "allow");
+		await harness.waitForMessage("worker.turn_outcome", 2);
+		await harness.scheduler.advanceBy(5000);
+		const retry = await harness.waitForMessage("worker.recovery_request", 3);
+		expect(types(harness)).not.toContain("worker.cleanup_started");
+		harness.decideRecovery(retry, "committed");
+		await harness.waitForMessage("worker.cleanup_completed");
+		await harness.flush();
+		expect(harness.exitCodes).toEqual([0]);
+	});
+
+	it("rechecks the same recovery request after a lost reply and a short wait", async () => {
+		const { harness } = createRecoveryHarness();
+		const first = await harness.startLlmTo("worker.recovery_request");
+		await harness.scheduler.advanceBy(5000);
+		const replay = await harness.waitForMessage("worker.recovery_request", 2);
+		expect(replay.payload).toEqual(first.payload);
+		harness.decideRecovery(replay, "wait", 500);
+		await harness.flush();
+		await harness.scheduler.advanceBy(499);
+		expect(types(harness).filter((type) => type === "worker.recovery_request")).toHaveLength(2);
+		await harness.scheduler.advanceBy(1);
+		const ready = await harness.waitForMessage("worker.recovery_request", 3);
+		expect(ready.payload).toEqual(first.payload);
+		harness.decideRecovery(ready, "allow");
+		await harness.waitForMessage("worker.turn_outcome");
+	});
+
+	it("releases at a long snapshot wait without failing the turn or uploading during cleanup", async () => {
+		const uploads: string[] = [];
+		const { harness } = createRecoveryHarness((reason) => {
+			uploads.push(reason);
+			if (reason === "before_turn_outcome") throw new SnapshotUploadError(500);
+		});
+		let request = await harness.startLlmTo("worker.recovery_request");
+		for (let i = 0; i < 2; i++) {
+			harness.decideRecovery(request, "allow");
+			request = await harness.waitForMessage("worker.recovery_request", i + 2);
+			expect(request.payload).toMatchObject({ operation: "snapshot", status: 500 });
+		}
+		harness.decideRecovery(request, "wait", 30000);
+		await harness.flush();
+		harness.deliver("worker.stop", { reason: "recovery_backoff" });
+		await harness.waitForMessage("worker.cleanup_completed");
+		expect(uploads).toEqual(["after_worker_ready", "before_turn_outcome", "before_turn_outcome"]);
+		expect(types(harness)).not.toContain("worker.failed");
+		expect(types(harness)).not.toContain("worker.turn_failed");
+		expect(types(harness)).not.toContain("worker.turn_outcome");
+	});
+
+	it("reconciles an ambiguous upload through the completion protocol before terminal publication", async () => {
+		let uploads = 0;
+		const { harness } = createRecoveryHarness((reason) => {
+			if (reason === "before_turn_outcome") {
+				uploads++;
+				throw new Error("Lost acknowledgement");
+			}
+		});
+		const completion = await harness.startLlmTo("worker.recovery_request");
+		expect(completion.payload).toMatchObject({
+			operation: "completion",
+			turnRecordId: "trn_1",
+			digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+		});
+		expect(uploads).toBe(0);
+		harness.decideRecovery(completion, "allow");
+		const retry = await harness.waitForMessage("worker.recovery_request", 2);
+		expect(retry.payload).toMatchObject({
+			operation: "snapshot",
+			digest: completion.payload.digest,
+		});
+		expect(types(harness)).not.toContain("worker.turn_outcome");
+		harness.decideRecovery(retry, "committed");
+		await harness.waitForMessage("worker.turn_outcome");
+		expect(uploads).toBe(1);
+	});
+
 	it("uploads ready and outcome snapshots before publishing the LLM outcome", async () => {
 		const uploads: string[] = [];
 		const createResultImageTool = vi.fn(() => null);
@@ -932,21 +1128,17 @@ describe("worker runtime harness", () => {
 	});
 
 	it("blocks terminal turn publication when mandatory snapshots fail", async () => {
-		const { harness } = createLlmHarness("worker-runtime-required-snapshot-", {
-			sessionSnapshots: {
-				async uploadSnapshot(_treeFile, reason) {
-					if (reason === "before_turn_outcome") throw new Error("snapshot store unavailable");
-					return { kind: "uploaded", bytes: 1 };
-				},
-			},
+		const { harness } = createRecoveryHarness((reason) => {
+			if (reason === "before_turn_outcome") throw new Error("snapshot store unavailable");
 		});
-		await harness.startLlmTo("worker.state");
-		await exhaustSnapshotRetries(harness);
+		const completion = await harness.startLlmTo("worker.recovery_request");
+		harness.decideRecovery(completion, "allow");
+		const retry = await harness.waitForMessage("worker.recovery_request", 2);
+		expect(retry.payload.operation).toBe("snapshot");
+		harness.decideRecovery(retry, "park");
+		const failed = await harness.waitForMessage("worker.turn_failed");
+		expect(failed.payload.errorClass).toBe("infrastructure");
 		expect(types(harness)).not.toContain("worker.turn_outcome");
-		const failed = harness.outgoing.find((message) => message.type === "worker.turn_failed");
-		expect(failed?.type === "worker.turn_failed" && failed.payload.errorClass).toBe(
-			"infrastructure",
-		);
 	});
 
 	it("replaces an existing turn failure when its mandatory snapshot fails", async () => {

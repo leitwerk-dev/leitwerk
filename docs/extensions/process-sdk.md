@@ -166,7 +166,7 @@ const review = humanTurn({
 
 The form fields `primaryPrompt` and `publish` in this example are internal APIs. Their behavior can change between releases.
 
-Leitwerk supplies Retry and Continue. A server extension can request a retry through `deps.commands.retryProcess(instanceId)` under the process lock.
+Leitwerk supplies Retry and Continue. Explicit retry requests belong to operator channels. Watchers can report [eligibility for automatic recovery](#automatic-recovery).
 
 ### External actions
 
@@ -357,6 +357,19 @@ Server extensions subscribe to lifecycle events via `api.events.on(name, handler
 | `plan_saved`, `plan_approved`, `plan_revision_requested`, `review_completed` | Domain-specific plan/review payloads for coding workflows |
 
 Mutate processes from event handlers via `deps.commands` or `deps.launchRuns` (from `api.require(coreHostCapabilities.serverSetup)`); never write to SQLite directly.
+
+## Automatic recovery
+
+Server setup no longer exposes `retryProcess` or `retryStartupAutomatically`. In `setupServer`, obtain `deps` from `api.require(coreHostCapabilities.serverSetup)`. Use the optional `deps.recoveryEligibility` API to tell the server whether the work still applies. The server decides when and how often to retry.
+
+| Method | When to use it |
+| --- | --- |
+| `register(processId, check)` | Register a read-only async check when the server can query your integration on demand. The server passes the current `ProcessInstance` before retrying startup, resuming inference, requesting a correction or accepting a recovered outcome. |
+| `observe(instanceId, startId, { observation })` | Use a poller's fresh evidence for one [startup recovery check](launchers-and-readiness.md#automatic-startup-recovery). Pass the `instanceId` and `startRecordId` from `deps.listCurrentStartupFailures?.(processId)`. Observations apply only to unaccepted starts. |
+
+A registered check takes precedence over observations. Return `true` only if the work still applies. Returning `false` or throwing blocks that recovery decision.
+
+For `observe`, set `observation.expected` to the unmodified process snapshot captured before reading the external source. The server rejects stale snapshots. Each report expires within 60 seconds. Set `observation.expiresAt` to an earlier exclusive deadline in Unix milliseconds if needed. Read the source again before submitting another report.
 
 ## Built-in extensions
 
