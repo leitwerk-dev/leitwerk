@@ -47,6 +47,7 @@ import { reject } from "./decision.js";
 export type ReservedStart = Omit<TurnStartRecord, "createdAt" | "updatedAt">;
 /** @internal */
 export type WorkerIntent =
+	| { kind: "none" }
 	| { kind: "restart_worker" }
 	| { kind: "abort_turn" | "stop_with_reason"; reason: string };
 

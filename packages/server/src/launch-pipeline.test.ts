@@ -1,7 +1,12 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { closeDatabase, createInMemoryDatabase } from "./db/database.js";
 import { createAllRepos } from "./db/repositories.js";
-import { createLaunchPipeline, failLaunchRun, initialLaunchSteps } from "./launch-pipeline.js";
+import {
+	completeCommittedLaunch,
+	createLaunchPipeline,
+	failLaunchRun,
+	initialLaunchSteps,
+} from "./launch-pipeline.js";
 
 function fixture(logger?: { info(message: string): void; warn(message: string): void }) {
 	const db = createInMemoryDatabase();
@@ -47,6 +52,44 @@ describe("LaunchPipeline", () => {
 			status: "failed",
 			safeSummary: "Worker startup failed.",
 		});
+	});
+
+	it("preserves an already-failed startup step when commit returns a reaction error", () => {
+		const { repos } = fixture();
+		const committed = process(repos);
+		const alreadyFailed = failLaunchRun(
+			{
+				id: "launch-2",
+				launcherId: "demo.ui",
+				origin: "ui" as const,
+				instanceId: committed.id,
+				status: "starting" as const,
+				steps: initialLaunchSteps().map((step) =>
+					step.id === "start_worker" ? { ...step, status: "completed" as const } : step,
+				),
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+				completedAt: null,
+				revision: 1,
+			},
+			"connect_worker",
+			"Worker could not be started.",
+		);
+
+		const result = completeCommittedLaunch(
+			alreadyFailed,
+			committed,
+			"start",
+			false,
+			"Reaction error.",
+		);
+
+		expect(result.status).toBe("failed");
+		expect(result.instanceId).toBe(committed.id);
+		expect(result.steps.filter((step) => step.status === "failed")).toMatchObject([
+			{ id: "connect_worker", safeSummary: "Worker could not be started." },
+		]);
+		expect(result.steps.find((step) => step.id === "start_worker")?.status).toBe("completed");
 	});
 
 	it("opens idempotently and runs ordered preparation before commit", async () => {

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDockerWorkerRunner } from "./docker-worker-runner.js";
 import { createFakeDockerEngineClient } from "./fake-docker-engine-client.test-helper.js";
 import { createExportTestFixture } from "./session-transfer.test-helper.js";
-import type { StartWorkerInput, VolumeRef } from "./types.js";
+import { type StartWorkerInput, type VolumeRef, WorkerStartDiagnosticError } from "./types.js";
 import { buildWorkerUnitLabels } from "./worker-labels.js";
 
 const unusedNamedExporterOptions = {
@@ -246,9 +246,70 @@ describe("DockerWorkerRunner.start", () => {
 				defaultNetwork: "leitwerk",
 			});
 			const vol = await volume.ensure("proc-1");
-			await expect(
-				runner.start(startInput({ instanceId: "proc-1", workerId: "wkr-1", docker: true }, vol)),
-			).rejects.toThrow(/docker.private_daemon is not configured/);
+			const error = await runner
+				.start(startInput({ instanceId: "proc-1", workerId: "wkr-1", docker: true }, vol))
+				.catch((cause: unknown) => cause);
+			expect(error).toBeInstanceOf(WorkerStartDiagnosticError);
+			expect(error).toMatchObject({
+				phase: "storage_configuration",
+				providerReason: "docker_runtime_unavailable",
+				retryable: false,
+			});
+			expect((error as WorkerStartDiagnosticError).publicDiagnostic).toMatch(
+				/docker\.private_daemon is not configured/,
+			);
+		} finally {
+			rmSync(hostRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("classifies transient vs persistent Docker volume and container start errors", async () => {
+		const hostRoot = mkdtempSync(path.join(tmpdir(), "orch-docker-"));
+		try {
+			const engine = createFakeDockerEngineClient();
+			const { runner, volume } = createDockerWorkerRunner({
+				engine,
+				volume: { mode: "named_volume", namePrefix: "leitwerk-test-", mountPath: "/state" },
+				defaultNetwork: "leitwerk",
+				...unusedNamedExporterOptions,
+			});
+			vi.spyOn(engine, "ensureVolume").mockRejectedValueOnce(
+				Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" }),
+			);
+			const transientVolError = await volume.ensure("proc-1").catch((cause: unknown) => cause);
+			expect(transientVolError).toBeInstanceOf(WorkerStartDiagnosticError);
+			expect(transientVolError).toMatchObject({
+				phase: "volume_provisioning",
+				providerReason: "docker_volume_failed",
+				retryable: true,
+			});
+
+			const vol = await volume.ensure("proc-1");
+			vi.spyOn(engine, "createContainer").mockRejectedValueOnce(
+				Object.assign(new Error("503 Service Unavailable"), { statusCode: 503 }),
+			);
+			const transientStartError = await runner
+				.start(startInput({ instanceId: "proc-1", workerId: "wkr-1" }, vol))
+				.catch((cause: unknown) => cause);
+			expect(transientStartError).toBeInstanceOf(WorkerStartDiagnosticError);
+			expect(transientStartError).toMatchObject({
+				phase: "container_start",
+				providerReason: "docker_container_start_failed",
+				retryable: true,
+			});
+
+			vi.spyOn(engine, "createContainer").mockRejectedValueOnce(
+				Object.assign(new Error("404 No such image"), { statusCode: 404 }),
+			);
+			const persistentStartError = await runner
+				.start(startInput({ instanceId: "proc-1", workerId: "wkr-2" }, vol))
+				.catch((cause: unknown) => cause);
+			expect(persistentStartError).toBeInstanceOf(WorkerStartDiagnosticError);
+			expect(persistentStartError).toMatchObject({
+				phase: "container_start",
+				providerReason: "docker_container_start_failed",
+				retryable: false,
+			});
 		} finally {
 			rmSync(hostRoot, { recursive: true, force: true });
 		}

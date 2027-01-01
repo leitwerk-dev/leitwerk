@@ -1,6 +1,17 @@
 import path from "node:path";
+import type {
+	KubernetesConditionDiagnostic,
+	KubernetesContainerStateDiagnostic,
+	KubernetesEventDiagnostic,
+	WorkerStartupFailurePhase,
+} from "@leitwerk-dev/domain";
 import type { DockerNetworkConfig } from "@leitwerk-dev/worker-protocol";
-import type { IsolatedStartWorkerInput, VolumeRef, WorkerExitInfo } from "./types.js";
+import type {
+	IsolatedStartWorkerInput,
+	VolumeRef,
+	WorkerExitInfo,
+	WorkerRuntimeFailureSnapshot,
+} from "./types.js";
 import {
 	buildExportHelperLabels,
 	buildProcessResourceLabels,
@@ -626,6 +637,832 @@ export function buildKubernetesWorkerPodManifest(
 }
 
 const KUBERNETES_DIAGNOSTIC_MAX_LENGTH = 2_048;
+/** @internal */
+export const KUBERNETES_FIELD_MAX_LENGTH = 512;
+/** @internal */
+export const KUBERNETES_MAX_CONDITIONS = 8;
+/** @internal */
+export const KUBERNETES_MAX_CONTAINER_STATES = 8;
+/** @internal */
+export const KUBERNETES_MAX_EVENTS = 6;
+
+const PERSISTENT_KUBERNETES_HTTP_STATUSES = new Set([400, 401, 403, 404, 422]);
+const PERSISTENT_KUBERNETES_API_REASONS = new Set([
+	"BadRequest",
+	"Unauthorized",
+	"Forbidden",
+	"NotFound",
+	"Invalid",
+]);
+const TRANSIENT_KUBERNETES_HTTP_STATUSES = new Set([408, 429]);
+const TRANSIENT_NODE_ERROR_CODES = new Set([
+	"ETIMEDOUT",
+	"ECONNREFUSED",
+	"ECONNRESET",
+	"EHOSTUNREACH",
+	"ENETUNREACH",
+	"ENOTFOUND",
+	"EAI_AGAIN",
+	"EPIPE",
+]);
+const PERSISTENT_CONTAINER_REASONS = new Set([
+	"InvalidImageName",
+	"CreateContainerConfigError",
+	"CreateContainerError",
+	"RunContainerError",
+	"ErrImageNeverPull",
+	"OOMKilled",
+]);
+const PERSISTENT_IMAGE_PULL_MESSAGE_PATTERNS = [
+	/\bunauthorized\b/i,
+	/\bauthentication required\b/i,
+	/\bmanifest unknown\b/i,
+	/\bnot found\b/i,
+	/\bpull access denied\b/i,
+	/\baccess denied\b/i,
+	/\bforbidden\b/i,
+	/\binvalid reference format\b/i,
+	/\brepository does not exist\b/i,
+	/\bbad credentials\b/i,
+	/\bno basic auth credentials\b/i,
+];
+const TRANSIENT_IMAGE_PULL_MESSAGE_PATTERNS = [
+	/\btimeout\b/i,
+	/\btimed out\b/i,
+	/\bdeadline exceeded\b/i,
+	/\bconnection reset\b/i,
+	/\bconnection refused\b/i,
+	/\btoo many requests\b/i,
+	/\brate limit/i,
+	/\btoomanyrequests\b/i,
+	/(?:HTTP(?:\s+status)?|status(?:\s+code)?)\s*:?\s*5\d\d\b/i,
+	/\b50[0234]\s+(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b/i,
+	/\binternal server error\b/i,
+	/\bservice unavailable\b/i,
+	/\bbad gateway\b/i,
+	/\bgateway timeout\b/i,
+	/\btemporary failure\b/i,
+	/\btls handshake timeout\b/i,
+	/\bi\/o timeout\b/i,
+];
+const VOLUME_EVENT_REASONS = new Set([
+	"FailedProvisioning",
+	"ProvisioningFailed",
+	"ExternalProvisioning",
+	"WaitForFirstConsumer",
+	"FailedBinding",
+	"FailedAttachVolume",
+	"FailedMount",
+	"VolumeResizeFailed",
+]);
+const VOLUME_ATTACH_REASONS = new Set(["FailedAttachVolume", "FailedMount"]);
+const PERSISTENT_PROVISIONING_MESSAGE_PATTERNS = [
+	/\bnot found\b/i,
+	/\bexceeded quota\b/i,
+	/\bforbidden\b/i,
+	/\bpermission denied\b/i,
+];
+const IMAGE_PULL_REASONS = new Set([
+	"ImagePullBackOff",
+	"ErrImagePull",
+	"ErrImageNeverPull",
+	"InvalidImageName",
+	"Failed",
+]);
+
+/** Allowlisted Pod status snapshot free of spec env/envFrom or Secret data. @internal */
+export interface KubernetesPodContainerStatusSnapshot {
+	name?: string;
+	state?: {
+		running?: { startedAt?: string };
+		waiting?: { reason?: string; message?: string };
+		terminated?: {
+			exitCode?: number;
+			reason?: string;
+			signal?: number;
+			message?: string;
+		};
+	};
+	lastState?: {
+		terminated?: {
+			exitCode?: number;
+			reason?: string;
+			signal?: number;
+			message?: string;
+		};
+	};
+}
+
+/** Allowlisted Pod status snapshot free of spec env/envFrom or Secret data. @internal */
+export interface KubernetesPodDiagnosticsSnapshot {
+	phase?: string;
+	reason?: string;
+	conditions?: Array<{
+		type?: string;
+		status?: string;
+		reason?: string;
+		message?: string;
+		lastTransitionTime?: string;
+	}>;
+	initContainerStatuses?: KubernetesPodContainerStatusSnapshot[];
+	containerStatuses?: KubernetesPodContainerStatusSnapshot[];
+}
+
+function boundedField(
+	value: string | undefined,
+	sensitiveValues: readonly string[],
+): string | undefined {
+	const trimmed = value?.trim();
+	if (!trimmed) return undefined;
+	const redacted = redactKubernetesDiagnostic(trimmed, sensitiveValues);
+	return redacted.length <= KUBERNETES_FIELD_MAX_LENGTH
+		? redacted
+		: `${redacted.slice(0, KUBERNETES_FIELD_MAX_LENGTH - 1)}…`;
+}
+
+/** @internal */
+export function sanitizeExceptionClass(error: unknown): string | null {
+	if (!error || typeof error !== "object") return null;
+	const ctorName =
+		"name" in error && typeof error.name === "string" && error.name.trim()
+			? error.name.trim()
+			: error.constructor?.name;
+	if (!ctorName || ctorName === "Object") return null;
+	const sanitized = ctorName.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 80);
+	return sanitized.length > 0 ? sanitized : null;
+}
+
+function isPersistentImagePullMessage(message: string | undefined): boolean {
+	if (!message) return false;
+	if (PERSISTENT_IMAGE_PULL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message))) {
+		return !TRANSIENT_IMAGE_PULL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
+	}
+	return false;
+}
+
+/** @internal */
+export function classifyKubernetesApiError(
+	error: unknown,
+	defaultPhase: WorkerStartupFailurePhase,
+	sensitiveValues: readonly string[] = [],
+): {
+	phase: WorkerStartupFailurePhase;
+	exceptionClass: string | null;
+	providerReason: string | null;
+	retryable: boolean;
+	publicDiagnostic: string;
+} {
+	const exceptionClass = sanitizeExceptionClass(error);
+	const rawMessage = error instanceof Error ? error.message : String(error ?? "unknown error");
+	const publicDiagnostic = boundedKubernetesDiagnostic(rawMessage, sensitiveValues);
+	const statusCode =
+		error &&
+		typeof error === "object" &&
+		"statusCode" in error &&
+		typeof error.statusCode === "number"
+			? error.statusCode
+			: undefined;
+	const apiReason =
+		error &&
+		typeof error === "object" &&
+		"apiReason" in error &&
+		typeof error.apiReason === "string"
+			? error.apiReason.trim() || null
+			: null;
+	const code =
+		error && typeof error === "object" && "code" in error && typeof error.code === "string"
+			? error.code.trim()
+			: undefined;
+
+	if (statusCode !== undefined) {
+		if (
+			PERSISTENT_KUBERNETES_HTTP_STATUSES.has(statusCode) ||
+			(apiReason !== null && PERSISTENT_KUBERNETES_API_REASONS.has(apiReason))
+		) {
+			return {
+				phase: defaultPhase,
+				exceptionClass,
+				providerReason: apiReason ?? `HTTP_${statusCode}`,
+				retryable: false,
+				publicDiagnostic,
+			};
+		}
+		if (TRANSIENT_KUBERNETES_HTTP_STATUSES.has(statusCode) || statusCode >= 500) {
+			return {
+				phase: defaultPhase,
+				exceptionClass,
+				providerReason: apiReason ?? `HTTP_${statusCode}`,
+				retryable: true,
+				publicDiagnostic,
+			};
+		}
+	}
+
+	if (code === "ENOENT" || code === "EACCES" || code === "EISDIR") {
+		return {
+			phase: defaultPhase,
+			exceptionClass,
+			providerReason: code,
+			retryable: false,
+			publicDiagnostic,
+		};
+	}
+
+	if (code && TRANSIENT_NODE_ERROR_CODES.has(code)) {
+		return {
+			phase: defaultPhase,
+			exceptionClass,
+			providerReason: code,
+			retryable: true,
+			publicDiagnostic,
+		};
+	}
+
+	if (exceptionClass === "AbortError" || exceptionClass === "TimeoutError") {
+		return {
+			phase: defaultPhase,
+			exceptionClass,
+			providerReason: exceptionClass,
+			retryable: true,
+			publicDiagnostic,
+		};
+	}
+
+	// Well-known persistent configuration errors thrown before/during Pod creation.
+	if (
+		/image-pull Secret .* (was not found|must have type|is missing \.dockerconfigjson)/i.test(
+			rawMessage,
+		)
+	) {
+		return {
+			phase: defaultPhase,
+			exceptionClass,
+			providerReason: "invalid_image_pull_secret",
+			retryable: false,
+			publicDiagnostic,
+		};
+	}
+	if (/Docker requires the configured block StorageClass/i.test(rawMessage)) {
+		return {
+			phase: "storage_configuration",
+			exceptionClass,
+			providerReason: "storage_class_mismatch",
+			retryable: false,
+			publicDiagnostic,
+		};
+	}
+	if (/Kubernetes Docker runtime is unavailable/i.test(rawMessage)) {
+		return {
+			phase: "storage_configuration",
+			exceptionClass,
+			providerReason: "docker_runtime_unavailable",
+			retryable: false,
+			publicDiagnostic,
+		};
+	}
+
+	return {
+		phase: defaultPhase,
+		exceptionClass,
+		providerReason: apiReason ?? code ?? null,
+		retryable: false,
+		publicDiagnostic,
+	};
+}
+
+function extractConditionDiagnostics(
+	conditions: KubernetesPodDiagnosticsSnapshot["conditions"],
+	sensitiveValues: readonly string[],
+): KubernetesConditionDiagnostic[] {
+	if (!Array.isArray(conditions)) return [];
+	const result: KubernetesConditionDiagnostic[] = [];
+	for (const condition of conditions) {
+		if (!condition?.type || !condition?.status) continue;
+		const reason = boundedField(condition.reason, sensitiveValues);
+		const message = boundedField(condition.message, sensitiveValues);
+		result.push({
+			type: boundedField(condition.type, sensitiveValues) ?? condition.type,
+			status: boundedField(condition.status, sensitiveValues) ?? condition.status,
+			...(reason ? { reason } : {}),
+			...(message ? { message } : {}),
+			...(condition.lastTransitionTime ? { lastTransitionTime: condition.lastTransitionTime } : {}),
+		});
+		if (result.length >= KUBERNETES_MAX_CONDITIONS) break;
+	}
+	return result;
+}
+
+function extractContainerStateDiagnostics(
+	pod: KubernetesPodDiagnosticsSnapshot | null | undefined,
+	sensitiveValues: readonly string[],
+): KubernetesContainerStateDiagnostic[] {
+	if (!pod) return [];
+	const statuses = [...(pod.initContainerStatuses ?? []), ...(pod.containerStatuses ?? [])];
+	const result: KubernetesContainerStateDiagnostic[] = [];
+	for (const status of statuses) {
+		const containerName = boundedField(status.name, sensitiveValues) ?? "container";
+		const waiting = status.state?.waiting;
+		if (waiting) {
+			const reason = boundedField(waiting.reason, sensitiveValues);
+			const message = boundedField(waiting.message, sensitiveValues);
+			result.push({
+				containerName,
+				state: "waiting",
+				...(reason ? { reason } : {}),
+				...(message ? { message } : {}),
+			});
+		} else {
+			const terminated = status.state?.terminated ?? status.lastState?.terminated;
+			if (terminated) {
+				const reason = boundedField(terminated.reason, sensitiveValues);
+				const message = boundedField(terminated.message, sensitiveValues);
+				result.push({
+					containerName,
+					state: "terminated",
+					...(reason ? { reason } : {}),
+					...(message ? { message } : {}),
+					exitCode: terminated.exitCode ?? null,
+				});
+			}
+		}
+		if (result.length >= KUBERNETES_MAX_CONTAINER_STATES) break;
+	}
+	return result;
+}
+
+function extractStructuredEvents(
+	podEvents: readonly KubernetesPodEventSummary[] | undefined,
+	pvcEvents: readonly KubernetesPodEventSummary[] | undefined,
+	sensitiveValues: readonly string[],
+	maxEvents = KUBERNETES_MAX_EVENTS,
+): KubernetesEventDiagnostic[] {
+	const tagged: Array<{
+		event: KubernetesPodEventSummary;
+		involvedKind: "Pod" | "PersistentVolumeClaim";
+		timestamp: number;
+		warning: boolean;
+		reason: string;
+		message?: string;
+		identity: string;
+		lastObservedAt?: string;
+	}> = [];
+	for (const [involvedKind, list] of [
+		["Pod", podEvents ?? []],
+		["PersistentVolumeClaim", pvcEvents ?? []],
+	] as const) {
+		for (const event of list) {
+			const reason = boundedField(event.reason, sensitiveValues);
+			if (!reason) continue;
+			const message = boundedField(event.message, sensitiveValues);
+			const rawLastObserved =
+				event.series?.lastObservedTime ??
+				event.lastTimestamp ??
+				event.eventTime ??
+				event.firstTimestamp;
+			const timestamp = podEventTimestamp(event);
+			const identity = JSON.stringify([involvedKind, event.type?.trim(), reason, message]);
+			tagged.push({
+				event,
+				involvedKind,
+				timestamp,
+				warning: event.type?.trim() === "Warning",
+				reason,
+				message,
+				identity,
+				lastObservedAt: rawLastObserved,
+			});
+		}
+	}
+	tagged.sort((left, right) => {
+		if (left.timestamp !== right.timestamp) return left.timestamp > right.timestamp ? -1 : 1;
+		if (left.warning !== right.warning) return left.warning ? -1 : 1;
+		return left.reason.localeCompare(right.reason);
+	});
+	const seen = new Set<string>();
+	const result: KubernetesEventDiagnostic[] = [];
+	for (const entry of tagged) {
+		if (seen.has(entry.identity)) continue;
+		seen.add(entry.identity);
+		const count = entry.event.series?.count ?? entry.event.count;
+		const type = boundedField(entry.event.type, sensitiveValues);
+		result.push({
+			...(type ? { type } : {}),
+			reason: entry.reason,
+			...(entry.message ? { message: entry.message } : {}),
+			...(count !== undefined && count > 0 ? { count } : {}),
+			involvedKind: entry.involvedKind,
+			...(entry.lastObservedAt ? { lastObservedAt: entry.lastObservedAt } : {}),
+		});
+		if (result.length >= maxEvents) break;
+	}
+	return result;
+}
+
+function selectEventToPreserve(
+	events: readonly KubernetesEventDiagnostic[],
+	providerReason: string | null,
+	phase: WorkerStartupFailurePhase,
+): KubernetesEventDiagnostic | undefined {
+	if (phase === "image_pull") {
+		const persistentPull = events.find(
+			(event) =>
+				event.involvedKind === "Pod" &&
+				event.type === "Warning" &&
+				IMAGE_PULL_REASONS.has(event.reason) &&
+				(event.reason === "InvalidImageName" ||
+					event.reason === "ErrImageNeverPull" ||
+					isPersistentImagePullMessage(event.message)),
+		);
+		if (persistentPull) return persistentPull;
+	}
+	if (!providerReason) return undefined;
+	return events.find((event) => event.reason === providerReason);
+}
+
+function capKubernetesEvents(
+	events: readonly KubernetesEventDiagnostic[],
+	providerReason: string | null,
+	phase: WorkerStartupFailurePhase,
+	decidingEvent?: KubernetesEventDiagnostic,
+): KubernetesEventDiagnostic[] {
+	if (events.length <= KUBERNETES_MAX_EVENTS) return [...events];
+	const retained = events.slice(0, KUBERNETES_MAX_EVENTS);
+	const mustKeep = decidingEvent ?? selectEventToPreserve(events, providerReason, phase);
+	if (mustKeep && !retained.includes(mustKeep)) {
+		retained[retained.length - 1] = mustKeep;
+	}
+	return retained;
+}
+
+function isResolvedHistoricalWarning(event: KubernetesEventDiagnostic): boolean {
+	if (event.involvedKind === "PersistentVolumeClaim") return true;
+	if (
+		IMAGE_PULL_REASONS.has(event.reason) &&
+		(event.reason !== "Failed" || /pull|image/i.test(event.message ?? ""))
+	) {
+		return true;
+	}
+	if (VOLUME_ATTACH_REASONS.has(event.reason)) return true;
+	if (event.reason === "FailedScheduling") return true;
+	return false;
+}
+
+/** @internal */
+export function classifyKubernetesPodFailure(args: {
+	pod?: KubernetesPodDiagnosticsSnapshot | null;
+	pvcPhase?: string;
+	events?: readonly KubernetesEventDiagnostic[];
+	containerStates?: readonly KubernetesContainerStateDiagnostic[];
+	podConditions?: readonly KubernetesConditionDiagnostic[];
+	defaultPhase?: WorkerStartupFailurePhase;
+}): {
+	phase: WorkerStartupFailurePhase;
+	providerReason: string | null;
+	retryable: boolean;
+	decidingEvent?: KubernetesEventDiagnostic;
+} {
+	const containerStates = args.containerStates ?? [];
+	const podConditions = args.podConditions ?? [];
+	const events = args.events ?? [];
+	const containersRunning =
+		args.pod?.phase === "Running" ||
+		(Array.isArray(args.pod?.containerStatuses) &&
+			args.pod.containerStatuses.length > 0 &&
+			args.pod.containerStatuses.every((s) => Boolean(s.state?.running)));
+	const podScheduled = podConditions.some((c) => c.type === "PodScheduled" && c.status === "True");
+
+	// 1. Explicit container waiting/terminated failures take highest precedence.
+	// Prefer persistent reasons across all containers over transient ones.
+	let transientContainerFailure: {
+		phase: WorkerStartupFailurePhase;
+		providerReason: string | null;
+		retryable: boolean;
+		decidingEvent?: KubernetesEventDiagnostic;
+	} | null = null;
+	const podPullEvents = events.filter(
+		(e) =>
+			e.involvedKind === "Pod" &&
+			(e.reason === "Failed" || e.reason === "ImagePullBackOff" || e.reason === "ErrImagePull"),
+	);
+	for (const state of containerStates) {
+		const reason = state.reason;
+		if (!reason) continue;
+		if (reason === "ImagePullBackOff" || reason === "ErrImagePull") {
+			const persistentPullEvent = podPullEvents.find((event) =>
+				isPersistentImagePullMessage(event.message),
+			);
+			const hasPersistentMessage =
+				isPersistentImagePullMessage(state.message) || persistentPullEvent !== undefined;
+			const candidate = {
+				phase: "image_pull" as const,
+				providerReason: reason,
+				retryable: !hasPersistentMessage,
+				...(persistentPullEvent ? { decidingEvent: persistentPullEvent } : {}),
+			};
+			if (!candidate.retryable) {
+				return candidate;
+			}
+			transientContainerFailure ??= candidate;
+			continue;
+		}
+		if (PERSISTENT_CONTAINER_REASONS.has(reason)) {
+			return {
+				phase:
+					reason === "InvalidImageName" || reason === "ErrImageNeverPull"
+						? "image_pull"
+						: "container_start",
+				providerReason: reason,
+				retryable: false,
+			};
+		}
+		if (reason === "CrashLoopBackOff") {
+			return {
+				phase: "container_start",
+				providerReason: reason,
+				retryable: false,
+			};
+		}
+		if (reason === "ContainerCreating") {
+			// Fall through to PVC/volume/event analysis for root cause.
+		}
+	}
+	if (transientContainerFailure) {
+		return transientContainerFailure;
+	}
+
+	// 2. Pod warning events for image pull or volume attach/mount.
+	if (!containersRunning) {
+		const podImagePullEvents = events.filter(
+			(e) =>
+				e.involvedKind === "Pod" &&
+				e.type === "Warning" &&
+				IMAGE_PULL_REASONS.has(e.reason) &&
+				(e.reason !== "Failed" || /pull|image/i.test(e.message ?? "")),
+		);
+		if (podImagePullEvents.length > 0) {
+			const persistentEvent = podImagePullEvents.find(
+				(e) =>
+					e.reason === "InvalidImageName" ||
+					e.reason === "ErrImageNeverPull" ||
+					isPersistentImagePullMessage(e.message),
+			);
+			const chosen = persistentEvent ?? podImagePullEvents[0];
+			return {
+				phase: "image_pull",
+				providerReason: chosen.reason,
+				retryable: !persistentEvent,
+				decidingEvent: chosen,
+			};
+		}
+
+		const attachEvent = events.find(
+			(e) => e.type === "Warning" && VOLUME_ATTACH_REASONS.has(e.reason),
+		);
+		if (attachEvent) {
+			return {
+				phase: "volume_attachment",
+				providerReason: attachEvent.reason,
+				retryable: true,
+				decidingEvent: attachEvent,
+			};
+		}
+	}
+
+	// 3. PVC provisioning state or events (ignore historical warnings once the PVC is Bound).
+	if (args.pvcPhase !== "Bound") {
+		const pvcWarnings = events.filter(
+			(e) =>
+				e.involvedKind === "PersistentVolumeClaim" &&
+				e.type === "Warning" &&
+				VOLUME_EVENT_REASONS.has(e.reason),
+		);
+		if (pvcWarnings.length > 0) {
+			const persistentPvcWarning = pvcWarnings.find(
+				(e) =>
+					e.reason === "ProvisioningFailed" &&
+					PERSISTENT_PROVISIONING_MESSAGE_PATTERNS.some((pattern) => pattern.test(e.message ?? "")),
+			);
+			const chosen = persistentPvcWarning ?? pvcWarnings[0];
+			return {
+				phase: "volume_provisioning",
+				providerReason: chosen.reason,
+				retryable: !persistentPvcWarning,
+				decidingEvent: chosen,
+			};
+		}
+	}
+	if (args.pvcPhase === "Pending" || args.pvcPhase === "Lost") {
+		const podVolumeWarning = events.find(
+			(e) => e.type === "Warning" && VOLUME_EVENT_REASONS.has(e.reason),
+		);
+		return {
+			phase: "volume_provisioning",
+			providerReason: podVolumeWarning?.reason ?? `PVC_${args.pvcPhase}`,
+			retryable: args.pvcPhase === "Pending",
+			...(podVolumeWarning ? { decidingEvent: podVolumeWarning } : {}),
+		};
+	}
+
+	// 4. Scheduling condition or FailedScheduling event.
+	const unschedulable = podConditions.find(
+		(condition) => condition.type === "PodScheduled" && condition.status === "False",
+	);
+	if (unschedulable) {
+		return {
+			phase: "scheduling",
+			providerReason: unschedulable.reason ?? "Unschedulable",
+			retryable: true,
+		};
+	}
+	if (!podScheduled && !containersRunning) {
+		const schedulingEvent = events.find(
+			(e) => e.involvedKind === "Pod" && e.type === "Warning" && e.reason === "FailedScheduling",
+		);
+		if (schedulingEvent) {
+			return {
+				phase: "scheduling",
+				providerReason: schedulingEvent.reason,
+				retryable: true,
+				decidingEvent: schedulingEvent,
+			};
+		}
+	}
+
+	// 5. Waiting ContainerCreating without more specific event -> container_start / transient.
+	if (
+		containerStates.some(
+			(state) => state.state === "waiting" && state.reason === "ContainerCreating",
+		)
+	) {
+		return {
+			phase: "container_start",
+			providerReason: "ContainerCreating",
+			retryable: true,
+		};
+	}
+
+	// 6. Pod-level termination reason.
+	if (args.pod?.reason) {
+		const persistent =
+			args.pod.reason === "OOMKilled" || PERSISTENT_CONTAINER_REASONS.has(args.pod.reason);
+		return {
+			phase: args.defaultPhase ?? "container_start",
+			providerReason: args.pod.reason,
+			retryable: !persistent,
+		};
+	}
+
+	// 7. Pending Pod with no specific failure reason/event is still waiting on scheduling.
+	if (args.pod?.phase === "Pending") {
+		return {
+			phase: args.defaultPhase ?? "scheduling",
+			providerReason: null,
+			retryable: true,
+		};
+	}
+
+	return {
+		phase: args.defaultPhase ?? "unknown",
+		providerReason: null,
+		retryable: false,
+	};
+}
+
+/** @internal */
+export function formatKubernetesFailureSummary(snapshot: {
+	phase?: WorkerStartupFailurePhase;
+	providerReason?: string | null;
+	podPhase?: string;
+	pvcPhase?: string;
+	podConditions?: readonly KubernetesConditionDiagnostic[];
+	containerStates?: readonly KubernetesContainerStateDiagnostic[];
+	kubernetesEvents?: readonly KubernetesEventDiagnostic[];
+	sensitiveValues?: readonly string[];
+}): string {
+	const parts: string[] = [];
+	if (snapshot.providerReason) parts.push(snapshot.providerReason);
+	const firstBadContainer = snapshot.containerStates?.find(
+		(state) => state.reason || state.message,
+	);
+	if (firstBadContainer) {
+		const detail = [
+			`${firstBadContainer.containerName} ${firstBadContainer.state}`,
+			firstBadContainer.reason,
+			firstBadContainer.exitCode !== undefined && firstBadContainer.exitCode !== null
+				? `exitCode=${firstBadContainer.exitCode}`
+				: undefined,
+			firstBadContainer.message,
+		]
+			.filter(Boolean)
+			.join(": ");
+		if (detail) parts.push(detail);
+	}
+	const unschedulable = snapshot.podConditions?.find(
+		(condition) => condition.status === "False" && (condition.reason || condition.message),
+	);
+	if (unschedulable) {
+		parts.push(
+			[unschedulable.type, unschedulable.reason, unschedulable.message].filter(Boolean).join(": "),
+		);
+	}
+	if (snapshot.pvcPhase && snapshot.pvcPhase !== "Bound") {
+		parts.push(`PVC ${snapshot.pvcPhase}`);
+	}
+	const ignoreResolvedWarnings = snapshot.podPhase === "Running" && !snapshot.providerReason;
+	const topWarning =
+		snapshot.kubernetesEvents?.find(
+			(event) =>
+				event.type === "Warning" &&
+				event.involvedKind !== "PersistentVolumeClaim" &&
+				!(ignoreResolvedWarnings && isResolvedHistoricalWarning(event)),
+		) ??
+		(!ignoreResolvedWarnings && snapshot.pvcPhase !== "Bound"
+			? snapshot.kubernetesEvents?.find((event) => event.type === "Warning")
+			: undefined);
+	if (topWarning) {
+		const countSuffix = topWarning.count && topWarning.count > 1 ? ` x${topWarning.count}` : "";
+		const prefix = topWarning.involvedKind === "PersistentVolumeClaim" ? "PVC " : "";
+		parts.push(
+			`${prefix}${topWarning.reason}${countSuffix}${topWarning.message ? `: ${topWarning.message}` : ""}`,
+		);
+	}
+	if (parts.length === 0 && snapshot.podPhase) {
+		parts.push(`Pod ${snapshot.podPhase}`);
+	}
+	const summary = parts.join(" — ");
+	return summary
+		? boundedKubernetesDiagnostic(summary, snapshot.sensitiveValues)
+		: `Worker startup failed during ${snapshot.phase ?? "unknown"}`;
+}
+
+/** @internal */
+export function extractKubernetesFailureSnapshot(args: {
+	pod?: KubernetesPodDiagnosticsSnapshot | null;
+	pvcPhase?: string;
+	podEvents?: readonly KubernetesPodEventSummary[];
+	pvcEvents?: readonly KubernetesPodEventSummary[];
+	sensitiveValues?: readonly string[];
+	defaultPhase?: WorkerStartupFailurePhase;
+}): WorkerRuntimeFailureSnapshot | null {
+	const sensitiveValues = args.sensitiveValues ?? [];
+	const podConditions = extractConditionDiagnostics(args.pod?.conditions, sensitiveValues);
+	const containerStates = extractContainerStateDiagnostics(args.pod, sensitiveValues);
+	const allEvents = extractStructuredEvents(
+		args.podEvents,
+		args.pvcEvents,
+		sensitiveValues,
+		Number.POSITIVE_INFINITY,
+	);
+	const podPhase = boundedField(args.pod?.phase, sensitiveValues);
+	const pvcPhase = boundedField(args.pvcPhase, sensitiveValues);
+
+	if (
+		!podPhase &&
+		!pvcPhase &&
+		podConditions.length === 0 &&
+		containerStates.length === 0 &&
+		allEvents.length === 0 &&
+		!args.pod?.reason
+	) {
+		return null;
+	}
+
+	const classified = classifyKubernetesPodFailure({
+		pod: args.pod,
+		pvcPhase,
+		events: allEvents,
+		containerStates,
+		podConditions,
+		defaultPhase: args.defaultPhase,
+	});
+	const kubernetesEvents = capKubernetesEvents(
+		allEvents,
+		classified.providerReason,
+		classified.phase,
+		classified.decidingEvent,
+	);
+	const summary = formatKubernetesFailureSummary({
+		phase: classified.phase,
+		providerReason: classified.providerReason,
+		podPhase,
+		pvcPhase,
+		podConditions,
+		containerStates,
+		kubernetesEvents,
+		sensitiveValues,
+	});
+	return {
+		phase: classified.phase,
+		providerReason: classified.providerReason,
+		retryable: classified.retryable,
+		summary,
+		...(podPhase ? { podPhase } : {}),
+		...(podConditions.length > 0 ? { podConditions } : {}),
+		...(containerStates.length > 0 ? { containerStates } : {}),
+		...(pvcPhase ? { pvcPhase } : {}),
+		...(kubernetesEvents.length > 0 ? { kubernetesEvents } : {}),
+	};
+}
 
 export function redactKubernetesDiagnostic(
 	value: string,
@@ -635,6 +1472,11 @@ export function redactKubernetesDiagnostic(
 	for (const sensitiveValue of sensitiveValues) {
 		if (sensitiveValue.length >= 8) redacted = redacted.replaceAll(sensitiveValue, "<redacted>");
 	}
+	redacted = redacted.replace(/\b(Bearer)\s+(?!<redacted>)\S+/gi, "$1 <redacted>");
+	redacted = redacted.replace(
+		/\b(LEITWERK_WORKER_(?:CONNECT|SNAPSHOT)_TOKEN)=(?!<redacted>)\S+/g,
+		"$1=<redacted>",
+	);
 	return redacted;
 }
 
@@ -736,6 +1578,12 @@ export function mapKubernetesPodExit(args: {
 	events?: readonly KubernetesPodEventSummary[];
 	/** @internal */
 	sensitiveValues?: readonly string[];
+	/** @internal */
+	pod?: KubernetesPodDiagnosticsSnapshot | null;
+	/** @internal */
+	pvcPhase?: string;
+	/** @internal */
+	pvcEvents?: readonly KubernetesPodEventSummary[];
 }): WorkerExitInfo {
 	const sensitiveValues = args.sensitiveValues ?? [];
 	const baseReason = args.reason ?? args.phase;
@@ -747,10 +1595,21 @@ export function mapKubernetesPodExit(args: {
 		[baseReason, startupDiagnostic, diagnostics].filter(Boolean).join("; "),
 		sensitiveValues,
 	);
+	const runtimeDiagnostic =
+		args.pod || args.pvcPhase || args.pvcEvents?.length
+			? (extractKubernetesFailureSnapshot({
+					pod: args.pod,
+					pvcPhase: args.pvcPhase,
+					podEvents: args.events,
+					pvcEvents: args.pvcEvents,
+					sensitiveValues,
+				}) ?? undefined)
+			: undefined;
 	return {
 		exitCode: args.exitCode ?? null,
 		signal: args.signal ?? null,
 		...(args.oomKilled !== undefined ? { oomKilled: args.oomKilled } : {}),
 		...(reason ? { reason } : {}),
+		...(runtimeDiagnostic ? { runtimeDiagnostic } : {}),
 	};
 }

@@ -6,6 +6,8 @@ import {
 	buildKubernetesProcessPvcManifest,
 	buildKubernetesServerCaConfigMapManifest,
 	buildKubernetesWorkerPodManifest,
+	classifyKubernetesApiError,
+	extractKubernetesFailureSnapshot,
 	formatKubernetesPodDiagnostics,
 	KUBERNETES_WORKER_SERVER_CA_CERT_PATH,
 	KUBERNETES_WORKER_SERVER_CA_CONFIG_MAP_KEY,
@@ -15,6 +17,7 @@ import {
 	kubernetesProcessPvcName,
 	kubernetesWorkerPodName,
 	mapKubernetesPodExit,
+	redactKubernetesDiagnostic,
 	sanitizeKubernetesNameSegment,
 } from "./kubernetes-manifests.js";
 import type { StartWorkerInput } from "./types.js";
@@ -566,5 +569,426 @@ describe("Kubernetes manifest builders", () => {
 			)?.length,
 		).toBeLessThanOrEqual(2_048);
 		expect(formatKubernetesPodDiagnostics(events, 0, [secret])).toBeUndefined();
+	});
+
+	it("classifies Kubernetes API errors as persistent vs transient", () => {
+		const persistent = classifyKubernetesApiError(
+			Object.assign(new Error("Forbidden"), { statusCode: 403, apiReason: "Forbidden" }),
+			"namespace_setup",
+		);
+		expect(persistent).toMatchObject({
+			phase: "namespace_setup",
+			providerReason: "Forbidden",
+			retryable: false,
+		});
+
+		const transientHttp = classifyKubernetesApiError(
+			Object.assign(new Error("Too Many Requests"), {
+				statusCode: 429,
+				apiReason: "TooManyRequests",
+			}),
+			"pod_creation",
+		);
+		expect(transientHttp).toMatchObject({
+			phase: "pod_creation",
+			providerReason: "TooManyRequests",
+			retryable: true,
+		});
+
+		const missingCa = classifyKubernetesApiError(
+			Object.assign(new Error("ENOENT: missing ca.crt"), { code: "ENOENT" }),
+			"server_ca_sync",
+		);
+		expect(missingCa).toMatchObject({
+			phase: "server_ca_sync",
+			providerReason: "ENOENT",
+			retryable: false,
+		});
+
+		const networkError = classifyKubernetesApiError(
+			Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" }),
+			"volume_provisioning",
+		);
+		expect(networkError).toMatchObject({
+			phase: "volume_provisioning",
+			providerReason: "ETIMEDOUT",
+			retryable: true,
+		});
+	});
+
+	it("classifies image pull, container config, scheduling, and PVC failures accurately", () => {
+		const token = "super-secret-token-987654";
+		const authPullFail = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Pending",
+				containerStatuses: [
+					{
+						name: "worker",
+						state: {
+							waiting: {
+								reason: "ImagePullBackOff",
+								message: `manifest unknown for ${token}`,
+							},
+						},
+					},
+				],
+			},
+			sensitiveValues: [token],
+		});
+		expect(authPullFail).toMatchObject({
+			phase: "image_pull",
+			providerReason: "ImagePullBackOff",
+			retryable: false,
+			podPhase: "Pending",
+		});
+		expect(authPullFail?.summary).not.toContain(token);
+		expect(authPullFail?.summary).toContain("<redacted>");
+
+		const transientPullFail = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Pending",
+				containerStatuses: [
+					{
+						name: "worker",
+						state: {
+							waiting: {
+								reason: "ErrImagePull",
+								message: "i/o timeout pulling image",
+							},
+						},
+					},
+				],
+			},
+		});
+		expect(transientPullFail).toMatchObject({
+			phase: "image_pull",
+			providerReason: "ErrImagePull",
+			retryable: true,
+		});
+
+		const configError = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Pending",
+				containerStatuses: [
+					{
+						name: "worker",
+						state: { waiting: { reason: "CreateContainerConfigError", message: "missing secret" } },
+					},
+				],
+			},
+		});
+		expect(configError).toMatchObject({
+			phase: "container_start",
+			providerReason: "CreateContainerConfigError",
+			retryable: false,
+		});
+
+		const pvcPending = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Pending",
+				conditions: [{ type: "PodScheduled", status: "False", reason: "Unschedulable" }],
+			},
+			pvcPhase: "Pending",
+			pvcEvents: [
+				{
+					type: "Warning",
+					reason: "FailedProvisioning",
+					message: "quota exceeded",
+					count: 3,
+				},
+			],
+		});
+		expect(pvcPending).toMatchObject({
+			phase: "volume_provisioning",
+			providerReason: "FailedProvisioning",
+			retryable: true,
+			pvcPhase: "Pending",
+		});
+		expect(pvcPending?.kubernetesEvents?.[0]).toMatchObject({
+			involvedKind: "PersistentVolumeClaim",
+			reason: "FailedProvisioning",
+			count: 3,
+		});
+
+		const attachFail = extractKubernetesFailureSnapshot({
+			pod: { phase: "Pending" },
+			podEvents: [
+				{
+					type: "Warning",
+					reason: "FailedAttachVolume",
+					message: "volume already attached",
+				},
+			],
+		});
+		expect(attachFail).toMatchObject({
+			phase: "volume_attachment",
+			providerReason: "FailedAttachVolume",
+			retryable: true,
+		});
+	});
+
+	it("checks all pull events, rejects bare 5xx tags, scrubs token patterns, and prioritizes persistent failures", () => {
+		const multiEventPull = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Pending",
+				containerStatuses: [
+					{
+						name: "worker",
+						state: {
+							waiting: { reason: "ImagePullBackOff", message: "Back-off pulling image" },
+						},
+					},
+				],
+			},
+			podEvents: [
+				{
+					type: "Warning",
+					reason: "ImagePullBackOff",
+					message: "Back-off pulling image",
+					lastTimestamp: "2026-12-29T10:01:00Z",
+				},
+				{
+					type: "Warning",
+					reason: "Failed",
+					message: "Failed to pull image worker:500: manifest unknown",
+					lastTimestamp: "2026-12-29T10:00:00Z",
+				},
+			],
+		});
+		expect(multiEventPull).toMatchObject({
+			phase: "image_pull",
+			providerReason: "ImagePullBackOff",
+			retryable: false,
+		});
+
+		const patternRedacted = redactKubernetesDiagnostic(
+			"Authorization: Bearer abc.def.ghi Bearer tok123 LEITWERK_WORKER_CONNECT_TOKEN=conn-secret LEITWERK_WORKER_SNAPSHOT_TOKEN=snap-secret",
+		);
+		expect(patternRedacted).toBe(
+			"Authorization: Bearer <redacted> Bearer <redacted> LEITWERK_WORKER_CONNECT_TOKEN=<redacted> LEITWERK_WORKER_SNAPSHOT_TOKEN=<redacted>",
+		);
+
+		const persistentProvisioning = extractKubernetesFailureSnapshot({
+			pod: { phase: "Pending" },
+			pvcPhase: "Pending",
+			pvcEvents: [
+				{
+					type: "Warning",
+					reason: "ProvisioningFailed",
+					message: "exceeded quota: storage limit reached",
+				},
+			],
+		});
+		expect(persistentProvisioning).toMatchObject({
+			phase: "volume_provisioning",
+			providerReason: "ProvisioningFailed",
+			retryable: false,
+		});
+
+		const multiContainerPriority = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Pending",
+				initContainerStatuses: [
+					{
+						name: "init-pull",
+						state: { waiting: { reason: "ImagePullBackOff", message: "i/o timeout" } },
+					},
+				],
+				containerStatuses: [
+					{
+						name: "worker",
+						state: {
+							waiting: { reason: "CreateContainerConfigError", message: "missing secret" },
+						},
+					},
+				],
+			},
+		});
+		expect(multiContainerPriority).toMatchObject({
+			phase: "container_start",
+			providerReason: "CreateContainerConfigError",
+			retryable: false,
+		});
+
+		const unknownRunning = extractKubernetesFailureSnapshot({
+			pod: { phase: "Running" },
+		});
+		expect(unknownRunning).toMatchObject({
+			phase: "unknown",
+			providerReason: null,
+			retryable: false,
+		});
+
+		const pendingNoReason = extractKubernetesFailureSnapshot({
+			pod: { phase: "Pending" },
+		});
+		expect(pendingNoReason).toMatchObject({
+			phase: "scheduling",
+			providerReason: null,
+			retryable: true,
+		});
+	});
+
+	it("ignores resolved historical PVC ProvisioningFailed warnings once the PVC is Bound", () => {
+		const snapshot = extractKubernetesFailureSnapshot({
+			pod: { phase: "Running" },
+			pvcPhase: "Bound",
+			pvcEvents: [
+				{
+					type: "Warning",
+					reason: "ProvisioningFailed",
+					message: "storageclass not found",
+					lastTimestamp: "2026-12-29T10:00:00Z",
+				},
+			],
+		});
+		expect(snapshot).toMatchObject({
+			phase: "unknown",
+			providerReason: null,
+			retryable: false,
+			podPhase: "Running",
+			pvcPhase: "Bound",
+		});
+		expect(snapshot?.kubernetesEvents).toEqual([
+			expect.objectContaining({
+				involvedKind: "PersistentVolumeClaim",
+				type: "Warning",
+				reason: "ProvisioningFailed",
+				message: "storageclass not found",
+			}),
+		]);
+		expect(snapshot?.summary).not.toContain("ProvisioningFailed");
+		expect(snapshot?.summary).toContain("Pod Running");
+	});
+
+	it("classifies buried ImagePullBackOff unauthorized events before applying the 6-event cap", () => {
+		const newerNormalEvents = Array.from({ length: 7 }, (_, i) => ({
+			type: "Normal",
+			reason: `NormalEvent${i}`,
+			message: `normal activity ${i}`,
+			lastTimestamp: `2026-12-29T10:0${i + 1}:00Z`,
+		}));
+		const snapshot = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Pending",
+				containerStatuses: [
+					{
+						name: "worker",
+						state: {
+							waiting: {
+								reason: "ImagePullBackOff",
+								message: "Back-off pulling image",
+							},
+						},
+					},
+				],
+			},
+			podEvents: [
+				...newerNormalEvents,
+				{
+					type: "Warning",
+					reason: "Failed",
+					message: "Failed to pull image registry.test/worker:1: unauthorized",
+					lastTimestamp: "2026-12-29T10:00:00Z",
+				},
+			],
+		});
+		expect(snapshot).toMatchObject({
+			phase: "image_pull",
+			providerReason: "ImagePullBackOff",
+			retryable: false,
+		});
+		expect(snapshot?.kubernetesEvents).toHaveLength(6);
+		expect(snapshot?.kubernetesEvents).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					reason: "Failed",
+					message: expect.stringContaining("unauthorized"),
+				}),
+			]),
+		);
+	});
+
+	it("retains the deciding older ProvisioningFailed event when a newer ProvisioningFailed timeout exists", () => {
+		const newerNormalEvents = Array.from({ length: 6 }, (_, i) => ({
+			type: "Normal",
+			reason: `NormalEvent${i}`,
+			message: `normal activity ${i}`,
+			lastTimestamp: `2026-12-29T10:0${i + 2}:00Z`,
+		}));
+		const snapshot = extractKubernetesFailureSnapshot({
+			pod: { phase: "Pending" },
+			pvcPhase: "Pending",
+			podEvents: newerNormalEvents,
+			pvcEvents: [
+				{
+					type: "Warning",
+					reason: "ProvisioningFailed",
+					message: "storage provisioning timeout",
+					lastTimestamp: "2026-12-29T10:01:00Z",
+				},
+				{
+					type: "Warning",
+					reason: "ProvisioningFailed",
+					message: "storageclass not found",
+					lastTimestamp: "2026-12-29T10:00:00Z",
+				},
+			],
+		});
+		expect(snapshot).toMatchObject({
+			phase: "volume_provisioning",
+			providerReason: "ProvisioningFailed",
+			retryable: false,
+			pvcPhase: "Pending",
+		});
+		expect(snapshot?.kubernetesEvents).toHaveLength(6);
+		expect(snapshot?.kubernetesEvents).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					involvedKind: "PersistentVolumeClaim",
+					reason: "ProvisioningFailed",
+					message: "storageclass not found",
+				}),
+			]),
+		);
+	});
+
+	it("ignores resolved historical image pull warnings when the Pod is Running", () => {
+		const newerNormalEvents = Array.from({ length: 7 }, (_, i) => ({
+			type: "Normal",
+			reason: `NormalEvent${i}`,
+			message: `normal activity ${i}`,
+			lastTimestamp: `2026-12-29T10:0${i + 1}:00Z`,
+		}));
+		const snapshot = extractKubernetesFailureSnapshot({
+			pod: {
+				phase: "Running",
+				containerStatuses: [
+					{
+						name: "worker",
+						state: {
+							running: { startedAt: "2026-12-29T10:08:00Z" },
+						},
+					},
+				],
+			},
+			podEvents: [
+				...newerNormalEvents,
+				{
+					type: "Warning",
+					reason: "Failed",
+					message: "Failed to pull image registry.test/worker:1: unauthorized",
+					lastTimestamp: "2026-12-29T10:00:00Z",
+				},
+			],
+		});
+		expect(snapshot).toMatchObject({
+			phase: "unknown",
+			providerReason: null,
+			retryable: false,
+			podPhase: "Running",
+		});
+		expect(snapshot?.kubernetesEvents).toHaveLength(6);
+		expect(snapshot?.summary).toBe("Pod Running");
 	});
 });

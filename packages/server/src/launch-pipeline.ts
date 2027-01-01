@@ -283,6 +283,21 @@ export function completeCommittedLaunch(
 	) {
 		for (const id of STARTUP_STEP_IDS) next = transitionLaunchStep(next, id, "skipped");
 	}
+	const alreadyFailedStartup =
+		run.status === "failed" &&
+		run.steps.some(
+			(step) =>
+				STARTUP_STEP_IDS.includes(step.id as (typeof STARTUP_STEP_IDS)[number]) &&
+				step.status === "failed",
+		);
+	if (alreadyFailedStartup) {
+		return {
+			...next,
+			instanceId: process.id,
+			status: "failed",
+			completedAt: run.completedAt ?? next.completedAt,
+		};
+	}
 	next = { ...next, instanceId: process.id, status: "starting" };
 	return reactionError
 		? failLaunchRun(next, "start_worker", reactionError)

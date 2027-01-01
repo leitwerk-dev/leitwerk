@@ -105,7 +105,11 @@ export function automaticStartupRecovery(
 		return summary("blocked", "This start is no longer eligible for automatic recovery.");
 	const code = start.state.code;
 	const modelFailure = code === "model_unavailable" || code === "model_stale";
-	const transient = start.state.kind === "bootstrap_failed" && isTransientWorkerStartupCode(code);
+	const diagnosticRetryable =
+		start.state.kind === "bootstrap_failed" ? start.state.diagnostic?.retryable : undefined;
+	const transient =
+		start.state.kind === "bootstrap_failed" &&
+		(diagnosticRetryable !== undefined ? diagnosticRetryable : isTransientWorkerStartupCode(code));
 	if (!modelFailure && !transient)
 		return summary("blocked", "Automatic retry stopped. Correct the failure and retry manually.");
 	if (retry.starts >= MAX_STARTUP_STARTS)

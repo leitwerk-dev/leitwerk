@@ -1,5 +1,8 @@
 import type {
 	InspectionProduct,
+	KubernetesConditionDiagnostic,
+	KubernetesContainerStateDiagnostic,
+	KubernetesEventDiagnostic,
 	MappedTurnItemRef,
 	NormalizedQuestion,
 	PreparedTurnStart,
@@ -11,6 +14,7 @@ import type {
 	TurnOutcomePayload,
 	TurnStartRecord,
 	WorkerBootstrapReceipt,
+	WorkerStartupFailurePhase,
 } from "@leitwerk-dev/domain";
 import type { ConfigSnapshot } from "@leitwerk-dev/protocol/config-snapshot";
 import type { InferOutput } from "valibot";
@@ -485,6 +489,17 @@ export interface WorkerFailedPayload {
 	errorClass: string;
 	selectedTurnId?: string | null;
 	retryAttempt?: number;
+	phase?: WorkerStartupFailurePhase;
+	exceptionClass?: string | null;
+	providerReason?: string | null;
+	retryable?: boolean;
+	correlationId?: string;
+	failedAt?: string;
+	podPhase?: string;
+	podConditions?: KubernetesConditionDiagnostic[];
+	containerStates?: KubernetesContainerStateDiagnostic[];
+	pvcPhase?: string;
+	kubernetesEvents?: KubernetesEventDiagnostic[];
 }
 
 /** @internal */

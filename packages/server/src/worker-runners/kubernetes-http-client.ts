@@ -4,19 +4,23 @@ import https from "node:https";
 import { text as readText } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { URL } from "node:url";
-import type {
-	KubernetesApiClient,
-	KubernetesApiRequestOptions,
-	KubernetesNamespaceSummary,
-	KubernetesObjectMetadata,
-	KubernetesPodSummary,
-	KubernetesResource,
+import {
+	type KubernetesApiClient,
+	KubernetesApiError,
+	type KubernetesApiRequestOptions,
+	type KubernetesContainerStatus,
+	type KubernetesNamespaceSummary,
+	type KubernetesObjectMetadata,
+	type KubernetesPodSummary,
+	type KubernetesResource,
 } from "./kubernetes-api-client.js";
 import {
 	boundedKubernetesDiagnostic,
 	type KubernetesConfigMapManifest,
 	type KubernetesDockerConfigJsonSecretManifest,
 	type KubernetesPersistentVolumeClaimManifest,
+	type KubernetesPodContainerStatusSnapshot,
+	type KubernetesPodDiagnosticsSnapshot,
 	type KubernetesPodEventSummary,
 	type KubernetesPodManifest,
 	type KubernetesProcessNamespaceManifest,
@@ -37,17 +41,109 @@ function resourcePath(namespace: string, resource: string, name?: string): strin
 	return `/api/v1/${namespace ? `namespaces/${encodeURIComponent(namespace)}/` : ""}${resource}${suffix}`;
 }
 
-function boundedApiError(text: string): string {
+function parseApiError(
+	text: string,
+	sensitiveValues: readonly string[] = [],
+): { apiReason: string | null; summary: string } {
 	let summary = text.trim();
+	let apiReason: string | null = null;
 	try {
 		const parsed = JSON.parse(summary) as { reason?: unknown; message?: unknown };
+		if (typeof parsed.reason === "string" && parsed.reason.trim() !== "") {
+			apiReason = parsed.reason.trim();
+		}
 		summary = [parsed.reason, parsed.message]
 			.filter((value): value is string => typeof value === "string" && value.trim() !== "")
 			.join(": ");
 	} catch {
 		// Plain-text API errors are already summaries.
 	}
-	return summary ? boundedKubernetesDiagnostic(summary) : "no diagnostic";
+	return {
+		apiReason,
+		summary: summary ? boundedKubernetesDiagnostic(summary, sensitiveValues) : "no diagnostic",
+	};
+}
+
+function allowlistContainerStatus(
+	status: KubernetesContainerStatus,
+): KubernetesPodContainerStatusSnapshot {
+	const result: KubernetesPodContainerStatusSnapshot = {};
+	if (status.name) result.name = status.name;
+	if (status.state) {
+		result.state = {};
+		if (status.state.running) {
+			result.state.running = {
+				...(status.state.running.startedAt ? { startedAt: status.state.running.startedAt } : {}),
+			};
+		}
+		if (status.state.waiting) {
+			result.state.waiting = {
+				...(status.state.waiting.reason ? { reason: status.state.waiting.reason } : {}),
+				...(status.state.waiting.message ? { message: status.state.waiting.message } : {}),
+			};
+		}
+		if (status.state.terminated) {
+			result.state.terminated = {
+				...(status.state.terminated.exitCode !== undefined
+					? { exitCode: status.state.terminated.exitCode }
+					: {}),
+				...(status.state.terminated.reason ? { reason: status.state.terminated.reason } : {}),
+				...(status.state.terminated.signal !== undefined
+					? { signal: status.state.terminated.signal }
+					: {}),
+				...(status.state.terminated.message ? { message: status.state.terminated.message } : {}),
+			};
+		}
+	}
+	if (status.lastState?.terminated) {
+		result.lastState = {
+			terminated: {
+				...(status.lastState.terminated.exitCode !== undefined
+					? { exitCode: status.lastState.terminated.exitCode }
+					: {}),
+				...(status.lastState.terminated.reason
+					? { reason: status.lastState.terminated.reason }
+					: {}),
+				...(status.lastState.terminated.signal !== undefined
+					? { signal: status.lastState.terminated.signal }
+					: {}),
+				...(status.lastState.terminated.message
+					? { message: status.lastState.terminated.message }
+					: {}),
+			},
+		};
+	}
+	return result;
+}
+
+function podDiagnosticsSnapshot(
+	item: KubernetesApiObject | null,
+): KubernetesPodDiagnosticsSnapshot | null {
+	const status = item?.status;
+	if (!status) return null;
+	return {
+		...(status.phase ? { phase: status.phase } : {}),
+		...(status.reason ? { reason: status.reason } : {}),
+		...(Array.isArray(status.conditions)
+			? {
+					conditions: status.conditions.map((condition) => ({
+						...(condition.type ? { type: condition.type } : {}),
+						...(condition.status ? { status: condition.status } : {}),
+						...(condition.reason ? { reason: condition.reason } : {}),
+						...(condition.message ? { message: condition.message } : {}),
+						...(condition.lastTransitionTime
+							? { lastTransitionTime: condition.lastTransitionTime }
+							: {}),
+					})),
+				}
+			: {}),
+		...(Array.isArray(status.initContainerStatuses)
+			? { initContainerStatuses: status.initContainerStatuses.map(allowlistContainerStatus) }
+			: {}),
+		...(Array.isArray(status.containerStatuses)
+			? { containerStatuses: status.containerStatuses.map(allowlistContainerStatus) }
+			: {}),
+	};
 }
 
 function boundedSignal(signal: AbortSignal): AbortSignal {
@@ -168,9 +264,18 @@ export function createKubernetesHttpApiClient(options: {
 		}
 		const ok = input.ok ?? [200, 201, 202];
 		if (!ok.includes(response.statusCode)) {
-			throw new Error(
-				`Kubernetes API ${input.method} ${input.path} failed with HTTP ${response.statusCode}: ${boundedApiError(response.text)}`,
-			);
+			const sensitiveValues = options.bearerToken ? [options.bearerToken] : [];
+			const parsed = parseApiError(response.text, sensitiveValues);
+			throw new KubernetesApiError({
+				statusCode: response.statusCode,
+				apiReason: parsed.apiReason,
+				method: input.method,
+				path: input.path,
+				message: boundedKubernetesDiagnostic(
+					`Kubernetes API ${input.method} ${input.path} failed with HTTP ${response.statusCode}: ${parsed.summary}`,
+					sensitiveValues,
+				),
+			});
 		}
 		const text = response.text.trim();
 		return {
@@ -267,14 +372,15 @@ export function createKubernetesHttpApiClient(options: {
 		};
 	}
 
-	async function listPodEvents(
+	async function listEventsForObject(
+		kind: "Pod" | "PersistentVolumeClaim",
 		name: string,
 		namespace: string,
 		options?: KubernetesApiRequestOptions,
 	): Promise<KubernetesPodEventSummary[]> {
 		const items = await listPaginated<KubernetesApiObject>(
 			resourcePath(namespace, "events"),
-			{ fieldSelector: `involvedObject.kind=Pod,involvedObject.name=${name}` },
+			{ fieldSelector: `involvedObject.kind=${kind},involvedObject.name=${name}` },
 			options?.signal,
 		);
 		return items.map((event) => ({
@@ -289,6 +395,22 @@ export function createKubernetesHttpApiClient(options: {
 			objectUid: event.involvedObject?.uid,
 			fieldPath: event.involvedObject?.fieldPath,
 		}));
+	}
+
+	function listPodEvents(
+		name: string,
+		namespace: string,
+		options?: KubernetesApiRequestOptions,
+	): Promise<KubernetesPodEventSummary[]> {
+		return listEventsForObject("Pod", name, namespace, options);
+	}
+
+	function listPvcEvents(
+		name: string,
+		namespace: string,
+		options?: KubernetesApiRequestOptions,
+	): Promise<KubernetesPodEventSummary[]> {
+		return listEventsForObject("PersistentVolumeClaim", name, namespace, options);
 	}
 
 	function podExitInfo(
@@ -319,6 +441,7 @@ export function createKubernetesHttpApiClient(options: {
 			terminationMessage: status?.message,
 			events,
 			sensitiveValues,
+			pod: podDiagnosticsSnapshot(item),
 		});
 	}
 
@@ -506,6 +629,14 @@ export function createKubernetesHttpApiClient(options: {
 			const result = await readObject(resourcePath(namespace, "pods", name), options?.signal);
 			return result.status === 404 ? null : podSummary(result.body ?? {});
 		},
+		async getPodDiagnostics(
+			name,
+			namespace,
+			options,
+		): Promise<KubernetesPodDiagnosticsSnapshot | null> {
+			const result = await readObject(resourcePath(namespace, "pods", name), options?.signal);
+			return result.status === 404 ? null : podDiagnosticsSnapshot(result.body);
+		},
 		async getPersistentVolumeClaim(name, namespace, options) {
 			const result = await readObject(
 				resourcePath(namespace, "persistentvolumeclaims", name),
@@ -520,6 +651,7 @@ export function createKubernetesHttpApiClient(options: {
 					};
 		},
 		listPodEvents,
+		listPvcEvents,
 		async listPods(
 			namespace: string,
 			labels: Record<string, string>,

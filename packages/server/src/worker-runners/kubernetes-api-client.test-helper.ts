@@ -14,6 +14,7 @@ import {
 	type KubernetesConfigMapManifest,
 	type KubernetesDockerConfigJsonSecretManifest,
 	type KubernetesPersistentVolumeClaimManifest,
+	type KubernetesPodDiagnosticsSnapshot,
 	type KubernetesPodEventSummary,
 	type KubernetesPodManifest,
 	type KubernetesProcessNamespaceManifest,
@@ -41,6 +42,7 @@ export class FakeKubernetesApiClient implements KubernetesApiClient {
 		string,
 		KubernetesPersistentVolumeClaimManifest & {
 			metadata: KubernetesPersistentVolumeClaimManifest["metadata"] & { uid?: string };
+			phase?: string;
 		}
 	>();
 	readonly persistentVolumes = new Map<string, KubernetesResource>();
@@ -50,6 +52,7 @@ export class FakeKubernetesApiClient implements KubernetesApiClient {
 		string,
 		KubernetesPodManifest & {
 			phase?: string;
+			status?: KubernetesPodDiagnosticsSnapshot;
 		}
 	>();
 	readonly deletedNamespaces: string[] = [];
@@ -64,6 +67,7 @@ export class FakeKubernetesApiClient implements KubernetesApiClient {
 	}> = [];
 	private readonly listeners = new Map<string, Array<(info: WorkerExitInfo) => void>>();
 	private readonly podEvents = new Map<string, KubernetesPodEventSummary[]>();
+	private readonly pvcEvents = new Map<string, KubernetesPodEventSummary[]>();
 
 	async ensureNamespace(manifest: KubernetesProcessNamespaceManifest): Promise<void> {
 		this.namespaces.set(manifest.metadata.name, structuredClone(manifest));
@@ -240,7 +244,9 @@ export class FakeKubernetesApiClient implements KubernetesApiClient {
 		namespace: string,
 	): Promise<KubernetesPvcSummary | null> {
 		const pvc = this.pvcs.get(`${namespace}/${name}`);
-		return pvc ? { uid: pvc.metadata.uid, storageClass: pvc.spec.storageClassName } : null;
+		return pvc
+			? { uid: pvc.metadata.uid, phase: pvc.phase, storageClass: pvc.spec.storageClassName }
+			: null;
 	}
 
 	async ensurePersistentVolumeClaim(
@@ -293,6 +299,20 @@ export class FakeKubernetesApiClient implements KubernetesApiClient {
 			: null;
 	}
 
+	async getPodDiagnostics(
+		name: string,
+		namespace: string,
+		options?: KubernetesApiRequestOptions,
+	): Promise<KubernetesPodDiagnosticsSnapshot | null> {
+		options?.signal?.throwIfAborted();
+		const pod = this.pods.get(key(namespace, name));
+		if (!pod) return null;
+		return {
+			...(pod.status ? structuredClone(pod.status) : {}),
+			phase: pod.status?.phase ?? pod.phase,
+		};
+	}
+
 	async listPodEvents(
 		name: string,
 		namespace: string,
@@ -300,6 +320,15 @@ export class FakeKubernetesApiClient implements KubernetesApiClient {
 	): Promise<KubernetesPodEventSummary[]> {
 		options?.signal?.throwIfAborted();
 		return (this.podEvents.get(key(namespace, name)) ?? []).map((event) => ({ ...event }));
+	}
+
+	async listPvcEvents(
+		name: string,
+		namespace: string,
+		options?: KubernetesApiRequestOptions,
+	): Promise<KubernetesPodEventSummary[]> {
+		options?.signal?.throwIfAborted();
+		return (this.pvcEvents.get(key(namespace, name)) ?? []).map((event) => ({ ...event }));
 	}
 
 	async listPods(
@@ -346,6 +375,30 @@ export class FakeKubernetesApiClient implements KubernetesApiClient {
 		this.podEvents.set(k, events);
 	}
 
+	recordPvcEvent(name: string, namespace: string, event: KubernetesPodEventSummary): void {
+		const k = key(namespace, name);
+		const events = this.pvcEvents.get(k) ?? [];
+		events.push({ ...event });
+		this.pvcEvents.set(k, events);
+	}
+
+	setPodDiagnostics(
+		name: string,
+		namespace: string,
+		status: KubernetesPodDiagnosticsSnapshot,
+	): void {
+		const pod = this.pods.get(key(namespace, name));
+		if (pod) {
+			pod.status = structuredClone(status);
+			if (status.phase) pod.phase = status.phase;
+		}
+	}
+
+	setPvcPhase(name: string, namespace: string, phase: string): void {
+		const pvc = this.pvcs.get(key(namespace, name));
+		if (pvc) pvc.phase = phase;
+	}
+
 	simulatePodFailure(name: string, namespace: string, info: WorkerExitInfo): void {
 		const pod = this.pods.get(key(namespace, name));
 		if (pod) pod.phase = "Failed";
@@ -360,6 +413,7 @@ export class FakeKubernetesApiClient implements KubernetesApiClient {
 				signal: info.signal,
 				oomKilled: info.oomKilled,
 				events,
+				pod: pod?.status,
 			}),
 		);
 	}

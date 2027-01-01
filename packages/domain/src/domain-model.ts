@@ -555,6 +555,72 @@ export interface AutomaticStartupRecoverySummary {
 }
 
 /** @internal */
+export type WorkerStartupFailurePhase =
+	| "runtime_profile_selection"
+	| "storage_configuration"
+	| "namespace_setup"
+	| "image_pull_secret_sync"
+	| "server_ca_sync"
+	| "service_account_setup"
+	| "volume_provisioning"
+	| "pod_creation"
+	| "scheduling"
+	| "volume_attachment"
+	| "image_pull"
+	| "container_start"
+	| "worker_connect"
+	| "workspace_preparation"
+	| "bootstrap"
+	| "unknown";
+
+/** @internal */
+export interface KubernetesConditionDiagnostic {
+	type: string;
+	status: string;
+	reason?: string;
+	message?: string;
+	lastTransitionTime?: string;
+}
+
+/** @internal */
+export interface KubernetesContainerStateDiagnostic {
+	containerName: string;
+	state: "waiting" | "terminated";
+	reason?: string;
+	message?: string;
+	exitCode?: number | null;
+}
+
+/** @internal */
+export interface KubernetesEventDiagnostic {
+	type?: string;
+	reason: string;
+	message?: string;
+	count?: number;
+	involvedKind?: "Pod" | "PersistentVolumeClaim";
+	lastObservedAt?: string;
+}
+
+/** Secret-free, bounded diagnostic retained when worker startup fails. @internal */
+export interface WorkerStartupDiagnostic {
+	phase: WorkerStartupFailurePhase;
+	exceptionClass: string | null;
+	providerReason: string | null;
+	retryable: boolean;
+	workerId: string | null;
+	workerLeaseId: string | null;
+	startRecordId: string;
+	correlationId: string;
+	failedAt: string;
+	summary: string;
+	podPhase?: string;
+	podConditions?: KubernetesConditionDiagnostic[];
+	containerStates?: KubernetesContainerStateDiagnostic[];
+	pvcPhase?: string;
+	kubernetesEvents?: KubernetesEventDiagnostic[];
+}
+
+/** @internal */
 export type TurnStartRecordState = {
 	/** @internal */
 	automaticRetry?: StartupRetryState;
@@ -596,6 +662,8 @@ export type TurnStartRecordState = {
 			code: string;
 			/** @internal */
 			safeSummary: string;
+			/** Structured sanitized diagnostic retained through cleanup and restart. @internal */
+			diagnostic?: WorkerStartupDiagnostic;
 	  }
 	| {
 			/** @internal */

@@ -892,6 +892,7 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 				processQuestions,
 				broadcaster,
 				commands: processEngine,
+				logger: app.log,
 				updateCredential: ({ providerId, expectedRevision, values }) => {
 					const result = modelProviderCredentials.compareAndSet({
 						providerId,

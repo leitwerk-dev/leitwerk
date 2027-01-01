@@ -487,9 +487,14 @@ describe("KubernetesWorkerRunner", () => {
 		const { client, runner, volume } = bindRunner();
 		const vol = await volume.ensure("proc-1", { docker: true });
 
-		await expect(runner.start(startInput({ docker: true }, vol))).rejects.toThrow(
-			/kubernetes\.docker/i,
-		);
+		const error = await runner.start(startInput({ docker: true }, vol)).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(WorkerStartDiagnosticError);
+		expect(error).toMatchObject({
+			phase: "storage_configuration",
+			providerReason: "docker_runtime_unavailable",
+			retryable: false,
+		});
+		expect((error as WorkerStartDiagnosticError).publicDiagnostic).toMatch(/kubernetes\.docker/i);
 		expect(client.pods.size).toBe(0);
 	});
 
@@ -507,10 +512,73 @@ describe("KubernetesWorkerRunner", () => {
 		await volume.ensure("proc-1");
 		const before = structuredClone([...client.pvcs.values()]);
 		const namespaces = structuredClone([...client.namespaces.values()]);
-		await expect(volume.ensure("proc-1", { docker: true })).rejects.toThrow(/preserve and migrate/);
+		const error = await volume.ensure("proc-1", { docker: true }).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(WorkerStartDiagnosticError);
+		expect(error).toMatchObject({
+			phase: "storage_configuration",
+			providerReason: "storage_class_mismatch",
+			retryable: false,
+		});
+		expect((error as WorkerStartDiagnosticError).publicDiagnostic).toMatch(/preserve and migrate/);
 		expect([...client.pvcs.values()]).toEqual(before);
 		expect([...client.namespaces.values()]).toEqual(namespaces);
 		expect(client.deletedPvcs).toEqual([]);
+	});
+
+	it("classifies pre-Pod volume.ensure failures and inspects Pod/PVC diagnostics with redaction", async () => {
+		const secret = "worker-connect-secret-value";
+		const { client, volume } = bindRunner({
+			serverNamespace: "leitwerk-system",
+			imagePullSecretCopies: [{ sourceName: "missing-secret", targetName: "pull-secret" }],
+		});
+		const ensureError = await volume.ensure("proc-secret").catch((e: unknown) => e);
+		expect(ensureError).toBeInstanceOf(WorkerStartDiagnosticError);
+		expect(ensureError).toMatchObject({
+			phase: "image_pull_secret_sync",
+			providerReason: "invalid_image_pull_secret",
+			retryable: false,
+		});
+
+		const ok = bindRunner({}, client);
+		const vol = await ok.volume.ensure("proc-inspect");
+		const unit = await ok.runner.start(
+			startInput({ instanceId: "proc-inspect", env: { LEITWERK_TOKEN: secret } }, vol),
+		);
+		client.setPodDiagnostics(unit.unitId, vol.namespace ?? "", {
+			phase: "Pending",
+			containerStatuses: [
+				{
+					name: "worker",
+					state: {
+						waiting: { reason: "ImagePullBackOff", message: `pull failed for ${secret}` },
+					},
+				},
+			],
+		});
+		client.setPvcPhase(vol.id, vol.namespace ?? "", "Pending");
+		client.recordPvcEvent(vol.id, vol.namespace ?? "", {
+			type: "Warning",
+			reason: "FailedProvisioning",
+			message: "disk quota exceeded",
+		});
+
+		const snapshot = await ok.runner.inspectFailure?.(unit);
+		expect(snapshot).toMatchObject({
+			phase: "image_pull",
+			providerReason: "ImagePullBackOff",
+			podPhase: "Pending",
+			pvcPhase: "Pending",
+		});
+		expect(snapshot?.summary).not.toContain(secret);
+		expect(snapshot?.summary).toContain("<redacted>");
+		expect(snapshot?.kubernetesEvents).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					involvedKind: "PersistentVolumeClaim",
+					reason: "FailedProvisioning",
+				}),
+			]),
+		);
 	});
 
 	it.each([

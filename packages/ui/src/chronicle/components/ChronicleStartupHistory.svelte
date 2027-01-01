@@ -5,6 +5,7 @@ import ProgressChecklistRows from "../../components/ProgressChecklistRows.svelte
 import { formatElapsedTime } from "../../lib/elapsed-time.js";
 import { formatChronicleDuration } from "../../lib/format.js";
 import ChronicleEntryHeader from "./ChronicleEntryHeader.svelte";
+import StartupDiagnosticDetails from "./StartupDiagnosticDetails.svelte";
 
 let { startup }: { startup: ProcessStartupSummary } = $props();
 function heading(status: ProcessStartupSummary["attempts"][number]["status"]): string {
@@ -21,14 +22,18 @@ function heading(status: ProcessStartupSummary["attempts"][number]["status"]): s
 		{#each startup.attempts as attempt (attempt.startRecordId)}
 			{@const completed = attempt.steps.filter((step) => step.status === "completed").length}
 			{@const ready = attempt.durationMs !== null && attempt.readyAt !== null ? `Worker ready in ${formatElapsedTime(attempt.durationMs)} · Model response time is separate · ` : ""}
+			{@const turnMeta = attempt.turnId ? `Turn ${attempt.turnId} · ` : ""}
 			<details class="startup-attempt" data-status={attempt.status} open={attempt.status === "failed" || attempt.status === "starting"}>
 				<summary>
-					<ChronicleEntryHeader title={heading(attempt.status)} metadata={`${ready}${completed}/${attempt.steps.length} checks completed`} timestamp={attempt.startedAt} duration={formatChronicleDuration(attempt.startedAt, attempt.readyAt)}>
+					<ChronicleEntryHeader title={heading(attempt.status)} metadata={`${turnMeta}${ready}${completed}/${attempt.steps.length} checks completed`} timestamp={attempt.startedAt} duration={formatChronicleDuration(attempt.startedAt, attempt.readyAt)}>
 						{#snippet controls()}<svg class="chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>{/snippet}
 					</ChronicleEntryHeader>
 				</summary>
 				<div class="startup-details">
 					{#if attempt.summary}<p class="startup-summary">{attempt.summary}</p>{/if}
+					{#if attempt.diagnostic}
+						<StartupDiagnosticDetails diagnostic={attempt.diagnostic} showFailedAt />
+					{/if}
 					<ProgressChecklistRows steps={attempt.steps.map((step) => ({
                         ...step,
                         timing: {
@@ -57,7 +62,7 @@ function heading(status: ProcessStartupSummary["attempts"][number]["status"]): s
 	.chevron { margin-top: 6px; color: var(--chronicle-text-muted); }
 	details[open] .chevron { transform: rotate(180deg); }
 	.startup-details { display: grid; gap: 10px; margin: 0 14px; padding: 12px 0; border-top: 1px solid var(--chronicle-border); }
-	.startup-summary { margin: 0; color: var(--chronicle-danger-text); font-size: var(--type-body-sm); line-height: 1.5; }
+	.startup-summary { margin: 0; color: var(--chronicle-danger-text); font-size: var(--type-body-sm); line-height: 1.5; overflow-wrap: anywhere; }
 	[data-status="failed"] { border-color: var(--chronicle-danger-border); background: var(--chronicle-danger-surface-soft); }
 	@media (max-width: 540px) { summary { padding: 10px; } }
 </style>

@@ -461,4 +461,120 @@ describe("startup evidence", () => {
 		expect(projected.status).toBe("failed");
 		expect(projected.steps.find((step) => step.id === "choose_title")?.status).toBe("completed");
 	});
+
+	it("preserves post-first-turn startup failure episodes without hiding initial launch or including routine turns", () => {
+		const t1Accepted = start(
+			{
+				kind: "accepted",
+				start: {} as never,
+				turnRecordId: "trn_1",
+				acceptedWorkerLeaseId: "wls_1",
+			},
+			{ id: "tsr_1", turnId: "turn_1", createdAt: "2026-01-01T00:00:00.000Z" },
+		);
+		const t2Routine = start(
+			{
+				kind: "accepted",
+				start: {} as never,
+				turnRecordId: "trn_2",
+				acceptedWorkerLeaseId: "wls_2",
+			},
+			{ id: "tsr_2", turnId: "turn_2", createdAt: "2026-01-01T00:01:00.000Z" },
+		);
+		const t3Failed = start(
+			{
+				kind: "bootstrap_failed",
+				start: {} as never,
+				failedWorkerLeaseId: "wls_3a",
+				code: "startup_timeout",
+				safeSummary: "ImagePullBackOff",
+				diagnostic: {
+					phase: "image_pull",
+					exceptionClass: null,
+					providerReason: "ImagePullBackOff",
+					retryable: true,
+					workerId: "wkr_3a",
+					workerLeaseId: "wls_3a",
+					startRecordId: "tsr_3a",
+					correlationId: "corr-3a",
+					failedAt: "2026-01-01T00:02:10.000Z",
+					summary: "Image pull timed out",
+					podPhase: "Pending",
+					kubernetesEvents: [{ type: "Warning", reason: "ImagePullBackOff", count: 2 }],
+				},
+			},
+			{
+				id: "tsr_3a",
+				turnId: "turn_3",
+				createdAt: "2026-01-01T00:02:00.000Z",
+				updatedAt: "2026-01-01T00:02:10.000Z",
+			},
+		);
+		const t3Recovered = start(
+			{
+				kind: "accepted",
+				start: {} as never,
+				turnRecordId: "trn_3",
+				acceptedWorkerLeaseId: "wls_3b",
+			},
+			{ id: "tsr_3b", turnId: "turn_3", createdAt: "2026-01-01T00:03:00.000Z" },
+		);
+		const result = buildStartupEvidence({
+			process: { ...process("tsr_3b"), selectedTurnId: "turn_3" },
+			turnStarts: [t1Accepted, t2Routine, t3Failed, t3Recovered],
+			leases: [
+				lease({
+					id: "wls_1",
+					turnStartRecordId: "tsr_1",
+					startedAt: "2026-01-01T00:00:01.000Z",
+					connectedAt: "2026-01-01T00:00:02.000Z",
+					readyAt: "2026-01-01T00:00:03.000Z",
+				}),
+				lease({
+					id: "wls_3a",
+					turnStartRecordId: "tsr_3a",
+					startedAt: "2026-01-01T00:02:01.000Z",
+				}),
+				lease({
+					id: "wls_3b",
+					turnStartRecordId: "tsr_3b",
+					startedAt: "2026-01-01T00:03:01.000Z",
+					connectedAt: "2026-01-01T00:03:02.000Z",
+					readyAt: "2026-01-01T00:03:03.000Z",
+				}),
+			],
+			turnRecords: [
+				{
+					id: "trn_1",
+					turnStartRecordId: "tsr_1",
+					acceptedWorkerLeaseId: "wls_1",
+					startedAt: "2026-01-01T00:00:04.000Z",
+				} as ProcessTurnRecord,
+				{
+					id: "trn_3",
+					turnStartRecordId: "tsr_3b",
+					acceptedWorkerLeaseId: "wls_3b",
+					startedAt: "2026-01-01T00:03:04.000Z",
+				} as ProcessTurnRecord,
+			],
+		});
+
+		expect(result.authoritativeAttemptId).toBe("tsr_1");
+		expect(result.attempts.map((a) => [a.startRecordId, a.turnId, a.status])).toEqual([
+			["tsr_1", "turn_1", "succeeded"],
+			["tsr_3a", "turn_3", "recovered"],
+			["tsr_3b", "turn_3", "succeeded"],
+		]);
+		expect(result.attempts[1]?.recoveredByStartRecordId).toBe("tsr_3b");
+		expect(result.attempts[1]?.diagnostic?.correlationId).toBe("corr-3a");
+
+		const completedLaunch: LaunchRun = {
+			...run(),
+			status: "completed",
+			completedAt: "2026-01-01T00:00:05.000Z",
+		};
+		expect(projectLaunchRunStartup(completedLaunch, result, { status: "completed" })).toEqual(
+			completedLaunch,
+		);
+	});
 });

@@ -39,6 +39,13 @@ export function resolveProcessStorageSize(input: {
 	if (!isValidStorageSize(size)) {
 		throw new WorkerStartDiagnosticError(
 			`${source} must be a positive storage quantity (for example, 128Mi or 1Gi).`,
+			undefined,
+			{
+				phase: "storage_configuration",
+				exceptionClass: "WorkerStartDiagnosticError",
+				providerReason: "invalid_storage_size",
+				retryable: false,
+			},
 		);
 	}
 	return size;

@@ -2190,7 +2190,7 @@ describe("launcher HTTP routes", () => {
 			const body = await readLaunchProcess(response.url, launchRun);
 
 			expect(launchRun.steps.filter((step) => step.status === "failed")).toMatchObject([
-				{ id: "start_worker" },
+				{ id: "connect_worker" },
 			]);
 			expect(body.process).toMatchObject({
 				processId: "launcher_test_process",
