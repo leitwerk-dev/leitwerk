@@ -131,7 +131,9 @@ Available members and helpers:
 - `this.emitReady()` signals initial render completion; `this.emitError(code, message)` reports a renderer failure to the host slot.
 - `escapeLeafOutcomeHtml(value)` and `normalizeLeafOutcomeOptionalText(value)` sanitize plain text.
 
-The browser lazy-loads the custom element module when its Chronicle slot renders. Render within the host slot's width and honor shared accessibility requirements ([UI contracts](../maintainers/ui-contracts.md)). See [showcase-processes](../../extensions/showcase-processes/README.md) for a working custom element and build setup.
+The Chronicle loads the renderer module when it first needs the custom element. A collapsed historical result shows a summary until the operator chooses **Expand result**. Collapsing it again hides the element and preserves its state while the result stays mounted.
+
+Render within the host slot's width and honor shared accessibility requirements ([UI contracts](../maintainers/ui-contracts.md)). See [showcase-processes](../../extensions/showcase-processes/README.md) for a working custom element and build setup.
 
 ## Browser UI extension modules
 

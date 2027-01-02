@@ -238,6 +238,10 @@ export class ProcessInspectionReader {
 		const { record, events, header, live, liveSignature } = snapshot;
 		const lineageSnapshot = this.lineageSnapshot(instanceId);
 		const captures = this.deps.executionInspections.listForTrace(instanceId, turnRecordId);
+		const questionRequests = this.deps.questionRequests.listRecordedByTurn(
+			instanceId,
+			turnRecordId,
+		);
 		const annotations = this.deps.turnAnnotations
 			.listByInstance(instanceId)
 			.filter((annotation) =>
@@ -340,6 +344,7 @@ export class ProcessInspectionReader {
 					)
 				: events,
 			annotations,
+			questionRequests,
 			output: record.turnResultMarkdown,
 			target: targetState,
 			inheritedBoundary,

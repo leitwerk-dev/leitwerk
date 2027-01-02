@@ -25,6 +25,43 @@ function rowToProcessEvent(row: typeof s.processEvents.$inferSelect): ProcessEve
 	};
 }
 
+// Keep each index seek bounded even when the process has millions of stream events.
+// Only fetch payloads for the newest 40 lifecycle events and two facts per page turn.
+function uiSnapshotEventIds(instanceId: string, turnRecordIds: readonly string[]) {
+	const recent = [
+		"worker_capacity_queued",
+		"lifecycle_parked",
+		"worker_failed",
+		"external_trigger_listener_armed",
+		"external_source_armed",
+		"external_trigger_failed",
+		"external_source_failed",
+		"external_trigger_consumed",
+		"external_source_consumed",
+	].map(
+		(type) => sql`select id, event_sequence from (
+			select id, event_sequence from ${s.processEvents}
+			where instance_id = ${instanceId} and event_type = ${type}
+			order by event_sequence desc limit 40
+		)`,
+	);
+	return sql`
+		with recent as (
+			${sql.join(recent, sql` union all `)}
+			order by event_sequence desc limit 40
+		), types(kind) as (values ('turn.progress'), ('turn_outcome_recorded'))
+		select id from recent
+		union all
+		select (
+			select e.id from ${s.processEvents} e
+			where e.instance_id = ${instanceId} and e.turn_record_id = turn.value
+				and e.event_type = types.kind
+			order by e.event_sequence desc limit 1
+		)
+		from json_each(${JSON.stringify(turnRecordIds)}) turn cross join types
+	`;
+}
+
 /** @internal */
 export function createProcessEventRepo(
 	db: LeitwerkDb,
@@ -42,50 +79,6 @@ export function createProcessEventRepo(
 	return {
 		/** Timeline facts without embedded process state or provider responses. @internal */
 		listUiSnapshotEvents(instanceId: string, turnRecordIds: readonly string[]): ProcessEvent[] {
-			const newestIds = (where: SQL | undefined, limit: number) =>
-				db
-					.select({ id: s.processEvents.id, sequence: s.processEvents.eventSequence })
-					.from(s.processEvents)
-					.where(where)
-					.orderBy(desc(s.processEvents.eventSequence))
-					.limit(limit)
-					.all();
-			// Select identities before loading payloads. Most candidates are discarded
-			// by the combined limit, and one provider response can be megabytes.
-			const candidates = [
-				"worker_capacity_queued",
-				"lifecycle_parked",
-				"worker_failed",
-				"external_trigger_listener_armed",
-				"external_source_armed",
-				"external_trigger_failed",
-				"external_source_failed",
-				"external_trigger_consumed",
-				"external_source_consumed",
-			].flatMap((eventType) =>
-				newestIds(
-					and(eq(s.processEvents.instanceId, instanceId), eq(s.processEvents.eventType, eventType)),
-					40,
-				),
-			);
-			candidates.sort((left, right) => right.sequence - left.sequence);
-			const selected = candidates.slice(0, 40);
-			for (const turnRecordId of turnRecordIds) {
-				for (const eventType of ["turn.progress", "turn_outcome_recorded"]) {
-					selected.push(
-						...newestIds(
-							and(
-								eq(s.processEvents.instanceId, instanceId),
-								eq(s.processEvents.turnRecordId, turnRecordId),
-								eq(s.processEvents.eventType, eventType),
-							),
-							1,
-						),
-					);
-				}
-			}
-			const ids = [...new Set(selected.map((event) => event.id))];
-			if (ids.length === 0) return [];
 			const data = s.processEvents.data;
 			return db
 				.select({
@@ -114,7 +107,7 @@ export function createProcessEventRepo(
 					)`.mapWith(s.processEvents.data),
 				})
 				.from(s.processEvents)
-				.where(inArray(s.processEvents.id, ids))
+				.where(sql`${s.processEvents.id} in (${uiSnapshotEventIds(instanceId, turnRecordIds)})`)
 				.orderBy(asc(s.processEvents.createdAt), asc(s.processEvents.id))
 				.all()
 				.map(rowToProcessEvent);

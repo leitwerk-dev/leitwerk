@@ -6,19 +6,26 @@ import {
 	type TurnStartRecord,
 	type WorkerLease,
 } from "@leitwerk-dev/domain";
+
+/** @internal */
+export type WorkerAcceptance = Pick<
+	ProcessTurnRecord,
+	"id" | "startedAt" | "turnStartRecordId" | "acceptedWorkerLeaseId"
+>;
+
+/** @internal */
 export function physicalWorkerStarts(input: {
 	leases: readonly WorkerLease[];
 	turnStarts: readonly TurnStartRecord[];
-	turnRecords: readonly ProcessTurnRecord[];
+	turnRecords: readonly WorkerAcceptance[];
 	observations: readonly StartupObservation[];
 }): PhysicalWorkerStart[] {
+	const byStart = new Map(input.turnStarts.map((start) => [start.id, start]));
+	const accepted = new Map(input.turnRecords.map((turn) => [turn.turnStartRecordId, turn]));
 	return input.leases.map((lease) => {
-		const start = input.turnStarts.find((start) => start.id === lease.turnStartRecordId);
-		const turn = input.turnRecords
-			.filter(
-				(turn) => turn.acceptedWorkerLeaseId === lease.id && turn.turnStartRecordId === start?.id,
-			)
-			.sort((a, b) => a.startedAt.localeCompare(b.startedAt))[0];
+		const start = lease.turnStartRecordId ? byStart.get(lease.turnStartRecordId) : undefined;
+		const candidate = start && accepted.get(start.id);
+		const turn = candidate?.acceptedWorkerLeaseId === lease.id ? candidate : undefined;
 		const observations = input.observations.filter((o) => o.workerLeaseId === lease.id);
 		const observation = (milestone: StartupObservation["milestone"]) =>
 			observations.find((o) => o.milestone === milestone);

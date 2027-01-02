@@ -54,34 +54,32 @@ export function requestExcerpt(prompt: string | null | undefined): string | null
 	return `${boundary > 36 ? short.slice(0, boundary) : short}…`;
 }
 
+// Construct formatters on first use and share them across rows and refreshes.
+const clockOptions = {
+	year: "numeric",
+	month: "short",
+	day: "numeric",
+	hour: "2-digit",
+	minute: "2-digit",
+	hourCycle: "h23",
+} as const;
+let localDateTime: Intl.DateTimeFormat | undefined;
+let localClock: Intl.DateTimeFormat | undefined;
+let utcClock: Intl.DateTimeFormat | undefined;
+
 export function formatLocalDateTime(iso: string): string {
-	return new Intl.DateTimeFormat(undefined, {
-		dateStyle: "medium",
-		timeStyle: "short",
-	}).format(new Date(iso));
+	localDateTime ??= new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+	return localDateTime.format(new Date(iso));
 }
 
 export function formatLocalDateTime24Hour(iso: string): string {
-	return new Intl.DateTimeFormat(undefined, {
-		year: "numeric",
-		month: "short",
-		day: "numeric",
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-	}).format(new Date(iso));
+	localClock ??= new Intl.DateTimeFormat(undefined, clockOptions);
+	return localClock.format(new Date(iso));
 }
 
 export function formatUtcDateTime24Hour(iso: string): string {
-	return `${new Intl.DateTimeFormat(undefined, {
-		year: "numeric",
-		month: "short",
-		day: "numeric",
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-		timeZone: "UTC",
-	}).format(new Date(iso))} UTC`;
+	utcClock ??= new Intl.DateTimeFormat(undefined, { ...clockOptions, timeZone: "UTC" });
+	return `${utcClock.format(new Date(iso))} UTC`;
 }
 
 /** @internal */

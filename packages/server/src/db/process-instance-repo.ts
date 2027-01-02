@@ -19,6 +19,10 @@ import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { DecisionTurn } from "../process-action-registry.js";
 import { normalizeProcessTitleInput } from "../process-launch-plan.js";
 import type { LeitwerkDb } from "./database.js";
+import {
+	type FutureExecutionOverviewQuery,
+	scheduledLaunchOverviewKeys,
+} from "./future-execution-repo.js";
 import { attentionTime, overviewAttention } from "./process-overview-attention.js";
 import { generateId, now, sqliteLikePatterns } from "./repo-helpers.js";
 import * as s from "./schema.js";
@@ -50,7 +54,19 @@ export interface CreateProcessInstanceInput extends ProcessCustomizableFields {
 export type ProcessOverviewStatusFilter = keyof ProcessBrowseFacets["statusCounts"];
 
 /** @internal */
-export type OverviewProcess = ProcessInstance & { attentionKind: ProcessAttentionKind | null };
+export type OverviewProcess = Pick<
+	ProcessInstance,
+	| "id"
+	| "processId"
+	| "selectedTurnId"
+	| "lifecycleStatus"
+	| "title"
+	| "externalId"
+	| "paramsJson"
+	| "createdAt"
+	| "updatedAt"
+	| "closedAt"
+> & { attentionKind: ProcessAttentionKind | null };
 
 /** @internal */
 export const attentionGroup = {
@@ -72,10 +88,21 @@ export interface ProcessOverviewQuery {
 }
 
 /** @internal */
-export interface ProcessOverviewWindowQuery extends ProcessOverviewQuery {
+export interface ProcessOverviewWindowQuery
+	extends ProcessOverviewQuery,
+		FutureExecutionOverviewQuery {
 	limit: number;
+	offset: number;
 	sortKey: "status" | "title" | "timeline";
 	sortDirection: "asc" | "desc";
+	launcherFallbackTitles: Readonly<Record<string, string>>;
+}
+
+/** @internal */
+export interface ProcessOverviewKey {
+	kind: "process" | "future";
+	id: string;
+	timeline: string;
 }
 
 /** @public */
@@ -178,6 +205,25 @@ function rowToProcessInstance(row: typeof s.processInstances.$inferSelect): Proc
 
 /** @public */
 export function createProcessInstanceRepo(db: LeitwerkDb) {
+	function selectOverview(decisionTurns: readonly DecisionTurn[]) {
+		const p = s.processInstances;
+		return db
+			.select({
+				id: p.id,
+				processId: p.processId,
+				selectedTurnId: p.selectedTurnId,
+				lifecycleStatus: sql<ProcessLifecycleStatus>`${p.lifecycleStatus}`,
+				title: p.title,
+				externalId: p.externalId,
+				paramsJson: p.paramsJson,
+				createdAt: p.createdAt,
+				updatedAt: p.updatedAt,
+				closedAt: p.closedAt,
+				attentionKind: overviewAttention(decisionTurns),
+			})
+			.from(p);
+	}
+
 	return {
 		/** @internal */
 		getLaunchIntent(instanceId: string): ProcessLaunchIntent | null {
@@ -264,14 +310,17 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 
 		/** @internal */
 		listCurrent(limit: number, decisionTurns: readonly DecisionTurn[]): OverviewProcess[] {
-			return db
-				.select({ process: s.processInstances, attentionKind: overviewAttention(decisionTurns) })
-				.from(s.processInstances)
+			return selectOverview(decisionTurns)
 				.where(notInArray(s.processInstances.lifecycleStatus, ["completed", "aborted"]))
 				.orderBy(desc(s.processInstances.updatedAt), asc(s.processInstances.id))
 				.limit(limit)
-				.all()
-				.map(({ process, attentionKind }) => ({ ...rowToProcessInstance(process), attentionKind }));
+				.all();
+		},
+
+		/** @internal */
+		listOverviewByIds(ids: string[], decisionTurns: readonly DecisionTurn[]): OverviewProcess[] {
+			if (ids.length === 0) return [];
+			return selectOverview(decisionTurns).where(inArray(s.processInstances.id, ids)).all();
 		},
 
 		/** @internal */
@@ -354,7 +403,7 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listOverviewWindow(input: ProcessOverviewWindowQuery) {
+		listOverviewWindow(input: ProcessOverviewWindowQuery): ProcessOverviewKey[] {
 			const title = sql<string>`coalesce(${s.processInstances.title}, ${s.processInstances.externalId}, ${s.processInstances.id})`;
 			const status = sql<number>`case
 				when ${s.processInstances.lifecycleStatus} in ('waiting', 'error') then 0
@@ -368,30 +417,23 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 				when ${s.processInstances.lifecycleStatus} in ('completed', 'aborted')
 					then coalesce(${s.processInstances.closedAt}, ${s.processInstances.updatedAt})
 				else ${s.processInstances.updatedAt} end`;
-			const primary =
-				input.sortKey === "status" ? status : input.sortKey === "title" ? title : timeline;
-			return db
-				.select({
-					process: s.processInstances,
-					title,
-					status,
-					timeline,
-					attentionKind: overviewAttention(input.decisionTurns),
-				})
-				.from(s.processInstances)
-				.where(overviewWhere(input))
-				.orderBy(
-					input.sortDirection === "desc" ? desc(primary) : asc(primary),
-					asc(title),
-					asc(s.processInstances.id),
+			const where = overviewWhere(input);
+			const primary = sql.identifier(input.sortKey);
+			// SQLite orders both sources with the same binary collation. Prefer the
+			// process if a scheduled launch also has the same title, sort key and ID.
+			return db.all<ProcessOverviewKey>(sql`
+				with matches as (
+					select 'process' as kind, ${s.processInstances.id} as id, ${title} as title,
+						${status} as status, ${timeline} as timeline
+					from ${s.processInstances}
+					${where ? sql`where ${where}` : sql.empty()}
+					union all
+					${scheduledLaunchOverviewKeys(input, input.launcherFallbackTitles)}
 				)
-				.limit(input.limit)
-				.all()
-				.map(({ process, attentionKind, ...order }) => ({
-					...order,
-					kind: "process" as const,
-					value: { ...rowToProcessInstance(process), attentionKind },
-				}));
+				select kind, id, timeline from matches
+				order by ${input.sortDirection === "desc" ? desc(primary) : asc(primary)}, title, id, kind desc
+				limit ${input.limit} offset ${input.offset}
+			`);
 		},
 
 		/** @internal */

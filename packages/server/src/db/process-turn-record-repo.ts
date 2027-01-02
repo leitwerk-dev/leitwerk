@@ -8,7 +8,19 @@ import type {
 	TurnId,
 	WorkerErrorClass,
 } from "@leitwerk-dev/domain";
-import { and, asc, desc, eq, getTableColumns, isNull, ne, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	getTableColumns,
+	inArray,
+	isNull,
+	lt,
+	max,
+	ne,
+	sql,
+} from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, mappedItemRef, now } from "./repo-helpers.js";
@@ -114,6 +126,26 @@ export function createProcessTurnRecordRepo(db: LeitwerkDb) {
 			return row ? rowToProcessTurnRecord(row) : null;
 		},
 
+		/** Recover correlation before the first in-memory turn notification. @internal */
+		findRunningId(instanceId: string, turnId: string | null): string | null {
+			if (!turnId) return null;
+			return (
+				db
+					.select({ id: s.turnRecords.id })
+					.from(s.turnRecords)
+					.where(
+						and(
+							eq(s.turnRecords.instanceId, instanceId),
+							eq(s.turnRecords.turnId, turnId),
+							eq(s.turnRecords.status, "running"),
+						),
+					)
+					.orderBy(asc(s.turnRecords.startedAt))
+					.limit(1)
+					.get()?.id ?? null
+			);
+		},
+
 		/** @public */
 		listByInstance(instanceId: string): ProcessTurnRecord[] {
 			return db
@@ -135,6 +167,28 @@ export function createProcessTurnRecordRepo(db: LeitwerkDb) {
 				.all()
 				.map(rowToProcessTurnRecord);
 		},
+		/** The preceding timestamp may include the decision that initiated a worker. @internal */
+		previousTurnTime(instanceId: string, before: string): string | null {
+			const turns = s.turnRecords;
+			return (
+				db
+					.select({ time: max(turns.startedAt) })
+					.from(turns)
+					.where(and(eq(turns.instanceId, instanceId), lt(turns.startedAt, before)))
+					.get()?.time ?? null
+			);
+		},
+
+		/** A reused worker can have been accepted on another page. Leave its output there. @internal */
+		listWorkerAcceptances(instanceId: string, ids: string[]) {
+			const { id, startedAt, turnStartRecordId, acceptedWorkerLeaseId } = s.turnRecords;
+			return db
+				.select({ id, startedAt, turnStartRecordId, acceptedWorkerLeaseId })
+				.from(s.turnRecords)
+				.where(and(eq(s.turnRecords.instanceId, instanceId), inArray(id, ids)))
+				.all();
+		},
+
 		/** A stable page, even when new turns arrive or timestamps tie. @internal */
 		listPage(
 			instanceId: string,

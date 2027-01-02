@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { closeDatabase, createDatabase } from "../db/database.js";
 import { createAllRepos } from "../db/repositories.js";
 import { createBroadcaster } from "../ws/broadcast.js";
@@ -41,6 +41,7 @@ it("correlates initial prompt and text, rejects stale workers, thinking, empty o
 			startedAt: "2026-09-11T10:00:00Z",
 		});
 		const ingestor = createWorkerEventIngestor({ ...repos, broadcaster: createBroadcaster() });
+		const history = vi.spyOn(repos.turnRecords, "listByInstance");
 		ingestor.noteTurnStarted(process.id, turn.id);
 		const send = (eventType: string, data: Record<string, unknown>, workerId = "worker") =>
 			ingestor.ingestWorkerEvent({
@@ -57,6 +58,11 @@ it("correlates initial prompt and text, rejects stale workers, thinking, empty o
 		expect(repos.startupObservations.listByLease(lease.id).map((o) => o.milestone)).toEqual([
 			"prompt_started",
 		]);
+		const observations = vi.spyOn(repos.startupObservations, "record");
+		observations.mockImplementationOnce(() => {
+			throw new Error("Observation storage unavailable");
+		});
+		send("pi.stream.delta", { streamType: "text", text: "initial" });
 		send("pi.stream.delta", {
 			turnRecordId: undefined,
 			turnId: "turn-1",
@@ -65,8 +71,11 @@ it("correlates initial prompt and text, rejects stale workers, thinking, empty o
 		});
 		const initial = repos.startupObservations.listByLease(lease.id);
 		expect(initial.map((o) => o.milestone).sort()).toEqual(["first_text", "prompt_started"]);
-		send("worker.trace", { code: "turn.prompt_started" });
+		observations.mockClear();
 		send("pi.stream.delta", { streamType: "text", text: "later" });
+		expect(observations).not.toHaveBeenCalled();
+		expect(history).not.toHaveBeenCalled();
+		send("worker.trace", { code: "turn.prompt_started" });
 		expect(repos.startupObservations.listByLease(lease.id)).toEqual(initial);
 		const later = repos.turnRecords.create({
 			id: "later-turn",

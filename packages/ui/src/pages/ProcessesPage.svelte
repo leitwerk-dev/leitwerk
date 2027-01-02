@@ -1,5 +1,5 @@
 <script lang="ts">
-import { untrack } from "svelte";
+import { tick, untrack } from "svelte";
 import PageHeader from "../components/PageHeader.svelte";
 import ProcessActionsMenu from "../components/ProcessActionsMenu.svelte";
 import { getBrowserStorage } from "../lib/browser-storage.js";
@@ -17,8 +17,22 @@ import {
 	type ProcessBrowserStatusFilter,
 	writeProcessBrowserView,
 } from "../lib/process-browser.js";
-import { browseItems, browseState, loadProcessBrowse } from "../lib/processes.svelte";
-import { buildProcessesPath, followLink, navigate } from "../lib/router.svelte";
+import {
+	captureBrowserPosition,
+	clearBrowserVisit,
+	readBrowserVisit,
+	restoreBrowserPosition,
+	saveBrowserVisit,
+} from "../lib/process-browser-position.js";
+import { processListRowKey } from "../lib/process-lists.js";
+import {
+	browseItems,
+	browseState,
+	cancelProcessBrowse,
+	loadProcessBrowse,
+} from "../lib/processes.svelte";
+import { buildProcessesPath, followLink, navigate, shouldFollowLink } from "../lib/router.svelte";
+import { wsStore } from "../lib/ws.svelte";
 
 type StatusFilterOption = { value: ProcessBrowserStatusFilter; label: string };
 const statusFilters: StatusFilterOption[] = [
@@ -32,18 +46,21 @@ const statusFilters: StatusFilterOption[] = [
 ];
 const browserViewStorage = getBrowserStorage();
 let { initialStatus }: { initialStatus?: string } = $props();
-const initialView = initialProcessBrowserView(
-	browserViewStorage,
-	untrack(() => initialStatus),
-);
+const visit = readBrowserVisit();
+const initialView =
+	visit?.view ??
+	initialProcessBrowserView(
+		browserViewStorage,
+		untrack(() => initialStatus),
+	);
 
 let searchInputRef = $state<HTMLInputElement | null>(null);
-let query = $state("");
+let table = $state<HTMLDivElement>();
+let query = $state(visit?.query ?? "");
 let statusFilter = $state<ProcessBrowserStatusFilter>(initialView.status);
 let processTypeFilter = $state(initialView.processType);
 let sort = $state<ProcessBrowserSort>(initialView.sort);
 
-const allItems = $derived(buildProcessBrowserItems($browseItems));
 const processTypeOptions = $derived($browseState.facets?.processTypes ?? []);
 const filters = $derived({ status: statusFilter, query, processType: processTypeFilter });
 const statusCounts = $derived(
@@ -63,6 +80,43 @@ const request = $derived({
 	sortDirection: sort.direction,
 });
 
+const loadedRequest = $derived($browseState.request);
+const cached = untrack(() => loadedRequest);
+const loadedKey = $derived(JSON.stringify(loadedRequest));
+// Another history entry can cache a shorter window of the same search.
+// Wait for revalidation before falling back to a neighboring row.
+const restoreCache =
+	visit &&
+	untrack(() => loadedKey === JSON.stringify(request) && $browseItems.length === visit.count);
+const allItems = $derived.by(() => {
+	const fromCache = cached && loadedRequest === cached;
+	if (fromCache && !restoreCache) return [];
+	const items = buildProcessBrowserItems($browseItems);
+	if (fromCache && visit && !items.some((item) => processListRowKey(item) === visit.position.key))
+		return [];
+	return items;
+});
+let restoreCount = visit?.count;
+let returnPosition = visit?.position;
+let previousKey = untrack(() => loadedKey);
+
+$effect.pre(() => {
+	const items = allItems;
+	const changedQuery = loadedKey !== previousKey;
+	previousKey = loadedKey;
+	if (!items.length) return;
+	const currentTable = untrack(() => table);
+	const anchor =
+		returnPosition ?? (!changedQuery && currentTable && captureBrowserPosition(currentTable));
+	returnPosition = undefined;
+	if (!anchor && !changedQuery) return;
+	void tick().then(() => {
+		if (!table?.isConnected || items !== allItems) return;
+		if (anchor) restoreBrowserPosition(table, anchor);
+		else table.scrollTop = 0;
+	});
+});
+
 $effect(() => {
 	writeProcessBrowserView(browserViewStorage, {
 		status: statusFilter,
@@ -73,9 +127,40 @@ $effect(() => {
 
 $effect(() => {
 	const next = request;
-	const timer = setTimeout(() => void loadProcessBrowse(next), next.query.trim() ? 180 : 0);
-	return () => clearTimeout(timer);
+	const count = restoreCount;
+	if (visit && !count) {
+		clearBrowserVisit();
+		returnPosition = undefined;
+	}
+	restoreCount = undefined;
+	const timer = setTimeout(
+		() => {
+			if (count) void loadProcessBrowse(next, { restoreCount: count });
+			else void loadProcessBrowse(next);
+		},
+		!count && next.query.trim() ? 180 : 0,
+	);
+	return () => {
+		clearTimeout(timer);
+		cancelProcessBrowse();
+	};
 });
+
+let reconnects = untrack(() => $wsStore.reconnectCount);
+$effect(() => {
+	if ($wsStore.reconnectCount === reconnects) return;
+	reconnects = $wsStore.reconnectCount;
+	untrack(refreshProcesses);
+});
+
+function openRow(event: MouseEvent, href: string) {
+	if (table && shouldFollowLink(event)) {
+		const position = captureBrowserPosition(table, event.currentTarget as HTMLAnchorElement);
+		// During search debounce the visible rows still belong to the previous query.
+		if (position) saveBrowserVisit(loadedRequest ?? request, allItems.length, position);
+	}
+	followLink(event, href);
+}
 
 function sortButtonLabel(key: ProcessBrowserSortKey, label: string): string {
 	if (sort.key !== key) {
@@ -160,9 +245,9 @@ function timestampLabel(item: ProcessBrowserItem): string {
 	return `Updated ${formatted}`;
 }
 
-function rowSummary(item: ProcessBrowserItem): string {
+function rowSummary(item: ProcessBrowserItem, timestamp: string): string {
 	const prompt = item.initialPrompt ? ` Initial prompt: ${item.initialPrompt}` : "";
-	return `${item.title}. ${item.statusDetail}. ${timestampLabel(item)}.${prompt}`;
+	return `${item.title}. ${item.statusDetail}. ${timestamp}.${prompt}`;
 }
 
 function handleWindowKeydown(event: KeyboardEvent) {
@@ -302,12 +387,13 @@ function handleWindowKeydown(event: KeyboardEvent) {
 					<p>Started and scheduled processes will appear here.</p>
 				</div>
 			{:else}
-				<div class="process-table" data-section="process-browser-results">
-					{#each allItems as item (item.id)}
+				<div bind:this={table} class="process-table" data-section="process-browser-results">
+					{#each allItems as item (processListRowKey(item))}
 						{@const href = item.href}
+						{@const timestamp = timestampLabel(item)}
 						<article
 							class="process-browser-row"
-							data-process-browser-row=""
+							data-process-browser-row={processListRowKey(item)}
 							data-item-id={item.id}
 							data-item-kind={item.kind}
 							data-status-filter={item.statusFilter}
@@ -316,8 +402,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
 								{href}
 								class="row-main"
 								data-pressable="true"
-								aria-label={rowSummary(item)}
-								onclick={(event) => followLink(event, href)}
+								aria-label={rowSummary(item, timestamp)}
+								onclick={(event) => openRow(event, href)}
 							>
 								<span
 									class={`status-mark ${item.statusFilter}`}
@@ -342,7 +428,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 									{/if}
 								</span>
 
-								<span class="time-cell">{timestampLabel(item)}</span>
+								<span class="time-cell">{timestamp}</span>
 							</a>
 
 							<div class="row-actions" data-process-actions-for={item.id}>
@@ -368,7 +454,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 					type="button"
 					class="ui-button show-more-button"
 					data-pressable="true"
-					disabled={$browseState.loading || !!$browseState.error}
+					disabled={loadedRequest !== request || $browseState.loading || !!$browseState.error}
 					onclick={() => void loadProcessBrowse(request, { append: true })}
 				>
 					Show more

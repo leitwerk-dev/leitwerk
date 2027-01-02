@@ -4,8 +4,9 @@ import type {
 	ProcessToolApprovalRequest,
 	ToolApprovalStatus,
 } from "@leitwerk-dev/domain";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, type SQL } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
+import { timelineRequestScope } from "./history-window.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
@@ -28,15 +29,17 @@ function map(row: typeof s.processToolApprovalRequests.$inferSelect): ProcessToo
 
 /** @internal */
 export function createProcessToolApprovalRequestRepo(db: LeitwerkDb) {
-	const list = (instanceId?: string, openOnly = false): ProcessToolApprovalRequest[] => {
-		const filters = [
-			...(instanceId ? [eq(s.processToolApprovalRequests.instanceId, instanceId)] : []),
-			...(openOnly ? [eq(s.processToolApprovalRequests.status, "open")] : []),
-		];
+	const open = eq(s.processToolApprovalRequests.status, "open");
+	const list = (instanceId?: string, filter?: SQL): ProcessToolApprovalRequest[] => {
 		return db
 			.select()
 			.from(s.processToolApprovalRequests)
-			.where(filters.length ? and(...filters) : undefined)
+			.where(
+				and(
+					instanceId ? eq(s.processToolApprovalRequests.instanceId, instanceId) : undefined,
+					filter,
+				),
+			)
 			.orderBy(asc(s.processToolApprovalRequests.requestedAt))
 			.all()
 			.map(map);
@@ -45,7 +48,21 @@ export function createProcessToolApprovalRequestRepo(db: LeitwerkDb) {
 		/** @internal */
 		listByInstance: (instanceId: string) => list(instanceId),
 		/** @internal */
-		listOpen: (instanceId?: string) => list(instanceId, true),
+		listOpen: (instanceId?: string) => list(instanceId, open),
+		/** @internal */
+		listForTimeline(instanceId: string, turnRecordIds: readonly string[]) {
+			if (!turnRecordIds.length) return list(instanceId, open);
+			const requests = s.processToolApprovalRequests;
+			const { pending, recorded } = timelineRequestScope(requests, instanceId, turnRecordIds);
+			return db
+				.select()
+				.from(requests)
+				.where(pending)
+				.unionAll(db.select().from(requests).where(recorded))
+				.orderBy(asc(requests.requestedAt))
+				.all()
+				.map(map);
+		},
 		/** @internal */
 		createIdempotent(input: {
 			/** @internal */

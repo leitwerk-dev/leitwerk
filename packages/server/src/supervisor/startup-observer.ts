@@ -63,25 +63,22 @@ export function recordInitialTurnObservation(
 		milestone: StartupMilestone;
 		observedAt: string;
 	},
-): void {
+): boolean {
 	const lease = deps.leases.getByInstance(input.instanceId);
-	if (!lease || lease.workerId !== input.workerId || !deps.startupObservations) return;
+	if (!lease?.turnStartRecordId || lease.workerId !== input.workerId || !deps.startupObservations)
+		return false;
+	// A lease retains its original start on reuse. A start can have only one accepted record.
 	const turn = deps.turnRecords.getById(input.turnRecordId);
-	const first = deps.turnRecords
-		.listByInstance(input.instanceId)
-		.filter((t) => t.acceptedWorkerLeaseId === lease.id)
-		.sort((a, b) => a.startedAt.localeCompare(b.startedAt))[0];
 	if (
 		!turn ||
-		first?.id !== turn.id ||
 		turn.status !== "running" ||
 		turn.instanceId !== input.instanceId ||
 		turn.acceptedWorkerLeaseId !== lease.id ||
 		turn.turnStartRecordId !== lease.turnStartRecordId
 	)
-		return;
+		return false;
 	try {
-		deps.startupObservations.record({
+		return deps.startupObservations.record({
 			workerLeaseId: lease.id,
 			milestone: input.milestone,
 			observedAt: input.observedAt,
@@ -94,5 +91,6 @@ export function recordInitialTurnObservation(
 		});
 	} catch {
 		/* Diagnostics are independent of turn delivery. */
+		return false;
 	}
 }

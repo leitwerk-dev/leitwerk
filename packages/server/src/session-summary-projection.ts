@@ -28,7 +28,7 @@ export function createProjectedSessionSnapshotStore(
 		const primaryPath = projectPrimaryPathSummaryFromTree({
 			process,
 			turnRecords,
-			turnAnnotations: repos.turnAnnotations.listByInstance(instanceId),
+			turnAnnotations: repos.turnAnnotations.listForTimeline(instanceId),
 			tree: session.piTree,
 		});
 		const entries = session.piTree.entries as unknown as PiSessionEntry[];

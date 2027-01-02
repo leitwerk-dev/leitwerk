@@ -127,12 +127,30 @@ async function runProcessAction(
 	expect(response.status).toBe(200);
 }
 
-async function findElement<T extends Element>(selector: string): Promise<T> {
+async function findElement<T extends Element>(
+	selector: string,
+	root: ParentNode = document,
+): Promise<T> {
 	return waitFor(() => {
-		const element = document.querySelector(selector);
+		const element = root.querySelector(selector);
 		expect(element).not.toBeNull();
 		return element as T;
 	});
+}
+
+async function expandEarlierPoem() {
+	const [earlier, latest] = await waitFor(() => {
+		const results = document.querySelectorAll<HTMLElement>('[data-section="leaf-outcome"]');
+		expect(results).toHaveLength(2);
+		return results;
+	});
+	const expand = await findElement<HTMLButtonElement>(".expand-outcome-button", earlier);
+	expect(expand.textContent?.trim()).toBe("Expand result");
+	expect(earlier.querySelector("o2-showcase-processes-poem-outcome")).toBeNull();
+	expand.click();
+	const firstPoem = await findElement<HTMLElement>("o2-showcase-processes-poem-outcome", earlier);
+	expect(firstPoem.closest('[aria-hidden="true"]')).toBeNull();
+	return { firstPoem, latest };
 }
 
 describe("chronicle step 5 poem outcome renderer", () => {
@@ -300,14 +318,11 @@ describe("chronicle step 5 poem outcome renderer", () => {
 				},
 			});
 
-			await waitFor(() =>
-				expect(document.querySelectorAll("o2-showcase-processes-poem-outcome").length).toBe(2),
+			const { firstPoem, latest } = await expandEarlierPoem();
+			const secondPoem = await findElement<HTMLElement>(
+				"o2-showcase-processes-poem-outcome",
+				latest,
 			);
-			const renderedPoems = [
-				...document.querySelectorAll<HTMLElement>("o2-showcase-processes-poem-outcome"),
-			];
-			const firstPoem = renderedPoems[0] as HTMLElement & { shadowRoot: ShadowRoot | null };
-			const secondPoem = renderedPoems[1] as HTMLElement & { shadowRoot: ShadowRoot | null };
 			await waitFor(() =>
 				expect(firstPoem.shadowRoot?.textContent ?? "").toContain("Berlin Release"),
 			);
@@ -425,14 +440,11 @@ describe("chronicle step 5 poem outcome renderer", () => {
 				},
 			});
 
-			await waitFor(() =>
-				expect(document.querySelectorAll("o2-showcase-processes-poem-outcome").length).toBe(2),
+			const { firstPoem: findingsRenderer, latest } = await expandEarlierPoem();
+			const noIssuesRenderer = await findElement<HTMLElement>(
+				"o2-showcase-processes-poem-outcome",
+				latest,
 			);
-			const renderedPoems = [
-				...document.querySelectorAll<HTMLElement>("o2-showcase-processes-poem-outcome"),
-			] as Array<HTMLElement & { shadowRoot: ShadowRoot | null }>;
-			const findingsRenderer = renderedPoems[0];
-			const noIssuesRenderer = renderedPoems[1];
 			await waitFor(() =>
 				expect(findingsRenderer.shadowRoot?.textContent ?? "").toContain("Review"),
 			);
@@ -551,25 +563,17 @@ describe("chronicle step 5 poem outcome renderer", () => {
 				},
 			});
 
-			await waitFor(() =>
-				expect(document.querySelectorAll("o2-showcase-processes-poem-outcome").length).toBe(1),
+			const warning = await findElement<HTMLElement>(
+				'[data-warning-code="unsupported_schema_version"]',
 			);
-			await waitFor(() =>
-				expect(
-					document.querySelector('[data-warning-code="unsupported_schema_version"]'),
-				).not.toBeNull(),
-			);
-			const validPoem = document.querySelector(
-				"o2-showcase-processes-poem-outcome",
-			) as HTMLElement & {
-				shadowRoot: ShadowRoot | null;
-			};
+			expect(warning.textContent).toContain("Fallback markdown still survives");
+			const { firstPoem: validPoem, latest } = await expandEarlierPoem();
 			await waitFor(() =>
 				expect(validPoem.shadowRoot?.textContent ?? "").toContain("Quiet Platform"),
 			);
-			await waitFor(() =>
-				expect(document.body.textContent).toContain("Fallback markdown still survives"),
-			);
+			expect(document.querySelectorAll("o2-showcase-processes-poem-outcome")).toHaveLength(1);
+			expect(latest.contains(warning)).toBe(true);
+			expect(warning.textContent).toContain("Fallback markdown still survives");
 		} finally {
 			await teardownMountedUiHarness(harness);
 		}

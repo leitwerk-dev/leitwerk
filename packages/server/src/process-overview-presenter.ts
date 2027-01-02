@@ -1,7 +1,6 @@
 import {
 	buildProcessRowSlot,
 	type FutureExecution,
-	type ProcessInstance,
 	type ProcessProject,
 } from "@leitwerk-dev/domain";
 import {
@@ -17,7 +16,6 @@ import {
 	type ProcessOverviewStatusFilter,
 } from "./db/process-instance-repo.js";
 import {
-	buildFutureExecutionListView,
 	buildFutureExecutionSummaries,
 	type FutureExecutionPresenterDeps,
 } from "./future-execution-presenter.js";
@@ -53,9 +51,9 @@ function presentAttention(
 }
 
 export function buildProcessOverviewItem(input: {
-	process: ProcessInstance;
+	process: Omit<OverviewProcess, "attentionKind">;
 	attention: ProcessOverviewItem["attention"];
-	projects: readonly ProcessProject[];
+	projects: readonly Pick<ProcessProject, "externalId">[];
 	processDisplayName: string | null;
 }): ProcessOverviewItem {
 	const row = buildProcessRowSlot(input.process, input.projects);
@@ -150,12 +148,6 @@ function launcherBrowseMetadata(deps: OverviewDeps, query: string | undefined) {
 	};
 }
 
-// Match SQLite's binary text order even for accented and mixed-case titles.
-// Using localeCompare here can repeat or omit a row at a page boundary.
-function compareText(left: string, right: string) {
-	return Buffer.from(left).compare(Buffer.from(right));
-}
-
 export function buildProcessBrowse(
 	deps: OverviewDeps,
 	input: ProcessBrowseQuery,
@@ -174,39 +166,38 @@ export function buildProcessBrowse(
 	const processCounts = deps.processes.countOverviewByStatus({ ...processFilter, processType });
 	const status = input.status && Object.hasOwn(processCounts, input.status) ? input.status : "all";
 	const futureFilter = { query, matchingLauncherIdsByTerm: launcherMetadata.matchingIdsByTerm };
-	// The first offset + limit rows of each source suffice for the merged window.
-	const window = { processType, status, limit: offset + limit, sortKey, sortDirection };
-	const processWindow = deps.processes.listOverviewWindow({ ...processFilter, ...window });
-	const futureExecutionWindow = deps.futureExecutions.listOverviewWindow({
+	const page = deps.processes.listOverviewWindow({
+		...processFilter,
 		...futureFilter,
-		...window,
+		processType,
+		status,
+		limit,
+		offset,
+		sortKey,
+		sortDirection,
 		launcherFallbackTitles: launcherMetadata.fallbackTitles,
 	});
-	const page = [...processWindow, ...futureExecutionWindow]
-		.sort((a, b) => {
-			const primary =
-				sortKey === "status" ? a.status - b.status : compareText(a[sortKey], b[sortKey]);
-			return (
-				(sortDirection === "desc" ? -primary : primary) ||
-				compareText(a.title, b.title) ||
-				compareText(a.value.id, b.value.id)
-			);
-		})
-		.slice(offset, offset + limit);
+	const processIds = page.filter((row) => row.kind === "process").map((row) => row.id);
+	const futureIds = page.filter((row) => row.kind === "future").map((row) => row.id);
 	const processOverviewById = new Map(
 		buildOverviewItems(
 			deps,
-			page.flatMap((row) => (row.kind === "process" ? [row.value] : [])),
+			deps.processes.listOverviewByIds(processIds, processFilter.decisionTurns),
 		).map((item) => [item.instanceId, item]),
 	);
-	const items = page.map(({ kind, value, timeline: timelineAt }) => {
+	const futureOverviewById = new Map(
+		buildFutureExecutionOverviewItems(deps, deps.futureExecutions.listByIds(futureIds)).map(
+			(item) => [item.id, item],
+		),
+	);
+	const items = page.map(({ kind, id, timeline: timelineAt }) => {
 		if (kind === "future") {
-			const summary = buildFutureExecutionListView(deps, value);
-			if (!summary) throw new Error(`Missing overview for scheduled launch '${value.id}'`);
-			return { kind, item: projectFutureExecutionOverview(summary), timelineAt };
+			const item = futureOverviewById.get(id);
+			if (!item) throw new Error(`Missing overview for scheduled launch '${id}'`);
+			return { kind, item, timelineAt };
 		}
-		const item = processOverviewById.get(value.id);
-		if (!item) throw new Error(`Missing overview projection for process '${value.id}'`);
+		const item = processOverviewById.get(id);
+		if (!item) throw new Error(`Missing overview projection for process '${id}'`);
 		return { kind, item, timelineAt };
 	});
 	const futureCount = (status: "all" | "needs_attention") =>

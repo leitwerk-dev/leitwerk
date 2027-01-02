@@ -118,29 +118,36 @@ function observeChronicleLayoutInvalidation(
 	onInvalidate: () => void,
 ): () => void {
 	const cleanups: Array<() => void> = [];
-	const anchors = () => viewport.querySelectorAll<HTMLElement>("[data-anchor-id]");
+	// Observe the rows and containers that position anchors, including banners
+	// and retry disclosures. A streamed text update inside a row only matters
+	// if it changes the row's size.
+	const layoutElements = new Set<Element>([viewport, ...viewport.children]);
+	for (const anchor of viewport.querySelectorAll<HTMLElement>("[data-anchor-id]")) {
+		let element: HTMLElement | null = anchor;
+		while (element && !layoutElements.has(element)) {
+			layoutElements.add(element);
+			element = element.parentElement;
+		}
+	}
 
 	if (typeof ResizeObserver !== "undefined") {
 		const observer = new ResizeObserver(onInvalidate);
-		observer.observe(viewport);
 		if (viewport.parentElement instanceof HTMLElement) {
 			observer.observe(viewport.parentElement);
 		}
-		for (const anchor of anchors()) {
-			observer.observe(anchor);
+		for (const element of layoutElements) {
+			observer.observe(element);
 		}
 		cleanups.push(() => observer.disconnect());
 	}
 
 	if (typeof MutationObserver !== "undefined") {
 		const observer = new MutationObserver(onInvalidate);
-		observer.observe(viewport, { childList: true });
-		const chronicleFlow = viewport.querySelector<HTMLElement>('[data-section="chronicle-flow"]');
-		if (chronicleFlow) {
-			observer.observe(chronicleFlow, { childList: true });
-		}
-		for (const anchor of anchors()) {
-			observer.observe(anchor, { childList: true });
+		for (const element of layoutElements) {
+			observer.observe(element, {
+				childList: true,
+				attributeFilter: ["hidden", "open", "data-anchor-id"],
+			});
 		}
 		cleanups.push(() => observer.disconnect());
 	}
@@ -153,6 +160,9 @@ function observeChronicleLayoutInvalidation(
 }
 
 export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleScrollArgs) {
+	// Scrolling and text-only summaries leave anchor offsets unchanged. The
+	// layout observer invalidates them on resize, disclosure and history edits.
+	let anchorLayouts: ChronicleAnchorLayout[] | null = null;
 	let activeAnchorId = $state<string | null>(null);
 	let activeAnchorOverrideId = $state<string | null>(null);
 	let observedViewportLayout: {
@@ -321,6 +331,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 	$effect(() => {
 		const viewport = args.suspended ? null : args.viewport;
 		_anchorLayoutSignature;
+		anchorLayouts = null;
 		if (!viewport) {
 			isLayoutObserverReady = false;
 			return;
@@ -328,6 +339,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 
 		isLayoutObserverReady = false;
 		const cleanup = observeChronicleLayoutInvalidation(viewport, () => {
+			anchorLayouts = null;
 			scheduleChronicleLayoutPass(viewport);
 		});
 		isLayoutObserverReady = true;
@@ -602,7 +614,8 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			clientHeight: viewport.clientHeight,
 			scrollHeight: viewport.scrollHeight,
 		};
-		const nextAnchorLayouts = collectAnchorLayouts(viewport);
+		if (!anchorLayouts || typeof ResizeObserver === "undefined")
+			anchorLayouts = collectAnchorLayouts(viewport);
 		const question = firstUnansweredQuestion(viewport);
 		questionVisible = Boolean(
 			question &&
@@ -612,7 +625,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		isNearBottom = isNearChronicleBottom(viewportMetrics);
 		updateOpenActionFormViewportPosition(viewportMetrics);
 		const viewportActiveAnchorId = resolveActiveAnchorIdFromViewport(
-			nextAnchorLayouts,
+			anchorLayouts,
 			viewportMetrics,
 		);
 		activeAnchorId =

@@ -125,7 +125,7 @@ function hydrateLiveTurnProjection(
 }
 
 export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
-	const liveTurnRecordIds = new Map<string, string>();
+	const liveTurns = new Map<string, { id: string; firstTextRecorded: boolean }>();
 	const liveTurnProjections = new Map<
 		string,
 		{ turnRecordId: string | null; projection: LiveTurnProjection }
@@ -153,14 +153,14 @@ export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
 
 	return {
 		getLiveTurnRecordId(instanceId: string): string | null {
-			return liveTurnRecordIds.get(instanceId) ?? null;
+			return liveTurns.get(instanceId)?.id ?? null;
 		},
 		noteTurnStarted(instanceId: string, turnRecordId: string): void {
-			liveTurnRecordIds.set(instanceId, turnRecordId);
+			liveTurns.set(instanceId, { id: turnRecordId, firstTextRecorded: false });
 			setLiveTurnProjection(instanceId, turnRecordId);
 		},
 		clearLiveTurnState(instanceId: string): void {
-			liveTurnRecordIds.delete(instanceId);
+			liveTurns.delete(instanceId);
 			liveTurnProjections.delete(instanceId);
 		},
 		ingestWorkerEvent(input: {
@@ -173,13 +173,9 @@ export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
 			if (!process) {
 				return;
 			}
+			const liveTurn = liveTurns.get(instanceId);
 			const currentTurnRecordId =
-				liveTurnRecordIds.get(instanceId) ??
-				deps.turnRecords
-					.listByInstance(instanceId)
-					.find((record) => record.status === "running" && record.turnId === process.selectedTurnId)
-					?.id ??
-				null;
+				liveTurn?.id ?? deps.turnRecords.findRunningId(instanceId, process.selectedTurnId);
 			const data = asWsEventPayloadRecord(payload.data);
 			const suppliedTurnRecordId = readWsEventNonEmptyString(data.turnRecordId);
 			const milestone =
@@ -196,12 +192,13 @@ export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
 				suppliedTurnRecordId ?? (milestone === "first_text" ? currentTurnRecordId : null);
 			if (
 				milestone &&
+				!(milestone === "first_text" && liveTurn?.firstTextRecorded) &&
 				observationTurnRecordId &&
 				observationTurnRecordId === currentTurnRecordId &&
 				deps.leases &&
 				(!payload.selectedTurnId || payload.selectedTurnId === process.selectedTurnId)
 			) {
-				recordInitialTurnObservation(
+				const recorded = recordInitialTurnObservation(
 					{ ...deps, leases: deps.leases },
 					{
 						instanceId,
@@ -211,6 +208,7 @@ export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
 						observedAt: new Date().toISOString(),
 					},
 				);
+				if (recorded && milestone === "first_text" && liveTurn) liveTurn.firstTextRecorded = true;
 			}
 
 			if (suppliedTurnRecordId && suppliedTurnRecordId !== currentTurnRecordId) return;

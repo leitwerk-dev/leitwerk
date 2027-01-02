@@ -112,7 +112,18 @@ export function fitChronicleToViewport(element: HTMLElement) {
 		const available = bottom - element.getBoundingClientRect().top - 14;
 		element.style.maxHeight = `${Math.max(240, available)}px`;
 	};
-	const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resize);
+	// The height we write can resize the observed ancestor. Let the current
+	// layout pass finish before updating it, including on Inspector return.
+	let frame: number | undefined;
+	const observer =
+		typeof ResizeObserver === "undefined"
+			? null
+			: new ResizeObserver(() => {
+					frame ??= requestAnimationFrame(() => {
+						frame = undefined;
+						resize();
+					});
+				});
 	if (element.parentElement?.parentElement) observer?.observe(element.parentElement.parentElement);
 	window.addEventListener("resize", resize);
 	window.visualViewport?.addEventListener("resize", resize);
@@ -120,6 +131,7 @@ export function fitChronicleToViewport(element: HTMLElement) {
 	return {
 		destroy() {
 			observer?.disconnect();
+			if (frame !== undefined) cancelAnimationFrame(frame);
 			window.removeEventListener("resize", resize);
 			window.visualViewport?.removeEventListener("resize", resize);
 		},

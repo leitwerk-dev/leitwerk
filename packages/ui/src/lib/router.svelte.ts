@@ -31,17 +31,20 @@ const currentLocationPath = writable(readCurrentLocationPath());
 export const locationStore = derived(currentLocationPath, (locationPath) => locationPath);
 export const routeStore = derived(currentLocationPath, (locationPath) => matchRoute(locationPath));
 
+/** @internal */
+export function shouldFollowLink(event: MouseEvent): boolean {
+	return (
+		!event.defaultPrevented &&
+		event.button === 0 &&
+		!event.metaKey &&
+		!event.ctrlKey &&
+		!event.shiftKey &&
+		!event.altKey
+	);
+}
+
 export function followLink(event: MouseEvent, to: string): void {
-	if (
-		event.defaultPrevented ||
-		event.button !== 0 ||
-		event.metaKey ||
-		event.ctrlKey ||
-		event.shiftKey ||
-		event.altKey
-	) {
-		return;
-	}
+	if (!shouldFollowLink(event)) return;
 	event.preventDefault();
 	navigate(to);
 }

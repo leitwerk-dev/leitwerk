@@ -21,14 +21,19 @@ let expandedHistoryOutcome = $state<boolean | null>(null);
 const shouldCompressOutcome = $derived(
 	section.status !== "capture_error" && !(expandedHistoryOutcome ?? !compressHistory),
 );
+// Mount a historical renderer on first expansion and preserve its state on later collapses.
+let contentMounted = $state(false);
+$effect(() => {
+	if (!shouldCompressOutcome) contentMounted = true;
+});
+
+const fallbackMarkdown = $derived(section.fallbackMarkdown);
+const preview = $derived(
+	fallbackMarkdown && truncateText(markdownToPlainText(fallbackMarkdown), 190),
+);
 
 function summarizeLeafOutcome(section: ChronicleLeafOutcomeItem): string {
-	if (section.fallbackMarkdown) {
-		const plainText = markdownToPlainText(section.fallbackMarkdown);
-		if (plainText) {
-			return truncateText(plainText, 190);
-		}
-	}
+	if (preview) return preview;
 	if (section.ownerTurnTitle) {
 		return `Result preview for ${section.ownerTurnTitle}.`;
 	}
@@ -66,6 +71,7 @@ function expandHistoryOutcome() {
 			<p class="leaf-outcome-summary">{summarizeLeafOutcome(section)}</p>
 		{/if}
 
+		{#if !shouldCompressOutcome || contentMounted}
 		<div class="leaf-outcome-content" class:is-compressed={shouldCompressOutcome} aria-hidden={shouldCompressOutcome ? "true" : undefined}>
 		{#if section.status === "capture_error"}
 			<div class="warning-shell">
@@ -121,6 +127,7 @@ function expandHistoryOutcome() {
 			<p class="leaf-outcome-empty">This result has no text preview to show here.</p>
 		{/if}
 		</div>
+		{/if}
 		{#if onDraftTicket && section.status === "ready"}
 			<div class="leaf-result-actions"><ChronicleCreateIssueButton {onDraftTicket} artifact={{ kind: "leaf_outcome", leafEntryId: section.leafEntryId }} /></div>
 		{/if}

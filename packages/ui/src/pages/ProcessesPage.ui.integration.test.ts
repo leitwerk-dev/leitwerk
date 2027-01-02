@@ -13,21 +13,27 @@ import ProcessesPage from "./ProcessesPage.svelte";
 const mocks = await vi.hoisted(async () => {
 	const { writable } = await import("svelte/store");
 	return {
+		wsStore: writable({ reconnectCount: 0 }),
 		browseItemsStore: writable([] as unknown[]),
 		browseStateStore: writable({
+			request: null as null | Record<string, unknown>,
 			loading: false,
 			error: null as string | null,
 			pagination: null as null | Record<string, unknown>,
 			facets: null as null | Record<string, unknown>,
 		}),
 		loadProcessBrowse: vi.fn().mockResolvedValue(undefined),
+		cancelProcessBrowse: vi.fn(),
 	};
 });
+
+vi.mock("../lib/ws.svelte", () => ({ wsStore: mocks.wsStore }));
 
 vi.mock("../lib/processes.svelte", () => ({
 	browseItems: mocks.browseItemsStore,
 	browseState: mocks.browseStateStore,
 	loadProcessBrowse: mocks.loadProcessBrowse,
+	cancelProcessBrowse: mocks.cancelProcessBrowse,
 }));
 
 function makeRow(overrides: Record<string, unknown> = {}) {
@@ -73,6 +79,7 @@ function makeFuture(overrides: Record<string, unknown> = {}) {
 
 function setBrowseState(overrides: Record<string, unknown> = {}) {
 	mocks.browseStateStore.set({
+		request: null,
 		loading: false,
 		error: null,
 		pagination: {
@@ -116,8 +123,19 @@ function click(element: Element | null) {
 	element?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 }
 
+async function backToProcesses() {
+	const back = new Promise((resolve) =>
+		window.addEventListener("popstate", resolve, { once: true }),
+	);
+	history.back();
+	await back;
+	return mountSubject();
+}
+
 beforeEach(() => {
 	window.localStorage.clear();
+	history.replaceState(null, "", "/processes");
+	mocks.wsStore.set({ reconnectCount: 0 });
 });
 
 afterEach(async () => {
@@ -173,6 +191,222 @@ describe("ProcessesPage", () => {
 			new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }),
 		);
 		expect(openTab).toHaveBeenCalledOnce();
+		expect(history.state).toBeNull();
+	});
+
+	it("disables Show more while the displayed rows belong to a previous search", async () => {
+		const target = mountSubject();
+		await vi.waitFor(() => expect(mocks.loadProcessBrowse).toHaveBeenCalledOnce());
+		const [request] = mocks.loadProcessBrowse.mock.lastCall ?? [];
+		const pagination = {
+			limit: 1,
+			offset: 0,
+			total: 2,
+			processTotal: 2,
+			futureExecutionTotal: 0,
+			hasMore: true,
+		};
+		mocks.browseItemsStore.set([makeRow()]);
+		setBrowseState({ request, pagination });
+		await flush();
+		const more = () => target.querySelector<HTMLButtonElement>(".show-more-button");
+		expect(more()?.disabled).toBe(false);
+
+		setSearch(target, "archive");
+		await flush();
+		expect(more()?.disabled).toBe(true);
+		await vi.waitFor(() =>
+			expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(
+				expect.objectContaining({ query: "archive" }),
+			),
+		);
+		const [next] = mocks.loadProcessBrowse.mock.lastCall ?? [];
+		setBrowseState({ request: next, pagination });
+		await flush();
+		expect(more()?.disabled).toBe(false);
+	});
+
+	it("restores a keyboard visit on Back and keeps the selected row after revalidation", async () => {
+		const target = mountSubject();
+		setSearch(target, "archive");
+		await vi.waitFor(() =>
+			expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(
+				expect.objectContaining({ query: "archive" }),
+			),
+		);
+		const [request] = mocks.loadProcessBrowse.mock.lastCall ?? [];
+		const rows = [makeRow(), makeRow({ instanceId: "agt_2" })];
+		mocks.browseItemsStore.set(rows);
+		setBrowseState({ request });
+		await flush();
+		const table = target.querySelector<HTMLElement>("[data-section=process-browser-results]");
+		const link = target.querySelector<HTMLAnchorElement>('[data-item-id="agt_2"] a');
+		if (!table || !link) throw new Error("Missing process link");
+		// The displayed results still belong to "archive" while a new query is pending.
+		setSearch(target, "new search");
+		await flush();
+		table.scrollTop = 320;
+		link.focus();
+		click(link);
+		expect(location.pathname).toBe("/processes/agt_2");
+		await unmountTests();
+		const returned = await backToProcesses();
+		await vi.waitFor(() =>
+			expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(request, { restoreCount: 2 }),
+		);
+		const retained = returned.querySelector('[data-item-id="agt_2"] a');
+		const restored = returned.querySelector<HTMLElement>("[data-section=process-browser-results]");
+		expect(returned.querySelector<HTMLInputElement>("input")?.value).toBe("archive");
+		expect(document.activeElement).toBe(retained);
+		expect(restored?.scrollTop).toBe(320);
+		mocks.browseItemsStore.set([rows[1], rows[0]]);
+		setBrowseState({ request: { ...request } });
+		await flush();
+		await flush();
+		expect(itemIds(returned)).toEqual(["agt_2", "agt_1"]);
+		expect(document.activeElement).toBe(retained);
+		expect(restored?.scrollTop).toBe(320);
+		setSearch(returned, "new search");
+		await flush();
+		expect(history.state?.processBrowser).toBeUndefined();
+	});
+
+	it.each([
+		"shorter",
+		"different",
+	])("waits for the saved row on Back when another visit cached a %s list", async (cache) => {
+		const target = mountSubject();
+		await vi.waitFor(() => expect(mocks.loadProcessBrowse).toHaveBeenCalledOnce());
+		const [request] = mocks.loadProcessBrowse.mock.lastCall ?? [];
+		const rows = [makeRow(), makeRow({ instanceId: "agt_2" })];
+		mocks.browseItemsStore.set(rows);
+		setBrowseState({ request });
+		await flush();
+		click(target.querySelector('[data-item-id="agt_2"] a'));
+		await unmountTests();
+		mocks.browseItemsStore.set(
+			cache === "shorter" ? rows.slice(0, 1) : [rows[0], makeRow({ instanceId: "agt_3" })],
+		);
+		setBrowseState({ request: { ...request } });
+		const returned = await backToProcesses();
+		await vi.waitFor(() =>
+			expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(request, { restoreCount: 2 }),
+		);
+		expect(document.activeElement).toBe(document.body);
+		mocks.browseItemsStore.set(rows);
+		setBrowseState({ request: { ...request } });
+		await flush();
+		await flush();
+		expect(document.activeElement).toBe(returned.querySelector('[data-item-id="agt_2"] a'));
+	});
+
+	it("anchors a live reorder to visible content after scrolling away from keyboard focus", async () => {
+		const rows = ["a", "b", "c", "d"].map((instanceId) => makeRow({ instanceId }));
+		mocks.browseItemsStore.set(rows);
+		const target = mountSubject();
+		await flush();
+		const table = target.querySelector<HTMLElement>("[data-section=process-browser-results]");
+		const link = target.querySelector<HTMLAnchorElement>('[data-item-id="a"] a');
+		const visible = target.querySelector('[data-item-id="b"]');
+		if (!table || !link || !visible) throw new Error("Missing browser rows");
+		Object.defineProperties(table, {
+			clientHeight: { value: 100 },
+			scrollHeight: { value: 400 },
+		});
+		table.getBoundingClientRect = () => new DOMRect(0, 0, 200, 100);
+		for (const row of table.children) {
+			row.getBoundingClientRect = () =>
+				new DOMRect(0, Array.from(table.children).indexOf(row) * 100 - table.scrollTop, 200, 100);
+		}
+		link.focus();
+		table.scrollTop = 150;
+		const elementFromPoint = document.elementFromPoint;
+		try {
+			document.elementFromPoint = () => visible;
+			mocks.browseItemsStore.set([...rows.slice(1), rows[0]]);
+			await flush();
+			await flush();
+			expect(visible.getBoundingClientRect().top).toBe(-50);
+			expect(document.activeElement).toBe(link);
+		} finally {
+			document.elementFromPoint = elementFromPoint;
+		}
+	});
+
+	it("keeps the mobile reading position when the focused row is hidden by the sticky header", async () => {
+		const rows = Array.from({ length: 12 }, (_, instanceId) =>
+			makeRow({ instanceId: String(instanceId) }),
+		);
+		mocks.browseItemsStore.set(rows);
+		const target = mountSubject();
+		await flush();
+		const table = target.querySelector<HTMLElement>("[data-section=process-browser-results]");
+		const link = target.querySelector<HTMLAnchorElement>('[data-item-id="0"] a');
+		const visible = target.querySelector('[data-item-id="4"]');
+		if (!table || !link || !visible) throw new Error("Missing browser rows");
+		const bar = document.createElement("header");
+		bar.className = "mobile-shell-bar";
+		bar.getBoundingClientRect = () => new DOMRect(0, 0, 400, 56);
+		document.body.prepend(bar);
+		const scroller = document.documentElement;
+		const original = Object.getOwnPropertyDescriptor(document, "scrollingElement");
+		const elementFromPoint = document.elementFromPoint;
+		try {
+			Object.defineProperty(document, "scrollingElement", { value: scroller, configurable: true });
+			table.getBoundingClientRect = () => new DOMRect(0, 100 - scroller.scrollTop, 400, 1200);
+			for (const row of table.children) {
+				row.getBoundingClientRect = () =>
+					new DOMRect(
+						0,
+						100 + Array.from(table.children).indexOf(row) * 100 - scroller.scrollTop,
+						400,
+						100,
+					);
+			}
+			document.elementFromPoint = (_, y) =>
+				y < bar.getBoundingClientRect().bottom
+					? bar
+					: (Array.from(table.children).find((row) => row.getBoundingClientRect().bottom > y) ??
+						null);
+			link.focus();
+			scroller.scrollTop = 170;
+			expect(link.parentElement?.getBoundingClientRect().bottom).toBe(30);
+			expect(visible.getBoundingClientRect().top).toBe(330);
+			mocks.browseItemsStore.set([...rows.slice(1), rows[0]]);
+			await flush();
+			await flush();
+			expect(visible.getBoundingClientRect().top).toBe(330);
+			expect(document.activeElement).toBe(link);
+		} finally {
+			bar.remove();
+			scroller.scrollTop = 0;
+			document.elementFromPoint = elementFromPoint;
+			if (original) Object.defineProperty(document, "scrollingElement", original);
+			else Reflect.deleteProperty(document, "scrollingElement");
+		}
+	});
+
+	it("refreshes on reconnect and leaves focus in the search field if the results change", async () => {
+		const target = mountSubject();
+		await vi.waitFor(() => expect(mocks.loadProcessBrowse).toHaveBeenCalledOnce());
+		const [request] = mocks.loadProcessBrowse.mock.lastCall ?? [];
+		mocks.browseItemsStore.set([makeRow()]);
+		setBrowseState({ request });
+		await flush();
+		target.querySelector<HTMLElement>(".row-main")?.focus();
+		mocks.wsStore.set({ reconnectCount: 0 });
+		await flush();
+		expect(mocks.loadProcessBrowse).toHaveBeenCalledOnce();
+		mocks.wsStore.set({ reconnectCount: 1 });
+		await flush();
+		expect(mocks.loadProcessBrowse).toHaveBeenCalledTimes(2);
+		expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(request);
+		const search = target.querySelector("input");
+		search?.focus();
+		mocks.browseItemsStore.set([makeFuture()]);
+		await flush();
+		await flush();
+		expect(document.activeElement).toBe(search);
 	});
 
 	it("refreshes results on each filter or sort change after the initial load", async () => {

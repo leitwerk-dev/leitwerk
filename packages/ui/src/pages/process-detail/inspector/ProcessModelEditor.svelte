@@ -7,7 +7,7 @@ import { tick } from "svelte";
 import ModelPolicyDetails from "../../../chronicle/components/ModelPolicyDetails.svelte";
 import ModelProfileOptions from "../../../chronicle/components/ModelProfileOptions.svelte";
 import { type ProcessDetailData, updateProcessModelConfig } from "../../../lib/api.js";
-import { loadProcessDetail } from "../../../lib/processes.svelte.js";
+import { refreshProcessDetail } from "../../../lib/processes.svelte.js";
 import { modelSourceLabel as sourceLabel } from "./model-source-label.js";
 
 let { detail }: { detail: ProcessDetailData } = $props();
@@ -88,7 +88,7 @@ async function save() {
 	error = "";
 	try {
 		await updateProcessModelConfig(detail.process.id, patch);
-		await loadProcessDetail(detail.process.id);
+		await refreshProcessDetail(detail.process.id);
 		await cancel();
 		notice = "Model settings saved. Future executions will use these settings.";
 	} catch (cause) {

@@ -9,10 +9,13 @@ interface Props {
 }
 
 let { markdown, className = "", firstHeading = 3 }: Props = $props();
+// A refreshed row can have the same text. Keep parsing, sanitizing and diagram
+// enhancement tied to the source string instead of the containing row.
+const source = $derived(markdown);
 </script>
 
-<div class={`chronicle-markdown ${className}`.trim()} use:enhanceRichMarkdown={markdown}>
-	{@html renderRichMarkdownToHtml(markdown, firstHeading)}
+<div class={`chronicle-markdown ${className}`.trim()} use:enhanceRichMarkdown={source}>
+	{@html renderRichMarkdownToHtml(source, firstHeading)}
 </div>
 
 <style>

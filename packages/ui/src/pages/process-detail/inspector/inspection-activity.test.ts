@@ -19,6 +19,7 @@ const trace: ExecutionInspectionTrace = {
 	events: [],
 	messages: [],
 	annotations: [],
+	questionRequests: [],
 	output: null,
 	target: null,
 	inheritedBoundary: null,

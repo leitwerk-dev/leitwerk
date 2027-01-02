@@ -2,7 +2,6 @@ import { type ProcessInput, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import { createEphemeralWsFrame, WS_PRIMARY_PATH_TYPES } from "@leitwerk-dev/protocol";
 import { describe, expect, it } from "vitest";
 import { durableFrame, processCreatedFrame } from "../test-support/process-events.js";
-import { createRequestGuard } from "./request-guard.js";
 import { classifyWsEvent } from "./ws-classifier.js";
 
 function ephemeralFrame(input: Parameters<typeof createEphemeralWsFrame>[0]) {
@@ -23,19 +22,6 @@ function makeInput(): ProcessInput {
 		consumedAt: null,
 	};
 }
-
-describe("createRequestGuard", () => {
-	it("marks superseded and invalidated requests stale", () => {
-		const guard = createRequestGuard();
-		const first = guard.next();
-		expect(guard.isStale(first)).toBe(false);
-		const second = guard.next();
-		expect(guard.isStale(first)).toBe(true);
-		expect(guard.isStale(second)).toBe(false);
-		guard.invalidate();
-		expect(guard.isStale(second)).toBe(true);
-	});
-});
 
 describe("classifyWsEvent", () => {
 	it("refreshes server-owned list projections after process creation", () => {

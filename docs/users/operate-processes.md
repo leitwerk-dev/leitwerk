@@ -21,6 +21,8 @@ Use **Waiting on others** for an external event, a condition or a passive step. 
 
 In **All processes**, choose a status or process type to update the results. Select **Status**, **Process**, or **Timeline** to sort the list. Select the same heading again to reverse the order. An exclamation mark identifies **Error** or **Blocked**. Open the row to review recovery options.
 
+Choose **Show more** to extend the list. Open a row and use your browser's **Back** button to return to your place. Live updates refresh the rows you've loaded. A run can move or leave the results when its status changes.
+
 1. Choose a type under **Processes** in the sidebar. In the collapsed sidebar, choose **Processes** first. Search the list or filter by status. **Err** includes process errors and blocked schedules, **Wait** shows waiting runs, **Run** includes queued runs, and **Fut** shows unblocked schedules. If a waiting run has an unblocked scheduled action, look for the action under **Fut**. It replaces the run in the sidebar results. For finished runs or to search the original prompt, use **All processes**.
 2. Open a result. The header shows the run's current status. Read the Chronicle for results and any decision that needs you.
 3. To revisit an earlier turn, choose it in the step list beside the Chronicle. On mobile, open **Quick nav**. For longer histories, **Load earlier steps** retrieves older entries.

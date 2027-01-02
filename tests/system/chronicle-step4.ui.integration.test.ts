@@ -166,7 +166,7 @@ afterEach(async () => {
 });
 
 describe("chronicle step 4 runtime outcome renderers", () => {
-	it("loads runtime custom elements for ready leaf outcomes", async () => {
+	it("loads the latest renderer immediately and keeps an earlier renderer after first expansion", async () => {
 		let harness: MountedUiHarness<Record<string, never>> | null = null;
 		const packageDir = await createSinglePromptUiFixture({
 			tagName: "o2-test-runtime-leaf-outcome",
@@ -208,22 +208,38 @@ describe("chronicle step 4 runtime outcome renderers", () => {
 				},
 			});
 
+			const [earlier, latest] = await waitFor(() => {
+				const results = document.querySelectorAll<HTMLElement>('[data-section="leaf-outcome"]');
+				expect(results).toHaveLength(2);
+				return results;
+			});
+			const readyRenderer =
+				'[data-role="leaf-outcome-renderer-host"][data-renderer-state="ready"] o2-test-runtime-leaf-outcome';
 			await waitFor(() =>
-				expect(
-					document.querySelectorAll(
-						'[data-role="leaf-outcome-renderer-host"][data-renderer-state="ready"]',
-					).length,
-				).toBe(2),
+				expect(latest.querySelector(readyRenderer)?.shadowRoot?.textContent).toContain(
+					"Second rendered outcome",
+				),
 			);
-			const renderedElements = document.querySelectorAll("o2-test-runtime-leaf-outcome");
-			expect(renderedElements).toHaveLength(2);
-			const firstRenderer = renderedElements[0] as HTMLElement & { shadowRoot: ShadowRoot | null };
-			const secondRenderer = renderedElements[1] as HTMLElement & { shadowRoot: ShadowRoot | null };
+			expect(earlier.textContent).toContain("First rendered outcome");
+			expect(earlier.querySelector('[data-role="leaf-outcome-renderer-host"]')).toBeNull();
+			const toggle = earlier.querySelector<HTMLButtonElement>(".expand-outcome-button");
+			if (!toggle) throw new Error("Missing historical result toggle");
+			expect(toggle.textContent?.trim()).toBe("Expand result");
+			toggle.click();
 			await waitFor(() =>
-				expect(firstRenderer.shadowRoot?.textContent ?? "").toContain("Runtime render one"),
+				expect(earlier.querySelector(readyRenderer)?.shadowRoot?.textContent).toContain(
+					"Runtime render one",
+				),
 			);
-			await waitFor(() =>
-				expect(secondRenderer.shadowRoot?.textContent ?? "").toContain("Second rendered outcome"),
+			const firstRenderer = earlier.querySelector(readyRenderer);
+			expect(document.querySelectorAll(readyRenderer)).toHaveLength(2);
+			toggle.click();
+			await waitFor(() => expect(toggle.textContent?.trim()).toBe("Expand result"));
+			toggle.click();
+			await waitFor(() => expect(toggle.textContent?.trim()).toBe("Collapse result"));
+			expect(earlier.querySelector(readyRenderer)).toBe(firstRenderer);
+			expect(latest.querySelector(readyRenderer)?.shadowRoot?.textContent).toContain(
+				"Second rendered outcome",
 			);
 			expect(document.querySelector("[data-warning-code]")).toBeNull();
 		} finally {

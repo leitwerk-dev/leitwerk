@@ -1,6 +1,7 @@
 import type { Actor, NormalizedQuestion, ProcessQuestionRequest } from "@leitwerk-dev/domain";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, not, type SQL } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
+import { timelineRequestScope } from "./history-window.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
@@ -39,15 +40,14 @@ export function createProcessQuestionRequestRepo(db: LeitwerkDb) {
 			.get();
 		return row ? map(row) : null;
 	};
-	const list = (instanceId?: string, openOnly = false): ProcessQuestionRequest[] => {
-		const filters = [
-			...(instanceId ? [eq(s.processQuestionRequests.instanceId, instanceId)] : []),
-			...(openOnly ? [eq(s.processQuestionRequests.status, "open")] : []),
-		];
+	const open = eq(s.processQuestionRequests.status, "open");
+	const list = (instanceId?: string, filter?: SQL): ProcessQuestionRequest[] => {
 		return db
 			.select()
 			.from(s.processQuestionRequests)
-			.where(filters.length ? and(...filters) : undefined)
+			.where(
+				and(instanceId ? eq(s.processQuestionRequests.instanceId, instanceId) : undefined, filter),
+			)
 			.orderBy(asc(s.processQuestionRequests.askedAt))
 			.all()
 			.map(map);
@@ -57,8 +57,25 @@ export function createProcessQuestionRequestRepo(db: LeitwerkDb) {
 		getById,
 		/** @internal */
 		listByInstance: (instanceId: string) => list(instanceId),
+		/** Trace reads recorded evidence. Open requests come from the live process snapshot. @internal */
+		listRecordedByTurn: (instanceId: string, turnRecordId: string) =>
+			list(instanceId, and(eq(s.processQuestionRequests.turnRecordId, turnRecordId), not(open))),
 		/** @internal */
-		listOpen: (instanceId?: string) => list(instanceId, true),
+		listOpen: (instanceId?: string) => list(instanceId, open),
+		/** @internal */
+		listForTimeline(instanceId: string, turnRecordIds: readonly string[]) {
+			if (!turnRecordIds.length) return list(instanceId, open);
+			const requests = s.processQuestionRequests;
+			const { pending, recorded } = timelineRequestScope(requests, instanceId, turnRecordIds);
+			return db
+				.select()
+				.from(requests)
+				.where(pending)
+				.unionAll(db.select().from(requests).where(recorded))
+				.orderBy(asc(requests.askedAt))
+				.all()
+				.map(map);
+		},
 		/** @internal */
 		createIdempotent(input: CreateQuestionRequestInput): {
 			/** @internal */

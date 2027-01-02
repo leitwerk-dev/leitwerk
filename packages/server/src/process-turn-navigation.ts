@@ -10,12 +10,12 @@ import type { ProcessTimelineIteration, ProcessTimelineTurnSummary } from "@leit
 /** Mapped runs and items of one process, joined for presentation. @internal */
 export interface MappedRunPresentation {
 	runs: readonly MappedRun[];
-	items: readonly MappedItem[];
+	items: readonly Pick<MappedItem, "runId" | "itemIndex" | "itemKey" | "label">[];
 }
 
 function iterationFor(
 	run: MappedRun,
-	item: MappedItem | undefined,
+	item: Pick<MappedItem, "label"> | undefined,
 	index: number,
 	itemKey: string,
 ): ProcessTimelineIteration {

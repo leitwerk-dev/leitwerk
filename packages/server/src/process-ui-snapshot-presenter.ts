@@ -48,10 +48,11 @@ import {
 	type TurnTraceSnapshot,
 	timelinePresentationForTurnType,
 } from "@leitwerk-dev/protocol";
+import type { HistoryWindow } from "./db/history-window.js";
 import type { SessionSummary } from "./db/turn-summary-repo.js";
 import { normalizeExternalObservation } from "./external-source-reporting.js";
 import { getScheduledActionDetailForProcess } from "./future-execution-presenter.js";
-import { physicalWorkerStarts } from "./physical-worker-starts.js";
+import { physicalWorkerStarts, type WorkerAcceptance } from "./physical-worker-starts.js";
 import type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
 import { listVisibleActionsForProcess } from "./process-action-presenter.js";
 import { pendingTurnWait } from "./process-engine/turn-wait-state.js";
@@ -848,6 +849,8 @@ export function buildProcessUiSnapshotProjections(input: {
 	/** @internal */
 	startupTurnStarts?: readonly TurnStartRecord[];
 	/** @internal */
+	workerAcceptances?: readonly WorkerAcceptance[];
+	/** @internal */
 	workerLeases?: readonly WorkerLease[];
 	/** @internal */
 	startupObservations?: readonly import("@leitwerk-dev/domain").StartupObservation[];
@@ -874,21 +877,25 @@ export function buildProcessUiSnapshotProjections(input: {
 	/** @internal */
 	activeModelProfileId?: string | null;
 }) {
-	const tracePreviewsByTurnRecordId = {
-		...(input.sessionSummary?.tracePreviewsByTurnRecordId ??
-			(input.sessionTree
-				? buildTurnTracePreviewsFromSession({
-						tree: input.sessionTree,
-						turnRecords: input.turnRecords,
-						events: input.events,
-					})
-				: {})),
-	};
+	const previews =
+		input.sessionSummary?.tracePreviewsByTurnRecordId ??
+		(input.sessionTree
+			? buildTurnTracePreviewsFromSession({
+					tree: input.sessionTree,
+					turnRecords: input.turnRecords,
+					events: input.events,
+				})
+			: {});
+	const tracePreviewsByTurnRecordId: Record<string, TurnTracePreview> = {};
 	for (const turn of input.turnRecords) {
 		const turnRecordId = turn.id;
-		const summary = input.eventSummariesByTurnRecordId?.[turnRecordId];
-		if (turn.status === "running" || !summary || tracePreviewsByTurnRecordId[turnRecordId])
+		const preview = previews[turnRecordId];
+		if (preview) {
+			tracePreviewsByTurnRecordId[turnRecordId] = preview;
 			continue;
+		}
+		const summary = input.eventSummariesByTurnRecordId?.[turnRecordId];
+		if (turn.status === "running" || !summary) continue;
 		tracePreviewsByTurnRecordId[turnRecordId] = buildTurnTracePreviewFromCompactSummary(
 			turnRecordId,
 			summary,
@@ -934,7 +941,7 @@ export function buildProcessUiSnapshotProjections(input: {
 	startup.workerStarts = physicalWorkerStarts({
 		leases: input.workerLeases ?? [],
 		turnStarts: input.startupTurnStarts ?? [],
-		turnRecords: input.turnRecords,
+		turnRecords: input.workerAcceptances ?? input.turnRecords,
 		observations: input.startupObservations ?? [],
 	});
 	return {
@@ -1056,18 +1063,121 @@ type ProcessUiSnapshotDeps = ProcessDetailMetadataDeps &
 		| "externalSourceService"
 	>;
 
-function includeRecord<T extends { id: string }>(
+function includeMissingRecords<T extends { id: string }>(
 	records: T[],
-	id: string | null | undefined,
-	repo: { getById(id: string): T | null },
+	ids: (string | null | undefined)[],
+	load: (missing: string[]) => T[],
 ): void {
-	if (!id || records.some((record) => record.id === id)) return;
-	const record = repo.getById(id);
-	if (record) records.push(record);
+	const missing = new Set(ids.filter((id): id is string => Boolean(id)));
+	for (const record of records) missing.delete(record.id);
+	if (missing.size) records.push(...load([...missing]));
+}
+
+function pageAnnotations(
+	annotations: ProcessTurnAnnotation[],
+	turns: readonly ProcessTurnRecord[],
+	window: HistoryWindow,
+): ProcessTurnAnnotation[] {
+	const ids = new Set(turns.map((turn) => turn.id));
+	const entries = new Set(turns.flatMap((turn) => [turn.resultPiEntryId, turn.forkPiEntryId]));
+	const relevant = annotations.filter(({ references, createdAt, payload }) => {
+		if (!window.since && !window.until) return true;
+		if (typeof payload.targetTurnRecordId === "string" && ids.has(payload.targetTurnRecordId))
+			return true;
+		// Prefer explicit turn links even when timestamps tie or a result is also the next fork.
+		let linked = false;
+		for (const ref of references) {
+			if (ref.kind !== "turn_record") continue;
+			if (ids.has(ref.turnRecordId)) return true;
+			linked = true;
+		}
+		if (linked) return false;
+		if (references.some((ref) => ref.kind === "entry" && entries.has(ref.entryId))) return true;
+		return (
+			(!window.since || createdAt >= window.since) && (!window.until || createdAt <= window.until)
+		);
+	});
+	// Projections written before compact timeline annotations can contain the
+	// entire external event. Keep the source in diagnostics and Trace only.
+	return relevant.map((annotation) => {
+		if (!("event" in annotation.payload)) return annotation;
+		const { event: _, ...payload } = annotation.payload;
+		return { ...annotation, payload };
+	});
 }
 
 export class ProcessUiSnapshotAssembler {
 	constructor(private readonly deps: ProcessUiSnapshotDeps) {}
+
+	private workerHistory(
+		process: ProcessInstance,
+		turns: readonly ProcessTurnRecord[],
+		window: HistoryWindow,
+	) {
+		const instanceId = process.id;
+		const workerLeases = this.deps.leases.listByInstance(instanceId, window);
+		const workerLease = this.deps.leases.getByInstance(instanceId);
+		if (workerLease && !workerLeases.some((lease) => lease.id === workerLease.id)) {
+			workerLeases.push(workerLease);
+		}
+		includeMissingRecords(
+			workerLeases,
+			turns.map((turn) => turn.acceptedWorkerLeaseId),
+			(ids) => this.deps.leases.listByIds(instanceId, ids),
+		);
+		// A lease can span many turns. Its launch belongs to the original start,
+		// even when that start and acceptance precede the visible window.
+		const startupTurnStarts = this.deps.turnStarts.listByInstance(instanceId, window);
+		const launchIds = new Set(workerLeases.map((lease) => lease.turnStartRecordId));
+		const startIds = [...launchIds, ...turns.map((turn) => turn.turnStartRecordId)];
+		if (process.currentExecution?.kind === "worker_start")
+			startIds.push(process.currentExecution.id);
+		includeMissingRecords(startupTurnStarts, startIds, (ids) =>
+			this.deps.turnStarts.listByIds(instanceId, ids),
+		);
+		const workerAcceptances: WorkerAcceptance[] = [...turns];
+		includeMissingRecords(
+			workerAcceptances,
+			startupTurnStarts.map((start) =>
+				launchIds.has(start.id) && start.state.kind === "accepted"
+					? start.state.turnRecordId
+					: null,
+			),
+			(ids) => this.deps.turnRecords.listWorkerAcceptances(instanceId, ids),
+		);
+		return { workerLease, workerLeases, startupTurnStarts, workerAcceptances };
+	}
+
+	private timelineAnnotations(
+		instanceId: string,
+		window: HistoryWindow,
+		pinned?: ProcessTurnRecord,
+	) {
+		// Actions reserve the next worker turn. Look back one distinct timestamp
+		// so a decision survives even if several turns tie across the cursor.
+		const previous = (time: string) =>
+			this.deps.turnRecords.previousTurnTime(instanceId, time) ?? time;
+		const since = window.since && previous(window.since);
+		const annotations = this.deps.turnAnnotations.listForTimeline(instanceId, { ...window, since });
+		if (
+			pinned &&
+			((window.since && pinned.startedAt < window.since) ||
+				(window.until && pinned.startedAt >= window.until))
+		) {
+			const linked = this.deps.turnAnnotations.listForTimeline(instanceId, {
+				since: previous(pinned.startedAt),
+				until: pinned.startedAt,
+			});
+			for (const annotation of linked) {
+				if (
+					annotation.payload.targetTurnRecordId === pinned.id &&
+					!annotations.some((row) => row.id === annotation.id)
+				)
+					annotations.push(annotation);
+			}
+		}
+		return annotations;
+	}
 
 	async assemble(
 		instanceId: string,
@@ -1085,37 +1195,59 @@ export class ProcessUiSnapshotAssembler {
 		const page = this.deps.turnRecords.listPage(instanceId, before ?? undefined, 41);
 		const hasMore = page.length > 40;
 		const turnRecords = hasMore ? page.slice(1) : page;
-		const turnRecordIds = turnRecords.map((turn) => turn.id);
+		const cursor = hasMore ? turnRecords[0] : null;
 		const window = {
-			since: hasMore ? turnRecords[0]?.startedAt : undefined,
+			since: cursor?.startedAt,
 			until: before?.startedAt,
 		};
-		const mapped = {
-			runs: this.deps.mappedRuns?.listByInstance(instanceId) ?? [],
-			items: this.deps.mappedRuns?.listItemsByInstance(instanceId) ?? [],
-		};
+		// Decide which page owns startup before adding the current execution for
+		// recovery. Human decisions may precede the first worker by several pages.
+		const firstStartId =
+			hasMore || before ? this.deps.turnStarts.firstAcceptedId(instanceId) : null;
+		const ownsStartup = firstStartId
+			? turnRecords.some((turn) => turn.turnStartRecordId === firstStartId)
+			: !before;
+		// The accepted execution can sort before the newest page (including tied
+		// timestamps). Keep its live or recovery controls without moving the cursor.
+		const currentTurnRecordId = resolveCurrentExecutionTurnRecordId(process, this.deps.turnStarts);
+		let pinned: ProcessTurnRecord | undefined;
+		if (
+			currentTurnRecordId &&
+			(process.lifecycleStatus === "active" || process.lifecycleStatus === "error") &&
+			!turnRecords.some((turn) => turn.id === currentTurnRecordId)
+		) {
+			const current = this.deps.turnRecords.getById(currentTurnRecordId);
+			if (
+				current?.instanceId === instanceId &&
+				current.turnId === process.selectedTurnId &&
+				(current.status === "running" || current.status === "failed")
+			) {
+				pinned = current;
+				turnRecords.push(current);
+			}
+		}
+		const turnRecordIds = turnRecords.map((turn) => turn.id);
+		const mapped = this.deps.mappedRuns?.listForNavigation(
+			instanceId,
+			turnRecords.flatMap((turn) => (turn.iteration ? [turn.iteration] : [])),
+		);
 		const events = this.deps.events.listUiSnapshotEvents(instanceId, turnRecordIds);
-		const turnAnnotations = this.deps.turnAnnotations.listForTimeline(instanceId, window);
-		const inputs = this.deps.inputs.listByInstance(instanceId);
+		const turnAnnotations = this.timelineAnnotations(instanceId, window, pinned);
+		const inputs = this.deps.inputs.listForTimeline(instanceId, window);
 		const leafOutcomeSnapshots = this.deps.leafOutcomeSnapshots.listByInstance(instanceId, window);
-		const questionRequests = this.deps.questionRequests.listByInstance(instanceId);
-		const toolApprovalRequests = this.deps.toolApprovalRequests.listByInstance(instanceId);
-		const workerLeases = this.deps.leases.listByInstance(instanceId, window);
-		const workerLease = this.deps.leases.getByInstance(instanceId);
-		if (workerLease && !workerLeases.some((lease) => lease.id === workerLease.id)) {
-			workerLeases.push(workerLease);
-		}
-		const startupTurnStarts = this.deps.turnStarts.listByInstance(instanceId, window);
-		// A worker starts before its accepted turn. Keep boundary records even when
-		// their timestamps precede the oldest turn on this page.
-		for (const turn of turnRecords) {
-			includeRecord(startupTurnStarts, turn.turnStartRecordId, this.deps.turnStarts);
-			includeRecord(workerLeases, turn.acceptedWorkerLeaseId, this.deps.leases);
-		}
+		const questionRequests = this.deps.questionRequests.listForTimeline(instanceId, turnRecordIds);
+		const toolApprovalRequests = this.deps.toolApprovalRequests.listForTimeline(
+			instanceId,
+			turnRecordIds,
+		);
+		const { workerLease, workerLeases, startupTurnStarts, workerAcceptances } = this.workerHistory(
+			process,
+			turnRecords,
+			ownsStartup ? { until: window.until } : window,
+		);
 		const metadata = buildProcessDetailMetadataFields(this.deps, process, projects);
 		const session = this.deps.turnSummaries.getSession(instanceId);
 		const summaries = this.deps.turnSummaries.listByInstance(instanceId, turnRecordIds);
-		const currentTurnRecordId = resolveCurrentExecutionTurnRecordId(process, this.deps.turnStarts);
 		const activeRecord = turnRecords.find(
 			(turn) => turn.id === currentTurnRecordId && turn.status === "running",
 		);
@@ -1147,7 +1279,11 @@ export class ProcessUiSnapshotAssembler {
 			entriesOmitted: true,
 			currentLeaf: semanticEntryRefs.currentPrimaryPathLeaf,
 			semanticEntryRefs,
-			turnAnnotations: session?.primaryPath.turnAnnotations ?? [],
+			turnAnnotations: pageAnnotations(
+				session?.primaryPath.turnAnnotations ?? [],
+				turnRecords,
+				window,
+			),
 			detailRail: { keyPoints: [], futureTurns: [], currentPosition: null },
 			turnState: {
 				currentTurnRecordId,
@@ -1160,10 +1296,10 @@ export class ProcessUiSnapshotAssembler {
 			process,
 			turnStarts: this.deps.turnStarts,
 			startupTurnStarts,
+			workerAcceptances,
 			workerLeases,
-			startupObservations: workerLeases.flatMap(
-				(lease) => this.deps.startupObservations?.listByLease(lease.id) ?? [],
-			),
+			startupObservations:
+				this.deps.startupObservations?.listByLeases(workerLeases.map((lease) => lease.id)) ?? [],
 			turnRecords,
 			turnAnnotations,
 			events,
@@ -1193,9 +1329,15 @@ export class ProcessUiSnapshotAssembler {
 					refreshedAt: annotation.payload.refreshedAt,
 				});
 		}
-		if (hasMore && projections.usageEstimate) {
+		if ((hasMore || before) && projections.usageEstimate) {
 			projections.usageEstimate.isPartial = true;
 			projections.usageEstimate.historyLimited = true;
+		}
+		// Later worker launches have their own physical start evidence. Treating
+		// the first one on each page as process startup fabricates extra attempts.
+		if (!ownsStartup) {
+			projections.startup.attempts = [];
+			projections.startup.authoritativeAttemptId = null;
 		}
 		const navigation = presentProcessTurnNavigation({
 			graph: getProcessGraph(this.deps.processGraphs, process.processId),
@@ -1211,7 +1353,7 @@ export class ProcessUiSnapshotAssembler {
 			timeline: {
 				...projections.timeline,
 				turns: navigation.turns,
-				history: { beforeTurnRecordId: hasMore ? turnRecords[0].id : null },
+				history: { beforeTurnRecordId: cursor?.id ?? null },
 			},
 			plannedNextTurn: navigation.plannedNextTurn,
 			instanceTree: presentProcessInstanceTree({

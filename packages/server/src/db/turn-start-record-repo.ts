@@ -4,7 +4,7 @@ import type {
 	TurnStartRecord,
 	TurnStartRecordState,
 } from "@leitwerk-dev/domain";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
 import { generateId, mappedItemRef, now } from "./repo-helpers.js";
@@ -62,6 +62,34 @@ export function createTurnStartRecordRepo(db: LeitwerkDb) {
 		getById(id: string): TurnStartRecord | null {
 			const value = db.select().from(s.turnStartRecords).where(eq(s.turnStartRecords.id, id)).get();
 			return value ? map(value) : null;
+		},
+		/** Match startup evidence order even when accepted turns tie on startedAt. @internal */
+		firstAcceptedId(instanceId: string): string | null {
+			const starts = s.turnStartRecords;
+			return (
+				db
+					.select({ id: starts.id })
+					.from(starts)
+					.where(
+						and(
+							eq(starts.instanceId, instanceId),
+							sql`json_extract(${starts.stateJson}, '$.kind') = 'accepted'`,
+						),
+					)
+					.orderBy(asc(starts.createdAt), asc(starts.id))
+					.limit(1)
+					.get()?.id ?? null
+			);
+		},
+		/** @internal */
+		listByIds(instanceId: string, ids: string[]): TurnStartRecord[] {
+			const starts = s.turnStartRecords;
+			return db
+				.select()
+				.from(starts)
+				.where(and(eq(starts.instanceId, instanceId), inArray(starts.id, ids)))
+				.all()
+				.map(map);
 		},
 		/** @internal */
 		listCurrentBootstrapFailures(processId: string) {

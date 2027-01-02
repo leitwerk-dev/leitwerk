@@ -4,13 +4,13 @@ import { mount, tick, unmount } from "svelte";
 import { fromStore, writable } from "svelte/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ProcessDetailData, updateProcessModelConfig } from "../../../lib/api.js";
-import { loadProcessDetail } from "../../../lib/processes.svelte.js";
+import { refreshProcessDetail } from "../../../lib/processes.svelte.js";
 import ProcessInspector from "./ProcessInspector.svelte";
 import ProcessModelEditor from "./ProcessModelEditor.svelte";
 
 vi.mock("../../../lib/api.js", () => ({ updateProcessModelConfig: vi.fn() }));
 vi.mock("../../../lib/processes.svelte.js", () => ({
-	loadProcessDetail: vi.fn(),
+	refreshProcessDetail: vi.fn(),
 	subscribeReasoningFrames: () => () => {},
 }));
 const apps: ReturnType<typeof mount>[] = [];
@@ -123,7 +123,7 @@ describe("process model editor", () => {
 		expect(updateProcessModelConfig).toHaveBeenLastCalledWith("instance", {
 			turnConfigs: { run: { modelProfileId: "second" } },
 		});
-		expect(loadProcessDetail).toHaveBeenCalledWith("instance");
+		expect(refreshProcessDetail).toHaveBeenCalledWith("instance");
 	});
 	it("retains failed drafts and disables duplicate submissions while saving", async () => {
 		const target = render();

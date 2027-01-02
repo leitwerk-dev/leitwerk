@@ -95,17 +95,19 @@ export function createInspectorNavigation(args: {
 	const write = (inspection: InspectionHistory) =>
 		history.replaceState({ ...history.state, inspection }, "");
 	function save() {
+		const previous = state();
+		// The first visit captures the Chronicle on demand. Until then there
+		// is no Inspector history entry for a scroll or toggle to update.
+		if (!args.route && !previous) return;
 		const reading = capture(viewport());
 		if (!reading) return;
 		positions.set(args.path, reading);
-		const previous = state();
 		if (previous)
 			write({ ...previous, ...(args.route ? { reading } : { returnPosition: reading }) });
 	}
 	function visit(target: InspectorTarget) {
-		save();
-		const previous = state();
-		const returnPosition = args.route ? (previous?.returnPosition ?? null) : capture(viewport());
+		if (args.route) save();
+		const returnPosition = args.route ? (state()?.returnPosition ?? null) : capture(viewport());
 		if (!args.route) write({ instanceId: args.instanceId, returnPosition });
 		const to = buildInspectorPath(args.instanceId, target);
 		navigate(to, {
@@ -143,7 +145,6 @@ export function createInspectorNavigation(args: {
 		const current = state();
 		if (args.route) {
 			restore(viewport(), current?.reading ?? positions.get(args.path));
-			document.getElementById("inspector-heading")?.focus({ preventScroll: true });
 		} else if (current?.reveal) {
 			args.reveal(current.reveal);
 		} else if (current) {

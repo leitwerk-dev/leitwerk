@@ -4,6 +4,7 @@ import type {
 	InspectionProduct,
 	PreparedTurnStart,
 	ProcessEvent,
+	ProcessQuestionRequest,
 	ProcessTurnAnnotation,
 	ProcessTurnRecord,
 	TurnStartKind,
@@ -83,6 +84,8 @@ export interface ExecutionInspectionTrace extends TurnReasoningDetailResponseBod
 	events: ProcessEvent[];
 	/** Applicable input, decision, and result evidence, including non-model executions. @internal */
 	annotations: ProcessTurnAnnotation[];
+	/** Answered and cancelled requests for this execution, independent of Chronicle pagination. @internal */
+	questionRequests: ProcessQuestionRequest[];
 	output: string | null;
 	messages: InspectionTraceMessage[];
 	target: InspectionTargetState | null;

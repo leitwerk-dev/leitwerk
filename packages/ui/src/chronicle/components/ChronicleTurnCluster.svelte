@@ -67,8 +67,11 @@ const compactResult = $derived(
 	),
 );
 const expanded = $derived(resultExpanded ?? !compressHistory);
+// Live frames rebuild the projection. Only reparse completed results when their text changes.
+const resultMarkdown = $derived(result?.markdown);
+const resultSummary = $derived(result?.resultSummary);
 const presentation = $derived(
-	result ? presentTurnResult(result.markdown, result.resultSummary) : null,
+	resultMarkdown !== undefined ? presentTurnResult(resultMarkdown, resultSummary) : null,
 );
 const resultHeadings = $derived(
 	presentation?.headings.filter((heading) => heading !== cluster.title) ?? [],

@@ -6,8 +6,9 @@ import type {
 	ProcessInputTarget,
 } from "@leitwerk-dev/domain";
 import { parseActorOrSystem, SYSTEM_ACTOR, serializeActor } from "@leitwerk-dev/domain";
-import { and, asc, eq, isNull, max } from "drizzle-orm";
+import { and, asc, eq, isNull, max, or, type SQL } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
+import { type HistoryWindow, historyWindow } from "./history-window.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
@@ -51,16 +52,12 @@ function rowToProcessInput(row: typeof s.processInputs.$inferSelect): ProcessInp
 
 /** @internal */
 export function createProcessInputRepo(db: LeitwerkDb) {
-	const list = (instanceId: string, unconsumed = false): ProcessInput[] =>
+	const pending = isNull(s.processInputs.consumedAt);
+	const list = (instanceId: string, filter?: SQL): ProcessInput[] =>
 		db
 			.select()
 			.from(s.processInputs)
-			.where(
-				and(
-					eq(s.processInputs.instanceId, instanceId),
-					unconsumed ? isNull(s.processInputs.consumedAt) : undefined,
-				),
-			)
+			.where(and(eq(s.processInputs.instanceId, instanceId), filter))
 			.orderBy(asc(s.processInputs.sequence))
 			.all()
 			.map(rowToProcessInput);
@@ -89,7 +86,12 @@ export function createProcessInputRepo(db: LeitwerkDb) {
 		/** @internal */
 		listByInstance: (instanceId: string) => list(instanceId),
 		/** @internal */
-		listUnconsumed: (instanceId: string) => list(instanceId, true),
+		listUnconsumed: (instanceId: string) => list(instanceId, pending),
+		/** Chronicle orders consumed inputs by receipt time. Keep all pending inputs. @internal */
+		listForTimeline(instanceId: string, window: HistoryWindow): ProcessInput[] {
+			const received = historyWindow(s.processInputs.receivedAt, window);
+			return list(instanceId, received && or(pending, received));
+		},
 
 		/** @internal */
 		markConsumed(id: string): boolean {

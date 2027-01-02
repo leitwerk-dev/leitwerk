@@ -10,15 +10,18 @@ import {
 } from "@leitwerk-dev/domain";
 import {
 	createDurableWsFrame,
+	createEphemeralWsFrame,
+	emptyCompactTurnSummary,
 	type PiSessionEntry,
 	type PrimaryPathSnapshot,
+	WS_PRIMARY_PATH_TYPES,
 } from "@leitwerk-dev/protocol";
 import type { ProcessActionModelPreview } from "@leitwerk-dev/protocol/http-contracts";
 import {
 	createCompactProcessDetailFixtureFactory,
 	createTestQuestionRequest,
 } from "@leitwerk-dev/test-support/fixtures";
-import { mount, unmount } from "svelte";
+import { mount, tick, unmount } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessDetailData } from "../lib/api.js";
@@ -102,9 +105,15 @@ import {
 	clearPendingProcessToastFocus,
 	queuePendingProcessToastFocus,
 } from "../lib/process-toast-focus.svelte.js";
-import { clearDetail, detailState, handleWsEvent } from "../lib/processes.svelte";
+import {
+	clearDetail,
+	detailState,
+	handleWsEvent,
+	refreshProcessDetail,
+} from "../lib/processes.svelte";
 import { emptyLaunchConfiguration } from "../lib/test-fixtures.js";
 import { dismissToast, handleToastFrame, openToast, toastStore } from "../lib/toasts.svelte.js";
+import ProcessDetailRoute from "../shell/ProcessDetailRoute.svelte";
 import ProcessDetailPage from "./ProcessDetailPage.svelte";
 
 const mountedApps: Array<ReturnType<typeof mount>> = [];
@@ -1703,6 +1712,7 @@ function installAnchorLayoutMetrics(
 			throw new Error(`Expected anchor layout element for ${anchorId}`);
 		}
 		installElementLayoutMetrics(element, layout);
+		FakeResizeObserver.triggerFor(element);
 	}
 }
 
@@ -1738,6 +1748,7 @@ async function scrollToCompactActionComposer(
 async function flushUi(): Promise<void> {
 	await Promise.resolve();
 	await Promise.resolve();
+	if (new URLSearchParams(window.location.search).has("inspect")) await vi.dynamicImportSettled();
 	for (let i = 0; i < 5; i += 1) {
 		if (vi.getTimerCount() > 0) {
 			vi.advanceTimersByTime(0);
@@ -1756,15 +1767,20 @@ async function flushUi(): Promise<void> {
 	for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
-async function mountSubjectWithCurrentMocks() {
+async function mountRoute(load: Promise<{ default: typeof ProcessDetailPage }>) {
 	const target = document.createElement("div");
 	document.body.appendChild(target);
-	const app = mount(ProcessDetailPage, {
+	const app = mount(ProcessDetailRoute, {
 		target,
-		props: { instanceId: "agt_1" },
+		props: { instanceId: "agt_1", load },
 	});
 	mountedApps.push(app);
+	await tick();
+	return { target, app };
+}
 
+async function mountSubjectWithCurrentMocks() {
+	const { target } = await mountRoute(Promise.resolve({ default: ProcessDetailPage }));
 	const viewport = target.querySelector<HTMLDivElement>('[data-role="chronicle-scroll"]');
 	if (!viewport) {
 		throw new Error("Expected chronicle viewport to be rendered");
@@ -1908,6 +1924,74 @@ afterEach(async () => {
 });
 
 describe("ProcessDetailPage", () => {
+	it("starts one snapshot before the workspace loads and preserves the newest live summary", async () => {
+		const page = Promise.withResolvers<{ default: typeof ProcessDetailPage }>();
+		const pending = Promise.withResolvers<ProcessDetailData>();
+		mockFetchProcessDetail.mockReset().mockReturnValueOnce(pending.promise);
+		const { target } = await mountRoute(page.promise);
+		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(1);
+		expect(target.querySelector('[data-page="process-detail"]')).toBeNull();
+
+		const summary = (sequence: number, text: string) =>
+			createEphemeralWsFrame({
+				type: WS_PRIMARY_PATH_TYPES.SUMMARY_UPDATED,
+				instanceId: "agt_1",
+				eventSequence: sequence,
+				payload: {
+					turnRecordId: "trn_live",
+					summary: {
+						...emptyCompactTurnSummary(),
+						throughEventSequence: sequence,
+						assistant: { text, thinking: "", lastUpdatedAt: "2026-01-01T00:02:00Z" },
+					},
+				},
+			});
+		const latest = summary(3, "Latest live answer");
+		handleWsEvent(latest);
+		handleWsEvent(summary(2, "Older live answer"));
+		pending.resolve(createLiveReasoningTransitionDetail());
+		await flushUi();
+		expect(get(detailState).data?.primaryPath.throughEventSequence).toBe(3);
+
+		const subscriber = vi.fn();
+		const stop = detailState.subscribe(subscriber);
+		subscriber.mockClear();
+		handleWsEvent(latest);
+		stop();
+		expect(subscriber).not.toHaveBeenCalled();
+
+		page.resolve({ default: ProcessDetailPage });
+		await flushUi();
+		expect(target.querySelector('[data-section="live-tail"]')?.textContent).toContain(
+			"Latest live answer",
+		);
+		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(1);
+		expect(mockFetchInspectionTrace).not.toHaveBeenCalled();
+	});
+
+	it("cancels the snapshot on exit even while the workspace is still loading", async () => {
+		const page = Promise.withResolvers<{ default: typeof ProcessDetailPage }>();
+		const pending = Promise.withResolvers<ProcessDetailData>();
+		mockFetchProcessDetail.mockReset().mockReturnValueOnce(pending.promise);
+		const { target, app } = await mountRoute(page.promise);
+		const signal = mockFetchProcessDetail.mock.calls[0][2] as AbortSignal;
+		expect(signal.aborted).toBe(false);
+		handleWsEvent(liveExecutionUpdate());
+		await vi.advanceTimersByTimeAsync(150);
+		await unmount(app);
+		mountedApps.splice(mountedApps.indexOf(app), 1);
+		expect(signal.aborted).toBe(true);
+
+		pending.resolve(createProcessDetail());
+		page.resolve({ default: ProcessDetailPage });
+		await refreshProcessDetail("agt_1");
+		await vi.advanceTimersByTimeAsync(2_000);
+		await flushUi();
+		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(1);
+		expect(get(detailState)).toMatchObject({ data: null, error: null, loading: false });
+		expect(target.querySelector('[data-page="process-detail"]')).toBeNull();
+	});
+
 	it("keeps a bounded streamed answer visible alongside preceding reasoning", async () => {
 		const detail = createLiveReasoningTransitionDetail();
 		const activeTurn = detail.primaryPath.turnState.activeTurn;
@@ -2097,7 +2181,11 @@ describe("ProcessDetailPage", () => {
 		const metrics = installViewportMetrics(viewport, { clientHeight: 500, scrollHeight: 1_000 });
 
 		await flushUi();
-		expect(mockFetchProcessDetail).toHaveBeenCalledWith("agt_1");
+		expect(mockFetchProcessDetail).toHaveBeenCalledWith(
+			"agt_1",
+			undefined,
+			expect.any(AbortSignal),
+		);
 		expect(metrics.getScrollTop()).toBe(500);
 
 		metrics.setScrollHeight(1_500);
@@ -2939,7 +3027,18 @@ describe("ProcessDetailPage", () => {
 		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(2);
 	});
 
-	it("retries the detail load when live-turn metadata arrives before the first detail response resolves", async () => {
+	function liveExecutionUpdate() {
+		return createDurableWsFrame({
+			type: "process.updated",
+			instanceId: "agt_1",
+			payload: {
+				process: { currentExecution: { kind: "worker_start", id: "tsr_live" } },
+				changedFields: ["currentExecution"],
+			},
+		});
+	}
+
+	it("finishes a slow initial snapshot and coalesces live-turn updates into one refresh", async () => {
 		const pendingInitialDetail = Promise.withResolvers<ProcessDetailData>();
 		let fetchCallCount = 0;
 		mockFetchProcessDetail.mockReset();
@@ -2954,24 +3053,48 @@ describe("ProcessDetailPage", () => {
 		const { target } = await mountSubjectWithCurrentMocks();
 		await flushUi();
 
-		handleWsEvent(
-			createDurableWsFrame({
-				type: "process.updated",
-				instanceId: "agt_1",
-				payload: {
-					process: { currentExecution: { kind: "worker_start", id: "tsr_live" } },
-					changedFields: ["currentExecution"],
-				},
-			}),
-		);
-		await vi.advanceTimersByTimeAsync(121);
+		const update = liveExecutionUpdate();
+		for (let i = 0; i < 10; i++) {
+			handleWsEvent(update);
+			await vi.advanceTimersByTimeAsync(60);
+		}
 		await flushUi();
+		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(1);
+		expect(mockFetchProcessDetail.mock.calls[0][2].aborted).toBe(false);
 
 		pendingInitialDetail.resolve(createPreStreamingActiveDetail());
 		await flushUi();
-		await flushUi();
+		await vi.advanceTimersByTimeAsync(2_000);
 
 		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(2);
+		expect(target.querySelector('[data-section="live-tail"]')).toBeTruthy();
+	});
+
+	it("retries a stalled initial load once without starving its replacement under live updates", async () => {
+		const initial = Promise.withResolvers<ProcessDetailData>();
+		const replacement = Promise.withResolvers<ProcessDetailData>();
+		mockFetchProcessDetail
+			.mockReset()
+			.mockReturnValueOnce(initial.promise)
+			.mockReturnValueOnce(replacement.promise)
+			.mockResolvedValue(createLiveReasoningTransitionDetail());
+		const { target } = await mountSubjectWithCurrentMocks();
+
+		for (let i = 0; i < 30; i++) {
+			handleWsEvent(liveExecutionUpdate());
+			await vi.advanceTimersByTimeAsync(150);
+		}
+		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(2);
+		expect(mockFetchProcessDetail.mock.calls[0][2].aborted).toBe(true);
+		expect(mockFetchProcessDetail.mock.calls[1][2].aborted).toBe(false);
+		initial.resolve(createPreStreamingActiveDetail());
+		await flushUi();
+		expect(get(detailState).data).toBeNull();
+
+		replacement.resolve(createLiveReasoningTransitionDetail());
+		await flushUi();
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(3);
 		expect(target.querySelector('[data-section="live-tail"]')).toBeTruthy();
 	});
 
@@ -3169,6 +3292,65 @@ describe("ProcessDetailPage", () => {
 		expect(recovery?.querySelector('[data-section="continue-unavailable"]')).toBeTruthy();
 		expect(queryRecoveryAction(target, "continue-failed-turn")).toBeNull();
 		expect(queryRecoveryAction(target, "retry-failed-turn")).toBeTruthy();
+	});
+
+	it("keeps a continuation draft and open retry history when earlier attempts arrive", async () => {
+		const detail = compactTestDetail(createContinuableFailedDetail());
+		const failed = detail.timeline.turns.find((turn) => turn.id === "trn_2");
+		if (!failed) throw new Error("Expected failed turn");
+		const page = (index: number) => {
+			const id = `trn_${index}`;
+			const timestamp = `2026-01-01T00:03:0${index}Z`;
+			return {
+				...detail,
+				timeline: {
+					...detail.timeline,
+					inputs: [],
+					history: { beforeTurnRecordId: index ? id : null },
+					turns: [
+						{
+							...failed,
+							id,
+							parentTurnRecordId: index ? `trn_${index - 1}` : null,
+							attemptNumber: index + 1,
+							createdAt: timestamp,
+							startedAt: timestamp,
+							endedAt: timestamp,
+						},
+					],
+				},
+			};
+		};
+		const { target } = await mountSubject(page(2));
+		await flushUi();
+		editContinuePrompt(target, "Resume after checking the deployment.");
+		target.querySelector<HTMLButtonElement>('[data-action="toggle-retry-options"]')?.click();
+		const loadEarlier = async (index: number) => {
+			mockFetchProcessDetail.mockResolvedValueOnce(page(index));
+			target.querySelector<HTMLButtonElement>(".history-loader button")?.click();
+			await flushUi();
+			expect(requireContinuePromptField(target).value).toBe(
+				"Resume after checking the deployment.",
+			);
+			expect(target.querySelector<HTMLElement>(".retry-options")?.hidden).toBe(false);
+		};
+		await loadEarlier(1);
+		const history = target.querySelector<HTMLDetailsElement>('[data-section="retry-history"]');
+		if (!history) throw new Error("Expected retry history");
+		expect(history.open).toBe(false);
+		history.open = true;
+		target.querySelector<HTMLButtonElement>('[data-section="repeated-turns"] button')?.click();
+		await flushUi();
+		expect(
+			target.querySelector('[data-rail-kind="turn"][data-turn-record-id="trn_1"]'),
+		).toBeTruthy();
+		await loadEarlier(0);
+		expect(
+			target.querySelector('[data-rail-kind="turn"][data-turn-record-id="trn_0"]'),
+		).toBeTruthy();
+		expect(
+			target.querySelector('[data-section="retry-history"][open] summary')?.textContent,
+		).toContain("2 earlier attempts");
 	});
 
 	it("keeps five historical failures collapsed until selected and allows closing selected history", async () => {
@@ -5011,6 +5193,36 @@ describe("ProcessDetailPage", () => {
 		expect(firstTurnResult?.textContent).toContain("Inspect the repo");
 	});
 
+	it("mounts historical result content only on first expansion and keeps it across collapses", async () => {
+		const detail = createActionRequiredDetailWithLeafOutcome();
+		detail.leafOutcomeSnapshots.unshift({
+			...detail.leafOutcomeSnapshots[0],
+			id: "los_plan",
+			leafEntryId: "assistant-plan",
+			turnRecordId: "trn_1",
+			anchoredAt: "2026-01-01T00:02:30Z",
+			fallbackMarkdown: "## Plan summary\n\nReady to implement.",
+		});
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		const plan = target.querySelector('[data-snapshot-id="los_plan"]');
+		const toggle = plan?.querySelector<HTMLButtonElement>(".chronicle-expand-button");
+		expect(plan?.textContent).toContain("Ready to implement.");
+		expect(plan?.querySelector(".chronicle-markdown")).toBeNull();
+		expect(target.querySelector('[data-snapshot-id="los_patch"] .chronicle-markdown')).toBeTruthy();
+
+		toggle?.click();
+		await flushUi();
+		const heading = plan?.querySelector(".chronicle-markdown h3");
+		expect(heading?.textContent).toBe("Plan summary");
+		toggle?.click();
+		await flushUi();
+		expect(plan?.querySelector(".leaf-outcome-summary")).toBeTruthy();
+		toggle?.click();
+		await flushUi();
+		expect(plan?.querySelector(".chronicle-markdown h3")).toBe(heading);
+	});
+
 	it("keeps leaf outcomes out of the rail and highlights the parent turn when a result scrolls into view", async () => {
 		const { target, viewport } = await mountSubject(createActionRequiredDetailWithLeafOutcome());
 		installViewportMetrics(viewport, { clientHeight: 900, scrollHeight: 3_000 });
@@ -5109,10 +5321,13 @@ describe("ProcessDetailPage", () => {
 		expect(firstTurnButton?.dataset.active).toBe("true");
 		expect(secondTurnButton?.dataset.active).toBe("false");
 
-		layouts["chronicle-turn-trn_2"].top = 1_000;
 		const querySelectorAllSpy = vi.spyOn(viewport, "querySelectorAll");
-		querySelectorAllSpy.mockClear();
+		viewport.scrollTop = 475;
+		viewport.dispatchEvent(new Event("scroll"));
+		await flushUi();
+		expect(querySelectorAllSpy).not.toHaveBeenCalled();
 
+		layouts["chronicle-turn-trn_2"].top = 1_000;
 		FakeMutationObserver.triggerAll();
 		FakeMutationObserver.triggerAll();
 		FakeResizeObserver.triggerAll();

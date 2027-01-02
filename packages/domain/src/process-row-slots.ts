@@ -27,8 +27,11 @@ export function getProcessStatusCategory(
 
 /** @internal */
 export function buildProcessRowSlot(
-	process: ProcessInstance,
-	projects: ReadonlyArray<ProcessProject>,
+	process: Pick<
+		ProcessInstance,
+		"id" | "processId" | "title" | "externalId" | "selectedTurnId" | "lifecycleStatus"
+	>,
+	projects: ReadonlyArray<Pick<ProcessProject, "externalId">>,
 ): ProcessRowSlot {
 	const externalLinkCount = projects.filter((p) => p.externalId !== null).length;
 

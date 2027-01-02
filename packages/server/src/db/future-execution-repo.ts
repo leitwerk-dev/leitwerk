@@ -11,19 +11,7 @@ import type {
 	ProcessSidebarInstance,
 	ProcessSidebarInstancesResponseBody,
 } from "@leitwerk-dev/protocol/http-contracts";
-import {
-	and,
-	asc,
-	count,
-	desc,
-	eq,
-	inArray,
-	lte,
-	or,
-	type SQL,
-	type SQLWrapper,
-	sql,
-} from "drizzle-orm";
+import { and, asc, count, eq, inArray, lte, or, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, now, sqliteLikePatterns } from "./repo-helpers.js";
@@ -61,14 +49,6 @@ export interface FutureExecutionOverviewQuery {
 export interface FutureExecutionOverviewPageQuery extends FutureExecutionOverviewQuery {
 	limit: number;
 	offset: number;
-}
-
-/** @internal */
-export interface FutureExecutionOverviewWindowQuery extends FutureExecutionOverviewQuery {
-	limit: number;
-	sortKey: "status" | "title" | "timeline";
-	sortDirection: "asc" | "desc";
-	launcherFallbackTitles: Readonly<Record<string, string>>;
 }
 
 /** @internal */
@@ -189,6 +169,28 @@ function scheduledLaunchTitle(
 		(select value from json_each(${JSON.stringify(launcherTitles)}) where key = ${launcherId}),
 		${fallback}
 	)`;
+}
+
+/** Sort scheduled launches alongside process instances before reading page payloads. @internal */
+export function scheduledLaunchOverviewKeys(
+	input: FutureExecutionOverviewQuery,
+	launcherFallbackTitles: Readonly<Record<string, string>>,
+) {
+	const { id, payloadJson, launcherId, processId, blockedReasonJson, nextRunAt } =
+		s.futureExecutions;
+	const title = scheduledLaunchTitle(
+		payloadJson,
+		launcherId,
+		launcherFallbackTitles,
+		sql`case when json_valid(${payloadJson}) then ${processId}
+			else coalesce(${launcherId}, ${processId}) end`,
+	);
+	const timeline =
+		input.status === "needs_attention"
+			? sql`json_extract(${blockedReasonJson}, '$.detectedAt')`
+			: nextRunAt;
+	return sql`select 'future' as kind, ${id} as id, ${title} as title, 2 as status, ${timeline} as timeline
+		from ${s.futureExecutions} where ${overviewWhere(input)}`;
 }
 
 // Replace an action's owner before counting or filtering, including when the action is blocked.
@@ -396,39 +398,14 @@ export function createFutureExecutionRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listOverviewWindow(input: FutureExecutionOverviewWindowQuery) {
-			const { payloadJson, launcherId, processId } = s.futureExecutions;
-			const title = scheduledLaunchTitle(
-				payloadJson,
-				launcherId,
-				input.launcherFallbackTitles,
-				sql`case when json_valid(${payloadJson}) then ${processId}
-					else coalesce(${launcherId}, ${processId}) end`,
-			);
-			const timeline =
-				input.status === "needs_attention"
-					? sql<string>`json_extract(${s.futureExecutions.blockedReasonJson}, '$.detectedAt')`
-					: s.futureExecutions.nextRunAt;
-			const primary = input.sortKey === "timeline" ? timeline : title;
+		listByIds(ids: string[]): FutureExecution[] {
+			if (ids.length === 0) return [];
 			return db
-				.select({ execution: s.futureExecutions, title, timeline })
+				.select()
 				.from(s.futureExecutions)
-				.where(overviewWhere(input))
-				.orderBy(
-					input.sortKey !== "status" && input.sortDirection === "desc"
-						? desc(primary)
-						: asc(primary),
-					asc(title),
-					asc(s.futureExecutions.id),
-				)
-				.limit(input.limit)
+				.where(inArray(s.futureExecutions.id, ids))
 				.all()
-				.map(({ execution, ...order }) => ({
-					...order,
-					kind: "future" as const,
-					status: 2,
-					value: rowToFutureExecution(execution),
-				}));
+				.map(rowToFutureExecution);
 		},
 
 		/** @internal */

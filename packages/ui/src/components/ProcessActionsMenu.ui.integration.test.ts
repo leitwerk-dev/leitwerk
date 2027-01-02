@@ -177,6 +177,23 @@ describe("ProcessActionsMenu", () => {
 			expect(onDeleted).toHaveBeenCalledOnce();
 		});
 
+		it("ignores deletion callbacks after leaving the page", async () => {
+			const pending = Promise.withResolvers<void>();
+			vi.mocked(deleteProcess).mockReturnValueOnce(pending.promise);
+			const onDeleted = vi.fn();
+			const { target, dispose } = mountSubject({ onDeleted });
+			openMenu(target);
+			await flush();
+			clickButtonByText(target, "Delete process");
+			await flush();
+			clickButtonByText(target, "Delete process");
+			expect(deleteProcess).toHaveBeenCalledWith("test-instance-id");
+			await dispose();
+			pending.resolve();
+			await flush();
+			expect(onDeleted).not.toHaveBeenCalled();
+		});
+
 		it("keeps the confirmation open when deletion fails", async () => {
 			vi.mocked(deleteProcess).mockRejectedValueOnce(new Error("Cleanup failed"));
 			const { target } = mountSubject({ lifecycleStatus: "completed" });
@@ -245,6 +262,24 @@ describe("ProcessActionsMenu", () => {
 			expect(setPendingRetryConfig).toHaveBeenCalledWith(defaultRetryConfig);
 			expect(buildCreateProcessPath).toHaveBeenCalledWith("test-launcher");
 			expect(navigate).toHaveBeenCalledWith("/processes/new?launcher=test-launcher");
+		});
+
+		it("finishes a confirmed abort without opening setup after leaving the page", async () => {
+			const pending = Promise.withResolvers<typeof defaultRetryConfig>();
+			vi.mocked(fetchProcessRetryConfig).mockReturnValueOnce(pending.promise);
+			const { target, dispose } = mountSubject();
+			openMenu(target);
+			await flush();
+			clickButtonByText(target, "Abort and retry as new process");
+			await flush();
+			clickButtonByText(target, "Abort and retry");
+			expect(fetchProcessRetryConfig).toHaveBeenCalledWith("test-instance-id");
+			await dispose();
+			pending.resolve(defaultRetryConfig);
+			await flush();
+			expect(postProcessAbort).toHaveBeenCalledWith("test-instance-id");
+			expect(setPendingRetryConfig).not.toHaveBeenCalled();
+			expect(navigate).not.toHaveBeenCalled();
 		});
 
 		it("loads retry config before aborting during abort and retry", async () => {
