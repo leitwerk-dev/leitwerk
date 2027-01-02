@@ -3,8 +3,8 @@
 import type { UiLauncherSummary } from "@leitwerk-dev/protocol/http-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	evaluateLauncherDraft,
 	fetchLauncherDefaults,
-	fetchLauncherModelConfigPreview,
 	fetchLauncherOptions,
 	fetchLaunchers,
 	fetchProcessSidebar,
@@ -121,13 +121,12 @@ vi.mock("../lib/api.js", () => ({
 	fetchLaunchers: vi.fn(),
 	fetchProcessSidebar: vi.fn().mockResolvedValue({ types: [] }),
 	fetchLauncherDefaults: vi.fn(),
-	fetchLauncherModelConfigPreview: vi.fn(),
+	evaluateLauncherDraft: vi.fn(),
 	fetchLauncherOptions: vi.fn(),
 	launchLauncher: vi.fn(),
 	fetchLaunchRun: vi.fn().mockResolvedValue({ status: "preparing", steps: [] }),
 	previewCronExpression: vi.fn(),
 	updateScheduledLaunch: vi.fn(),
-	validateLauncher: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("../lib/retry-config.svelte.js", () => ({
@@ -167,21 +166,24 @@ function resetDefaultMocks() {
 		},
 		modelConfig: {},
 	}));
-	vi.mocked(fetchLauncherModelConfigPreview).mockResolvedValue({
-		defaultModel: {
-			source: "catalog_default",
-			profile: launcherModelConfigSchema.availableProfiles[0],
-		},
-		turns: [
-			{
-				turnId: "draft_plan",
-				description: "Draft plan",
-				effective: {
-					source: "catalog_default",
-					profile: launcherModelConfigSchema.availableProfiles[0],
-				},
+	vi.mocked(evaluateLauncherDraft).mockResolvedValue({
+		errors: [],
+		preview: {
+			defaultModel: {
+				source: "catalog_default",
+				profile: launcherModelConfigSchema.availableProfiles[0],
 			},
-		],
+			turns: [
+				{
+					turnId: "draft_plan",
+					description: "Draft plan",
+					effective: {
+						source: "catalog_default",
+						profile: launcherModelConfigSchema.availableProfiles[0],
+					},
+				},
+			],
+		},
 	});
 	vi.mocked(fetchLauncherOptions).mockResolvedValue({});
 	vi.mocked(previewCronExpression).mockResolvedValue(new Date().toISOString());
@@ -511,21 +513,24 @@ describe("HomePage", () => {
 				modelConfig,
 			})
 			.mockReturnValue(null);
-		vi.mocked(fetchLauncherModelConfigPreview).mockResolvedValue({
-			defaultModel: {
-				source: defaultSource,
-				profile: launcherModelConfigSchema.availableProfiles[editing ? 0 : 1],
-			},
-			turns: [
-				{
-					turnId: "draft_plan",
-					description: "Draft plan",
-					effective: {
-						source: turnSource,
-						profile: launcherModelConfigSchema.availableProfiles[1],
-					},
+		vi.mocked(evaluateLauncherDraft).mockResolvedValue({
+			errors: [],
+			preview: {
+				defaultModel: {
+					source: defaultSource,
+					profile: launcherModelConfigSchema.availableProfiles[editing ? 0 : 1],
 				},
-			],
+				turns: [
+					{
+						turnId: "draft_plan",
+						description: "Draft plan",
+						effective: {
+							source: turnSource,
+							profile: launcherModelConfigSchema.availableProfiles[1],
+						},
+					},
+				],
+			},
 		});
 
 		const { target } = mountTest(HomePage, {});

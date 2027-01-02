@@ -3,6 +3,7 @@
 import type { ProcessInstance } from "@leitwerk-dev/domain";
 import type {
 	FutureLaunchSummary,
+	LauncherDraftResponseBody,
 	LauncherModelConfigDefaults,
 	LauncherModelConfigPreview,
 	ScheduleConfigInput,
@@ -10,15 +11,15 @@ import type {
 } from "@leitwerk-dev/protocol/http-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	evaluateLauncherDraft,
 	fetchLauncherDefaults,
-	fetchLauncherModelConfigPreview,
 	fetchLauncherOptions,
 	fetchLauncherReadiness,
 	fetchLauncherRecentValues,
+	fetchLaunchRun,
 	launchLauncher,
 	previewCronExpression,
 	updateScheduledLaunch,
-	validateLauncher,
 } from "../lib/api.js";
 import { deferLaunch } from "../test-support/launcher.js";
 import { mountTest, unmountTests } from "../test-support/mount.js";
@@ -86,46 +87,49 @@ function createRecentValuesLauncher() {
 	return launcher;
 }
 
-function createPreview(
+function createDraftResult(
 	overrides: Partial<LauncherModelConfigPreview> & {
 		draftPlanEffective?: LauncherModelConfigPreview["turns"][number]["effective"];
 		implementChangeEffective?: LauncherModelConfigPreview["turns"][number]["effective"];
 	} = {},
-): LauncherModelConfigPreview {
+): LauncherDraftResponseBody {
 	return {
-		defaultModel: overrides.defaultModel ?? {
-			source: "catalog_default",
-			profile: serverDefaultProfile,
+		errors: [],
+		preview: {
+			defaultModel: overrides.defaultModel ?? {
+				source: "catalog_default",
+				profile: serverDefaultProfile,
+			},
+			turns: [
+				{
+					turnId: "draft_plan",
+					description: "Draft plan",
+					effective:
+						overrides.draftPlanEffective ??
+						({ source: "process_config_turn", profile: localProfile } as const),
+				},
+				{
+					turnId: "implement_change",
+					description: "Implement change",
+					effective:
+						overrides.implementChangeEffective ??
+						({ source: "catalog_default", profile: serverDefaultProfile } as const),
+				},
+			],
 		},
-		turns: [
-			{
-				turnId: "draft_plan",
-				description: "Draft plan",
-				effective:
-					overrides.draftPlanEffective ??
-					({ source: "process_config_turn", profile: localProfile } as const),
-			},
-			{
-				turnId: "implement_change",
-				description: "Implement change",
-				effective:
-					overrides.implementChangeEffective ??
-					({ source: "catalog_default", profile: serverDefaultProfile } as const),
-			},
-		],
 	};
 }
 
 vi.mock("../lib/api.js", () => ({
 	fetchLauncherDefaults: vi.fn(),
-	fetchLauncherModelConfigPreview: vi.fn(),
+	evaluateLauncherDraft: vi.fn(),
 	fetchLauncherOptions: vi.fn(),
 	fetchLauncherRecentValues: vi.fn(),
+	fetchLaunchRun: vi.fn(),
 	fetchLauncherReadiness: vi.fn(),
 	launchLauncher: vi.fn(),
 	previewCronExpression: vi.fn(),
 	updateScheduledLaunch: vi.fn(),
-	validateLauncher: vi.fn(),
 }));
 
 const successfulLaunch = {
@@ -135,7 +139,6 @@ const successfulLaunch = {
 };
 
 function resetDefaultMocks() {
-	vi.mocked(validateLauncher).mockResolvedValue([]);
 	vi.mocked(fetchLauncherReadiness).mockReset().mockResolvedValue({ status: "ready", issues: [] });
 	vi.mocked(fetchLauncherDefaults).mockResolvedValue({
 		title: null,
@@ -144,7 +147,7 @@ function resetDefaultMocks() {
 		},
 		modelConfig: {},
 	});
-	vi.mocked(fetchLauncherModelConfigPreview).mockResolvedValue(createPreview());
+	vi.mocked(evaluateLauncherDraft).mockResolvedValue(createDraftResult());
 	vi.mocked(fetchLauncherOptions).mockResolvedValue({});
 	vi.mocked(fetchLauncherRecentValues).mockResolvedValue({});
 	vi.mocked(previewCronExpression).mockResolvedValue(new Date(2026, 3, 24, 18, 45).toISOString());
@@ -359,10 +362,13 @@ describe("GenericLauncher", () => {
 
 		const summary = await getModelSummary(target);
 
-		expect(vi.mocked(fetchLauncherModelConfigPreview)).toHaveBeenCalledWith(
+		expect(vi.mocked(evaluateLauncherDraft)).toHaveBeenCalledWith(
 			"test-launcher",
-			{ repoPath: "/tmp/default-repo" },
-			{},
+			expect.objectContaining({
+				launcherInput: { repoPath: "/tmp/default-repo" },
+				modelConfig: {},
+			}),
+			expect.any(AbortSignal),
 		);
 		expect(summary.dataset.summaryMode).toBe("recommended");
 		expect(summary.dataset.customizationMode).toBe("recommended");
@@ -556,6 +562,55 @@ describe("GenericLauncher", () => {
 		expect(titleInput.value).toBe("");
 	});
 
+	it("checks one draft after the latest dependent choices settle", async () => {
+		const launcher = createLauncher();
+		launcher.launchConfigSchema.fields = [
+			...launcher.launchConfigSchema.fields,
+			{ id: "branch", kind: "select", label: "Branch" },
+		];
+		const { target } = mountSubject({ launcher });
+		await flush();
+		const options = Promise.withResolvers<Awaited<ReturnType<typeof fetchLauncherOptions>>>();
+		vi.mocked(fetchLauncherOptions).mockClear().mockReturnValueOnce(options.promise);
+		vi.mocked(evaluateLauncherDraft).mockClear();
+		const repo = (await waitForSelector(
+			target,
+			"#test-launcher-form-repoPath",
+		)) as HTMLInputElement;
+		for (const value of ["a", "ab", "abc"]) {
+			setControlValue(repo, value);
+			await flush();
+		}
+		await vi.waitFor(() => expect(fetchLauncherOptions).toHaveBeenCalledOnce());
+		expect(evaluateLauncherDraft).not.toHaveBeenCalled();
+		options.resolve({ branch: [{ label: "Main", value: "main" }] });
+		await waitForValidation(target);
+		expect(evaluateLauncherDraft).toHaveBeenCalledOnce();
+		expect(vi.mocked(evaluateLauncherDraft).mock.lastCall?.[1].launcherInput).toMatchObject({
+			repoPath: "abc",
+		});
+		window.dispatchEvent(new Event("leitwerk:settings-changed"));
+		await waitForValidation(target);
+		expect(evaluateLauncherDraft).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps an unavailable override editable even when it prevents a model preview", async () => {
+		vi.mocked(evaluateLauncherDraft).mockResolvedValueOnce({
+			preview: null,
+			errors: [{ code: "invalid_model_config", message: "The saved model is missing" }],
+		});
+		const { target } = mountSubject({
+			initialModelConfig: { turnConfigs: { draft_plan: { modelProfileId: "removed" } } },
+		});
+		await flush();
+		const select = await getModelSelect(target, "draft_plan");
+		expect(select.value).toBe("removed");
+		expect(target.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+		setControlValue(select, "local_qwen");
+		await waitForValidation(target);
+		expect(target.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false);
+	});
+
 	it("defers dependent refreshes while typing in textarea fields until blur", async () => {
 		vi.mocked(fetchLauncherDefaults).mockResolvedValue({
 			title: null,
@@ -583,22 +638,22 @@ describe("GenericLauncher", () => {
 			target,
 			"#test-launcher-form-prompt",
 		)) as HTMLTextAreaElement;
-		expect(vi.mocked(fetchLauncherModelConfigPreview)).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(evaluateLauncherDraft)).toHaveBeenCalledTimes(1);
 
 		promptField.value = "Ship it";
 		promptField.dispatchEvent(new Event("input", { bubbles: true }));
 		await flush();
 
-		expect(vi.mocked(fetchLauncherModelConfigPreview)).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(evaluateLauncherDraft)).toHaveBeenCalledTimes(1);
 
 		promptField.dispatchEvent(new Event("blur"));
 		await flush();
 
-		expect(vi.mocked(fetchLauncherModelConfigPreview)).toHaveBeenCalledTimes(2);
-		expect(vi.mocked(fetchLauncherModelConfigPreview)).toHaveBeenLastCalledWith(
+		expect(vi.mocked(evaluateLauncherDraft)).toHaveBeenCalledTimes(2);
+		expect(vi.mocked(evaluateLauncherDraft)).toHaveBeenLastCalledWith(
 			"test-launcher",
-			{ prompt: "Ship it" },
-			{},
+			expect.objectContaining({ launcherInput: { prompt: "Ship it" }, modelConfig: {} }),
+			expect.any(AbortSignal),
 		);
 	});
 
@@ -637,7 +692,7 @@ describe("GenericLauncher", () => {
 			"Start with implementation.",
 		);
 		expect(target.querySelector('[aria-label="Draft plan model"]')).toBeNull();
-		expect(vi.mocked(validateLauncher).mock.calls.at(-1)?.[1]).toMatchObject({
+		expect(vi.mocked(evaluateLauncherDraft).mock.calls.at(-1)?.[1]).toMatchObject({
 			launcherInput: { skipDraft: true },
 		});
 		checkbox.click();
@@ -686,8 +741,8 @@ describe("GenericLauncher", () => {
 	});
 
 	it("preserves same-model step recommendations in the summary and full editor", async () => {
-		vi.mocked(fetchLauncherModelConfigPreview).mockResolvedValue(
-			createPreview({
+		vi.mocked(evaluateLauncherDraft).mockResolvedValue(
+			createDraftResult({
 				defaultModel: { source: "instance_default", profile: localProfile },
 				draftPlanEffective: { source: "process_config_turn", profile: localProfile },
 				implementChangeEffective: { source: "instance_default", profile: localProfile },
@@ -816,21 +871,24 @@ describe("GenericLauncher", () => {
 		expect(editor.dataset.overrideCount).toBe("1");
 		expect(defaultModelSelect.value).toBe("local_qwen");
 		expect(draftPlanSelect.value).toBe("claude_fast");
-		expect(vi.mocked(fetchLauncherModelConfigPreview)).toHaveBeenCalledWith(
+		expect(vi.mocked(evaluateLauncherDraft)).toHaveBeenCalledWith(
 			"test-launcher",
-			{ repoPath: "/tmp/default-repo" },
-			{
-				defaultModelProfileId: "local_qwen",
-				turnConfigs: { draft_plan: { modelProfileId: "claude_fast" } },
-			},
+			expect.objectContaining({
+				launcherInput: { repoPath: "/tmp/default-repo" },
+				modelConfig: {
+					defaultModelProfileId: "local_qwen",
+					turnConfigs: { draft_plan: { modelProfileId: "claude_fast" } },
+				},
+			}),
+			expect.any(AbortSignal),
 		);
 	});
 
 	it("lets the operator change the default model without opening per-step settings", async () => {
-		vi.mocked(fetchLauncherModelConfigPreview)
-			.mockResolvedValueOnce(createPreview())
+		vi.mocked(evaluateLauncherDraft)
+			.mockResolvedValueOnce(createDraftResult())
 			.mockResolvedValueOnce(
-				createPreview({
+				createDraftResult({
 					defaultModel: { source: "instance_default", profile: localProfile },
 					implementChangeEffective: { source: "instance_default", profile: localProfile },
 				}),
@@ -857,10 +915,13 @@ describe("GenericLauncher", () => {
 		expect(defaultModelGroup.dataset.modelState).toBe("custom");
 		expect(summary.textContent).toContain("local_qwen · 2 steps");
 		expect(target.querySelector('[aria-label="Draft plan model"]')).toBeNull();
-		expect(vi.mocked(fetchLauncherModelConfigPreview)).toHaveBeenLastCalledWith(
+		expect(vi.mocked(evaluateLauncherDraft)).toHaveBeenLastCalledWith(
 			"test-launcher",
-			{ repoPath: "/tmp/default-repo" },
-			{ defaultModelProfileId: "local_qwen" },
+			expect.objectContaining({
+				launcherInput: { repoPath: "/tmp/default-repo" },
+				modelConfig: { defaultModelProfileId: "local_qwen" },
+			}),
+			expect.any(AbortSignal),
 		);
 	});
 
@@ -896,19 +957,19 @@ describe("GenericLauncher", () => {
 	});
 
 	it("cancelling inline per-step editing restores the previous turn overrides", async () => {
-		vi.mocked(fetchLauncherModelConfigPreview)
+		vi.mocked(evaluateLauncherDraft)
 			.mockResolvedValueOnce(
-				createPreview({
+				createDraftResult({
 					draftPlanEffective: { source: "instance_turn_config", profile: localProfile },
 				}),
 			)
 			.mockResolvedValueOnce(
-				createPreview({
+				createDraftResult({
 					draftPlanEffective: { source: "instance_turn_config", profile: serverDefaultProfile },
 				}),
 			)
 			.mockResolvedValueOnce(
-				createPreview({
+				createDraftResult({
 					draftPlanEffective: { source: "instance_turn_config", profile: localProfile },
 				}),
 			);
@@ -1216,10 +1277,28 @@ describe("GenericLauncher", () => {
 		).toBeNull();
 	});
 
-	it("stores the submitted recent value even if the field changes before the launch resolves", async () => {
+	it.each([
+		"checklist",
+		"direct",
+	])("remembers the submitted values through %s acceptance and keeps later edits", async (mode) => {
 		const launcher = createRecentValuesLauncher();
-		const accept = deferLaunch(successfulLaunch);
-		const firstMount = mountSubject({ launcher });
+		const drafts = createLauncherDrafts();
+		const accept = deferLaunch(
+			mode === "checklist" ? { kind: "launch_started", launchRunId: "run-1" } : successfulLaunch,
+		);
+		vi.mocked(fetchLaunchRun).mockResolvedValue({
+			id: "run-1",
+			launcherId: launcher.id,
+			origin: "ui",
+			instanceId: "proc_1",
+			status: "completed",
+			steps: [],
+			createdAt: "2026-01-01T00:00:00Z",
+			updatedAt: "2026-01-01T00:01:00Z",
+			completedAt: "2026-01-01T00:01:00Z",
+			revision: 1,
+		});
+		const firstMount = mountSubject({ launcher, drafts });
 		await flush();
 
 		const repoInput = (await waitForSelector(
@@ -1240,6 +1319,8 @@ describe("GenericLauncher", () => {
 
 		accept();
 		await flush();
+		expect(firstMount.onLaunched).toHaveBeenCalledWith("proc_1");
+		expect(drafts.get(launcher.id)?.fields.repoPath).toBe("/tmp/edited-after-submit");
 		await firstMount.dispose();
 
 		const secondMount = mountSubject({ launcher });
@@ -1604,7 +1685,7 @@ describe("launcher validation while editing", () => {
 			},
 		});
 		await flush();
-		expect(vi.mocked(validateLauncher).mock.lastCall?.[1]).toMatchObject({
+		expect(vi.mocked(evaluateLauncherDraft).mock.lastCall?.[1]).toMatchObject({
 			futureExecutionId: "scheduled-launch",
 		});
 	});
@@ -1625,11 +1706,13 @@ describe("launcher validation while editing", () => {
 	}
 
 	it("keeps untouched errors quiet, validates typing, preserves unrelated errors and gates submission", async () => {
-		vi.mocked(validateLauncher).mockImplementation(async (_id, request) =>
-			request.launcherInput.repoPath === "/valid"
-				? []
-				: [{ code: "required", fieldId: "repoPath", message: "repoPath is required" }],
-		);
+		vi.mocked(evaluateLauncherDraft).mockImplementation(async (_id, request) => ({
+			...createDraftResult(),
+			errors:
+				request.launcherInput.repoPath === "/valid"
+					? []
+					: [{ code: "required", fieldId: "repoPath", message: "repoPath is required" }],
+		}));
 		const { target } = mountSubject({ initialValues: { repoPath: "" } });
 		await flush();
 		expect(button(target).disabled).toBe(true);
@@ -1670,54 +1753,59 @@ describe("launcher validation while editing", () => {
 			launcher: createLauncher({ fields: [{ id: "prompt", label: "Prompt", kind: "textarea" }] }),
 		});
 		await flush();
-		vi.mocked(validateLauncher).mockClear();
+		vi.mocked(evaluateLauncherDraft).mockClear();
 		const prompt = required(target.querySelector("textarea"));
 		prompt.focus();
 		edit(prompt, "one");
 		await flush();
 		edit(prompt, "two");
 		await flush();
-		expect(validateLauncher).not.toHaveBeenCalled();
+		expect(evaluateLauncherDraft).not.toHaveBeenCalled();
 		await waitForValidation(target);
-		expect(validateLauncher).toHaveBeenCalledOnce();
-		expect(vi.mocked(validateLauncher).mock.lastCall?.[1].launcherInput).toEqual({ prompt: "two" });
+		expect(evaluateLauncherDraft).toHaveBeenCalledOnce();
+		expect(vi.mocked(evaluateLauncherDraft).mock.lastCall?.[1].launcherInput).toEqual({
+			prompt: "two",
+		});
 		expect(document.activeElement).toBe(prompt);
 	});
 
 	it("ignores obsolete responses, flushes on blur and aborts validation on unmount", async () => {
-		const older = Promise.withResolvers<Awaited<ReturnType<typeof validateLauncher>>>();
-		const newer = Promise.withResolvers<Awaited<ReturnType<typeof validateLauncher>>>();
-		vi.mocked(validateLauncher)
+		const older = Promise.withResolvers<Awaited<ReturnType<typeof evaluateLauncherDraft>>>();
+		const newer = Promise.withResolvers<Awaited<ReturnType<typeof evaluateLauncherDraft>>>();
+		vi.mocked(evaluateLauncherDraft)
 			.mockReturnValueOnce(older.promise)
 			.mockReturnValueOnce(newer.promise);
 		const { target, dispose } = mountSubject();
 		await flush();
-		const olderSignal = required(vi.mocked(validateLauncher).mock.calls[0]?.[2]);
+		const olderSignal = required(vi.mocked(evaluateLauncherDraft).mock.calls[0]?.[2]);
 		edit(input(target), "new draft");
 		input(target).dispatchEvent(new FocusEvent("blur"));
 		await flush();
 		expect(olderSignal.aborted).toBe(true);
-		older.resolve([]);
+		older.resolve(createDraftResult());
 		await flush();
 		expect(button(target).disabled).toBe(true);
-		newer.resolve([{ code: "custom", fieldId: "repoPath", message: "Unavailable repository" }]);
+		newer.resolve({
+			errors: [{ code: "custom", fieldId: "repoPath", message: "Unavailable repository" }],
+			preview: null,
+		});
 		await flush();
 		expect(target.textContent).toContain("Unavailable repository");
 		expect(button(target).disabled).toBe(true);
 
-		const pending = Promise.withResolvers<Awaited<ReturnType<typeof validateLauncher>>>();
-		vi.mocked(validateLauncher).mockReturnValueOnce(pending.promise);
+		const pending = Promise.withResolvers<Awaited<ReturnType<typeof evaluateLauncherDraft>>>();
+		vi.mocked(evaluateLauncherDraft).mockReturnValueOnce(pending.promise);
 		edit(input(target), "last draft");
 		input(target).dispatchEvent(new FocusEvent("blur"));
 		await flush();
-		const signal = required(vi.mocked(validateLauncher).mock.lastCall?.[2]);
+		const signal = required(vi.mocked(evaluateLauncherDraft).mock.lastCall?.[2]);
 		await dispose();
 		expect(signal.aborted).toBe(true);
-		pending.resolve([]);
+		pending.resolve(createDraftResult());
 	});
 
 	it("keeps values on validation failure and enables launch after Retry succeeds", async () => {
-		vi.mocked(validateLauncher).mockRejectedValueOnce(new Error("Validation is unavailable"));
+		vi.mocked(evaluateLauncherDraft).mockRejectedValueOnce(new Error("Validation is unavailable"));
 		const { target } = mountSubject({ initialValues: { repoPath: "/saved-draft" } });
 		await flush();
 		expect(button(target).disabled).toBe(true);
@@ -1733,9 +1821,16 @@ describe("launcher validation while editing", () => {
 	});
 
 	it("shows unknown field errors at form level instead of hiding launch blockers", async () => {
-		vi.mocked(validateLauncher).mockResolvedValue([
-			{ code: "custom", fieldId: "missing-control", message: "Repository settings need attention" },
-		]);
+		vi.mocked(evaluateLauncherDraft).mockResolvedValue({
+			preview: null,
+			errors: [
+				{
+					code: "custom",
+					fieldId: "missing-control",
+					message: "Repository settings need attention",
+				},
+			],
+		});
 		const { target } = mountSubject();
 		await flush();
 		expect(target.querySelector(".form-error-banner")?.textContent).toContain(
@@ -1746,11 +1841,12 @@ describe("launcher validation while editing", () => {
 
 	it("marks checkbox groups invalid and validates the updated selection", async () => {
 		vi.mocked(fetchLauncherOptions).mockResolvedValue({ groups: [{ value: "one", label: "One" }] });
-		vi.mocked(validateLauncher).mockImplementation(async (_id, request) =>
-			request.launcherInput.groups
+		vi.mocked(evaluateLauncherDraft).mockImplementation(async (_id, request) => ({
+			...createDraftResult(),
+			errors: request.launcherInput.groups
 				? []
 				: [{ code: "required", fieldId: "groups", message: "groups is required" }],
-		);
+		}));
 		const { target } = mountSubject({
 			launcher: createLauncher({
 				fields: [{ id: "groups", label: "Groups", kind: "select", multiple: true, required: true }],
@@ -1772,13 +1868,15 @@ describe("launcher validation while editing", () => {
 	});
 
 	it("places model and schedule errors next to their controls", async () => {
-		vi.mocked(validateLauncher).mockImplementation(async (_id, request) =>
-			request.schedule.mode === "cron"
-				? [{ code: "invalid_schedule", message: "Enter a valid cron expression" }]
-				: request.modelConfig.defaultModelProfileId
-					? [{ code: "invalid_model_config", message: "This model is unavailable" }]
-					: [],
-		);
+		vi.mocked(evaluateLauncherDraft).mockImplementation(async (_id, request) => ({
+			...createDraftResult(),
+			errors:
+				request.schedule.mode === "cron"
+					? [{ code: "invalid_schedule", message: "Enter a valid cron expression" }]
+					: request.modelConfig.defaultModelProfileId
+						? [{ code: "invalid_model_config", message: "This model is unavailable" }]
+						: [],
+		}));
 		const { target } = mountSubject();
 		await flush();
 		const model = required(target.querySelector<HTMLSelectElement>(".model-config-default-select"));

@@ -21,14 +21,12 @@ import type {
 	InstalledSkillCatalogDetail,
 	InstalledSkillCatalogDetailResponseBody,
 	LauncherDefaultsResponseBody,
+	LauncherDraftResponseBody,
 	LauncherModelConfigDefaults,
-	LauncherModelConfigPreview,
-	LauncherModelConfigPreviewResponseBody,
 	LauncherMutationResponseBody,
 	LauncherOptionsResponseBody,
 	LauncherRecentValuesResponseBody,
 	LaunchersResponseBody,
-	LauncherValidationResponseBody,
 	LaunchRunResponseBody,
 	ModelProviderOptionsResponseBody,
 	ProcessActionModelPreview,
@@ -467,21 +465,7 @@ export async function fetchLauncherOptions(
 	return body.options;
 }
 
-export async function fetchLauncherModelConfigPreview(
-	launcherId: string,
-	launcherInput: Record<string, unknown>,
-	modelConfig: LauncherModelConfigDefaults = {},
-): Promise<LauncherModelConfigPreview> {
-	const body = await requestStatusJson<LauncherModelConfigPreviewResponseBody>(
-		`/api/launchers/${encodeURIComponent(launcherId)}/model-config-preview`,
-		"Couldn't refresh the model preview",
-		"Malformed launcher model preview response",
-		jsonRequestInit("POST", { launcherInput, modelConfig }),
-	);
-	return body.preview;
-}
-
-export async function validateLauncher(
+export async function evaluateLauncherDraft(
 	launcherId: string,
 	request: {
 		title: string | null;
@@ -492,25 +476,29 @@ export async function validateLauncher(
 		futureExecutionId?: string;
 	},
 	signal?: AbortSignal,
-): Promise<readonly LauncherValidationError[]> {
+): Promise<LauncherDraftResponseBody> {
 	const { futureExecutionId, ...launchRequest } = request;
 	const query = futureExecutionId
 		? `?futureExecutionId=${encodeURIComponent(futureExecutionId)}`
 		: "";
-	const body = await requestJson<LauncherValidationResponseBody>({
-		path: `/api/launchers/${encodeURIComponent(launcherId)}/validate${query}`,
+	const body = await requestJson<LauncherDraftResponseBody>({
+		path: `/api/launchers/${encodeURIComponent(launcherId)}/draft${query}`,
 		init: { ...jsonRequestInit("POST", launchRequest), signal },
-		malformed: "Malformed launcher validation response",
+		malformed: "Malformed launcher draft response",
 		onError: (response, body) => {
 			const errors = readLauncherValidationErrors(body);
-			if (response.status === 400 && errors.length > 0) return { errors };
+			if (response.status === 400 && errors.length > 0) return { errors, preview: null };
 			throw new Error(readErrorMessage(body) ?? "Couldn't validate the launch values. Try again.");
 		},
 	});
-	if (!Array.isArray(body.errors) || !body.errors.every(isLauncherValidationError)) {
-		throw new Error("Malformed launcher validation response");
+	if (
+		!Array.isArray(body.errors) ||
+		!body.errors.every(isLauncherValidationError) ||
+		(body.preview !== null && (!body.preview?.defaultModel || !Array.isArray(body.preview?.turns)))
+	) {
+		throw new Error("Malformed launcher draft response");
 	}
-	return body.errors;
+	return body;
 }
 
 type LauncherError = Extract<LauncherSubmitResult, { kind: "failure" | "validation_error" }>;

@@ -13,19 +13,17 @@ import type {
 	LauncherReadiness,
 	LauncherValidationError,
 } from "@leitwerk-dev/protocol/launcher-contract";
-import { onDestroy } from "svelte";
 import ModelPolicyDetails from "../chronicle/components/ModelPolicyDetails.svelte";
 import ModelProfileOptions from "../chronicle/components/ModelProfileOptions.svelte";
 import {
+	evaluateLauncherDraft,
 	fetchLauncherDefaults,
-	fetchLauncherModelConfigPreview,
 	fetchLauncherOptions,
 	fetchLauncherReadiness,
 	fetchLauncherRecentValues,
 	launchLauncher,
 	previewCronExpression,
 	updateScheduledLaunch,
-	validateLauncher,
 } from "../lib/api.js";
 import { getBrowserStorage } from "../lib/browser-storage.js";
 import { formatLocalDateTime24Hour, formatUtcDateTime24Hour } from "../lib/format.js";
@@ -118,20 +116,22 @@ let modelConfigPreview = $state<LauncherModelConfigPreview | null>(null);
 let recommendedDefaultModelPreview = $state<LauncherModelConfigPreview["defaultModel"] | null>(
 	null,
 );
-const modelPreviewRequest = new LatestRequest("We couldn't refresh the model preview");
 let readiness = $state<LauncherReadiness | null>(null);
 const readinessRequest = new LatestRequest("Couldn't check configuration", false, true);
 const readinessError = $derived(readinessRequest.error !== null);
+let settingsRevision = $state(0);
 let readinessRevision = $state(0);
 const readinessKey = $derived(
-	JSON.stringify({ launcherId: launcher.id, input: buildLaunchInput() }),
+	JSON.stringify({ launcherId: launcher.id, input: buildLaunchInput(), settingsRevision }),
 );
 const readinessPending = $derived(
-	Boolean(launcher.readiness) && readinessRequest.key !== readinessKey,
+	Boolean(launcher.readiness) &&
+		(readinessRequest.loading || readinessRequest.key !== readinessKey),
 );
 
 $effect(() => {
-	if (!launcher.readiness || defaultsRequest.loading) return;
+	if (!launcher.readiness || defaultsRequest.loading || pendingOptions || optionsRequest.loading)
+		return;
 	const key = readinessKey;
 	readinessRevision;
 	const input = buildLaunchInput();
@@ -141,13 +141,12 @@ $effect(() => {
 			const result = await fetchLauncherReadiness(launcher.id, input);
 			if (isCurrent()) readiness = result;
 		},
-		150,
+		hasSelectableFields() ? 0 : 150,
 	);
 });
 
 const submission = new LatestRequest("We couldn't start this process");
-onDestroy(() => submission.invalidate());
-let activeLaunchRunId = $state<string | null>(null);
+let activeLaunch = $state.raw<{ id: string; input: Record<string, unknown> } | null>(null);
 let submitSuccess = $state<string | null>(null);
 let formErrors = $state<string[]>([]);
 let fieldErrors = $state<Record<string, string[]>>({});
@@ -156,7 +155,6 @@ let revealedFields = $state<Record<string, boolean>>({});
 let revealAllErrors = $state(false);
 const validationCheck = new LatestRequest("Couldn't validate the launch values. Try again.");
 let validationRevision = $state(0);
-let settingsRevision = $state(0);
 let validationDelay = 0;
 let scheduleMode = $state<ScheduleConfigInput["mode"]>("now");
 let scheduledAt = $state(localScheduleDateTime());
@@ -195,12 +193,9 @@ function discardDraft() {
 $effect(() =>
 	onSettingsChanged(() => {
 		settingsRevision += 1;
-		void loadModelConfigPreview(fieldInputValues, buildLaunchModelConfig());
 	}, true),
 );
-let deferredDependentRefreshValues = $state.raw<Record<string, LauncherFieldInputValue> | null>(
-	null,
-);
+let pendingOptions = $state.raw<Record<string, LauncherFieldInputValue> | null>(null);
 
 const launcherSkills = $derived(launcher.skills ?? []);
 const recentValueFields = $derived(
@@ -258,6 +253,14 @@ const modelSummaryView = $derived(
 		hasCustomizations: modelCustomizationState.hasCustomizations,
 	}),
 );
+// A rejected override can prevent projection. The declared controls still let the
+// operator correct it without losing any other turn selections.
+const editableTurns = $derived.by(() => {
+	const previews = new Map(modelSummaryView.turns.map((turn) => [turn.turnId, turn]));
+	return (launcher.modelConfigSchema?.llmTurns ?? [])
+		.filter(({ turnId }) => !inactiveSteps.has(turnId))
+		.map(({ turnId, description }) => ({ turnId, label: description, ...previews.get(turnId) }));
+});
 const recommendedDefaultModelProfile = $derived(
 	recommendedDefaultModelPreview?.profile ??
 		(defaultModelProfileId.trim() === ""
@@ -309,7 +312,7 @@ const validationKey = $derived(
 const validationPending = $derived(
 	defaultsRequest.loading ||
 		optionsRequest.loading ||
-		deferredDependentRefreshValues !== null ||
+		pendingOptions !== null ||
 		validationCheck.loading ||
 		validationCheck.key !== validationKey,
 );
@@ -318,7 +321,7 @@ const submitDisabled = $derived(
 		readinessPending ||
 		readinessError ||
 		(Boolean(launcher.readiness) && readiness?.status !== "ready") ||
-		activeLaunchRunId !== null ||
+		activeLaunch !== null ||
 		validationPending ||
 		validationCheck.error !== null ||
 		fieldErrorCount > 0 ||
@@ -326,10 +329,10 @@ const submitDisabled = $derived(
 );
 const invalidFields = $derived(validationFields.filter((field) => fieldErrors[field.id]?.length));
 const modelSummary = $derived(
-	modelPreviewRequest.error
-		? "Preview unavailable"
-		: modelPreviewRequest.loading
-			? "Checking models…"
+	validationPending
+		? "Checking models…"
+		: validationCheck.error || !modelConfigPreview
+			? "Preview unavailable"
 			: summarizeLauncherModels(modelSummaryView.turns) ||
 				defaultModelDisplayLine.modelName ||
 				"Automatic",
@@ -410,7 +413,7 @@ function touchField(fieldId: string, delay = 0) {
 
 function blurField(fieldId: string) {
 	touchField(fieldId);
-	flushDeferredDependentRefresh();
+	flushOptions();
 	if (validationCheck.key !== validationKey) validationRevision += 1;
 	else revealedFields = { ...revealedFields, [fieldId]: true };
 }
@@ -424,10 +427,10 @@ function retryValidation() {
 $effect(() => {
 	// Settle dependent choices before enabling the launch and correction buttons.
 	// Starting an options request on blur would remove the button between press and click.
-	if (deferredDependentRefreshValues) {
+	if (pendingOptions) {
 		const timer = setTimeout(() => {
 			validationDelay = 0;
-			flushDeferredDependentRefresh();
+			flushOptions();
 		}, validationDelay);
 		return () => clearTimeout(timer);
 	}
@@ -439,8 +442,13 @@ $effect(() => {
 	return validationCheck.schedule(
 		key,
 		async (isCurrent, signal) => {
-			const errors = await validateLauncher(launcherId, request, signal);
-			if (isCurrent() && key === validationKey) applyValidationErrors(errors);
+			const { errors, preview } = await evaluateLauncherDraft(launcherId, request, signal);
+			if (!isCurrent() || key !== validationKey) return;
+			applyValidationErrors(errors);
+			modelConfigPreview = preview;
+			if (!request.modelConfig.defaultModelProfileId) {
+				recommendedDefaultModelPreview = preview?.defaultModel ?? null;
+			}
 		},
 		validationDelay,
 	);
@@ -488,19 +496,11 @@ function hasModelConfigFields(): boolean {
 	return (launcher.modelConfigSchema?.llmTurns.length ?? 0) > 0;
 }
 
-function clearDeferredDependentRefresh() {
-	deferredDependentRefreshValues = null;
-}
-
-function flushDeferredDependentRefresh() {
-	if (!deferredDependentRefreshValues) return;
-	const pendingValues = deferredDependentRefreshValues;
-	clearDeferredDependentRefresh();
-	refreshDependentLauncherState(pendingValues);
-}
-
-function getFieldDependentRefreshMode(field: LauncherFieldDefinition): "immediate" | "deferred" {
-	return field.kind === "textarea" ? "deferred" : "immediate";
+function flushOptions() {
+	if (!pendingOptions) return;
+	const pendingValues = pendingOptions;
+	pendingOptions = null;
+	void loadOptions(pendingValues);
 }
 
 function createDefaultModelProfileId(modelConfig: LauncherModelConfigDefaults): string {
@@ -663,32 +663,6 @@ function getRememberedRecentValues(field: LauncherFieldDefinition): readonly str
 	return recentFieldValuesById[field.id] ?? [];
 }
 
-async function loadModelConfigPreview(
-	values: Record<string, LauncherFieldInputValue>,
-	previewModelConfig: LauncherModelConfigDefaults,
-) {
-	if (!hasModelConfigFields()) {
-		modelConfigPreview = null;
-		recommendedDefaultModelPreview = null;
-		modelPreviewRequest.loading = false;
-		modelPreviewRequest.error = null;
-		return;
-	}
-
-	return modelPreviewRequest.run(async (isCurrent) => {
-		const nextPreview = await fetchLauncherModelConfigPreview(
-			launcher.id,
-			buildLaunchInputFromValues(values),
-			previewModelConfig,
-		);
-		if (!isCurrent()) return;
-		modelConfigPreview = nextPreview;
-		if ((previewModelConfig.defaultModelProfileId ?? "").trim() === "") {
-			recommendedDefaultModelPreview = nextPreview.defaultModel;
-		}
-	}, modelConfigPreview === null);
-}
-
 async function loadOptions(values: Record<string, LauncherFieldInputValue>) {
 	if (!hasSelectableFields()) {
 		fieldOptionsById = {};
@@ -713,33 +687,15 @@ async function loadOptions(values: Record<string, LauncherFieldInputValue>) {
 			options,
 			launcherSelections,
 		);
-		const changed = JSON.stringify(reconciled.values) !== JSON.stringify(fieldInputValues);
 		fieldInputValues = reconciled.values;
 		launcherSelections = reconciled.selections;
-		if (changed) void loadModelConfigPreview(fieldInputValues, buildLaunchModelConfig());
 	});
-}
-
-function refreshDependentLauncherState(values: Record<string, LauncherFieldInputValue>) {
-	void loadOptions(values);
-	void loadModelConfigPreview(values, buildLaunchModelConfig());
-}
-
-function scheduleDependentLauncherRefresh(
-	values: Record<string, LauncherFieldInputValue>,
-	mode: "immediate" | "deferred",
-) {
-	if (mode === "immediate") {
-		clearDeferredDependentRefresh();
-		refreshDependentLauncherState(values);
-		return;
-	}
-	deferredDependentRefreshValues = values;
 }
 
 async function loadDefaults() {
 	initialDraft = null;
-	clearDeferredDependentRefresh();
+	pendingOptions = null;
+	optionsRequest.invalidate();
 	optionsRequest.loading = false;
 	validationCheck.key = null;
 	validationCheck.error = null;
@@ -751,7 +707,6 @@ async function loadDefaults() {
 	fieldErrors = {};
 	defaultsWarnings = [];
 	optionsRequest.error = null;
-	modelPreviewRequest.error = null;
 	clearSubmissionState();
 	titleInputValue = "";
 	selectedSkillIds = [];
@@ -761,7 +716,7 @@ async function loadDefaults() {
 	launcherSelections = {};
 	recentFieldValuesById = loadRecentFieldValuesFromStorage();
 	modelConfigPreview = null;
-	modelPreviewRequest.loading = false;
+	recommendedDefaultModelPreview = null;
 	defaultModelProfileId = "";
 	turnModelProfileIds = createTurnModelProfileIds({});
 	advancedModelConfigOpen = false;
@@ -789,8 +744,9 @@ async function loadDefaults() {
 		titleInputValue = mergedTitle;
 		selectedSkillIds = [...(saved?.skillIds ?? relaunchDraft?.skillIds ?? initialSkillIds ?? [])];
 		fieldInputValues = nextValues;
-		recentFieldValuesById = await loadRecentFieldValues();
+		const recentValues = await loadRecentFieldValues();
 		if (!isCurrent()) return;
+		recentFieldValuesById = recentValues;
 		defaultModelProfileId =
 			saved?.defaultModelProfileId ?? createDefaultModelProfileId(mergedModelConfig);
 		turnModelProfileIds = createTurnModelProfileIds(mergedModelConfig, saved?.turnModelProfileIds);
@@ -804,7 +760,6 @@ async function loadDefaults() {
 		cronExpression =
 			saved?.cronExpression ??
 			(initialSchedule?.mode === "cron" ? (initialSchedule.cronExpression ?? "") : "");
-		void loadModelConfigPreview(nextValues, buildLaunchModelConfig());
 		await loadOptions(nextValues);
 		if (isCurrent() && drafts)
 			initialDraft = { key: JSON.stringify(draft), saved: drafts.get(launcher.id) };
@@ -822,10 +777,12 @@ $effect(() => {
 	editingFutureLaunch?.id;
 	void loadDefaults();
 	return () => {
-		clearDeferredDependentRefresh();
+		pendingOptions = null;
 		defaultsRequest.invalidate();
 		optionsRequest.invalidate();
-		modelPreviewRequest.invalidate();
+		submission.invalidate();
+		submission.loading = false;
+		activeLaunch = null;
 	};
 });
 
@@ -889,7 +846,7 @@ function getSelectionDetails(field: LauncherFieldDefinition): Record<string, str
 function setFieldValue(
 	field: LauncherFieldDefinition,
 	value: LauncherFieldInputValue,
-	options: { dependentRefresh?: "immediate" | "deferred" } = {},
+	source: "field" | "recent" = "field",
 ) {
 	const changed = changeLauncherSelection(
 		launcher.launchConfigSchema.fields,
@@ -907,22 +864,19 @@ function setFieldValue(
 		touchField(id);
 	}
 	fieldInputValues = nextValues;
-	touchField(
-		field.id,
-		field.kind === "text" || field.kind === "textarea" || field.kind === "number" ? 300 : 0,
-	);
+	const typing = source === "field" && ["text", "textarea", "number"].includes(field.kind);
+	touchField(field.id, typing ? 300 : 0);
 	submission.error = null;
-	scheduleDependentLauncherRefresh(
-		nextValues,
-		options.dependentRefresh ?? getFieldDependentRefreshMode(field),
-	);
+	if (!hasSelectableFields()) return;
+	optionsRequest.invalidate();
+	pendingOptions = nextValues;
+	if (!typing) flushOptions();
 }
 
 function refreshEditedModelConfig() {
 	touchField("model-config");
 	submission.error = null;
-	clearDeferredDependentRefresh();
-	void loadModelConfigPreview(fieldInputValues, buildLaunchModelConfig());
+	flushOptions();
 }
 
 function setDefaultModelProfileValue(value: string) {
@@ -1048,12 +1002,13 @@ async function handleSubmit(event: SubmitEvent) {
 		}
 		return;
 	}
-	clearDeferredDependentRefresh();
+	pendingOptions = null;
 	submitSuccess = null;
 	return submission.run(async (isCurrent) => {
 		const id = launcher.id;
 		const store = drafts;
 		const submitted = store?.get(id);
+		const submittedKey = validationKey;
 		const { title, launcherInput, modelConfig, schedule, skillIds } = validationRequest;
 		const submit = editingFutureLaunch ? updateScheduledLaunch : launchLauncher;
 		const result = await submit(
@@ -1069,14 +1024,14 @@ async function handleSubmit(event: SubmitEvent) {
 			return;
 		}
 		if (result.kind === "validation_error") {
-			if (isCurrent()) applyValidationErrors(result.errors, true);
+			if (isCurrent() && validationKey === submittedKey) applyValidationErrors(result.errors, true);
 			return;
 		}
 		// The operator may have left this form and edited a new draft while we waited.
 		if (submitted && store?.get(id) === submitted) store.delete(id);
 		if (!isCurrent()) return;
 		if (result.kind === "launch_started") {
-			activeLaunchRunId = result.launchRunId;
+			activeLaunch = { id: result.launchRunId, input: launcherInput };
 			return;
 		}
 		rememberSuccessfulLauncherFieldValues(launcherInput);
@@ -1141,11 +1096,6 @@ async function handleSubmit(event: SubmitEvent) {
 				We couldn't refresh the latest options, so we're showing the last set we loaded.
 			</p>
 		{/if}
-		{#if modelPreviewRequest.error}
-			<p class="state-msg error refresh-error" role="status">
-				We couldn't refresh the current model preview, so we're showing the last preview we loaded.
-			</p>
-		{/if}
 		{#if defaultsNotice}
 			<div
 				class="state-block warning"
@@ -1205,7 +1155,7 @@ async function handleSubmit(event: SubmitEvent) {
 		{/if}
 
 		<form class="launcher-fields" novalidate onsubmit={handleSubmit}>
-			<div class="launcher-editor" hidden={activeLaunchRunId !== null}>
+			<div class="launcher-editor" hidden={activeLaunch !== null}>
 				{#if drafts}
 					<div class="draft-controls">
 						<span>{hasDraft ? "Draft saved in this tab" : "Edits stay in this tab until you reload or sign out."}</span>
@@ -1229,7 +1179,7 @@ async function handleSubmit(event: SubmitEvent) {
 						onValueChange={(_, value) => setFieldValue(field, fieldValue(field, value))}
 						onTextBlur={() => blurField(field.id)}
 						onRecentValue={(changedField, value) =>
-							setFieldValue(changedField, value, { dependentRefresh: "immediate" })}
+							setFieldValue(changedField, value, "recent")}
 					/>
 				{/each}
 
@@ -1311,7 +1261,7 @@ async function handleSubmit(event: SubmitEvent) {
 								<ModelPolicyDetails profiles={defaultModelSelectableProfiles} excluded={launcher.modelConfigSchema?.excludedProfiles?.[""]} selectedId={defaultModelProfileId} />
 								</div>
 							</div>
-							{#if modelPreviewRequest.loading && modelConfigPreview === null}
+							{#if validationPending && modelConfigPreview === null}
 								<p class="field-description model-config-status-note">Refreshing the current recommendation…</p>
 							{/if}
 						</div>
@@ -1323,7 +1273,7 @@ async function handleSubmit(event: SubmitEvent) {
 								data-summary-mode={modelSummaryView.mode}
 								data-customization-mode={modelCustomizationState.mode}
 								data-customization-count={modelCustomizationState.totalCustomizedChoices}
-								data-preview-loading={modelPreviewRequest.loading}
+								data-preview-loading={validationPending}
 								data-editing={advancedModelConfigOpen ? "true" : "false"}
 								data-override-count={modelCustomizationState.turnOverrideCount}
 								role="status"
@@ -1374,7 +1324,7 @@ async function handleSubmit(event: SubmitEvent) {
 										data-customization-mode={modelCustomizationState.mode}
 										data-override-count={modelCustomizationState.turnOverrideCount}
 									>
-										{#each modelSummaryView.turns as turn (turn.turnId)}
+										{#each editableTurns as turn (turn.turnId)}
 											{@const profiles = launcher.modelConfigSchema?.profilesByTurn?.[turn.turnId] ?? defaultModelSelectableProfiles}
 											{@const selectedId = turnModelProfileIds[turn.turnId] ?? ""}
 											{@const id = `${launcher.launchConfigSchema.id}-${turn.turnId}-model-profile`}
@@ -1515,21 +1465,22 @@ async function handleSubmit(event: SubmitEvent) {
 
 			</div>
 			<div class="launch-review">
-				{#if !activeLaunchRunId}
+				{#if !activeLaunch}
 					<LaunchSummary items={summaryItems} onEdit={editField} />
 				{/if}
 				<div class="form-footer">
-				{#if activeLaunchRunId}
+				{#if activeLaunch}
+					{@const submitted = activeLaunch}
 					<div class="active-launch-checklist">
 					<LaunchChecklist
-						launchRunId={activeLaunchRunId}
+						launchRunId={submitted.id}
 						onInstanceAvailable={(instanceId) => {
-							rememberSuccessfulLauncherFieldValues(buildLaunchInput());
+							rememberSuccessfulLauncherFieldValues(submitted.input);
 							onLaunched(instanceId);
 						}}
 						onTryAgain={() => {
 							drafts?.set(launcher.id, draft);
-							activeLaunchRunId = null;
+							activeLaunch = null;
 						}}
 					/>
 					</div>
