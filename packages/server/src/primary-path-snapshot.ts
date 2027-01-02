@@ -283,19 +283,22 @@ export function projectPrimaryPathSummaryFromTree(input: {
 		displayedSemanticEntryRefs.length === 0 &&
 		relevantTurnRecordIds.size === 0
 			? []
-			: input.turnAnnotations.filter((annotation) =>
-					annotation.references.some((reference: ProcessTurnAnnotation["references"][number]) => {
-						switch (reference.kind) {
-							case "entry":
-								return displayedEntryIds.has(reference.entryId);
-							case "turn_record":
-								return relevantTurnRecordIds.has(reference.turnRecordId);
-							case "semantic_entry_ref":
-								return displayedSemanticEntryRefSet.has(reference.ref);
-							default:
-								return false;
-						}
-					}),
+			: input.turnAnnotations.filter(
+					(annotation) =>
+						(typeof annotation.payload.targetTurnRecordId === "string" &&
+							relevantTurnRecordIds.has(annotation.payload.targetTurnRecordId)) ||
+						annotation.references.some((reference: ProcessTurnAnnotation["references"][number]) => {
+							switch (reference.kind) {
+								case "entry":
+									return displayedEntryIds.has(reference.entryId);
+								case "turn_record":
+									return relevantTurnRecordIds.has(reference.turnRecordId);
+								case "semantic_entry_ref":
+									return displayedSemanticEntryRefSet.has(reference.ref);
+								default:
+									return false;
+							}
+						}),
 				);
 	return {
 		currentLeaf,

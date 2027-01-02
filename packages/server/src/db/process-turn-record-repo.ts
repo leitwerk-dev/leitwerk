@@ -8,7 +8,19 @@ import type {
 	TurnId,
 	WorkerErrorClass,
 } from "@leitwerk-dev/domain";
-import { and, asc, desc, eq, getTableColumns, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	getTableColumns,
+	inArray,
+	isNull,
+	lt,
+	max,
+	ne,
+	sql,
+} from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, mappedItemRef, now } from "./repo-helpers.js";
@@ -155,23 +167,26 @@ export function createProcessTurnRecordRepo(db: LeitwerkDb) {
 				.all()
 				.map(rowToProcessTurnRecord);
 		},
-		/** Only the first accepted worker start belongs to process startup. @internal */
-		hasAcceptedBefore(instanceId: string, before: Pick<ProcessTurnRecord, "startedAt" | "id">) {
+		/** The preceding timestamp may include the decision that initiated a worker. @internal */
+		previousTurnTime(instanceId: string, before: string): string | null {
 			const turns = s.turnRecords;
-			return Boolean(
+			return (
 				db
-					.select({ id: turns.id })
+					.select({ time: max(turns.startedAt) })
 					.from(turns)
-					.where(
-						and(
-							eq(turns.instanceId, instanceId),
-							isNotNull(turns.turnStartRecordId),
-							sql`(${turns.startedAt}, ${turns.id}) < (${before.startedAt}, ${before.id})`,
-						),
-					)
-					.limit(1)
-					.get(),
+					.where(and(eq(turns.instanceId, instanceId), lt(turns.startedAt, before)))
+					.get()?.time ?? null
 			);
+		},
+
+		/** A reused worker can have been accepted on another page. Leave its output there. @internal */
+		listWorkerAcceptances(instanceId: string, ids: string[]) {
+			const { id, startedAt, turnStartRecordId, acceptedWorkerLeaseId } = s.turnRecords;
+			return db
+				.select({ id, startedAt, turnStartRecordId, acceptedWorkerLeaseId })
+				.from(s.turnRecords)
+				.where(and(eq(s.turnRecords.instanceId, instanceId), inArray(id, ids)))
+				.all();
 		},
 
 		/** A stable page, even when new turns arrive or timestamps tie. @internal */

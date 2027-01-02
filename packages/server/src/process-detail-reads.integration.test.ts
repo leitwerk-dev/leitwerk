@@ -28,6 +28,7 @@ import { ProcessUiSnapshotAssembler } from "./process-ui-snapshot-presenter.js";
 import { ProcessDiagnosticsAssembler } from "./routes/process-diagnostics-assembler.js";
 import { ProcessPrimaryPathAssembler } from "./routes/process-primary-path-assembler.js";
 import { createProjectedSessionSnapshotStore } from "./session-summary-projection.js";
+import { createAcceptedLlmTurnStart } from "./test-helpers/accepted-turn-start.js";
 import { createDefaultTestProcessGraphRegistry } from "./test-helpers/process-fixtures.js";
 import { createStructuralStateJson } from "./test-helpers/structural-process-fixtures.js";
 import { createTestDeps } from "./test-helpers/unit-deps.js";
@@ -610,10 +611,26 @@ it("pages long process histories without reading all turns, leases, annotations 
 	expect(await assembler.assemble(other.id, ids[0])).toBeNull();
 });
 
-it("keeps live and recovery controls when the current turn sorts before the page", async () => {
+it.each([
+	0, 1000,
+])("keeps live and recovery controls when the current turn sorts %i ms before the page", async (offset) => {
 	const { deps } = fixture;
 	const { process, turn } = createRunningTurn();
 	const assembler = new ProcessUiSnapshotAssembler(deps);
+	const decision = deps.turnRecords.create({
+		instanceId: process.id,
+		turnId: "plan_review",
+		turnType: "human",
+		status: "succeeded",
+		startedAt: new Date(Date.parse(turn.startedAt) - 1000).toISOString(),
+	});
+	deps.turnAnnotations.create({
+		instanceId: process.id,
+		annotationType: "acceptance_state",
+		references: [{ kind: "turn_record", turnRecordId: decision.id, role: "subject" }],
+		payload: { actionSource: "scheduled", targetTurnRecordId: turn.id },
+		createdAt: decision.startedAt,
+	});
 	for (let i = 0; i < 40; i++) {
 		deps.turnRecords.create({
 			id: `z_${String(i).padStart(2, "0")}`,
@@ -621,12 +638,13 @@ it("keeps live and recovery controls when the current turn sorts before the page
 			turnId: "plan_review",
 			turnType: "human",
 			status: "succeeded",
-			startedAt: turn.startedAt,
-			endedAt: turn.startedAt,
+			startedAt: new Date(Date.parse(turn.startedAt) + offset).toISOString(),
+			endedAt: new Date(Date.parse(turn.startedAt) + offset).toISOString(),
 		});
 	}
 	const live = await assembler.assemble(process.id);
 	expect(live?.primaryPath.turnState.activeTurn?.turnRecordId).toBe(turn.id);
+	expect(live?.timeline.turns.find((row) => row.id === turn.id)?.actionSource).toBe("scheduled");
 	expect(live?.timeline.history?.beforeTurnRecordId).toBe("z_00");
 	deps.turnRecords.update(turn.id, {
 		status: "failed",
@@ -636,10 +654,161 @@ it("keeps live and recovery controls when the current turn sorts before the page
 	deps.processes.update(process.id, { lifecycleStatus: "error" });
 	const failed = await assembler.assemble(process.id);
 	expect(failed?.recovery?.turnRecordId).toBe(turn.id);
+	expect(failed?.timeline.turns.find((row) => row.id === turn.id)?.actionSource).toBe("scheduled");
 	expect(failed?.timeline.history?.beforeTurnRecordId).toBe("z_00");
 	const earlier = await assembler.assemble(process.id, "z_00");
-	expect(earlier?.timeline.turns.map((row) => row.id)).toEqual([turn.id]);
+	expect(earlier?.timeline.turns.map((row) => row.id)).toEqual([decision.id, turn.id]);
 	expect(earlier?.timeline.history?.beforeTurnRecordId).toBeNull();
+});
+
+it("keeps a scheduled decision on its target page without treating the pinned worker as startup", async () => {
+	const { deps, source } = fixture;
+	const { id: instanceId } = deps.processes.create({
+		processId: "ticket_issue_process",
+		selectedTurnId: "generate_plan",
+		lifecycleStatus: "active",
+	});
+	const turns = Array.from({ length: 42 }, (_, i) =>
+		deps.turnRecords.create({
+			id: `trn_${String(i).padStart(2, "0")}`,
+			instanceId,
+			turnId: i < 2 ? "plan_review" : "generate_plan",
+			turnType: i < 2 ? "human" : "llm",
+			status: i === 41 ? "running" : "succeeded",
+			startedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+			resultPiEntryId: i === 2 ? "result" : null,
+		}),
+	);
+	const decision = deps.turnAnnotations.create({
+		instanceId,
+		annotationType: "acceptance_state",
+		annotationKey: `acceptance_state:${turns[1].id}`,
+		references: [{ kind: "turn_record", turnRecordId: turns[1].id, role: "subject" }],
+		payload: { actionSource: "scheduled", targetTurnRecordId: turns[2].id },
+		createdAt: turns[1].startedAt,
+	});
+	const assembler = new ProcessUiSnapshotAssembler(deps);
+	const pending = await assembler.assemble(instanceId);
+	expect(pending?.timeline.turns[0]).toMatchObject({ id: turns[2].id, actionSource: "scheduled" });
+	await createProjectedSessionSnapshotStore(source, deps).writeSnapshot(
+		instanceId,
+		[
+			{ type: "session", version: 3, id: "session", timestamp: turns[0].startedAt, cwd: "/tmp" },
+			{
+				type: "message",
+				id: "result",
+				parentId: null,
+				timestamp: turns[2].startedAt,
+				message: { role: "assistant", content: [{ type: "text", text: "First result" }] },
+			},
+		]
+			.map((entry) => JSON.stringify(entry))
+			.join("\n"),
+	);
+	const recent = await assembler.assemble(instanceId);
+	expect(recent?.primaryPath.turnAnnotations.map((annotation) => annotation.id)).toContain(
+		decision.id,
+	);
+	expect(recent?.startup.attempts.map((attempt) => attempt.startRecordId)).toEqual([
+		turns[2].turnStartRecordId,
+	]);
+	const earlier = await assembler.assemble(instanceId, turns[2].id);
+	expect(earlier?.primaryPath.turnState.activeTurn?.turnRecordId).toBe(turns[41].id);
+	expect(earlier?.startup.attempts).toEqual([]);
+});
+
+it("keeps the original startup when tied turn IDs put its acceptance on the newer page", async () => {
+	const { deps, db } = fixture;
+	const { id: instanceId } = createWaitingReviewProcess();
+	const time = Date.UTC(2026, 0, 1);
+	for (const [i, id] of ["trn_b", "trn_a"].entries()) {
+		const turn = deps.turnRecords.create({
+			id,
+			instanceId,
+			turnId: "generate_plan",
+			status: "succeeded",
+			startedAt: new Date(time).toISOString(),
+		});
+		const launch = time - 1000 + 500 * i;
+		db.$client
+			.prepare("UPDATE turn_start_records SET created_at = ? WHERE id = ?")
+			.run(new Date(launch).toISOString(), turn.turnStartRecordId);
+		db.$client
+			.prepare(
+				"UPDATE worker_leases SET turn_start_record_id = ?, started_at = ?, ready_at = ? WHERE id = ?",
+			)
+			.run(
+				turn.turnStartRecordId,
+				new Date(launch + 100).toISOString(),
+				new Date(launch + 200).toISOString(),
+				turn.acceptedWorkerLeaseId,
+			);
+	}
+	for (let i = 1; i < 40; i++) {
+		deps.turnRecords.create({
+			instanceId,
+			turnId: "plan_review",
+			turnType: "human",
+			status: "succeeded",
+			startedAt: new Date(time + 1000 * i).toISOString(),
+		});
+	}
+	const assembler = new ProcessUiSnapshotAssembler(deps);
+	const recent = await assembler.assemble(instanceId);
+	const earlier = await assembler.assemble(instanceId, "trn_b");
+	expect([...(earlier?.startup.attempts ?? []), ...(recent?.startup.attempts ?? [])]).toMatchObject(
+		[{ startRecordId: deps.turnRecords.getById("trn_b")?.turnStartRecordId, status: "succeeded" }],
+	);
+});
+
+it("retains the original acceptance timing when a worker spans history pages", async () => {
+	const { deps, db } = fixture;
+	const { id: instanceId } = createWaitingReviewProcess();
+	const lease = deps.leases.create({ instanceId, workerId: "reused", state: "idle" });
+	for (let i = 0; i < 41; i++) {
+		const turn = { instanceId, id: `trn_${i}`, turnId: "generate_plan" };
+		const start = createAcceptedLlmTurnStart({ deps }, turn, lease.id);
+		const time = Date.UTC(2026, 0, 1, 0, i);
+		db.$client
+			.prepare("UPDATE turn_start_records SET created_at = ? WHERE id = ?")
+			.run(new Date(time - 500).toISOString(), start.id);
+		if (!i) {
+			db.$client
+				.prepare(
+					"UPDATE worker_leases SET turn_start_record_id = ?, started_at = ?, ready_at = ? WHERE id = ?",
+				)
+				.run(
+					start.id,
+					new Date(time - 400).toISOString(),
+					new Date(time - 200).toISOString(),
+					lease.id,
+				);
+		}
+		deps.turnRecords.create({
+			...turn,
+			turnStartRecordId: start.id,
+			acceptedWorkerLeaseId: lease.id,
+			status: "succeeded",
+			startedAt: new Date(time).toISOString(),
+		});
+	}
+	const assembler = new ProcessUiSnapshotAssembler(deps);
+	const recent = await assembler.assemble(instanceId);
+	expect(recent?.timeline.turns).toHaveLength(40);
+	expect(recent?.startup.attempts).toEqual([]);
+	expect(recent?.startup.workerStarts).toMatchObject([
+		{
+			workerLeaseId: lease.id,
+			turnRecordId: "trn_0",
+			intervals: {
+				launchPreparation: { durationMs: 100 },
+				readinessToAcceptance: { durationMs: 200 },
+			},
+		},
+	]);
+	const earlier = await assembler.assemble(instanceId, "trn_1");
+	expect(earlier?.startup.workerStarts).toEqual(recent?.startup.workerStarts);
+	expect(earlier?.startup.authoritativeAttemptId).toBe("tsr_trn_0");
 });
 
 it("pages stored previews and milestones by turn while retaining cross-page references", async () => {
@@ -723,7 +892,9 @@ it("pages stored previews and milestones by turn while retaining cross-page refe
 	expect(recent?.timeline.history?.beforeTurnRecordId).toBe(ids[2]);
 	expect(recent?.startup.attempts).toEqual([]);
 	expect(recent?.primaryPath.turnAnnotations.at(-1)?.payload).toEqual({ label: "Related" });
-	expect(Object.keys(recent?.timeline.tracePreviewsByTurnRecordId ?? {})).toEqual(ids.slice(2));
+	expect(Object.keys(recent?.timeline.tracePreviewsByTurnRecordId ?? {}).sort()).toEqual(
+		ids.slice(2),
+	);
 	expect(recent?.timeline.tracePreviewsByTurnRecordId[ids[2]].assistantTextPreview).toBe(
 		"Result 2",
 	);
@@ -734,7 +905,9 @@ it("pages stored previews and milestones by turn while retaining cross-page refe
 	expect(recent?.usageEstimate).toMatchObject({ coveredTurnCount: 40, historyLimited: true });
 	const older = await assembler.assemble(instanceId, ids[2]);
 	expect(older?.startup.attempts).toHaveLength(1);
-	expect(Object.keys(older?.timeline.tracePreviewsByTurnRecordId ?? {})).toEqual(ids.slice(0, 2));
+	expect(Object.keys(older?.timeline.tracePreviewsByTurnRecordId ?? {}).sort()).toEqual(
+		ids.slice(0, 2),
+	);
 	expect(older?.primaryPath.turnAnnotations.map((annotation) => annotation.id).sort()).toEqual([
 		"cross-page",
 		"entry-linked",

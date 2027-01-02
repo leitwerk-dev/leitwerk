@@ -4,8 +4,9 @@ import type {
 	ProcessToolApprovalRequest,
 	ToolApprovalStatus,
 } from "@leitwerk-dev/domain";
-import { and, asc, eq, inArray, not, type SQL } from "drizzle-orm";
+import { and, asc, eq, type SQL } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
+import { timelineRequestScope } from "./history-window.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
@@ -48,16 +49,16 @@ export function createProcessToolApprovalRequestRepo(db: LeitwerkDb) {
 		listByInstance: (instanceId: string) => list(instanceId),
 		/** @internal */
 		listOpen: (instanceId?: string) => list(instanceId, open),
-		/** A pending request stays actionable even if its turn precedes the page. @internal */
+		/** @internal */
 		listForTimeline(instanceId: string, turnRecordIds: readonly string[]) {
 			if (!turnRecordIds.length) return list(instanceId, open);
 			const requests = s.processToolApprovalRequests;
-			const owner = eq(requests.instanceId, instanceId);
-			// Separate the status and turn lookups so each can use its own index.
-			const matching = (filter: SQL | undefined) =>
-				db.select().from(requests).where(and(owner, filter));
-			return matching(open)
-				.unionAll(matching(and(not(open), inArray(requests.turnRecordId, turnRecordIds))))
+			const { pending, recorded } = timelineRequestScope(requests, instanceId, turnRecordIds);
+			return db
+				.select()
+				.from(requests)
+				.where(pending)
+				.unionAll(db.select().from(requests).where(recorded))
 				.orderBy(asc(requests.requestedAt))
 				.all()
 				.map(map);
