@@ -194,6 +194,38 @@ describe("ProcessesPage", () => {
 		expect(history.state).toBeNull();
 	});
 
+	it("disables Show more while the displayed rows belong to a previous search", async () => {
+		const target = mountSubject();
+		await vi.waitFor(() => expect(mocks.loadProcessBrowse).toHaveBeenCalledOnce());
+		const [request] = mocks.loadProcessBrowse.mock.lastCall ?? [];
+		const pagination = {
+			limit: 1,
+			offset: 0,
+			total: 2,
+			processTotal: 2,
+			futureExecutionTotal: 0,
+			hasMore: true,
+		};
+		mocks.browseItemsStore.set([makeRow()]);
+		setBrowseState({ request, pagination });
+		await flush();
+		const more = () => target.querySelector<HTMLButtonElement>(".show-more-button");
+		expect(more()?.disabled).toBe(false);
+
+		setSearch(target, "archive");
+		await flush();
+		expect(more()?.disabled).toBe(true);
+		await vi.waitFor(() =>
+			expect(mocks.loadProcessBrowse).toHaveBeenLastCalledWith(
+				expect.objectContaining({ query: "archive" }),
+			),
+		);
+		const [next] = mocks.loadProcessBrowse.mock.lastCall ?? [];
+		setBrowseState({ request: next, pagination });
+		await flush();
+		expect(more()?.disabled).toBe(false);
+	});
+
 	it("restores a keyboard visit on Back and keeps the selected row after revalidation", async () => {
 		const target = mountSubject();
 		setSearch(target, "archive");

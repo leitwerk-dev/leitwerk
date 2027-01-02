@@ -454,7 +454,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 					type="button"
 					class="ui-button show-more-button"
 					data-pressable="true"
-					disabled={$browseState.loading || !!$browseState.error}
+					disabled={loadedRequest !== request || $browseState.loading || !!$browseState.error}
 					onclick={() => void loadProcessBrowse(request, { append: true })}
 				>
 					Show more
