@@ -58,7 +58,11 @@ export interface ProcessLaunchCommit {
 type LaunchFailure = { ok: false; status: number; body: Record<string, unknown> };
 
 export type ProcessLaunchExecutionResult =
-	| ({ ok: true; warning?: { code: string; message: string } } & ProcessLaunchCommit)
+	| ({
+			ok: true;
+			startupCancelled?: true;
+			warning?: { code: string; message: string };
+	  } & ProcessLaunchCommit)
 	| (LaunchFailure & { stage: "pre_commit" })
 	| (LaunchFailure & { stage: "post_commit" } & ProcessLaunchCommit);
 
@@ -66,6 +70,7 @@ export interface ProcessLaunchExecutorDeps
 	extends Pick<
 		RepositoryBundle,
 		| "processes"
+		| "turnStarts"
 		| "projects"
 		| "processRelations"
 		| "skills"
@@ -83,6 +88,17 @@ export interface ProcessLaunchExecutorDeps
 	/** Runner requirement check executed before the durable launch transaction. */
 	assertRuntimeAvailable?: (processId: string) => Promise<void>;
 	skillDefaults?: LaunchSkillDefaults;
+}
+
+/** A terminal process can already have finished its first worker turn. @internal */
+export function launchCancelledBeforeStart(
+	deps: Pick<RepositoryBundle, "turnStarts">,
+	process: ProcessInstance,
+) {
+	return (
+		["completed", "aborted"].includes(process.lifecycleStatus) &&
+		deps.turnStarts.listStartup(process.id).length === 0
+	);
 }
 
 /** @internal */
@@ -587,17 +603,23 @@ export async function createProcessFromLaunchPlan(
 			ok: true as const,
 			...(code ? { warning: { code, message: committedWarning("launch", code) } } : {}),
 		});
-		const canStart =
-			!commit.reused ||
-			(commit.process.lifecycleStatus === "discovered" && commit.process.selectedTurnId === null);
-		if (!canStart || !launchPlan.startTurnId) return launched(commit.process, notificationCode);
+		const unstarted =
+			commit.process.lifecycleStatus === "discovered" && commit.process.selectedTurnId === null;
+		if (!launchPlan.startTurnId || (commit.reused && !unstarted))
+			return launched(commit.process, notificationCode);
 
-		const started = await deps.commands.startProcess(
-			commit.process.id,
-			launchPlan.startTurnId,
-			opts,
-		);
-		if (started.ok) return launched(started.process, notificationCode ?? started.warningCode);
+		// Another handoff or an extension may have selected a turn during process_created.
+		// Check the original precondition under the process lock, just as recovery does.
+		const started = await deps.commands.startProcess(commit.process.id, launchPlan.startTurnId, {
+			actor: opts?.actor,
+			onlyIfUnstarted: unstarted,
+		});
+		if (started.ok) {
+			const result = launched(started.process, notificationCode ?? started.warningCode);
+			return launchCancelledBeforeStart(deps, started.process)
+				? { ...result, startupCancelled: true }
+				: result;
+		}
 
 		const failure = mapLaunchStartFailure(started);
 		return postCommitFailure(

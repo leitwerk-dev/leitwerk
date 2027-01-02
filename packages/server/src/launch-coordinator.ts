@@ -12,6 +12,7 @@ import type { ParsedLauncherRequestBody } from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "./db/repositories.js";
 import {
 	bindLaunchPreparationChecks,
+	cancelLaunchStartup,
 	completeCommittedLaunch,
 	failLaunchRun,
 	finishLaunchRun,
@@ -24,6 +25,7 @@ import { StartProcess } from "./process-engine/ops/lifecycle-ops.js";
 import type { ProcessEngine } from "./process-engine/types.js";
 import {
 	type CommittedLaunchReplay,
+	launchCancelledBeforeStart,
 	type PrepareResolvedLaunchDeps,
 	type ProcessLaunchRelationInput,
 	prepareResolvedLaunch,
@@ -210,8 +212,17 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				return turn?.instanceId === process.id ? [turn] : [];
 			}),
 		});
-		if (retry && evidence.currentAttempt?.status === "superseded")
-			return finishLaunchRun(run, "cancelled");
+		// An abort explicitly supersedes a pending reservation. Missing lease timing
+		// on an accepted start must never turn a completed launch into a cancellation.
+		const attempt = evidence.currentAttempt;
+		if (
+			attempt?.status === "superseded" &&
+			turnStarts.some(
+				(start) => start.id === attempt.startRecordId && start.state.kind === "superseded",
+			)
+		) {
+			return cancelLaunchStartup(run);
+		}
 		return projectLaunchRunStartup(run, evidence, titleState(run, process));
 	}
 
@@ -363,11 +374,8 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 						"Process was created, but startup could not resume after the server restarted. Review the process error.";
 				}
 			}
-			if (
-				["completed", "aborted"].includes(process.lifecycleStatus) &&
-				deps.turnStarts.listByInstance(process.id).length === 0
-			) {
-				mutate(run.id, (current) => finishLaunchRun(current, "cancelled"));
+			if (launchCancelledBeforeStart(deps, process)) {
+				mutate(run.id, cancelLaunchStartup);
 				return;
 			}
 			const committedProcess = process;

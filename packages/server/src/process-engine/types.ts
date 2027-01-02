@@ -191,6 +191,7 @@ export interface ProcessEngine {
 		startTurnId: TurnId,
 		opts?: {
 			actor?: Actor;
+			onlyIfUnstarted?: boolean;
 			restart?: WaitingProcessRestart;
 		},
 	): Promise<EngineResult<void>>;

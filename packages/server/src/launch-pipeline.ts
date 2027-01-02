@@ -198,7 +198,7 @@ export function transitionLaunchStep(
 	};
 }
 
-export function finishLaunchRun(run: LaunchRun, status: "failed" | "cancelled"): LaunchRun {
+export function finishLaunchRun(run: LaunchRun, status: "failed" | "cancelled") {
 	return { ...run, status, completedAt: run.completedAt ?? new Date().toISOString() };
 }
 
@@ -223,12 +223,26 @@ export function failLaunchRun(run: LaunchRun, stepId: string, summary: string): 
 	);
 }
 
+/** Close the remaining startup steps when the process ends before acceptance. @internal */
+export function cancelLaunchStartup(run: LaunchRun): LaunchRun {
+	if (["completed", "failed", "cancelled"].includes(run.status)) return run;
+	const cancelled = finishLaunchRun(run, "cancelled");
+	return {
+		...cancelled,
+		steps: run.steps.map((step) =>
+			step.status === "in_progress" || step.status === "pending"
+				? { ...step, status: "skipped", completedAt: cancelled.completedAt }
+				: step,
+		),
+	};
+}
+
 export function completeCommittedLaunch(
 	run: LaunchRun,
 	process: ProcessInstance,
 	startTurnId: string | null,
 	titleGenerationAvailable: boolean | undefined,
-	reaction: { startupFailure?: string; warningCode?: string },
+	reaction: { startupFailure?: string; warningCode?: string; cancelled?: boolean },
 ): LaunchRun {
 	let next = transitionLaunchStep(run, "resolve_models_skills", "completed");
 	next = transitionLaunchStep(
@@ -244,6 +258,7 @@ export function completeCommittedLaunch(
 		"choose_title",
 		process.title ? "completed" : generateTitle ? "in_progress" : "skipped",
 	);
+	if (reaction.cancelled) return cancelLaunchStartup({ ...next, instanceId: process.id });
 	if (
 		!startTurnId ||
 		(process.selectedTurnId !== null &&
@@ -426,7 +441,9 @@ export function createLaunchPipeline(deps: {
 							outcome.process,
 							launchPlan.startTurnId,
 							deps.titleGenerationAvailable,
-							outcome.ok ? { warningCode: outcome.warning?.code } : { startupFailure: summary },
+							outcome.ok
+								? { warningCode: outcome.warning?.code, cancelled: outcome.startupCancelled }
+								: { startupFailure: summary },
 						),
 					);
 				}
