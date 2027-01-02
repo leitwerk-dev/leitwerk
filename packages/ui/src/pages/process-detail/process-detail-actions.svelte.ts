@@ -22,6 +22,7 @@ import {
 } from "../../lib/api.js";
 import { LatestRequest } from "../../lib/latest-request.svelte.js";
 import { onSettingsChanged } from "../../lib/settings.js";
+import { showCommittedWarning } from "../../lib/toasts.svelte.js";
 import { createProcessDetailActionDrafts } from "./process-detail-action-drafts.svelte.js";
 
 type ProviderOptions = Readonly<Record<string, string>>;
@@ -132,11 +133,9 @@ export function createProcessDetailActions(args: {
 		pending = command;
 		failures = { ...failures, [command.kind]: undefined };
 		if (command.kind === "continue") failures = { ...failures, retry: undefined };
+		let result: Result;
 		try {
-			const result = await work();
-			if (pending !== command) return;
-			committed?.(result);
-			await args.reload();
+			result = await work();
 		} catch (error) {
 			if (pending === command)
 				failures = {
@@ -146,6 +145,13 @@ export function createProcessDetailActions(args: {
 						message: error instanceof Error ? error.message : fallback,
 					},
 				};
+			if (pending === command) pending = null;
+			return;
+		}
+		if (pending !== command) return;
+		try {
+			committed?.(result);
+			await args.reload();
 		} finally {
 			if (pending === command) pending = null;
 		}
@@ -301,21 +307,22 @@ export function createProcessDetailActions(args: {
 		if (!actionSectionActions.some((candidate) => candidate.id === action.id)) return;
 		const split = actionPresentation(action, Boolean(editingScheduledActionId)) === "split";
 		if (mode && !split) return;
+		const instanceId = args.instanceId;
+		const submittedScope = scope;
 		await dispatch(
 			{ kind: "action", actionId: action.id, mode },
 			async () => {
 				const input = mode === "defaults" ? {} : drafts.buildActionPayload(action);
 				const opts = submissionOptions(action, input, mode);
-				if (editingScheduledActionId) {
-					await updateScheduledAction(editingScheduledActionId, input, {
-						schedule: opts.schedule ?? { mode: "now" },
-						nextTurnModelProfileId: opts.nextTurnModelProfileId ?? null,
-					});
-					return null;
-				}
-				const result = await postProcessAction(args.instanceId, action.id, input, opts);
-				if (split && result.kind === "success")
+				const result = editingScheduledActionId
+					? await updateScheduledAction(editingScheduledActionId, input, {
+							schedule: opts.schedule ?? { mode: "now" },
+							nextTurnModelProfileId: opts.nextTurnModelProfileId ?? null,
+						})
+					: await postProcessAction(instanceId, action.id, input, opts);
+				if (split && result.kind === "success" && scope === submittedScope)
 					return { usedDefaults: !opts.nextTurnModelProfileId, warning: result.warning };
+				showCommittedWarning(result.warning, instanceId);
 				return null;
 			},
 			`Couldn't run "${action.label}"`,
@@ -334,10 +341,11 @@ export function createProcessDetailActions(args: {
 	}
 	async function cancelScheduledAction() {
 		const scheduled = scheduledActionDetail;
+		const instanceId = args.instanceId;
 		if (scheduled)
 			await dispatch(
 				{ kind: "cancel" },
-				() => deleteFutureExecution(scheduled.id),
+				async () => showCommittedWarning(await deleteFutureExecution(scheduled.id), instanceId),
 				"Couldn't cancel this scheduled action",
 			);
 	}

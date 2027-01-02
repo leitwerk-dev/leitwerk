@@ -1357,6 +1357,38 @@ describe("GenericLauncher", () => {
 		).toBeNull();
 	});
 
+	it("carries a creation warning from a completed checklist into process detail", async () => {
+		const warning = "Process created. Refresh to see the latest activity.";
+		vi.mocked(launchLauncher).mockResolvedValueOnce({
+			kind: "launch_started",
+			launchRunId: "run-1",
+		});
+		vi.mocked(fetchLaunchRun).mockResolvedValueOnce({
+			id: "run-1",
+			launcherId: "test-launcher",
+			origin: "ui",
+			instanceId: "proc_1",
+			status: "completed",
+			steps: [
+				{
+					id: "create_process",
+					label: "Create process",
+					status: "completed",
+					safeSummary: warning,
+				},
+			],
+			createdAt: "2026-01-01T00:00:00Z",
+			updatedAt: "2026-01-01T00:01:00Z",
+			completedAt: "2026-01-01T00:01:00Z",
+			revision: 1,
+		});
+		const { target, onLaunched } = mountSubject();
+		await flush();
+		target.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+		await flush();
+		expect(onLaunched).toHaveBeenCalledWith("proc_1", warning);
+	});
+
 	it("uses a combined once picker with explicit 24-hour hour and minute selectors", async () => {
 		const { target } = mountSubject();
 		await flush();

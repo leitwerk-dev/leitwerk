@@ -238,7 +238,13 @@ export function createProcessEngine(deps: ProcessEngineDeps): ProcessEngine {
 			const result = maybeBroadcastActionRequiredToast(
 				await run(ExecuteAction, { instanceId, actionId, input, opts }),
 			);
-			if (result.ok) return { ok: true, process: result.process, data: result.data };
+			if (result.ok)
+				return {
+					ok: true,
+					process: result.process,
+					data: result.data,
+					...(result.warningCode ? { warningCode: result.warningCode } : {}),
+				};
 			const { process, code, message: error } = result;
 			return result.stage === "post_commit" && process
 				? { ok: false, stage: "post_commit", process, error, code }

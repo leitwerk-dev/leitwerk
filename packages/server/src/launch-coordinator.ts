@@ -309,9 +309,11 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 			recordLauncherRecentsBestEffort(deps, input.launcherId, input.request.launcherInput);
 		if (created.ok || created.stage === "post_commit")
 			persistProjection(deps.launchRuns.getById(runId) as LaunchRun);
+		if (!created.ok && created.stage === "post_commit")
+			return presentPipelineResult(runId, pipelineResult, null);
 		return {
 			launchRunId: runId,
-			process: created.ok || created.stage === "post_commit" ? created.process : null,
+			process: created.ok ? created.process : null,
 			error: created.ok
 				? null
 				: typeof created.body.error === "string"
@@ -324,7 +326,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 		try {
 			let process = run.instanceId ? deps.processes.getById(run.instanceId) : null;
 			if (!process) return;
-			let reactionError: string | undefined;
+			const reaction: { startupFailure?: string; warningCode?: string } = {};
 			if (replay.startTurnId && process.lifecycleStatus === "discovered") {
 				const started = await deps.commands.run(StartProcess, {
 					instanceId: process.id,
@@ -333,8 +335,9 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 					onlyIfUnstarted: true,
 				});
 				process = deps.processes.getById(process.id) ?? process;
-				if (!started.ok) {
-					reactionError =
+				if (started.ok) reaction.warningCode = started.warningCode;
+				else {
+					reaction.startupFailure =
 						"Process was created, but startup could not resume after the server restarted. Review the process error.";
 				}
 			}
@@ -352,7 +355,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 					committedProcess,
 					replay.startTurnId,
 					deps.titleGenerationAvailable,
-					reactionError,
+					reaction,
 				),
 			);
 			persistProjection(committed);

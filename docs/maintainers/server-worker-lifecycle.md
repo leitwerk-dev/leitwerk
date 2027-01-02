@@ -184,6 +184,8 @@ Validation uses optional `resolvePreviewConfig` (falling back to `resolveLaunchC
 
 Immediate launches, **Run Now** and due occurrences share one executor. It checks runtime availability and repository credentials before the transaction that creates the process and consumes the occurrence. A credential failure leaves **Run Now** editable. A due failure blocks the schedule until an operator edits or runs it. Model updates cannot remove this block. Cron advances past missed occurrences.
 
+A completed mutation can still have a failed follow-up step. For launches, actions and schedule changes, HTTP 200 preserves the committed result and can include a safe warning in `error` with its `code`. Clients must treat the change as committed. For an asynchronous launch the completed `create_process` step carries the warning in `safeSummary`. A startup failure still marks the startup step as failed.
+
 An operator startup retry adds its checklist in the same transaction as the new start reservation. A stale or rejected request creates no checklist. The server publishes the update after commit and retains the original attempt count until acceptance.
 
 The scheduler identifies each occurrence by execution ID, kind, and next run time.

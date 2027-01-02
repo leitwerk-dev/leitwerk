@@ -36,6 +36,7 @@ import {
 } from "../lib/launcher-recent-values.js";
 import { followLink } from "../lib/router.svelte.js";
 import { onSettingsChanged } from "../lib/settings.js";
+import { showCommittedWarning } from "../lib/toasts.svelte.js";
 import FormFieldRenderer from "./FormFieldRenderer.svelte";
 import LaunchChecklist from "./LaunchChecklist.svelte";
 import LauncherReadinessNotice from "./LauncherReadinessNotice.svelte";
@@ -973,6 +974,12 @@ function submitButtonLabel(): string {
 	return scheduleMode === "cron" ? "Save cron schedule" : "Schedule process";
 }
 
+function finishLaunch(instanceId: string, input: Record<string, unknown>, warning?: string) {
+	rememberSuccessfulLauncherFieldValues(input);
+	if (warning) onLaunched(instanceId, warning);
+	else onLaunched(instanceId);
+}
+
 async function handleSubmit(event: SubmitEvent) {
 	event.preventDefault();
 	if (submitDisabled) {
@@ -1015,9 +1022,13 @@ async function handleSubmit(event: SubmitEvent) {
 			activeLaunch = { id: result.launchRunId, input: launcherInput };
 			return;
 		}
+		if (result.kind === "success") {
+			finishLaunch(result.process.id, launcherInput, result.warning);
+			return;
+		}
 		rememberSuccessfulLauncherFieldValues(launcherInput);
-		if (result.kind === "success") onLaunched(result.process.id);
-		else if (onScheduled) onScheduled(result.futureExecution);
+		showCommittedWarning(result.warning);
+		if (onScheduled) onScheduled(result.futureExecution);
 		else {
 			const nextRun = formatLocalDateTime24Hour(result.futureExecution.nextRunAt);
 			submitSuccess =
@@ -1455,10 +1466,7 @@ async function handleSubmit(event: SubmitEvent) {
 					<div class="active-launch-checklist">
 					<LaunchChecklist
 						launchRunId={submitted.id}
-						onInstanceAvailable={(instanceId) => {
-							rememberSuccessfulLauncherFieldValues(submitted.input);
-							onLaunched(instanceId);
-						}}
+						onInstanceAvailable={(instanceId, warning) => finishLaunch(instanceId, submitted.input, warning)}
 						onTryAgain={() => {
 							drafts?.set(launcher.id, draft);
 							activeLaunch = null;

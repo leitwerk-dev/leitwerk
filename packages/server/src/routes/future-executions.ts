@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { nextCronOccurrenceUtc } from "../domain-logic/cron.js";
 import type { FutureExecutionLifecycle } from "../future-execution/index.js";
 import { buildFutureExecutionListView } from "../future-execution-presenter.js";
+import { committedWarning } from "../post-commit.js";
 import {
 	normalizeLauncherRequest,
 	type RouteDeps,
@@ -64,7 +65,7 @@ export function registerFutureExecutionRoutes(
 			return reply.code(200).send({
 				ok: true,
 				...(result.kind === "committed_with_reaction_error"
-					? { error: result.error, code: result.code }
+					? { error: committedWarning("cancel", result.code), code: result.code }
 					: {}),
 			});
 		},

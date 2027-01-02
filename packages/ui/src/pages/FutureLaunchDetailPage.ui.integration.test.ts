@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
 import type { FutureLaunchSummary, UiLauncherSummary } from "@leitwerk-dev/protocol/http-contracts";
+import { get } from "svelte/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiResponseError } from "../lib/api.js";
+import { dismissToast, toastStore } from "../lib/toasts.svelte.js";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import { flushUi as flush } from "../test-support/wait.js";
 import FutureLaunchDetailPage from "./FutureLaunchDetailPage.svelte";
@@ -105,6 +107,7 @@ resetMocks();
 
 afterEach(async () => {
 	await unmountTests();
+	for (const toast of get(toastStore)) dismissToast(toast.id);
 	resetMocks();
 });
 
@@ -166,6 +169,8 @@ describe("FutureLaunchDetailPage", () => {
 	});
 
 	it("requires confirmation before canceling and returns to the new process view", async () => {
+		const warning = "Schedule canceled. Refresh for the latest activity.";
+		mocks.deleteFutureExecution.mockResolvedValueOnce(warning);
 		const { target } = mountSubject();
 		await flush();
 
@@ -179,6 +184,7 @@ describe("FutureLaunchDetailPage", () => {
 		await flush();
 
 		expect(mocks.deleteFutureExecution).toHaveBeenCalledWith("fut_1");
+		expect(get(toastStore)).toMatchObject([{ message: warning, instanceId: null }]);
 		expect(mocks.refreshProcessSidebar).toHaveBeenCalled();
 		expect(mocks.navigate).toHaveBeenCalledWith("/processes/new");
 	});

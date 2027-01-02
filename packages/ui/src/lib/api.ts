@@ -246,11 +246,13 @@ export type LauncherSubmitResult =
 	  }
 	| {
 			kind: "success";
+			warning?: string;
 			process: ProcessInstance;
 			projects: ProcessProject[];
 	  }
 	| {
 			kind: "scheduled";
+			warning?: string;
 			futureExecution: FutureLaunchSummary;
 	  }
 	| {
@@ -519,6 +521,11 @@ function parseLauncherErrorResponse(
 	};
 }
 
+// A successful mutation can include a warning about a failed follow-up step.
+function committedWarning(body: { error?: string | null }) {
+	return body.error ? { warning: body.error } : {};
+}
+
 async function submitLauncherMutation(
 	path: string,
 	method: "POST" | "PUT",
@@ -537,9 +544,15 @@ async function submitLauncherMutation(
 		onError: (response, error) => parseLauncherErrorResponse(response, fallback, error),
 	});
 	if (body.kind === "failure" || body.kind === "validation_error") return body;
-	if (body.futureExecution) return { kind: "scheduled", futureExecution: body.futureExecution };
+	if (body.futureExecution)
+		return { kind: "scheduled", futureExecution: body.futureExecution, ...committedWarning(body) };
 	if (update && body.process)
-		return { kind: "success", process: body.process, projects: body.projects ?? [] };
+		return {
+			kind: "success",
+			process: body.process,
+			projects: body.projects ?? [],
+			...committedWarning(body),
+		};
 	if (update && body.errors?.length)
 		return { kind: "validation_error", status, errors: body.errors };
 	return {
@@ -758,7 +771,17 @@ export async function fetchProcessRetryConfig(instanceId: string): Promise<Proce
 
 export type ProcessActionSubmitResult =
 	| { kind: "success"; warning?: string }
-	| { kind: "scheduled"; scheduledAction: ScheduledActionDetail | null };
+	| { kind: "scheduled"; scheduledAction: ScheduledActionDetail | null; warning?: string };
+
+function actionResult(body: ScheduledActionMutationResponseBody): ProcessActionSubmitResult {
+	if (body.kind === "scheduled" || body.scheduledAction)
+		return {
+			kind: "scheduled",
+			scheduledAction: body.scheduledAction ?? null,
+			...committedWarning(body),
+		};
+	return { kind: "success", ...committedWarning(body) };
+}
 
 export async function fetchProcessActionModelPreview(
 	instanceId: string,
@@ -793,10 +816,7 @@ export async function postProcessAction(
 		error: `Couldn't run "${formatDefinition(actionId)}"`,
 		malformed: "Malformed process action response",
 	});
-	if (body.kind === "scheduled" || body.scheduledAction) {
-		return { kind: "scheduled", scheduledAction: body.scheduledAction ?? null };
-	}
-	return { kind: "success", ...(body.error ? { warning: body.error } : {}) };
+	return actionResult(body);
 }
 
 export async function updateScheduledLaunch(
@@ -821,8 +841,8 @@ export async function updateScheduledAction(
 		nextTurnModelProfileId?: string | null;
 		schedule: ScheduleConfigInput;
 	},
-): Promise<void> {
-	await requestJson<ScheduledActionMutationResponseBody>({
+): Promise<ProcessActionSubmitResult> {
+	const body = await requestJson<ScheduledActionMutationResponseBody>({
 		path: `/api/future-executions/${encodeURIComponent(futureExecutionId)}/action`,
 		init: jsonRequestInit("PUT", {
 			input,
@@ -832,14 +852,19 @@ export async function updateScheduledAction(
 		error: "Couldn't update this scheduled action",
 		malformed: "Malformed scheduled action update response",
 	});
+	return actionResult(body);
 }
 
-export async function deleteFutureExecution(futureExecutionId: string): Promise<void> {
-	return requestMutation(
-		`/api/future-executions/${encodeURIComponent(futureExecutionId)}`,
-		"Couldn't cancel this scheduled item",
-		{ method: "DELETE" },
-	);
+export async function deleteFutureExecution(
+	futureExecutionId: string,
+): Promise<string | undefined> {
+	const body = await requestJson<{ ok: true; error?: string }>({
+		path: `/api/future-executions/${encodeURIComponent(futureExecutionId)}`,
+		error: "Couldn't cancel this scheduled item",
+		init: { method: "DELETE" },
+		malformed: "Malformed scheduled item cancellation response",
+	});
+	return body.error;
 }
 
 export async function previewCronExpression(expression: string): Promise<string> {

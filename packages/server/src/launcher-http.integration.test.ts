@@ -554,6 +554,91 @@ afterAll(async () => {
 });
 
 describe("launcher HTTP routes", () => {
+	it("retains the saved schedule, cancellation and created processes when notifications fail", async () => {
+		const isolated = await createIntegrationHarness({
+			extensionCatalog: buildExtensionCatalogFromModules([launcherTestExtension]),
+			inProcessWorkers: false,
+			configOverride: applyLauncherModelConfig,
+		});
+		onTestFinished(() => isolated.close());
+		const { app, deps } = isolated.ctx;
+		const original = deps.broadcaster.broadcast;
+		const broadcast = vi.spyOn(deps.broadcaster, "broadcast").mockImplementation((frame) => {
+			if (frame.type === "future.updated" || frame.type === "process.created")
+				throw new Error("private-transport-diagnostic");
+			original(frame);
+		});
+		onTestFinished(() => broadcast.mockRestore());
+		const base = "/api/launchers/launcher_test_process.local_repo_ui";
+		const request = {
+			title: "Notification test",
+			launcherInput: { repoPath: "/tmp/notifications", prompt: "Review" },
+		};
+		const schedule = async () => {
+			const response = await app.inject({
+				url: `${base}/future-launches`,
+				method: "POST",
+				payload: { ...request, schedule: { mode: "once", runAt: futureIso() } },
+			});
+			expect(response.statusCode).toBe(200);
+			expect(response.body).not.toContain("private-transport-diagnostic");
+			expect(response.json()).toMatchObject({
+				kind: "scheduled",
+				code: "broadcast_failed",
+				error: expect.stringMatching(/^Schedule saved\..*Refresh/),
+			});
+			const id = response.json().futureExecution.id;
+			expect(deps.futureExecutions.getById(id)?.kind).toBe("launch");
+			return id;
+		};
+		const id = await schedule();
+		const url = `/api/future-executions/${id}/launch`;
+		const edit = await app.inject({ url, method: "PUT", payload: { title: "Updated" } });
+		expect(edit.statusCode).toBe(200);
+		expect(edit.json()).toMatchObject({
+			futureExecution: { id, launchTitle: "Updated" },
+			code: "broadcast_failed",
+			error: expect.stringMatching(/^Schedule saved\..*Refresh/),
+		});
+		const run = await app.inject({ url, method: "PUT", payload: { schedule: { mode: "now" } } });
+		expect(run.statusCode).toBe(200);
+		expect(run.json()).toMatchObject({
+			process: { title: "Updated" },
+			projects: [{ key: "repo" }],
+			code: "broadcast_failed",
+			error: expect.stringMatching(/^Process created\..*Refresh/),
+		});
+		expect(deps.futureExecutions.getById(id)).toBeNull();
+		expect(deps.processes.getById(run.json().process.id)?.title).toBe("Updated");
+
+		const cancelId = await schedule();
+		const cancel = await app.inject({
+			url: `/api/future-executions/${cancelId}`,
+			method: "DELETE",
+		});
+		expect(cancel.statusCode).toBe(200);
+		expect(cancel.json()).toMatchObject({
+			ok: true,
+			code: "broadcast_failed",
+			error: expect.stringMatching(/^Schedule canceled\..*Refresh/),
+		});
+		expect(deps.futureExecutions.getById(cancelId)).toBeNull();
+
+		const immediate = await submitImmediateLaunch(
+			`${isolated.address}${base}/launch-runs`,
+			json(request),
+		);
+		const checklist = await readLaunchRun(immediate, "completed");
+		expect(checklist.steps.find((step) => step.id === "create_process")).toMatchObject({
+			status: "completed",
+			safeSummary: expect.stringMatching(/^Process created\..*Refresh/),
+		});
+		expect(checklist.instanceId).toBeTruthy();
+		expect(JSON.stringify([checklist, edit.json(), run.json(), cancel.json()])).not.toContain(
+			"private-transport-diagnostic",
+		);
+	});
+
 	it("checks repository credentials exactly at execution for immediate, Run Now and due launches", async () => {
 		let missing = true;
 		const credentials = vi.fn(() =>

@@ -20,7 +20,7 @@ import type {
 	ModelStatusCache,
 	ModelStatusCacheSnapshot,
 } from "./model-providers/model-status-cache.js";
-import { createNotifications } from "./post-commit.js";
+import { committedWarning, createNotifications } from "./post-commit.js";
 import {
 	isInternalEngineFailureCode,
 	logProcessEngineError,
@@ -580,29 +580,24 @@ export async function createProcessFromLaunchPlan(
 		const notification = commit.reused
 			? null
 			: await notifyProcessCreated(deps, commit, launchPlan, opts?.launchRunId);
-		const launched = {
+		const notificationCode = notification && !notification.ok ? notification.code : undefined;
+		const launched = (process: ProcessInstance, code?: string) => ({
 			...commit,
+			process,
 			ok: true as const,
-			...(notification && !notification.ok
-				? {
-						warning: {
-							code: notification.code,
-							message: "Process created. A follow-up notification failed.",
-						},
-					}
-				: {}),
-		};
+			...(code ? { warning: { code, message: committedWarning("launch", code) } } : {}),
+		});
 		const canStart =
 			!commit.reused ||
 			(commit.process.lifecycleStatus === "discovered" && commit.process.selectedTurnId === null);
-		if (!canStart || !launchPlan.startTurnId) return launched;
+		if (!canStart || !launchPlan.startTurnId) return launched(commit.process, notificationCode);
 
 		const started = await deps.commands.startProcess(
 			commit.process.id,
 			launchPlan.startTurnId,
 			opts,
 		);
-		if (started.ok) return { ...launched, process: started.process };
+		if (started.ok) return launched(started.process, notificationCode ?? started.warningCode);
 
 		const failure = mapLaunchStartFailure(started);
 		return postCommitFailure(

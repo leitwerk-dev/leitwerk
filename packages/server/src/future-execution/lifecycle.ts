@@ -79,6 +79,8 @@ export type ActionMutationOutcome =
 			process: ProcessInstance;
 			/** @internal */
 			data?: Record<string, unknown>;
+			/** @internal */
+			warningCode?: string;
 	  }
 	| {
 			/** @internal */
@@ -323,6 +325,7 @@ async function executeActionMutation(
 				kind: "executed",
 				process: result.process ?? process,
 				...(result.data ? { data: result.data } : {}),
+				...(result.warningCode ? { warningCode: result.warningCode } : {}),
 			}
 		: actionFailureOutcome(result);
 }

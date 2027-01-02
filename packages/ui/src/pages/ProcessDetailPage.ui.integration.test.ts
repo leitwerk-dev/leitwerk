@@ -1507,7 +1507,7 @@ const originalScrollIntoView = Object.getOwnPropertyDescriptor(
 );
 
 beforeEach(() => {
-	mockPostProcessAction.mockReset();
+	mockPostProcessAction.mockReset().mockResolvedValue({ kind: "success" });
 	mockPostProcessRetry.mockReset();
 	mockPostProcessTurnContinue.mockReset();
 	mockFetchTicketCreationTools.mockReset();
@@ -4177,6 +4177,24 @@ describe("ProcessDetailPage", () => {
 		expect(
 			target.querySelector<HTMLInputElement>("#process-action-approve_patch-approvalNote")?.value,
 		).toBe("Keep this approval-only note");
+	});
+
+	it("shows a committed form warning after the action closes", async () => {
+		const warning = "Action recorded. Live updates may be incomplete.";
+		mockPostProcessAction.mockResolvedValueOnce({ kind: "success", warning });
+		const { target } = await mountSubject(createActionRequiredDetailWithPromptForms());
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]')?.click();
+		await flushUi();
+		target
+			.querySelector<HTMLButtonElement>(
+				'form[data-action-form-id="approve_patch"] button[type="submit"]',
+			)
+			?.click();
+		await flushUi();
+		expect(target.querySelector('form[data-action-form-id="approve_patch"]')).toBeNull();
+		expect(get(toastStore)).toMatchObject([{ instanceId: "agt_1", message: warning }]);
+		expect(mockPostProcessAction).toHaveBeenCalledOnce();
 	});
 
 	it("omits cleared optional numbers and keeps zero in both action preview and submission", async () => {

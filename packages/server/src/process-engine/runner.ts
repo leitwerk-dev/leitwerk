@@ -139,8 +139,12 @@ async function dispatch<Input extends { instanceId: string }, Data>(
 		}
 	}
 	for (const event of afterInputs) await emit(event);
-	if (operation.reportBestEffortFailures?.(input) && !notifications.result.ok)
-		return { code: "post_commit_failed", message: notifications.result.message };
+	const reaction = notifications.result;
+	if (!reaction.ok) {
+		if (operation.reportBestEffortFailures?.(input))
+			return { code: "post_commit_failed", message: reaction.message };
+		return { warningCode: reaction.code };
+	}
 }
 
 function preCommitFailure<Data>(
@@ -231,10 +235,10 @@ export function createEngineRunner(deps: ProcessEngineDeps) {
 		}
 		try {
 			await deps.afterRecord?.(result.process);
-			const failure = await dispatch(deps, result, effects, log, operation, input);
-			if (failure) return failed(failure);
+			const reaction = await dispatch(deps, result, effects, log, operation, input);
+			if (reaction?.code) return failed(reaction);
 			for (const hook of deps.afterSuccessHooks ?? []) await hook(instanceId);
-			return result;
+			return reaction ? { ...result, warningCode: reaction.warningCode } : result;
 		} catch (err) {
 			log("post_commit_failed", err);
 			return failed({ code: "post_commit_failed", message: "" });

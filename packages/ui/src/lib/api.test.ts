@@ -1,16 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	ApiResponseError,
+	deleteFutureExecution,
 	evaluateLauncherDraft,
 	fetchAuthMeWithRetry,
 	fetchFutureExecution,
 	fetchSkills,
 	launchLauncher,
 	logout,
+	postProcessAction,
 	postProcessRetry,
 	postProcessTurnContinue,
 	registerSkill,
 	submitQuestionAnswers,
+	updateScheduledAction,
 	updateScheduledLaunch,
 } from "./api.js";
 
@@ -85,6 +88,45 @@ it("retains the response status when a scheduled launch is missing from a succes
 		status: 202,
 		error: "Couldn't update this scheduled launch: 202",
 	});
+});
+
+it("returns the committed object and its warning across launch and schedule changes", async () => {
+	const warning = "Saved. Live updates may be incomplete.";
+	const process = { id: "proc" };
+	const futureExecution = { id: "scheduled" };
+	const scheduledAction = { id: "action" };
+	const responses = [
+		{ kind: "scheduled", futureExecution },
+		{ process },
+		{ kind: "scheduled", scheduledAction },
+		{ process },
+		{ ok: true },
+	];
+	const fetchImpl = vi.fn(async () =>
+		Response.json({ ...responses.shift(), error: warning, code: "broadcast_failed" }),
+	);
+	(globalThis as GlobalWithConfig)[CONFIG_KEY] = { fetchImpl: fetchImpl as typeof fetch };
+	const schedule = { mode: "once", runAt: "2030-01-01T10:00:00Z" } as const;
+	await expect(launchLauncher("plan", null, {}, {}, schedule)).resolves.toEqual({
+		kind: "scheduled",
+		futureExecution,
+		warning,
+	});
+	await expect(updateScheduledLaunch("future", null, {}, {}, { mode: "now" })).resolves.toEqual({
+		kind: "success",
+		process,
+		projects: [],
+		warning,
+	});
+	await expect(postProcessAction("proc", "approve", {}, { schedule })).resolves.toEqual({
+		kind: "scheduled",
+		scheduledAction,
+		warning,
+	});
+	await expect(updateScheduledAction("action", {}, { schedule: { mode: "now" } })).resolves.toEqual(
+		{ kind: "success", warning },
+	);
+	await expect(deleteFutureExecution("future")).resolves.toBe(warning);
 });
 
 describe("logout", () => {

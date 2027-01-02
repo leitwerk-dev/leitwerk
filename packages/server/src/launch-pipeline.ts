@@ -8,6 +8,7 @@ import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import { type LaunchPreparationCheck, SafeLaunchPreparationError } from "@leitwerk-dev/process-sdk";
 import type { OccurrenceChange } from "./db/future-execution-repo.js";
 import type { RepositoryBundle } from "./db/repositories.js";
+import { committedWarning } from "./post-commit.js";
 import {
 	type ProcessLaunchExecutionResult,
 	type ProcessLaunchOptions,
@@ -227,14 +228,21 @@ export function completeCommittedLaunch(
 	process: ProcessInstance,
 	startTurnId: string | null,
 	titleGenerationAvailable: boolean | undefined,
-	reactionError?: string,
+	reaction: { startupFailure?: string; warningCode?: string },
 ): LaunchRun {
 	let next = transitionLaunchStep(run, "resolve_models_skills", "completed");
-	next = transitionLaunchStep(next, "create_process", "completed");
+	next = transitionLaunchStep(
+		next,
+		"create_process",
+		"completed",
+		reaction.warningCode ? committedWarning("launch", reaction.warningCode) : undefined,
+	);
+	const generateTitle =
+		titleGenerationAvailable && reaction.warningCode !== "queue_process_title_failed";
 	next = transitionLaunchStep(
 		next,
 		"choose_title",
-		process.title ? "completed" : titleGenerationAvailable ? "in_progress" : "skipped",
+		process.title ? "completed" : generateTitle ? "in_progress" : "skipped",
 	);
 	if (
 		!startTurnId ||
@@ -245,8 +253,8 @@ export function completeCommittedLaunch(
 		for (const id of STARTUP_STEP_IDS) next = transitionLaunchStep(next, id, "skipped");
 	}
 	next = { ...next, instanceId: process.id, status: "starting" };
-	return reactionError
-		? failLaunchRun(next, "start_worker", reactionError)
+	return reaction.startupFailure
+		? failLaunchRun(next, "start_worker", reaction.startupFailure)
 		: completeLaunchWhenReady(next);
 }
 
@@ -393,9 +401,8 @@ export function createLaunchPipeline(deps: {
 							run,
 							outcome.process,
 							launchPlan.startTurnId,
-							deps.titleGenerationAvailable &&
-								!(outcome.ok && outcome.warning?.code === "queue_process_title_failed"),
-							outcome.ok ? undefined : summary,
+							deps.titleGenerationAvailable,
+							outcome.ok ? { warningCode: outcome.warning?.code } : { startupFailure: summary },
 						),
 					);
 				}
