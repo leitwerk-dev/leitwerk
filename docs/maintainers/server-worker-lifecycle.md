@@ -169,6 +169,10 @@ Every launch attempt creates a durable `LaunchRun` for checklist projection with
 
 Validation uses optional `resolvePreviewConfig` (falling back to `resolveLaunchConfig`) without creating runs, processes, titles, or preparation checks. Revising a scheduled launch to `now` runs preparation checks and creates a `LaunchRun`.
 
+Immediate launches, **Run Now** and due occurrences share one executor. It checks runtime availability and repository credentials before the transaction that creates the process and consumes the occurrence. A credential failure leaves **Run Now** editable. A due failure blocks the schedule until an operator edits or runs it. Model updates cannot remove this block. Cron advances past missed occurrences.
+
+An operator startup retry adds its checklist in the same transaction as the new start reservation. A stale or rejected request creates no checklist. The server publishes the update after commit and retains the original attempt count until acceptance.
+
 The scheduler identifies each occurrence by execution ID, kind, and next run time.
 The database checks all three when consuming, advancing, retrying, or blocking it.
 A stale sweep leaves the row alone, even if the new time is also due. A blocked

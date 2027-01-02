@@ -6,6 +6,7 @@ import {
 	parseLauncherRequestBody,
 	serializeFutureActionPayload,
 	serializeFutureLaunchPayload,
+	type WsFrame,
 } from "@leitwerk-dev/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
@@ -15,6 +16,7 @@ import { createLaunchPipeline } from "./launch-pipeline.js";
 import type { ProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessEngine } from "./process-engine/engine.js";
 import type { ProcessEngine } from "./process-engine/types.js";
+import { createProcessFromLaunchPlan } from "./process-launch-executor.js";
 import { createServerProcessModelPolicy } from "./process-model-policy/index.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { createOwnedTestDeps } from "./test-helpers/owned-test-deps.js";
@@ -25,7 +27,7 @@ import { installTestSkill } from "./test-helpers/skill-fixtures.js";
 function createServiceHarness(
 	options: {
 		commands?: ProcessEngine;
-		extensionHost?: Parameters<typeof createFutureExecutionLifecycle>[0]["extensionHost"];
+		extensionHost?: Parameters<typeof createProcessFromLaunchPlan>[0]["extensionHost"];
 		launcherRecentValues?: Parameters<
 			typeof createFutureExecutionLifecycle
 		>[0]["launcherRecentValues"];
@@ -108,7 +110,22 @@ function createServiceHarness(
 			return [];
 		},
 	};
+	const processTitles = {
+		queueProcessTitleGeneration() {
+			if (options.failProcessTitleQueue) throw new Error("process title queue unavailable");
+		},
+		queueFutureExecutionTitleGeneration() {
+			if (options.failTitleQueue) throw new Error("title queue unavailable");
+		},
+	};
 	const launchPipeline = createLaunchPipeline({
+		execute: createProcessFromLaunchPlan.bind(null, {
+			...deps,
+			commands,
+			skillDefaults: options.skillDefaults,
+			extensionHost: options.extensionHost,
+			processTitles,
+		}),
 		launchRuns: deps.launchRuns,
 		broadcaster: deps.broadcaster,
 	});
@@ -122,18 +139,10 @@ function createServiceHarness(
 		launcherRecentValues: options.launcherRecentValues,
 		processGraphs,
 		processActionRegistry: options.processActionRegistry,
-		extensionHost: options.extensionHost,
 		processModelPolicy,
 		modelStatusCache,
 		launchPipeline,
-		processTitles: {
-			queueProcessTitleGeneration() {
-				if (options.failProcessTitleQueue) throw new Error("process title queue unavailable");
-			},
-			queueFutureExecutionTitleGeneration() {
-				if (options.failTitleQueue) throw new Error("title queue unavailable");
-			},
-		},
+		processTitles,
 	});
 	return { deps, service };
 }
@@ -717,6 +726,77 @@ describe("FutureExecutionLifecycle", () => {
 			kind: "terminal_invalid_removed",
 		});
 		expect(deps.futureExecutions.getById(execution.id)).toBeNull();
+	});
+
+	it("keeps the Run Now checklist complete when the schedule notification fails", async () => {
+		const { deps, service } = createServiceHarness();
+		const schedule = createDueLaunch(deps);
+		const terminal: string[] = [];
+		deps.broadcaster.addClient({
+			readyState: 1,
+			on() {},
+			send(data) {
+				const frame = JSON.parse(data) as WsFrame;
+				if (frame.type === "future.updated") throw new Error("transport diagnostic");
+				if (frame.type !== "launch.updated") return;
+				const status = deps.launchRuns.getById(frame.payload.launchRunId)?.status;
+				if (status === "completed" || status === "failed") terminal.push(status);
+			},
+		});
+
+		const parsed = parseLauncherRequestBody({ schedule: { mode: "now" } });
+		if (!parsed.ok) throw new Error(parsed.error);
+		const result = await service.reviseScheduledLaunch(schedule.id, parsed.value);
+
+		expect(terminal).toEqual(["completed"]);
+		expect(deps.futureExecutions.getById(schedule.id)).toBeNull();
+		const processes = deps.processes.listAll();
+		expect(processes).toHaveLength(1);
+		const [process] = processes;
+		expect(result).toMatchObject({
+			kind: "committed_with_reaction_error",
+			process: { id: process.id },
+			code: "broadcast_failed",
+			error: "Process was created, but the schedule update could not be published.",
+		});
+		expect(deps.launchRuns.listByInstance(process.id)).toMatchObject([
+			{
+				status: "completed",
+				steps: expect.arrayContaining([
+					expect.objectContaining({ id: "start_worker", status: "skipped" }),
+				]),
+			},
+		]);
+	});
+
+	it("starts committed Run Now work even if a process notification fails", async () => {
+		const { deps, service } = createServiceHarness({
+			startTurnId: "run",
+			commands: {
+				async startProcess(id: string) {
+					const process = deps.processes.update(id, {
+						selectedTurnId: "run",
+						lifecycleStatus: "waiting",
+					});
+					if (!process) throw new Error("Missing committed process");
+					return { ok: true, process, data: undefined };
+				},
+			} as ProcessEngine,
+			failProcessTitleQueue: true,
+		});
+		const schedule = createDueLaunch(deps);
+		const parsed = parseLauncherRequestBody({ schedule: { mode: "now" } });
+		if (!parsed.ok) throw new Error(parsed.error);
+		const result = await service.reviseScheduledLaunch(schedule.id, parsed.value);
+		expect(result).toMatchObject({
+			kind: "committed_with_reaction_error",
+			process: { selectedTurnId: "run" },
+			code: "queue_process_title_failed",
+		});
+		expect(JSON.stringify(result)).not.toContain("process title queue unavailable");
+		expect(deps.futureExecutions.getById(schedule.id)).toBeNull();
+		const [process] = deps.processes.listAll();
+		expect(deps.launchRuns.listByInstance(process.id)).toMatchObject([{ status: "completed" }]);
 	});
 
 	it("reports committed launch work when update-to-now startup fails", async () => {

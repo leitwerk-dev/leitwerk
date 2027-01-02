@@ -1145,12 +1145,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			stopHooks.push(() => processTitles.close?.());
 		}
 
-		const launchPipeline = createLaunchPipeline({
-			launchRuns: baseDeps.launchRuns,
-			broadcaster,
-			titleGenerationAvailable: Boolean(processTitles),
-			logger: app.log,
-		});
 		const assertRuntimeAvailable = (processId: string) =>
 			assertProcessRuntimeAvailable(
 				{
@@ -1171,23 +1165,24 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			repositoryCredentials,
 			assertRuntimeAvailable,
 		};
-		const createProcess = createProcessFromLaunchPlan.bind(null, processLaunchDeps);
+		const launchPipeline = createLaunchPipeline({
+			execute: createProcessFromLaunchPlan.bind(null, processLaunchDeps),
+			launchRuns: baseDeps.launchRuns,
+			broadcaster,
+			titleGenerationAvailable: Boolean(processTitles),
+			logger: app.log,
+		});
 		futureExecutionLifecycle = createFutureExecutionLifecycle({
 			skillDefaults: config,
 			futureExecutions: baseDeps.futureExecutions,
 			processes: baseDeps.processes,
 			projects: baseDeps.projects,
-			processRelations: baseDeps.processRelations,
-			handoffDedupKeys: baseDeps.handoffDedupKeys,
 			turnRecords: baseDeps.turnRecords,
 			skills: baseDeps.skills,
-			processSkills: baseDeps.processSkills,
-			transaction: baseDeps.transaction,
 			broadcaster,
 			commands: processEngine,
 			processOperations,
 			processTitles,
-			extensionHost,
 			launcherService,
 			launcherRecentValues,
 			processGraphs,
@@ -1195,7 +1190,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			processModelPolicy,
 			modelStatusCache,
 			launchPipeline,
-			assertRuntimeAvailable,
 			logger: app.log,
 		});
 		applyGeneratedFutureExecutionTitle = (input) =>
@@ -1217,7 +1211,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			modelStatusCache,
 			launcherRecentValues,
 			launchPipeline,
-			createProcessFromLaunchPlan: createProcess,
 			titleGenerationAvailable: Boolean(processTitles),
 			logger: app.log,
 		});

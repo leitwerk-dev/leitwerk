@@ -551,6 +551,99 @@ afterAll(async () => {
 });
 
 describe("launcher HTTP routes", () => {
+	it("checks repository credentials exactly at execution for immediate, Run Now and due launches", async () => {
+		let missing = true;
+		const credentials = vi.fn(() =>
+			missing
+				? [
+						{
+							projectKey: "repo",
+							kind: "git_https" as const,
+							credentialRef: "missing-test-credential",
+						},
+					]
+				: [],
+		);
+		const checked = await createIntegrationHarness({
+			extensionCatalog: buildExtensionCatalogFromModules([
+				{
+					...launcherTestExtension,
+					setupCatalog(api) {
+						api.registerProcess({ ...launcherTestProcess, repositoryCredentials: credentials });
+					},
+				},
+			]),
+			inProcessWorkers: false,
+			configOverride: applyLauncherModelConfig,
+		});
+		onTestFinished(() => checked.close());
+		const { deps } = checked.ctx;
+		const base = `${checked.address}/api/launchers/launcher_test_process.local_repo_ui`;
+		const launcherInput = { repoPath: "https://example.invalid/repo", prompt: "Review" };
+		const title = "Check access";
+		const immediate = () =>
+			submitImmediateLaunch(
+				`${base}/launch-runs`,
+				json({ title, launcherInput, schedule: { mode: "now" } }),
+			);
+		const schedule = async () => {
+			const response = await fetch(
+				`${base}/future-launches`,
+				json({ title, launcherInput, schedule: { mode: "once", runAt: futureIso() } }),
+			);
+			expect(response.status).toBe(201);
+			return deps.futureExecutions.listAll()[0];
+		};
+		const runNow = (id: string) =>
+			fetch(`${checked.address}/api/future-executions/${id}/launch`, {
+				...json({ schedule: { mode: "now" } }),
+				method: "PUT",
+			});
+
+		const failed = await readLaunchRun(await immediate(), "failed");
+		expect(failed.instanceId).toBeNull();
+		expect(failed.steps.find((step) => step.status === "failed")?.id).toBe("create_process");
+		expect(JSON.stringify(failed)).not.toContain("missing-test-credential");
+		const saved = await schedule();
+		expect(credentials).toHaveBeenCalledTimes(1);
+		const rejected = await runNow(saved.id);
+		expect(rejected.status).toBe(400);
+		expect(await rejected.text()).not.toContain("missing-test-credential");
+		expect(deps.futureExecutions.getById(saved.id)).toEqual(saved);
+		expect(credentials).toHaveBeenCalledTimes(2);
+
+		const lifecycle = deps.futureExecutionLifecycle;
+		// Both sweeps can see the same unblocked occurrence before either takes the lock.
+		const sweeps = await Promise.all([
+			lifecycle.runDueWork(saved.nextRunAt),
+			lifecycle.runDueWork(saved.nextRunAt),
+		]);
+		expect(
+			sweeps.flatMap((sweep) => sweep.items).filter((item) => item.kind !== "no_work"),
+		).toEqual([{ futureExecutionId: saved.id, kind: "blocked" }]);
+		expect(deps.processes.listAll()).toHaveLength(0);
+		expect(deps.futureExecutions.getById(saved.id)?.blockedReason?.code).toBe(
+			"repository_credentials_unavailable",
+		);
+		await lifecycle.reconcileModelAvailability({
+			availability: checked.ctx.modelStatusCache.snapshot(),
+		});
+		expect((await lifecycle.runDueWork(futureIso(2 * 24 * 60))).items).toEqual([]);
+		expect(credentials).toHaveBeenCalledTimes(3);
+
+		missing = false;
+		expect((await runNow(saved.id)).status).toBe(200);
+		expect(deps.futureExecutions.getById(saved.id)).toBeNull();
+		await readLaunchRun(await immediate(), "completed");
+		const valid = await schedule();
+		expect((await lifecycle.runDueWork(valid.nextRunAt)).items).toEqual([
+			{ futureExecutionId: valid.id, kind: "durable_work_committed" },
+		]);
+		expect(credentials).toHaveBeenCalledTimes(6);
+		expect(deps.processes.listAll()).toHaveLength(3);
+		expect(deps.futureExecutions.listAll()).toHaveLength(0);
+	});
+
 	it("checks declared LLM turns at UI and programmatic admission even without a selected entry", async () => {
 		const blocked = await createIntegrationHarness({
 			extensionCatalog: buildExtensionCatalogFromModules([launcherTestExtension]),

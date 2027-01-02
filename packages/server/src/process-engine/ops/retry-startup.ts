@@ -9,6 +9,7 @@ import {
 } from "@leitwerk-dev/domain";
 import type { ProcessObservationGuard } from "@leitwerk-dev/process-sdk";
 import { generateId } from "../../db/repo-helpers.js";
+import { initialLaunchSteps } from "../../launch-pipeline.js";
 import {
 	automaticStartupRecovery,
 	capturedModelSelection,
@@ -122,8 +123,8 @@ function reserveRetry(
 }
 
 export const RetryStartup: OperationSpec<
-	StartupTarget & DecisionMetadata & { actor?: Actor },
-	{ startRecordId: string }
+	StartupTarget & DecisionMetadata & { actor?: Actor; checklist?: true },
+	{ startRecordId: string; launchRunId?: string }
 > = {
 	kind: "retry_startup",
 	admission: "new_turn",
@@ -131,9 +132,27 @@ export const RetryStartup: OperationSpec<
 		const target = currentFailedStart(ctx, input.startRecordId);
 		if (!target.ok) return target;
 		const mutation = new Mutation(ctx.process);
+		const data = reserveRetry(mutation, target.failed, input.actor);
+		const launchRunId = input.checklist ? generateId("lnr") : undefined;
+		if (launchRunId) {
+			const instanceId = ctx.instanceId;
+			mutation.write(({ repos }) => {
+				repos.launchRuns.create({
+					origin: "startup_retry",
+					launcherId: null,
+					retry: { id: launchRunId, instanceId },
+					steps: initialLaunchSteps("startup_retry"),
+				});
+			});
+			mutation.broadcasts.push({
+				type: "launch.updated",
+				instanceId,
+				payload: { launchRunId, instanceId },
+			});
+		}
 		return accept({
 			mutation,
-			data: reserveRetry(mutation, target.failed, input.actor),
+			data: { ...data, launchRunId },
 			metadata: modelOverrideMetadata(input),
 		});
 	},

@@ -41,6 +41,13 @@ import { projectUpdatedFrame } from "./project-mutation-service.js";
 import { type LaunchSkillDefaults, resolveLaunchSkills } from "./skills/launch-skills.js";
 import type { Broadcaster } from "./ws/broadcast.js";
 
+/** Never expose a credential provider's exception or credential material. @internal */
+export const repositoryCredentialFailure = {
+	code: "repository_credentials_unavailable",
+	error:
+		"Repository credentials could not be verified. Ask an administrator to check repository access.",
+} as const;
+
 export interface ProcessLaunchCommit {
 	process: ProcessInstance;
 	projects: ProcessProject[];
@@ -50,7 +57,7 @@ export interface ProcessLaunchCommit {
 type LaunchFailure = { ok: false; status: number; body: Record<string, unknown> };
 
 export type ProcessLaunchExecutionResult =
-	| ({ ok: true } & ProcessLaunchCommit)
+	| ({ ok: true; warning?: { code: string; message: string } } & ProcessLaunchCommit)
 	| (LaunchFailure & { stage: "pre_commit" })
 	| (LaunchFailure & { stage: "post_commit" } & ProcessLaunchCommit);
 
@@ -94,6 +101,7 @@ export interface ProcessLaunchOptions {
 export type ProcessLaunchPlanExecutor = (
 	launchPlan: ProcessLaunchPlan,
 	opts?: ProcessLaunchOptions,
+	occurrence?: OccurrenceChange,
 ) => Promise<ProcessLaunchExecutionResult>;
 
 export interface CommittedLaunchReplay {
@@ -466,23 +474,6 @@ async function notifyProcessCreated(
 	return notifications.result;
 }
 
-export async function createProcessFromLaunchPlan(
-	deps: ProcessLaunchExecutorDeps,
-	launchPlan: ProcessLaunchPlan,
-	opts?: ProcessLaunchOptions,
-): Promise<ProcessLaunchExecutionResult> {
-	return createProcessFromLaunchPlanWithDisposition(deps, launchPlan, opts);
-}
-
-export async function createScheduledProcessFromLaunchPlan(
-	deps: ProcessLaunchExecutorDeps,
-	launchPlan: ProcessLaunchPlan,
-	occurrence: OccurrenceChange,
-	opts?: ProcessLaunchOptions,
-): Promise<ProcessLaunchExecutionResult> {
-	return createProcessFromLaunchPlanWithDisposition(deps, launchPlan, opts, occurrence);
-}
-
 function recoverDeduplicatedCommit(
 	deps: ProcessLaunchExecutorDeps,
 	dedupKey: string,
@@ -505,7 +496,7 @@ function postCommitFailure(
 	};
 }
 
-async function createProcessFromLaunchPlanWithDisposition(
+export async function createProcessFromLaunchPlan(
 	deps: ProcessLaunchExecutorDeps,
 	launchPlan: ProcessLaunchPlan,
 	opts?: ProcessLaunchOptions,
@@ -541,13 +532,8 @@ async function createProcessFromLaunchPlanWithDisposition(
 				paramsJson: launchPlan.processInput.paramsJson,
 				projects: launchPlan.projectInputs,
 			});
-		} catch (error) {
-			return {
-				ok: false,
-				stage: "pre_commit",
-				status: 400,
-				body: { error: error instanceof Error ? error.message : String(error) },
-			};
+		} catch {
+			return { ok: false, stage: "pre_commit", status: 400, body: repositoryCredentialFailure };
 		}
 	}
 	let commit: ProcessLaunchCommit;
@@ -581,23 +567,33 @@ async function createProcessFromLaunchPlanWithDisposition(
 	}
 
 	try {
-		if (!commit.reused) {
-			const result = await notifyProcessCreated(deps, commit, launchPlan, opts?.launchRunId);
-			if (occurrence && !result.ok)
-				return postCommitFailure(commit, 500, { error: result.message });
-		}
-
+		// Notification failures cannot cancel server-owned startup after creation.
+		const notification = commit.reused
+			? null
+			: await notifyProcessCreated(deps, commit, launchPlan, opts?.launchRunId);
+		const launched = {
+			...commit,
+			ok: true as const,
+			...(notification && !notification.ok
+				? {
+						warning: {
+							code: notification.code,
+							message: "Process created. A follow-up notification failed.",
+						},
+					}
+				: {}),
+		};
 		const canStart =
 			!commit.reused ||
 			(commit.process.lifecycleStatus === "discovered" && commit.process.selectedTurnId === null);
-		if (!canStart || !launchPlan.startTurnId) return { ...commit, ok: true };
+		if (!canStart || !launchPlan.startTurnId) return launched;
 
 		const started = await deps.commands.startProcess(
 			commit.process.id,
 			launchPlan.startTurnId,
 			opts,
 		);
-		if (started.ok) return { ...commit, ok: true, process: started.process };
+		if (started.ok) return { ...launched, process: started.process };
 
 		const failure = mapLaunchStartFailure(started);
 		return postCommitFailure(

@@ -228,7 +228,11 @@ async function confirmCancel() {
 			{#if futureLaunch.status === "blocked" && futureLaunch.blockedReason}
 				<div class="detail-warning" role="alert" data-section="model-policy-block">
 					<strong>Blocked</strong> — {futureLaunch.blockedReason.summary}
-					<p>Edit the model selection or restore model availability.</p>
+					{#if futureLaunch.blockedReason.code === "repository_credentials_unavailable"}
+						<p>After access is restored, edit this schedule to save a new time or run it now.</p>
+					{:else}
+						<p>Edit the model selection or restore model availability.</p>
+					{/if}
 				</div>
 			{/if}
 

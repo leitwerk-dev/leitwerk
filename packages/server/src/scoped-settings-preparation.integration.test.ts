@@ -235,6 +235,37 @@ describe("scoped settings at the turn preparation boundary", () => {
 		]);
 	});
 
+	it("admits one checklist when two operators retry the same failed start", async () => {
+		const { process, repos, failBootstrap, commands, currentStart } = await setup();
+		const failed = await failBootstrap();
+		vi.useRealTimers();
+		const app = Fastify();
+		onTestFinished(() => app.close());
+		registerProcessActionRoutes(
+			app,
+			{
+				...repos,
+				processEngine: commands,
+				launchCoordinator: { refresh: vi.fn() },
+			} as RouteDeps,
+			{} as Parameters<typeof registerProcessActionRoutes>[2],
+		);
+		const submit = (id: string) =>
+			app.inject({
+				method: "POST",
+				url: `/api/processes/${id}/turn-starts/${failed.id}/retry`,
+				payload: {},
+			});
+		const results = await Promise.all([submit(process.id), submit(process.id)]);
+		expect(results.map((x) => x.statusCode).sort()).toEqual([200, 400]);
+		const accepted = results.find((x) => x.statusCode === 200)?.json();
+		expect(accepted.startRecordId).toBe(currentStart().id);
+		expect(repos.launchRuns.listByInstance(process.id)).toMatchObject([
+			{ id: accepted.launchRunId, origin: "startup_retry", status: "starting" },
+		]);
+		expect((await submit("does-not-exist")).statusCode).toBe(404);
+	});
+
 	it("captures settings together and applies later edits to an operator retry", async () => {
 		const { repos, write, proceed, preparing, policy, process, commands, currentStart } =
 			await setup();

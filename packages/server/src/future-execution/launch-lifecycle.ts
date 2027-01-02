@@ -20,16 +20,11 @@ import {
 	validateScheduleRequestInput,
 } from "@leitwerk-dev/protocol";
 import { nextCronOccurrenceUtc } from "../domain-logic/cron.js";
-import {
-	bindLaunchPreparationChecks,
-	type LaunchPipeline,
-	toLaunchPipelineCommit,
-} from "../launch-pipeline.js";
+import { bindLaunchPreparationChecks, type LaunchPipeline } from "../launch-pipeline.js";
 import type { LauncherRecentValuesService } from "../launcher-recent-values-service.js";
 import type { ModelStatusCache } from "../model-providers/model-status-cache.js";
 import { createNotifications } from "../post-commit.js";
 import {
-	createScheduledProcessFromLaunchPlan,
 	type PreparedResolvedLaunch,
 	type ProcessLaunchExecutionResult,
 	type ProcessLaunchExecutorDeps,
@@ -159,7 +154,11 @@ export type PreparedLaunchResult =
 	  };
 
 /** @internal */
-export interface FutureLaunchLifecycleDeps extends ProcessLaunchExecutorDeps {
+export interface FutureLaunchLifecycleDeps
+	extends Pick<
+		ProcessLaunchExecutorDeps,
+		"futureExecutions" | "skills" | "skillDefaults" | "broadcaster" | "logger" | "processTitles"
+	> {
 	launcherService?: ProcessLauncherService;
 	processOperations: ProcessOperationCoordinator;
 	launcherRecentValues?: LauncherRecentValuesService;
@@ -195,6 +194,8 @@ function launchFailureOutcome(
 		code: typeof result.body.code === "string" ? result.body.code : "process_launch_failed",
 		message: typeof result.body.error === "string" ? result.body.error : "Failed to launch process",
 	};
+	if (result.stage === "pre_commit" && result.status === 400)
+		return invalidOutcome(issue.code, issue.message);
 	return result.stage === "post_commit"
 		? {
 				kind: "committed_with_reaction_error",
@@ -376,129 +377,123 @@ export function createFutureLaunchLifecycle(
 			ReturnType<typeof normalizeScheduledLaunchUpdate>,
 			{ ok: true }
 		>["value"] & { launcher: ResolvedProcessLauncher; actor: Actor };
-		const result = await deps.launchPipeline.run<
-			ResolvedRevision,
-			PreparedLaunch & { actor: Actor },
-			LaunchMutationOutcome,
-			LaunchMutationOutcome
-		>(opened.launchRunId, {
-			async resolve() {
-				const failure = (value: LaunchMutationOutcome) => ({
-					kind: "failed" as const,
-					failure: { safeSummary: "Review the launch configuration and try again.", value },
-				});
-				if (!deps.launcherService)
-					return failure({ kind: "unavailable", reason: "Launcher service is not available" });
-				const update = normalizeScheduledLaunchUpdate(existing, request);
-				if (!update.ok) return failure(update.outcome);
-				const resolved = await deps.launcherService.resolveUiLauncher(
-					update.value.launcherId,
-					update.value.request.launcherInput,
-				);
-				if (!resolved.ok) return failure(launcherResolutionFailure(resolved));
-				return {
-					kind: "resolved",
-					value: {
-						...update.value,
-						launcher: resolved.launcher,
-						actor: actor ?? update.value.request.actor ?? SYSTEM_ACTOR,
-					},
-				};
-			},
-			preparationChecks(resolved) {
-				const checks =
-					deps.launcherService?.resolvePreparationChecks?.(
-						resolved.launcher.launcherId,
-						resolved.request.launcherInput,
-						resolved.launcher.launchConfig,
-					) ?? [];
-				return bindLaunchPreparationChecks(checks, resolved.launcher.launchConfig);
-			},
-			preparationCheckFailure() {
-				return invalidOutcome("preparation_failed", "Launch preparation failed");
-			},
-			async prepare(resolved) {
-				const prepared = await prepareLaunchInternal({
-					...resolved,
-					launcherId: resolved.launcher.launcherId,
-					operationTime,
-					resolvedLauncher: resolved.launcher,
-				});
-				return prepared.ok
-					? { ok: true, value: { ...prepared.prepared, actor: resolved.actor } }
-					: {
+		const result = await deps.launchPipeline.run<ResolvedRevision, LaunchMutationOutcome>(
+			opened.launchRunId,
+			{
+				async resolve() {
+					const failure = (value: LaunchMutationOutcome) => ({
+						kind: "failed" as const,
+						failure: { safeSummary: "Review the launch configuration and try again.", value },
+					});
+					if (!deps.launcherService)
+						return failure({ kind: "unavailable", reason: "Launcher service is not available" });
+					const update = normalizeScheduledLaunchUpdate(existing, request);
+					if (!update.ok) return failure(update.outcome);
+					const resolved = await deps.launcherService.resolveUiLauncher(
+						update.value.launcherId,
+						update.value.request.launcherInput,
+					);
+					if (!resolved.ok) return failure(launcherResolutionFailure(resolved));
+					return {
+						kind: "resolved",
+						value: {
+							...update.value,
+							launcher: resolved.launcher,
+							actor: actor ?? update.value.request.actor ?? SYSTEM_ACTOR,
+						},
+					};
+				},
+				preparationChecks(resolved) {
+					const checks =
+						deps.launcherService?.resolvePreparationChecks?.(
+							resolved.launcher.launcherId,
+							resolved.request.launcherInput,
+							resolved.launcher.launchConfig,
+						) ?? [];
+					return bindLaunchPreparationChecks(checks, resolved.launcher.launchConfig);
+				},
+				preparationCheckFailure() {
+					return invalidOutcome("preparation_failed", "Launch preparation failed");
+				},
+				async prepare(resolved) {
+					const prepared = await prepareLaunchInternal({
+						...resolved,
+						launcherId: resolved.launcher.launcherId,
+						operationTime,
+						resolvedLauncher: resolved.launcher,
+					});
+					if (!prepared.ok)
+						return {
 							ok: false,
 							failure: {
 								safeSummary: "Review the launch configuration and try again.",
 								value: prepared.outcome,
 							},
 						};
-			},
-			async commit(prepared, ctx) {
-				const created = await createScheduledProcessFromLaunchPlan(
-					deps,
-					prepared.launchPlan,
-					{ expected: existing, patch: null },
-					{
-						actor: prepared.actor,
-						resourceSelections: prepared.resourceSelections,
-						launchIntent: { launcherInput: prepared.launcherInput },
-						launchRunId: ctx.launchRunId,
-					},
-				);
-				const committed = toLaunchPipelineCommit<LaunchMutationOutcome, LaunchMutationOutcome>(
-					created,
-					{
-						startTurnId: prepared.launchPlan.startTurnId,
-						preCommitSummary: "The process could not be created. Try again later.",
-						mapPreCommitFailure: launchFailureOutcome,
-						mapCommittedResult: (outcome) =>
-							outcome.ok
-								? {
-										kind: "launched",
-										process: outcome.process,
-										projects: outcome.projects,
-										operation: "updated",
-									}
-								: launchFailureOutcome(outcome),
-					},
-				);
-				if (committed.kind === "failed") return committed;
-				const reaction = await publishFutureUpdates(deps.broadcaster, [
-					futureUpdatedFrame(existing, "deleted"),
-				]);
-				if (!reaction.ok && created.ok) {
+					const { launchPlan, launcherInput, resourceSelections } = prepared.prepared;
 					return {
-						kind: "committed_with_reaction_error",
-						process: committed.process,
-						startTurnId: prepared.launchPlan.startTurnId,
-						safeSummary: "Process was created, but the schedule update could not be published.",
-						result: {
-							kind: "committed_with_reaction_error",
-							process: committed.process,
-							projects: created.projects,
-							error: reaction.message,
-							code: reaction.code,
+						ok: true,
+						value: {
+							launchPlan,
+							options: {
+								actor: resolved.actor,
+								launchIntent: { launcherInput },
+								resourceSelections,
+							},
+							occurrence: { expected: existing, patch: null },
 						},
 					};
-				}
-				if (committed.kind === "committed")
-					recordLauncherRecentsBestEffort(deps, prepared.launcherId, prepared.launcherInput);
-				return committed;
+				},
+				unexpectedFailure() {
+					return {
+						safeSummary: "The launch could not be completed. Try again.",
+						value: {
+							kind: "failed",
+							issue: {
+								code: "process_launch_failed",
+								message: "The launch could not be completed",
+							},
+						},
+					};
+				},
 			},
-			unexpectedFailure() {
-				return {
-					safeSummary: "The launch could not be completed. Try again.",
-					value: {
-						kind: "failed",
-						issue: { code: "process_launch_failed", message: "The launch could not be completed" },
-					},
-				};
-			},
-		});
+		);
 		if (result.kind === "failed") return result.failure.value;
 		if (result.kind === "skipped") return { kind: "not_found", target: "launch" };
-		return result.result;
+		const created = result.outcome;
+		if (!created.ok && created.stage === "pre_commit") return launchFailureOutcome(created);
+		const notifications = createNotifications(deps.broadcaster, (code, err) =>
+			deps.logger?.error(
+				{ err, code, futureExecutionId: existing.id, instanceId: created.process.id },
+				"Could not publish schedule removal after launch",
+			),
+		);
+		await notifications.broadcast(futureUpdatedFrame(existing, "deleted"));
+		if (!created.ok) return launchFailureOutcome(created);
+		if (result.prepared.options?.launchIntent)
+			recordLauncherRecentsBestEffort(
+				deps,
+				result.prepared.launchPlan.launcherId,
+				result.prepared.options.launchIntent.launcherInput,
+			);
+		const reaction = notifications.result;
+		if (!reaction.ok || created.warning) {
+			return {
+				kind: "committed_with_reaction_error",
+				process: created.process,
+				projects: created.projects,
+				error:
+					created.warning?.message ??
+					"Process was created, but the schedule update could not be published.",
+				code: reaction.ok ? created.warning?.code : reaction.code,
+			};
+		}
+		return {
+			kind: "launched",
+			process: created.process,
+			projects: created.projects,
+			operation: "updated",
+		};
 	}
 
 	return {

@@ -18,18 +18,13 @@ import {
 	type LaunchPipeline,
 	type LaunchStageFailure,
 	presentPipelineResult,
-	toLaunchPipelineCommit,
 } from "./launch-pipeline.js";
 import type { LauncherRecentValuesService } from "./launcher-recent-values-service.js";
 import { StartProcess } from "./process-engine/ops/lifecycle-ops.js";
 import type { ProcessEngine } from "./process-engine/types.js";
 import {
 	type CommittedLaunchReplay,
-	type PreparedResolvedLaunch,
 	type PrepareResolvedLaunchDeps,
-	type ProcessLaunchExecutionResult,
-	type ProcessLaunchOptions,
-	type ProcessLaunchPlanExecutor,
 	type ProcessLaunchRelationInput,
 	prepareResolvedLaunch,
 	recordLauncherRecentsBestEffort,
@@ -110,13 +105,6 @@ export interface LaunchCoordinator extends LaunchRunService {
 		launchRunId: string;
 	}>;
 	startPreparedPlan(request: PreparedPlanLaunchRequest): Promise<ProgrammaticLaunchResultLike>;
-	retryStartup(
-		instanceId: string,
-		actor: Actor,
-	): Promise<{
-		/** @internal */
-		launchRunId: string;
-	}>;
 	get(launchRunId: string): LaunchRun | null;
 	refresh(instanceId: string): LaunchRun | null;
 	reconcileIncomplete(): Promise<void>;
@@ -134,7 +122,7 @@ interface LaunchCoordinatorDeps extends PrepareResolvedLaunchDeps {
 	launcherService: ProcessLauncherService;
 	launcherRecentValues?: LauncherRecentValuesService;
 	launchPipeline: LaunchPipeline;
-	createProcessFromLaunchPlan: ProcessLaunchPlanExecutor;
+
 	titleGenerationAvailable?: boolean;
 	logger?: {
 		info(message: string): void;
@@ -229,32 +217,15 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 		};
 	}
 
-	async function commitLaunchPlan(
-		launchPlan: ProcessLaunchPlan,
-		launchRunId: string,
-		opts: ProcessLaunchOptions,
-	) {
-		const created = await deps.createProcessFromLaunchPlan(launchPlan, {
-			...opts,
-			launchRunId,
-		});
-		return toLaunchPipelineCommit(created, {
-			startTurnId: launchPlan.startTurnId,
-			preCommitSummary: "The process could not be created. Try again later.",
-			mapPreCommitFailure: (failed) => failed,
-		});
+	function unexpectedFailure(error: unknown) {
+		return failure("The launch could not be completed. Try again.", error);
 	}
 
 	async function execute(
 		runId: string,
 		input: StartLaunchRequest,
 	): Promise<ProgrammaticLaunchResultLike> {
-		const pipelineResult = await deps.launchPipeline.run<
-			ResolvedProcessLauncher,
-			PreparedResolvedLaunch,
-			ProgrammaticLaunchResultLike,
-			string
-		>(runId, {
+		const pipelineResult = await deps.launchPipeline.run<ResolvedProcessLauncher, string>(runId, {
 			async resolve() {
 				if (input.request.schedule.mode !== "now") {
 					return {
@@ -305,50 +276,20 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 						),
 					};
 				}
-				return {
-					ok: true as const,
-					value: input.processMetadata
-						? {
-								...prepared.prepared,
-								launchPlan: {
-									...prepared.prepared.launchPlan,
-									processInput: {
-										...prepared.prepared.launchPlan.processInput,
-										metadata: mergeProcessMetadata(
-											prepared.prepared.launchPlan.processInput.metadata,
-											input.processMetadata,
-										),
-									},
-								},
-							}
-						: prepared.prepared,
-				};
-			},
-			async commit(prepared, ctx) {
-				const created = await deps.createProcessFromLaunchPlan(prepared.launchPlan, {
-					actor: input.actor,
-					resourceSelections: prepared.resourceSelections,
-					launchIntent: { launcherInput: prepared.launcherInput },
-					launchRunId: ctx.launchRunId,
-				});
-				if (created.ok) {
-					recordLauncherRecentsBestEffort(deps, prepared.launcherId, prepared.launcherInput);
+				const { launchPlan, resourceSelections, launcherInput } = prepared.prepared;
+				if (input.processMetadata) {
+					launchPlan.processInput = {
+						...launchPlan.processInput,
+						metadata: mergeProcessMetadata(launchPlan.processInput.metadata, input.processMetadata),
+					};
 				}
-				return toLaunchPipelineCommit(created, {
-					startTurnId: prepared.launchPlan.startTurnId,
-					preCommitSummary: "The process could not be created. Check availability and try again.",
-					mapPreCommitFailure: (failed) =>
-						typeof failed.body.error === "string" ? failed.body.error : "Failed to launch process",
-					mapCommittedResult: (outcome) => ({
-						launchRunId: ctx.launchRunId,
-						process: outcome.process,
-						error: outcome.ok
-							? null
-							: typeof outcome.body.error === "string"
-								? outcome.body.error
-								: "Failed to launch process",
-					}),
-				});
+				return {
+					ok: true,
+					value: {
+						launchPlan,
+						options: { actor: input.actor, resourceSelections, launchIntent: { launcherInput } },
+					},
+				};
 			},
 			unexpectedFailure() {
 				return failure(
@@ -363,8 +304,20 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 		if (pipelineResult.kind === "skipped") {
 			return { launchRunId: runId, process: null, error: "Launch skipped" };
 		}
-		persistProjection(deps.launchRuns.getById(runId) as LaunchRun);
-		return pipelineResult.result;
+		const created = pipelineResult.outcome;
+		if (created.ok)
+			recordLauncherRecentsBestEffort(deps, input.launcherId, input.request.launcherInput);
+		if (created.ok || created.stage === "post_commit")
+			persistProjection(deps.launchRuns.getById(runId) as LaunchRun);
+		return {
+			launchRunId: runId,
+			process: created.ok || created.stage === "post_commit" ? created.process : null,
+			error: created.ok
+				? null
+				: typeof created.body.error === "string"
+					? created.body.error
+					: "Failed to launch process",
+		};
 	}
 
 	async function recoverCommittedStart(run: LaunchRun, replay: CommittedLaunchReplay) {
@@ -446,26 +399,28 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				if (!existing) throw new Error(`Launch run '${opened.launchRunId}' does not exist`);
 				return existingLaunchResult(existing);
 			}
-			type PreparedPlanResult = ProcessLaunchExecutionResult;
-			const result = await deps.launchPipeline.run<
-				ProcessLaunchPlan,
-				ProcessLaunchPlan,
-				PreparedPlanResult,
-				unknown
-			>(opened.launchRunId, {
+			const result = await deps.launchPipeline.run<ProcessLaunchPlan, unknown>(opened.launchRunId, {
 				async resolve() {
 					return { kind: "resolved", value: request.launchPlan };
 				},
 				async prepare(launchPlan) {
-					return { ok: true, value: launchPlan };
+					return {
+						ok: true,
+						value: {
+							launchPlan,
+							options: {
+								actor: request.actor,
+								...(request.relation ? { relation: request.relation } : {}),
+							},
+						},
+					};
 				},
-				commit: (launchPlan, ctx) =>
-					commitLaunchPlan(launchPlan, ctx.launchRunId, {
-						actor: request.actor,
-						...(request.relation ? { relation: request.relation } : {}),
-					}),
+				unexpectedFailure,
 			});
-			if (result.kind !== "failed" && result.kind !== "skipped") {
+			if (
+				result.kind === "executed" &&
+				(result.outcome.ok || result.outcome.stage === "post_commit")
+			) {
 				const projected = deps.launchRuns.getById(opened.launchRunId);
 				if (projected) persistProjection(projected);
 			}
@@ -529,12 +484,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				origin: "watcher",
 			});
 			type WatcherAttempt = NonNullable<Awaited<ReturnType<typeof watcher.resolveLaunchAttempt>>>;
-			const result = await deps.launchPipeline.run<
-				WatcherAttempt,
-				ProcessLaunchPlan,
-				ProcessLaunchExecutionResult,
-				unknown
-			>(opened.launchRunId, {
+			const result = await deps.launchPipeline.run<WatcherAttempt, unknown>(opened.launchRunId, {
 				async resolve() {
 					const attempt = await watcher.resolveLaunchAttempt(event);
 					return attempt
@@ -559,7 +509,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 						},
 					);
 					return prepared.ok
-						? { ok: true as const, value: prepared.launchPlan }
+						? { ok: true as const, value: { launchPlan: prepared.launchPlan, options: { actor } } }
 						: {
 								ok: false as const,
 								failure: failure(
@@ -568,16 +518,21 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 								),
 							};
 				},
-				commit: (launchPlan, ctx) => commitLaunchPlan(launchPlan, ctx.launchRunId, { actor }),
+				unexpectedFailure,
 			});
-			if (result.kind === "skipped" || result.kind === "failed")
+			if (
+				result.kind !== "executed" ||
+				(!result.outcome.ok && result.outcome.stage === "pre_commit")
+			) {
 				return {
 					...presentPipelineResult(opened.launchRunId, result, null),
 					committedNewProcess: false,
 				};
-			if (result.kind === "committed" && result.reused) {
-				const hasTurn = deps.turnRecords.listByInstance(result.process.id).length > 0;
-				const lease = deps.leases.getByInstance(result.process.id);
+			}
+			const { outcome } = result;
+			if (outcome.ok && outcome.reused) {
+				const hasTurn = deps.turnRecords.listByInstance(outcome.process.id).length > 0;
+				const lease = deps.leases.getByInstance(outcome.process.id);
 				if (hasTurn) mutate(opened.launchRunId, (run) => finishLaunchRun(run, "cancelled"));
 				else if (!lease || ["failed", "cleanup", "exited", "absent"].includes(lease.state)) {
 					mutate(opened.launchRunId, (run) =>
@@ -596,33 +551,11 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				...presented,
 				error:
 					presented.error ??
-					(!result.reused && projected?.status === "failed"
+					(!outcome.reused && projected?.status === "failed"
 						? "Process was created, but worker startup failed. Review the process and retry startup."
 						: null),
-				committedNewProcess: !result.reused,
+				committedNewProcess: !outcome.reused,
 			};
-		},
-
-		async retryStartup(instanceId) {
-			if (!deps.processes.getById(instanceId)) throw new Error("Process not found");
-			const opened = deps.launchPipeline.open({
-				launcherId: null,
-				origin: "startup_retry",
-				broadcast: false,
-			});
-			mutate(opened.launchRunId, (run) => ({
-				...run,
-				instanceId,
-				status: "starting",
-				steps: run.steps.map((item) =>
-					["validate_request", "resolve_models_skills", "create_process", "choose_title"].includes(
-						item.id,
-					)
-						? { ...item, status: "skipped" as const }
-						: item,
-				),
-			}));
-			return { launchRunId: opened.launchRunId };
 		},
 
 		get(launchRunId) {

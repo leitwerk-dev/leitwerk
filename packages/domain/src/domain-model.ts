@@ -430,7 +430,7 @@ export type ModelPolicyFailureCode =
 
 /** @internal */
 export interface FutureExecutionBlockReason {
-	code: ModelPolicyFailureCode;
+	code: ModelPolicyFailureCode | "repository_credentials_unavailable";
 	selection: DurableModelSelection | null;
 	summary: string;
 	detectedAt: string;
@@ -934,7 +934,7 @@ export interface FutureExecution {
 	nextRunAt: string;
 	/** Immediate LLM selection caused by this execution, if known. @internal */
 	modelSelection?: DurableModelSelection | null;
-	/** Structured model-policy block. Blocked rows remain durable. @internal */
+	/** Execution block. Blocked rows remain durable. @internal */
 	blockedReason?: FutureExecutionBlockReason | null;
 	createdAt: string;
 	updatedAt: string;

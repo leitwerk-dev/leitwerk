@@ -1,5 +1,4 @@
 import type { FutureExecution } from "@leitwerk-dev/domain";
-import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import {
 	type FutureLaunchPayload,
 	parseFutureActionPayloadJson,
@@ -8,13 +7,12 @@ import {
 import type { OccurrenceChange } from "../db/future-execution-repo.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { nextCronOccurrenceUtc } from "../domain-logic/cron.js";
-import type { ExtensionHost } from "../extensions/extension-host.js";
-import { type LaunchPipeline, toLaunchPipelineCommit } from "../launch-pipeline.js";
+import type { LaunchPipeline } from "../launch-pipeline.js";
 import type { ModelStatusCache } from "../model-providers/model-status-cache.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessEngine, ProcessEngineLogger } from "../process-engine/types.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
-import { createScheduledProcessFromLaunchPlan } from "../process-launch-executor.js";
+import { repositoryCredentialFailure } from "../process-launch-executor.js";
 import { scheduledLaunchOccurrenceKey } from "../process-launch-plan.js";
 import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
@@ -36,24 +34,14 @@ const ONE_TIME_FAILURE_RETRY_DELAY_MS = 60_000;
 
 /** @internal */
 export interface FutureExecutionExecutorDeps
-	extends Pick<
-		RepositoryBundle,
-		| "futureExecutions"
-		| "processes"
-		| "projects"
-		| "processRelations"
-		| "processSkills"
-		| "skills"
-		| "handoffDedupKeys"
-		| "transaction"
-	> {
+	extends Pick<RepositoryBundle, "futureExecutions" | "processes" | "projects" | "skills"> {
 	skillDefaults?: LaunchSkillDefaults;
 	turnRecords?: RepositoryBundle["turnRecords"];
 	broadcaster: Broadcaster;
 	commands: ProcessEngine;
 	processOperations: ProcessOperationCoordinator;
 	processTitles?: ProcessTitleGenerator;
-	extensionHost?: ExtensionHost;
+
 	processGraphs?: ProcessGraphRegistry;
 	processActionRegistry?: ProcessActionRegistry;
 	/** Required for every server-owned scheduled execution. @internal */
@@ -69,6 +57,7 @@ export type FutureExecutionDisposition =
 			dispositionApplied: boolean;
 			reactionError?: Error;
 	  }
+	| { kind: "credential_block" }
 	| { kind: "retry_later"; error: Error }
 	| { kind: "remove"; error?: Error };
 
@@ -138,112 +127,88 @@ async function executeScheduledLaunch(
 		}),
 		origin: "scheduled",
 	});
-	type ScheduledPrepared = {
-		payload: FutureLaunchPayload;
-		launchPlan: ProcessLaunchPlan;
-		occurrence: OccurrenceChange;
-	};
-	const result = await deps.launchPipeline.run<
-		FutureLaunchPayload,
-		ScheduledPrepared,
-		FutureExecutionDisposition,
-		FutureExecutionDisposition
-	>(opened.launchRunId, {
-		async resolve() {
-			const parsed = parseFutureLaunchPayloadJson(execution.payloadJson);
-			return parsed.ok
-				? { kind: "resolved" as const, value: parsed.value }
-				: {
-						kind: "failed" as const,
+	const result = await deps.launchPipeline.run<FutureLaunchPayload, FutureExecutionDisposition>(
+		opened.launchRunId,
+		{
+			async resolve() {
+				const parsed = parseFutureLaunchPayloadJson(execution.payloadJson);
+				return parsed.ok
+					? { kind: "resolved" as const, value: parsed.value }
+					: {
+							kind: "failed" as const,
+							failure: {
+								safeSummary: parsed.error,
+								value: { kind: "remove" as const, error: new Error(parsed.error) },
+							},
+						};
+			},
+			async prepare(payload) {
+				const prepared = deps.processModelPolicy.prepareLaunchPlan(payload.launchPlan, {
+					modelConfig: payload.modelConfig,
+					invalidModelConfig: "retain",
+				});
+				if (!prepared.ok) {
+					return {
+						ok: false as const,
 						failure: {
-							safeSummary: parsed.error,
-							value: { kind: "remove" as const, error: new Error(parsed.error) },
+							safeSummary: "The scheduled launch model configuration is unavailable.",
+							value: {
+								kind: "retry_later" as const,
+								error: new Error(
+									prepared.errors.map((item) => item.code).join("; ") ||
+										`Failed to prepare scheduled launch '${execution.id}'`,
+								),
+							},
 						},
 					};
-		},
-		async prepare(payload) {
-			const prepared = deps.processModelPolicy.prepareLaunchPlan(payload.launchPlan, {
-				modelConfig: payload.modelConfig,
-				invalidModelConfig: "retain",
-			});
-			if (!prepared.ok) {
+				}
+				const patch =
+					execution.scheduleKind === "cron"
+						? { nextRunAt: computeNextCronRun(execution, new Date(execution.nextRunAt)) }
+						: null;
 				return {
-					ok: false as const,
-					failure: {
-						safeSummary: "The scheduled launch model configuration is unavailable.",
-						value: {
-							kind: "retry_later" as const,
-							error: new Error(
-								prepared.errors.map((item) => item.code).join("; ") ||
-									`Failed to prepare scheduled launch '${execution.id}'`,
-							),
+					ok: true as const,
+					value: {
+						launchPlan: prepared.launchPlan,
+						occurrence: { expected: execution, patch },
+						options: {
+							...(payload.actor ? { actor: payload.actor } : {}),
+							resourceSelections: payload.resourceSelections,
+							launchIntent: { launcherInput: payload.launcherInput },
 						},
 					},
 				};
-			}
-			const patch =
-				execution.scheduleKind === "cron"
-					? { nextRunAt: computeNextCronRun(execution, new Date(execution.nextRunAt)) }
-					: null;
-			return {
-				ok: true as const,
-				value: {
-					payload,
-					launchPlan: prepared.launchPlan,
-					occurrence: { expected: execution, patch },
-				},
-			};
+			},
+			unexpectedFailure(error) {
+				return {
+					safeSummary: "The scheduled launch could not be completed. It will be retried.",
+					value: {
+						kind: "retry_later",
+						error: toError(error, `Failed to execute scheduled launch '${execution.id}'`),
+					},
+				};
+			},
 		},
-		async commit(prepared, ctx) {
-			const created = await createScheduledProcessFromLaunchPlan(
-				deps,
-				prepared.launchPlan,
-				prepared.occurrence,
-				{
-					...(prepared.payload.actor ? { actor: prepared.payload.actor } : {}),
-					resourceSelections: prepared.payload.resourceSelections,
-					launchIntent: { launcherInput: prepared.payload.launcherInput },
-					launchRunId: ctx.launchRunId,
-				},
-			);
-			const launchError = () =>
-				new Error(
-					!created.ok && typeof created.body.error === "string"
-						? created.body.error
-						: `Failed to execute scheduled launch '${execution.id}'`,
-				);
-			return toLaunchPipelineCommit<FutureExecutionDisposition, FutureExecutionDisposition>(
-				created,
-				{
-					startTurnId: prepared.launchPlan.startTurnId,
-					preCommitSummary: "The scheduled process could not be created. It will be retried.",
-					postCommitSummary:
-						"Process was created, but scheduled startup failed. Retry startup from the process page.",
-					mapPreCommitFailure: () => ({ kind: "retry_later", error: launchError() }),
-					mapCommittedResult: (outcome) =>
-						outcome.ok
-							? { kind: "committed", dispositionApplied: true }
-							: {
-									kind: "committed",
-									dispositionApplied: true,
-									reactionError: launchError(),
-								},
-				},
-			);
-		},
-		unexpectedFailure(error) {
-			return {
-				safeSummary: "The scheduled launch could not be completed. It will be retried.",
-				value: {
-					kind: "retry_later",
-					error: toError(error, `Failed to execute scheduled launch '${execution.id}'`),
-				},
-			};
-		},
-	});
-	if (result.kind === "failed") return result.failure.value as FutureExecutionDisposition;
+	);
+	if (result.kind === "failed") return result.failure.value;
 	if (result.kind === "skipped") return { kind: "remove" };
-	return result.result;
+	const created = result.outcome;
+	if (created.ok)
+		return {
+			kind: "committed",
+			dispositionApplied: true,
+			...(created.warning ? { reactionError: new Error(created.warning.message) } : {}),
+		};
+	if (created.stage === "pre_commit" && created.body.code === repositoryCredentialFailure.code)
+		return { kind: "credential_block" };
+	const error = new Error(
+		typeof created.body.error === "string"
+			? created.body.error
+			: `Failed to execute scheduled launch '${execution.id}'`,
+	);
+	return created.stage === "pre_commit"
+		? { kind: "retry_later", error }
+		: { kind: "committed", dispositionApplied: true, reactionError: error };
 }
 
 async function executeScheduledAction(
@@ -395,7 +360,7 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 			let outcome: FutureExecutionItemOutcome = { kind: "no_work" };
 			await runFutureExecutionExclusive(deps.processOperations, execution.id, async () => {
 				let latest = deps.futureExecutions.getOccurrence(execution);
-				if (!latest) return;
+				if (!latest || latest.blockedReason?.code === repositoryCredentialFailure.code) return;
 				if (deps.processGraphs && deps.processActionRegistry && deps.turnRecords) {
 					const projected = await projectFutureExecutionModelState(
 						{
@@ -443,6 +408,25 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 					latest.kind === "launch"
 						? await executeScheduledLaunch(deps, latest)
 						: await executeScheduledAction(deps, latest);
+				if (result.kind === "credential_block") {
+					const changed = changeOccurrence(
+						latest,
+						{
+							blockedReason: {
+								code: repositoryCredentialFailure.code,
+								summary: repositoryCredentialFailure.error,
+								selection: latest.modelSelection ?? null,
+								detectedAt: asOf,
+							},
+							...(latest.scheduleKind === "cron"
+								? { nextRunAt: computeNextCronRun(latest, operationTime) }
+								: {}),
+						},
+						frames,
+					);
+					if (changed) outcome = { kind: "blocked" };
+					return;
+				}
 				if (result.kind === "committed") {
 					if (result.reactionError) {
 						deps.logger?.error?.(

@@ -27,12 +27,14 @@ function toLaunchRun(row: typeof s.launchRuns.$inferSelect): LaunchRun {
 }
 
 /** @internal */
-export interface CreateLaunchRunInput {
+export type CreateLaunchRunInput = {
 	launcherId: string | null;
 	idempotencyKey?: string | null;
-	origin: LaunchOrigin;
 	steps: readonly LaunchChecklistStep[];
-}
+} & (
+	| { origin: LaunchOrigin; retry?: never }
+	| { origin: "startup_retry"; retry: { id: string; instanceId: string } }
+);
 
 /** @internal */
 export function createLaunchRunRepo(db: LeitwerkDb) {
@@ -49,12 +51,12 @@ export function createLaunchRunRepo(db: LeitwerkDb) {
 		create(input: CreateLaunchRunInput): LaunchRun {
 			const ts = now();
 			const row = {
-				id: generateId("lnr"),
+				id: input.retry?.id ?? generateId("lnr"),
 				idempotencyKey: input.idempotencyKey ?? null,
 				launcherId: input.launcherId,
 				origin: input.origin,
-				instanceId: null,
-				status: "preparing",
+				instanceId: input.retry?.instanceId ?? null,
+				status: input.retry ? "starting" : "preparing",
 				stepsJson: [...input.steps],
 				createdAt: ts,
 				updatedAt: ts,

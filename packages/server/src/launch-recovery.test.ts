@@ -55,8 +55,7 @@ function setup(startTurnId: string | null = "requested_start") {
 		launcherService: { resolveUiLauncher: launcherResolution } as never,
 		processModelPolicy,
 		modelStatusCache: { snapshot: deps.getModelAvailabilitySnapshot },
-		launchPipeline: createLaunchPipeline(deps),
-		createProcessFromLaunchPlan: launcherResolution,
+		launchPipeline: createLaunchPipeline({ ...deps, execute: launcherResolution }),
 	});
 	const run = deps.launchRuns.create({
 		launcherId: "recovery_demo.ui",

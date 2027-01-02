@@ -81,7 +81,7 @@ For a walkthrough of an immediate run, see [Run your first process](index.md#run
 
 Choose the process type under **Processes** in the sidebar, then open the scheduled start or cron job. You can also find unblocked launches by filtering **All processes** by **Scheduled**. Choose **Edit** to change the inputs, model, or time, then click **Save schedule**. Use **Cancel scheduled launch** to remove the schedule.
 
-If the schedule is marked **Blocked**, read the reason on the schedule page and fix it before the run can start.
+If the schedule is marked **Blocked**, read the reason on the schedule page. If repository credentials could not be verified, ask an administrator to restore access. Then choose **Edit** and save a new time or run the process now. A blocked cron job skips missed runs.
 
 ## Check why an event hasn't started a process
 

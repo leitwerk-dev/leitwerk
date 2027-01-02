@@ -45,7 +45,8 @@ export async function reconcileFutureExecutionModelBlocks(input: {
 		if (input.instanceId && candidate.instanceId !== input.instanceId) continue;
 		await runFutureExecutionExclusive(input.processOperations, candidate.id, async () => {
 			const current = input.futureExecutions.getById(candidate.id);
-			if (!current) return;
+			// Only an operator's schedule edit or Run Now may retry credential validation.
+			if (!current || current.blockedReason?.code === "repository_credentials_unavailable") return;
 			if (
 				current.modelSelection &&
 				input.profileIds &&

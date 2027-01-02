@@ -53,7 +53,6 @@ export interface FutureExecutionLifecycleDeps extends FutureExecutionExecutorDep
 	turnRecords: RepositoryBundle["turnRecords"];
 	launcherService?: ProcessLauncherService;
 	launcherRecentValues?: LauncherRecentValuesService;
-	assertRuntimeAvailable?: (processId: string) => Promise<void>;
 }
 
 /** @internal */
