@@ -95,6 +95,21 @@ function browseFetches(): string[] {
 		.filter((url) => url.startsWith("/api/processes/browse"));
 }
 
+function browsePage(ids: string[], offset: number, hasMore = false) {
+	const page = makeBrowseResponse({
+		items: ids.map((instanceId) => processEntry(makeOverview({ instanceId }))),
+	});
+	page.pagination.offset = offset;
+	page.pagination.hasMore = hasMore;
+	return page;
+}
+
+function loadedIds() {
+	return get(browseItems).map((entry) =>
+		entry.kind === "process" ? entry.item.instanceId : entry.item.id,
+	);
+}
+
 beforeEach(() => {
 	vi.useFakeTimers();
 	browseResponses = [];
@@ -121,6 +136,134 @@ afterEach(() => {
 });
 
 describe("active process browse WebSocket refreshes", () => {
+	it("reconciles all loaded pages in server order, including removals and changed previews", async () => {
+		const request = { limit: 2, status: "running" };
+		browseResponses.push(
+			browsePage(["a", "b"], 0, true),
+			browsePage(["c", "d"], 2, true),
+			browsePage(["e", "f"], 4, true),
+		);
+		await loadProcessBrowse(request);
+		await loadProcessBrowse(request, { append: true });
+		await loadProcessBrowse(request, { append: true });
+		const previous = get(browseItems);
+		const second = browsePage(["a", "e"], 2, true);
+		second.items[1] = processEntry(makeOverview({ instanceId: "e", title: "Now running" }));
+		browseResponses.push(browsePage(["f", "b"], 0, true), second, browsePage(["c", "g"], 4, true));
+		handleWsEvent(processCreatedFrame());
+		await vi.advanceTimersByTimeAsync(BROWSE_REFRESH_DELAY_MS);
+		expect(loadedIds()).toEqual(["f", "b", "a", "e", "c", "g"]);
+		expect(get(browseItems)[0]).toBe(previous[5]);
+		expect(get(browseItems)[3]?.item.title).toBe("Now running");
+		expect(get(browseState).pagination?.offset).toBe(4);
+		browseResponses.push(browsePage(["h"], 6));
+		await loadProcessBrowse(request, { append: true });
+		expect(browseFetches().at(-1)).toContain("offset=6");
+		expect(loadedIds()).toEqual(["f", "b", "a", "e", "c", "g", "h"]);
+	});
+
+	it("keeps the previous complete window when a later page fails and can retry it", async () => {
+		const request = { limit: 2 };
+		browseResponses.push(browsePage(["a", "b"], 0, true), browsePage(["c"], 2));
+		await loadProcessBrowse(request, { restoreCount: 3 });
+		const previous = get(browseState);
+		fetchMock
+			.mockResolvedValueOnce(Response.json(browsePage(["x", "y"], 0, true)))
+			.mockRejectedValueOnce(new Error("Page unavailable"));
+		await loadProcessBrowse(request);
+		expect(loadedIds()).toEqual(["a", "b", "c"]);
+		expect(get(browseState)).toMatchObject({
+			error: "Page unavailable",
+			pagination: previous.pagination,
+			facets: previous.facets,
+		});
+		browseResponses.push(browsePage(["x", "y"], 0, true), browsePage(["z"], 2));
+		await loadProcessBrowse(request);
+		expect(loadedIds()).toEqual(["x", "y", "z"]);
+		expect(get(browseState).error).toBeNull();
+	});
+
+	it("uses the server offset when an item repeats across adjacent pages", async () => {
+		const request = { limit: 2 };
+		browseResponses.push(
+			browsePage(["a", "b"], 0, true),
+			browsePage(["b", "c"], 2, true),
+			browsePage(["d"], 4),
+		);
+		await loadProcessBrowse(request);
+		await loadProcessBrowse(request, { append: true });
+		await loadProcessBrowse(request, { append: true });
+		expect(browseFetches().at(-1)).toContain("offset=4");
+		expect(loadedIds()).toEqual(["a", "b", "c", "d"]);
+	});
+
+	it("aborts superseded searches and discards late results after leaving the page", async () => {
+		const stale = Promise.withResolvers<Response>();
+		const abandoned = Promise.withResolvers<Response>();
+		fetchMock.mockReturnValueOnce(stale.promise);
+		const oldLoad = loadProcessBrowse({ query: "old" });
+		browseResponses.push(browsePage(["wanted"], 0));
+		await loadProcessBrowse({ query: "wanted" });
+		expect(fetchMock.mock.calls[0]?.[1].signal.aborted).toBe(true);
+		stale.resolve(Response.json(browsePage(["stale"], 0)));
+		await oldLoad;
+		expect(loadedIds()).toEqual(["wanted"]);
+		fetchMock.mockReturnValueOnce(abandoned.promise);
+		const lastLoad = loadProcessBrowse({ query: "abandoned" });
+		setProcessBrowseActive(false);
+		expect(fetchMock.mock.calls[2]?.[1].signal.aborted).toBe(true);
+		abandoned.resolve(Response.json(browsePage(["abandoned"], 0)));
+		await lastLoad;
+		expect(loadedIds()).toEqual(["wanted"]);
+		expect(get(browseState).loading).toBe(false);
+	});
+
+	it("finishes a slow append and batches intervening invalidations into one trailing refresh", async () => {
+		const request = { limit: 2 };
+		browseResponses.push(browsePage(["a", "b"], 0, true));
+		await loadProcessBrowse(request);
+		const pending = Promise.withResolvers<Response>();
+		fetchMock.mockReturnValueOnce(pending.promise);
+		const appending = loadProcessBrowse(request, { append: true });
+		for (let i = 0; i < 5; i++) {
+			handleWsEvent(processCreatedFrame());
+			await vi.advanceTimersByTimeAsync(150);
+		}
+		expect(browseFetches()).toHaveLength(2);
+		browseResponses.push(browsePage(["x", "b"], 0, true), browsePage(["a", "c"], 2));
+		pending.resolve(Response.json(browsePage(["c"], 2)));
+		await appending;
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(browseFetches()).toHaveLength(4);
+		expect(loadedIds()).toEqual(["x", "b", "a", "c"]);
+	});
+
+	it("publishes progress under sustained changes without rereading six pages per event", async () => {
+		const request = { limit: 100 };
+		const ids = Array.from({ length: 600 }, (_, index) => String(index));
+		function enqueueWindow(first: string) {
+			for (let offset = 0; offset < ids.length; offset += 100) {
+				const page = ids.slice(offset, offset + 100);
+				if (offset === 0) page[0] = first;
+				browseResponses.push(browsePage(page, offset, offset + 100 < ids.length));
+			}
+		}
+		enqueueWindow("before");
+		await loadProcessBrowse(request, { restoreCount: 600 });
+		enqueueWindow("during");
+		enqueueWindow("after");
+		for (let i = 0; i < 20; i++) {
+			handleWsEvent(processCreatedFrame());
+			await vi.advanceTimersByTimeAsync(50);
+		}
+		expect(loadedIds()[0]).toBe("during");
+		expect(loadedIds()[549]).toBe("549");
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(loadedIds()[0]).toBe("after");
+		expect(loadedIds()).toHaveLength(600);
+		expect(browseFetches()).toHaveLength(18);
+	});
+
 	it("does not append to a previous filter during or after a failed replacement", async () => {
 		const previous = makeBrowseResponse({ items: [processEntry()] });
 		previous.pagination.hasMore = true;
@@ -142,7 +285,7 @@ describe("active process browse WebSocket refreshes", () => {
 		expect(get(browseItems)).toEqual(previous.items);
 
 		const second = processEntry(makeOverview({ instanceId: "agt_2" }));
-		browseResponses.push(previous, makeBrowseResponse({ items: [second] }));
+		browseResponses.push(previous, browsePage(["agt_2"], 1));
 		await loadProcessBrowse(all);
 		await loadProcessBrowse(all, { append: true });
 		expect(browseFetches().at(-1)).toContain("offset=1");

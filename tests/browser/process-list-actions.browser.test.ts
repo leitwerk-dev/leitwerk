@@ -1,5 +1,6 @@
 import exampleProcessesExtension from "@leitwerk-dev/example-processes";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
+import { createDurableWsFrame } from "@leitwerk-dev/protocol";
 import { box, expect, test } from "./fixtures.js";
 
 test.use({
@@ -126,4 +127,59 @@ test("closes the menu when its trigger scrolls out of the visible results area",
 	// Once the trigger is clipped, the menu closes and the trigger reports it as collapsed.
 	await expect(menu).toBeHidden();
 	await expect(trigger).toHaveAttribute("aria-expanded", "false");
+});
+
+test("keeps a second-page result in place through a live reorder and Back", async ({
+	page,
+	leitwerk,
+}) => {
+	const { ctx } = leitwerk;
+	const runs = Array.from({ length: 140 }, (_, i) =>
+		ctx.deps.processes.create({
+			processId: "single_prompt_process",
+			selectedTurnId: null,
+			lifecycleStatus: "completed",
+			title: `Return check ${String(i).padStart(3, "0")}`,
+		}),
+	);
+	await page.goto("/processes");
+	const search = page.getByRole("searchbox", { name: "Search processes by title or prompt" });
+	await search.fill("Return check");
+	await page.getByRole("button", { name: "Sort by Process", exact: true }).click();
+	await expect(page.getByRole("link", { name: /^Return check 000/ })).toHaveCount(1);
+	await page.getByRole("button", { name: "Show more" }).click();
+	const result = page.getByRole("link", { name: /^Return check 120/ });
+	await result.evaluate((link) => link.scrollIntoView({ block: "center", behavior: "instant" }));
+	await result.focus();
+	const y = (await box(result)).y;
+	async function expectPosition() {
+		await expect(result).toBeFocused();
+		await expect(result).toBeInViewport();
+		await expect.poll(async () => Math.abs((await box(result)).y - y)).toBeLessThan(2);
+	}
+
+	const process = ctx.deps.processes.update(runs[0].id, { title: "Return check 999" });
+	if (!process) throw new Error("Missing process for live reorder");
+	ctx.broadcaster.broadcast(
+		createDurableWsFrame({
+			type: "process.updated",
+			instanceId: process.id,
+			payload: { process, changedFields: ["title"] },
+		}),
+	);
+	await expect(page.getByRole("link", { name: /^Return check 999/ })).toHaveCount(1);
+	await expectPosition();
+
+	await page.keyboard.press("Enter");
+	await expect(page.locator('[data-role="chronicle-scroll"]')).toBeVisible();
+	const revalidated = page.waitForResponse(
+		(response) =>
+			response.url().includes("/api/processes/browse?") &&
+			new URL(response.url()).searchParams.get("offset") === "100",
+	);
+	await page.goBack();
+	await revalidated;
+	await expect(search).toHaveValue("Return check");
+	await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
+	await expectPosition();
 });

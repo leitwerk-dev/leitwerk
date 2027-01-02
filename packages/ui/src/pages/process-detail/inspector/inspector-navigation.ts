@@ -143,7 +143,6 @@ export function createInspectorNavigation(args: {
 		const current = state();
 		if (args.route) {
 			restore(viewport(), current?.reading ?? positions.get(args.path));
-			document.getElementById("inspector-heading")?.focus({ preventScroll: true });
 		} else if (current?.reveal) {
 			args.reveal(current.reveal);
 		} else if (current) {

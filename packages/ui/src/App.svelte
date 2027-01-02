@@ -5,11 +5,7 @@ import { onMount } from "svelte";
 import ToastContainer from "./components/ToastContainer.svelte";
 import { fetchAuthMeWithRetry } from "./lib/api.js";
 import { dispatchLaunchUpdated } from "./lib/launch-updates.js";
-import {
-	handleWsEvent,
-	setCurrentDetailInstanceId,
-	setProcessBrowseActive,
-} from "./lib/processes.svelte";
+import { handleWsEvent, setProcessBrowseActive } from "./lib/processes.svelte";
 import { routeStore } from "./lib/router.svelte";
 import { handleToastFrame } from "./lib/toasts.svelte";
 import {
@@ -50,9 +46,7 @@ onMount(() => {
 });
 
 $effect(() => {
-	const route = $routeStore;
-	setCurrentDetailInstanceId(route.page === "process-detail" ? route.params.instanceId : null);
-	setProcessBrowseActive(route.page === "processes");
+	setProcessBrowseActive($routeStore.page === "processes");
 });
 
 $effect(() => {

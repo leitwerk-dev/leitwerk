@@ -3,7 +3,6 @@ import {
 	buildActiveTimelineTurnSummary,
 	type ProcessTimelineTurnSummary,
 } from "@leitwerk-dev/protocol";
-import { onDestroy } from "svelte";
 
 import { buildChronicleProjection } from "../chronicle/lib/chronicle-projection.js";
 import type { ProcessDetailData } from "../lib/api.js";
@@ -14,13 +13,11 @@ import {
 	clearProcessLaunchNotice,
 	consumeProcessLaunchNotice,
 } from "../lib/process-launch-notices.svelte";
-import { clearDetail, detailState, loadProcessDetail } from "../lib/processes.svelte";
+import { clearDetail, detailState, refreshProcessDetail } from "../lib/processes.svelte";
 
 import { buildProcessesPath, locationStore, navigate } from "../lib/router.svelte";
 import { readInspectorTarget } from "../lib/router-logic.js";
-import { wsStore } from "../lib/ws.svelte";
 import { createInspectorNavigation } from "./process-detail/inspector/inspector-navigation.js";
-import ProcessInspector from "./process-detail/inspector/ProcessInspector.svelte";
 import ProcessDetailChronicle from "./process-detail/ProcessDetailChronicle.svelte";
 import ProcessDetailHeader from "./process-detail/ProcessDetailHeader.svelte";
 import ProcessSummary from "./process-detail/ProcessSummary.svelte";
@@ -79,9 +76,6 @@ function handleSummaryStorage(event: StorageEvent) {
 }
 
 let launchWarning = $state<string | null>(null);
-let observedInstanceId: string | null = null;
-let loadedInstanceId = $state<string | null>(null);
-let observedReconnectCount = $state<number | null>(null);
 const processDetailTitleId = "process-detail-title";
 
 const detailActions = createProcessDetailActions({
@@ -92,36 +86,8 @@ const detailActions = createProcessDetailActions({
 		return $detailState.data;
 	},
 	reload() {
-		return loadProcessDetail(instanceId);
+		return refreshProcessDetail(instanceId);
 	},
-});
-
-$effect(() => {
-	if (observedInstanceId === null) {
-		observedInstanceId = instanceId;
-		return;
-	}
-	if (observedInstanceId === instanceId) {
-		return;
-	}
-	observedInstanceId = instanceId;
-	launchWarning = null;
-	detailActions.reset();
-	clearDetail();
-});
-
-$effect(() => {
-	const reconnectCount = $wsStore.reconnectCount;
-	if (loadedInstanceId === instanceId && observedReconnectCount === reconnectCount) {
-		return;
-	}
-	loadedInstanceId = instanceId;
-	observedReconnectCount = reconnectCount;
-	void loadProcessDetail(instanceId);
-});
-
-onDestroy(() => {
-	clearDetail();
 });
 
 $effect(() => {
@@ -284,12 +250,29 @@ function openReasoningDetails(turnRecordId: string, itemId?: string) {
 		/>
 	</div>
 
-  {#if inspectorTarget}
-    <ProcessInspector {instanceId} target={inspectorTarget} detail={$detailState.data} error={$detailState.error}
-      onNavigate={inspectorNavigation.visit} onReturn={inspectorNavigation.returnToProcess} onChronicle={inspectorNavigation.showChronicle}
-      onReady={inspectorNavigation.restoreContent}
-      onShowSummary={waitingReport && summaryDismissed ? showSummary : undefined} />
-  {/if}
+	{#if inspectorTarget}
+		{#await import("./process-detail/inspector/ProcessInspector.svelte")}
+			<p role="status">Loading inspector…</p>
+		{:then { default: ProcessInspector }}
+			<ProcessInspector
+				{instanceId}
+				target={inspectorTarget}
+				detail={$detailState.data}
+				error={$detailState.error}
+				onNavigate={inspectorNavigation.visit}
+				onReturn={inspectorNavigation.returnToProcess}
+				onChronicle={inspectorNavigation.showChronicle}
+				onReady={inspectorNavigation.restoreContent}
+				onShowSummary={waitingReport && summaryDismissed ? showSummary : undefined}
+			/>
+		{:catch}
+			<div role="alert">
+				<p>The inspector couldn’t be loaded.</p>
+				<button type="button" class="ui-button" onclick={inspectorNavigation.returnToProcess}>Return to process</button>
+				<button type="button" class="ui-button" onclick={() => window.location.reload()}>Reload application</button>
+			</div>
+		{/await}
+	{/if}
 </div>
 
 <style>

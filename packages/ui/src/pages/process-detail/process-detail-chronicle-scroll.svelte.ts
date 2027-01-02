@@ -134,14 +134,12 @@ function observeChronicleLayoutInvalidation(
 
 	if (typeof MutationObserver !== "undefined") {
 		const observer = new MutationObserver(onInvalidate);
-		observer.observe(viewport, { childList: true });
-		const chronicleFlow = viewport.querySelector<HTMLElement>('[data-section="chronicle-flow"]');
-		if (chronicleFlow) {
-			observer.observe(chronicleFlow, { childList: true });
-		}
-		for (const anchor of anchors()) {
-			observer.observe(anchor, { childList: true });
-		}
+		observer.observe(viewport, {
+			childList: true,
+			subtree: true,
+			attributes: true,
+			attributeFilter: ["hidden", "open", "data-anchor-id"],
+		});
 		cleanups.push(() => observer.disconnect());
 	}
 
@@ -153,6 +151,9 @@ function observeChronicleLayoutInvalidation(
 }
 
 export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleScrollArgs) {
+	// Scrolling and text-only summaries leave anchor offsets unchanged. The
+	// layout observer invalidates them on resize, disclosure and history edits.
+	let anchorLayouts: ChronicleAnchorLayout[] | null = null;
 	let activeAnchorId = $state<string | null>(null);
 	let activeAnchorOverrideId = $state<string | null>(null);
 	let observedViewportLayout: {
@@ -321,6 +322,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 	$effect(() => {
 		const viewport = args.suspended ? null : args.viewport;
 		_anchorLayoutSignature;
+		anchorLayouts = null;
 		if (!viewport) {
 			isLayoutObserverReady = false;
 			return;
@@ -328,6 +330,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 
 		isLayoutObserverReady = false;
 		const cleanup = observeChronicleLayoutInvalidation(viewport, () => {
+			anchorLayouts = null;
 			scheduleChronicleLayoutPass(viewport);
 		});
 		isLayoutObserverReady = true;
@@ -602,7 +605,8 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 			clientHeight: viewport.clientHeight,
 			scrollHeight: viewport.scrollHeight,
 		};
-		const nextAnchorLayouts = collectAnchorLayouts(viewport);
+		if (!anchorLayouts || typeof ResizeObserver === "undefined")
+			anchorLayouts = collectAnchorLayouts(viewport);
 		const question = firstUnansweredQuestion(viewport);
 		questionVisible = Boolean(
 			question &&
@@ -612,7 +616,7 @@ export function createProcessDetailChronicleScroll(args: ProcessDetailChronicleS
 		isNearBottom = isNearChronicleBottom(viewportMetrics);
 		updateOpenActionFormViewportPosition(viewportMetrics);
 		const viewportActiveAnchorId = resolveActiveAnchorIdFromViewport(
-			nextAnchorLayouts,
+			anchorLayouts,
 			viewportMetrics,
 		);
 		activeAnchorId =

@@ -302,14 +302,17 @@ export interface ProcessSidebarQuery {
 export function fetchProcessSidebarInstances(
 	{ processId, query, bucket }: ProcessSidebarQuery,
 	offset: number,
+	options: { limit?: number; signal?: AbortSignal } = {},
 ): Promise<ProcessSidebarInstancesResponseBody> {
 	const params = new URLSearchParams({ offset: String(offset) });
+	if (options.limit !== undefined) params.set("limit", String(options.limit));
 	if (query) params.set("query", query);
 	if (bucket) params.set("bucket", bucket);
 	return requestStatusJson(
 		`/api/processes/sidebar/${encodeURIComponent(processId)}?${params}`,
 		"Couldn't load process instances",
 		"Malformed process instance response",
+		{ signal: options.signal },
 	);
 }
 
@@ -624,11 +627,13 @@ export async function launchLauncher(
 export async function fetchProcessDetail(
 	instanceId: string,
 	beforeTurnRecordId?: string,
+	signal?: AbortSignal,
 ): Promise<ProcessDetailData> {
 	return requestStatusJson(
 		`/api/processes/${encodeURIComponent(instanceId)}/ui-snapshot${beforeTurnRecordId ? `?beforeTurnRecordId=${encodeURIComponent(beforeTurnRecordId)}` : ""}`,
 		"Couldn't load this process",
 		"Malformed process UI snapshot response",
+		{ signal },
 	);
 }
 

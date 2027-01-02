@@ -34,6 +34,16 @@ let newActivity = $state(false);
 let unassignedOpen = $state(false);
 let positioned = "";
 const trace = $derived(data.expanded.trace);
+const traceQuestions = $derived.by(() => {
+	// A direct link can inspect a turn outside the loaded Chronicle. Keep live
+	// requests from the snapshot without reviving a request already closed in Trace.
+	if (!trace?.questionRequests?.length) return questions;
+	const requests = new Map(trace.questionRequests.map((request) => [request.id, request]));
+	for (const request of questions) {
+		if (request.status !== "open" || !requests.has(request.id)) requests.set(request.id, request);
+	}
+	return [...requests.values()].sort((left, right) => left.askedAt.localeCompare(right.askedAt));
+});
 const context = $derived(data.expanded.context);
 const configuration = $derived(data.expanded.configuration);
 const toolResultsById = $derived(indexToolResults(trace?.messages));
@@ -149,7 +159,7 @@ function eventLabel(event: ProcessEvent) {
     {#if trace.state === "live"}<div class="live-controls"><span role="status">{newActivity ? "New activity available" : following ? "Following live" : "Live execution"}</span><button class="ui-button" onclick={follow} disabled={following}>Follow live</button></div>{/if}
     {#if trace.target?.state === "unavailable"}<p class="notice" role="status">{trace.target.reason}</p>{/if}
     {#if data.summary?.execution.turnType === "llm" && data.summary.modelInputCount === 0 && !trace.messages.some(message => message.role === "user")}<p class="note">No model input was recorded for this execution.</p>{/if}
-    {#if activity.length === 0}<p class="notice">No trace activity was recorded for this execution.</p>{/if}
+    {#if activity.length === 0 && !traceQuestions.length}<p class="notice">No trace activity was recorded for this execution.</p>{/if}
     {#each activity as activityItem (activityItem.id)}
       {#if activityItem.kind === "message"}
         <InspectionMessage message={activityItem.message} {toolResultsById} {liveToolCallsById} {toolRendererIndex} onLink={item} />
@@ -162,7 +172,7 @@ function eventLabel(event: ProcessEvent) {
     {/each}
     {#if trace.unassignedMessages?.length}<details data-disclosure-key="unassigned-session" bind:open={unassignedOpen}><summary>Unassigned session history · ownership not recorded</summary><p class="note">These messages are retained on this session branch. Their execution ownership is unknown; they are not evidence of this execution’s input or inherited context.</p>{#if unassignedOpen}{@const unassignedResults = indexToolResults(trace.unassignedMessages)}{#each trace.unassignedMessages as message (message.id)}<InspectionMessage {message} toolResultsById={unassignedResults} />{/each}{/if}</details>{/if}
     {#each trace.annotations as annotation (annotation.id)}<InspectionEvidence label={annotation.annotationType.replaceAll("_", " ")} evidence={{state:"recorded", value:annotation.payload}} id={annotation.id} />{/each}
-    {#each questions as request (request.id)}<ChronicleQuestionRequest {request} mode="trace" />{#if request.status === "open"}<button class="ui-button" onclick={onChronicle}>Answer in chronicle</button>{/if}{/each}
+    {#each traceQuestions as request (request.id)}<ChronicleQuestionRequest {request} mode="trace" />{#if request.status === "open"}<button class="ui-button" onclick={onChronicle}>Answer in chronicle</button>{/if}{/each}
     {#if trace.output}<section class="section" data-inspection-item="output"><h2>Execution output</h2><ChronicleMarkdown markdown={trace.output} /></section>{/if}
   {:else if target.section === "context" && context}
     <section class="section"><h2>Inherited conversation</h2><p>{context.origin.summary}</p>

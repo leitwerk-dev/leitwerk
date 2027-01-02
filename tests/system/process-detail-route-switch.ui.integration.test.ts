@@ -50,6 +50,15 @@ describe("process detail route switching", () => {
 					"Waiting for activity",
 				),
 			);
+			const chronicle = document.querySelector('[data-role="chronicle-scroll"]');
+			expect(chronicle).not.toBeNull();
+			navigateInPlace(`/processes/${firstInstanceId}?inspect=process&section=overview`);
+			await waitFor(() => expect(document.querySelector("#inspector-heading")).not.toBeNull());
+			navigateInPlace(`/processes/${firstInstanceId}`);
+			await waitFor(() => expect(document.querySelector("#inspector-heading")).toBeNull());
+			expect(document.querySelector('[data-role="chronicle-scroll"]')).toBe(chronicle);
+			expect(harness.fetchHarness.count(`/api/processes/${firstInstanceId}/ui-snapshot`)).toBe(1);
+
 			harness.fetchHarness.failNext(`/api/processes/${secondInstanceId}/ui-snapshot`, 503);
 			navigateInPlace(`/processes/${secondInstanceId}`);
 
@@ -73,6 +82,17 @@ describe("process detail route switching", () => {
 			expect(document.querySelector('[data-page="process-detail"]')?.textContent).not.toContain(
 				"model-a-updated",
 			);
+			const retry = Array.from(document.querySelectorAll("button")).find(
+				(button) => button.textContent?.trim() === "Try again",
+			);
+			expect(retry).toBeDefined();
+			retry?.click();
+			await waitFor(() =>
+				expect(document.querySelector('[data-page="process-detail"]')?.textContent).toContain(
+					"Waiting for activity",
+				),
+			);
+			expect(harness.fetchHarness.count(`/api/processes/${secondInstanceId}/ui-snapshot`)).toBe(2);
 		} finally {
 			await teardownMountedUiHarness(harness);
 		}

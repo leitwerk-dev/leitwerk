@@ -18,6 +18,7 @@ import {
 	browserUiExtensionShortcutHelpItems,
 	dispatchBrowserUiExtensionShortcut,
 } from "../lib/ui-extensions.svelte.js";
+import ProcessDetailRoute from "./ProcessDetailRoute.svelte";
 import RouteLoadBoundary from "./RouteLoadBoundary.svelte";
 import Sidebar from "./Sidebar.svelte";
 
@@ -271,6 +272,14 @@ $effect(() => {
 		</div>
 	{/if}
 	<main class="content-region">
+		{#if route.page === "process-detail"}
+			{#key route.params.instanceId}
+				<ProcessDetailRoute
+					instanceId={route.params.instanceId}
+					load={import("../pages/ProcessDetailPage.svelte")}
+				/>
+			{/key}
+		{/if}
 		{#if route.page === "dashboard"}
 			<RouteLoadBoundary load={import("../pages/DashboardPage.svelte")} props={{}} />
 		{:else if route.page === "home"}
@@ -301,12 +310,6 @@ $effect(() => {
 			<RouteLoadBoundary
 				load={import("../pages/FutureLaunchDetailPage.svelte")}
 				props={{ futureExecutionId: route.params.futureExecutionId }}
-			/>
-		{:else if route.page === "process-detail"}
-			<RouteLoadBoundary
-				load={import("../pages/ProcessDetailPage.svelte")}
-				props={{ instanceId: route.params.instanceId }}
-				viewportMode="workspace"
 			/>
 		{/if}
 	</main>

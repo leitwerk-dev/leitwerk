@@ -18,7 +18,7 @@ const mocks = await vi.hoisted(async () => {
 	return {
 		wsStore: writable({
 			status: "connected",
-			serverVersion: "test-server",
+			serverVersion: "test-server" as string | null,
 			reconnectCount: 0,
 		}),
 		keyboardShortcutHelpOpenStore: writable(false),
@@ -397,9 +397,15 @@ describe("Sidebar", () => {
 		const search = target.querySelector<HTMLInputElement>('[aria-label="Search instances"]');
 		expect(document.activeElement).toBe(search);
 		if (!search) throw new Error("No search input");
-		search.value = "wanted";
-		search.dispatchEvent(new Event("input", { bubbles: true }));
-		await flush();
+		for (const text of ["w", "wan", "wanted"]) {
+			search.value = text;
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+			await flush();
+		}
+		expect(mocks.fetchProcessSidebarInstances).toHaveBeenCalledOnce();
+		expect(mocks.fetchProcessSidebarInstances.mock.calls[0]?.[2].signal.aborted).toBe(true);
+		await vi.waitFor(() => expect(mocks.fetchProcessSidebarInstances).toHaveBeenCalledTimes(2));
+		expect(mocks.fetchProcessSidebarInstances.mock.calls[1]?.[0].query).toBe("wanted");
 		const status = target.querySelector<HTMLSelectElement>('[aria-label="Filter by status"]');
 		if (!status) throw new Error("No status filter");
 		status.value = "waiting";
@@ -408,7 +414,9 @@ describe("Sidebar", () => {
 		expect(mocks.fetchProcessSidebarInstances).toHaveBeenLastCalledWith(
 			{ processId: "review", query: "wanted", bucket: "waiting" },
 			0,
+			expect.objectContaining({ signal: expect.any(AbortSignal) }),
 		);
+		expect(mocks.fetchProcessSidebarInstances.mock.calls[1]?.[2].signal.aborted).toBe(true);
 		firstPage.resolve({ items: [row("Stale unfiltered")], nextOffset: null });
 		firstFilter.resolve({ items: [row("Stale search")], nextOffset: null });
 		await flush();
@@ -420,6 +428,7 @@ describe("Sidebar", () => {
 		expect(mocks.fetchProcessSidebarInstances).toHaveBeenLastCalledWith(
 			{ processId: "review", query: "wanted", bucket: "waiting" },
 			40,
+			expect.objectContaining({ signal: expect.any(AbortSignal) }),
 		);
 		click(target.querySelector('[data-process-type="build"]'));
 		await flush();
@@ -427,6 +436,7 @@ describe("Sidebar", () => {
 		expect(mocks.fetchProcessSidebarInstances).toHaveBeenLastCalledWith(
 			{ processId: "build", query: "", bucket: undefined },
 			0,
+			expect.objectContaining({ signal: expect.any(AbortSignal) }),
 		);
 		expect(panel?.querySelector("h2")?.textContent).toBe("Build");
 		expect(panel?.textContent).toContain("Build second");
@@ -460,13 +470,16 @@ describe("Sidebar", () => {
 		const refreshedTail = Promise.withResolvers<ProcessSidebarInstancesResponseBody>();
 		const items = Array.from({ length: 160 }, (_, index) => row(`review-${index}`));
 		let refreshing = false;
-		mocks.fetchProcessSidebarInstances.mockImplementation((_query, offset: number) => {
-			if (refreshing && offset === 80) return refreshedTail.promise;
-			const rows = items.slice(offset, offset + 40);
-			const first = rows[0];
-			if (refreshing && offset === 0 && first) rows[0] = { ...first, title: "Refreshed first row" };
-			return Promise.resolve({ items: rows, nextOffset: offset + 40 });
-		});
+		mocks.fetchProcessSidebarInstances.mockImplementation(
+			(_query, offset: number, { limit = 40 }) => {
+				if (refreshing && offset === 100) return refreshedTail.promise;
+				const rows = items.slice(offset, offset + limit);
+				const first = rows[0];
+				if (refreshing && offset === 0 && first)
+					rows[0] = { ...first, title: "Refreshed first row" };
+				return Promise.resolve({ items: rows, nextOffset: offset + limit });
+			},
+		);
 		const { target } = mountSubject();
 		await flush();
 		click(target.querySelector('[data-process-type="review"]'));
@@ -482,14 +495,19 @@ describe("Sidebar", () => {
 		refreshing = true;
 		const refreshed = refreshProcessSidebar();
 		await flush();
-		expect(mocks.fetchProcessSidebarInstances.mock.calls.slice(-3).map((call) => call[1])).toEqual([
-			0, 40, 80,
+		expect(
+			mocks.fetchProcessSidebarInstances.mock.calls
+				.slice(3)
+				.map(([, offset, options]) => [offset, options.limit]),
+		).toEqual([
+			[0, 100],
+			[100, 20],
 		]);
 		expect(panel?.querySelectorAll(".instance-row")).toHaveLength(120);
 		expect(panel?.textContent).not.toContain("Refreshed first row");
 		expect(document.activeElement).toBe(selected);
 
-		refreshedTail.resolve({ items: items.slice(80, 120), nextOffset: 120 });
+		refreshedTail.resolve({ items: items.slice(100, 120), nextOffset: 120 });
 		await refreshed;
 		await flush();
 		expect(panel?.querySelectorAll(".instance-row")).toHaveLength(120);
@@ -522,6 +540,7 @@ describe("Sidebar", () => {
 		expect(mocks.fetchProcessSidebarInstances).toHaveBeenLastCalledWith(
 			{ processId: "review", query: "", bucket: undefined },
 			40,
+			expect.objectContaining({ signal: expect.any(AbortSignal) }),
 		);
 		expect(document.activeElement?.textContent).toContain("Second review");
 	});

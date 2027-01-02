@@ -1,5 +1,6 @@
 /// <reference types="svelte" />
 import { tick } from "svelte";
+import { fromStore, writable } from "svelte/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountTest } from "../../test-support/mount.js";
 import type { ChronicleTurnClusterItem } from "../lib/chronicle-projection.js";
@@ -154,6 +155,31 @@ describe("ended progress", () => {
 });
 
 describe("result reading order", () => {
+	it("updates a completed turn's summary and outline independently on refresh", async () => {
+		const result = (heading: string, resultSummary: string) =>
+			cluster({
+				sections: [{ kind: "turn_result", markdown: `## ${heading}\n\nDetails.`, resultSummary }],
+			});
+		const current = fromStore(writable(result("Checks", "Running checks.")));
+		const { target } = mountTest(ChronicleTurnCluster, {
+			get cluster() {
+				return current.current;
+			},
+			isFocused: false,
+			compressHistory: true,
+			onOpenReasoningDetails,
+		});
+		await tick();
+		expect(target.querySelector(".result-summary")?.textContent).toBe("Running checks.");
+		current.current = result("Checks", "Checks passed.");
+		await tick();
+		expect(target.querySelector(".result-summary")?.textContent).toBe("Checks passed.");
+		expect(target.querySelector(".result-outline li")?.textContent).toBe("Checks");
+		current.current = result("Validation", "Checks passed.");
+		await tick();
+		expect(target.querySelector(".result-outline li")?.textContent).toBe("Validation");
+	});
+
 	it("shows a recorded summary once, ahead of supporting prompt details", async () => {
 		const target = await render(
 			cluster({

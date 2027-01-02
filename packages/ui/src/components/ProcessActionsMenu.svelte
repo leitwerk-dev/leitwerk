@@ -288,7 +288,9 @@ function showActions() {
 
 async function handleDelete() {
 	await runBusy(async () => {
-		await requestProcessDeletion(instanceId);
+		const id = instanceId;
+		await requestProcessDeletion(id);
+		if (!menuRef?.isConnected || instanceId !== id) return;
 		closeMenu();
 		onDeleted?.();
 	}, "Couldn't delete process");
@@ -297,8 +299,11 @@ async function handleDelete() {
 function handleRetry(abortCurrent: boolean) {
 	return runBusy(
 		async () => {
-			const config = await fetchProcessRetryConfig(instanceId);
-			if (abortCurrent) await postProcessAbort(instanceId);
+			// A confirmed abort belongs to the original process even after navigation.
+			const id = instanceId;
+			const config = await fetchProcessRetryConfig(id);
+			if (abortCurrent) await postProcessAbort(id);
+			if (!menuRef?.isConnected || instanceId !== id) return;
 			setPendingRetryConfig(config);
 			navigate(buildCreateProcessPath(config.launcherId));
 		},
@@ -368,84 +373,86 @@ function handleDownloadSession() {
 			bind:this={dropdownRef}
 			onkeydown={handleMenuKeydown}
 		>
-			<p class="menu-context">Actions for {actionTarget}.</p>
-			{#if error}
-				<p class="menu-error" role="alert">{error}</p>
-			{/if}
-			{#if activeTransfer}
-				<p class="menu-note" role="status">
-					<strong>Local transfer: {phaseLabel(activeTransfer.phase)}.</strong>
-					{activeTransfer.blocksManualTurns ? " New manual turns are blocked until streaming ends." : " The process is unblocked; streamed bytes can no longer be recalled."}
-				</p>
-				{#if activeTransfer.blocksManualTurns}
-					{@render menuItem("cancel-transfer", busy ? "Cancelling…" : "Cancel transfer", handleCancelTransfer)}
+			{#if menuOpen}
+				<p class="menu-context">Actions for {actionTarget}.</p>
+				{#if error}
+					<p class="menu-error" role="alert">{error}</p>
 				{/if}
-				<div class="menu-divider" role="separator"></div>
-			{/if}
-
-			{#if transferGrant}
-				<div class="confirm-panel transfer-panel" aria-label="Local Pi transfer link">
-					<p class="confirm-message">Open this process in local Pi</p>
-					<p class="transfer-note">Single use · expires {transferExpiryLabel(transferGrant.expiresAt)}</p>
-					<label class="transfer-field-label" for={`transfer-link-${instanceId}${idDisambiguator}`}>Transfer link</label>
-					<input
-						bind:this={transferLinkRef}
-						id={`transfer-link-${instanceId}${idDisambiguator}`}
-						class="transfer-link"
-						readonly
-						value={transferGrant.transferUrl}
-						onfocus={(event) => event.currentTarget.select()}
-					/>
-					<p class="transfer-note">Anyone with this link can download this session and workspace.</p>
-					<div class="confirm-actions">
-						<button type="button" class="ui-button confirm-cancel" data-pressable="true" onclick={showActions}>Back</button>
-						<button type="button" class="ui-button confirm-cancel" data-pressable="true" onclick={handleCopyTransferLink}>
-							{copyStatus === "copied" ? "Copied" : "Copy link"}
-						</button>
-					</div>
-					<p class="transfer-note" aria-live="polite">
-						{copyStatus === "copied" ? "Transfer link copied." : copyStatus === "failed" ? "Copy failed. Select and copy the link manually." : ""}
+				{#if activeTransfer}
+					<p class="menu-note" role="status">
+						<strong>Local transfer: {phaseLabel(activeTransfer.phase)}.</strong>
+						{activeTransfer.blocksManualTurns ? " New manual turns are blocked until streaming ends." : " The process is unblocked; streamed bytes can no longer be recalled."}
 					</p>
-				</div>
-			{:else if confirmation}
-				<div class="confirm-panel">
-					<p class="confirm-message">{confirmationView.message}</p>
-					<div class="confirm-actions">
-						<button
-							type="button"
-							class="ui-button confirm-cancel"
-							data-pressable="true"
-							disabled={busy}
-							onclick={cancelConfirmation}
-						>
-							{confirmationView.cancelLabel}
-						</button>
-						<button
-							type="button"
-							class="ui-button confirm-danger" data-variant="danger"
-							data-pressable="true"
-							disabled={busy}
-							onclick={confirmationView.action}
-						>
-							{confirmationView.buttonLabel}
-						</button>
-					</div>
-				</div>
-			{:else}
-				{#if hasSessionFile}
-					{@render menuItem("create-transfer", busy ? "Creating transfer link…" : "Create local transfer link", handleCreateTransfer)}
-					{@render menuItem("download-session", "Download Pi session (.jsonl)", handleDownloadSession)}
+					{#if activeTransfer.blocksManualTurns}
+						{@render menuItem("cancel-transfer", busy ? "Cancelling…" : "Cancel transfer", handleCancelTransfer)}
+					{/if}
 					<div class="menu-divider" role="separator"></div>
 				{/if}
-				{#if !isFinished}
-					{@render menuItem("abort", "Abort process", () => { confirmation = "abort"; })}
+
+				{#if transferGrant}
+					<div class="confirm-panel transfer-panel" aria-label="Local Pi transfer link">
+						<p class="confirm-message">Open this process in local Pi</p>
+						<p class="transfer-note">Single use · expires {transferExpiryLabel(transferGrant.expiresAt)}</p>
+						<label class="transfer-field-label" for={`transfer-link-${instanceId}${idDisambiguator}`}>Transfer link</label>
+						<input
+							bind:this={transferLinkRef}
+							id={`transfer-link-${instanceId}${idDisambiguator}`}
+							class="transfer-link"
+							readonly
+							value={transferGrant.transferUrl}
+							onfocus={(event) => event.currentTarget.select()}
+						/>
+						<p class="transfer-note">Anyone with this link can download this session and workspace.</p>
+						<div class="confirm-actions">
+							<button type="button" class="ui-button confirm-cancel" data-pressable="true" onclick={showActions}>Back</button>
+							<button type="button" class="ui-button confirm-cancel" data-pressable="true" onclick={handleCopyTransferLink}>
+								{copyStatus === "copied" ? "Copied" : "Copy link"}
+							</button>
+						</div>
+						<p class="transfer-note" aria-live="polite">
+							{copyStatus === "copied" ? "Transfer link copied." : copyStatus === "failed" ? "Copy failed. Select and copy the link manually." : ""}
+						</p>
+					</div>
+				{:else if confirmation}
+					<div class="confirm-panel">
+						<p class="confirm-message">{confirmationView.message}</p>
+						<div class="confirm-actions">
+							<button
+								type="button"
+								class="ui-button confirm-cancel"
+								data-pressable="true"
+								disabled={busy}
+								onclick={cancelConfirmation}
+							>
+								{confirmationView.cancelLabel}
+							</button>
+							<button
+								type="button"
+								class="ui-button confirm-danger" data-variant="danger"
+								data-pressable="true"
+								disabled={busy}
+								onclick={confirmationView.action}
+							>
+								{confirmationView.buttonLabel}
+							</button>
+						</div>
+					</div>
+				{:else}
+					{#if hasSessionFile}
+						{@render menuItem("create-transfer", busy ? "Creating transfer link…" : "Create local transfer link", handleCreateTransfer)}
+						{@render menuItem("download-session", "Download Pi session (.jsonl)", handleDownloadSession)}
+						<div class="menu-divider" role="separator"></div>
+					{/if}
+					{#if !isFinished}
+						{@render menuItem("abort", "Abort process", () => { confirmation = "abort"; })}
+					{/if}
+					{@render menuItem("retry", busy ? "Loading…" : "Retry as new process", () => handleRetry(false))}
+					{#if !isFinished}
+						{@render menuItem("abort-and-retry", "Abort and retry as new process", () => { confirmation = "abort-and-retry"; })}
+					{/if}
+					<div class="menu-divider" role="separator"></div>
+					{@render menuItem("delete", "Delete process", () => { confirmation = "delete"; }, true)}
 				{/if}
-				{@render menuItem("retry", busy ? "Loading…" : "Retry as new process", () => handleRetry(false))}
-				{#if !isFinished}
-					{@render menuItem("abort-and-retry", "Abort and retry as new process", () => { confirmation = "abort-and-retry"; })}
-				{/if}
-				<div class="menu-divider" role="separator"></div>
-				{@render menuItem("delete", "Delete process", () => { confirmation = "delete"; }, true)}
 			{/if}
 		</div>
 	{/if}

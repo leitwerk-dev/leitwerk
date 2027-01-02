@@ -31,7 +31,8 @@ export interface ProcessBrowserFilterState {
 	processType: string;
 }
 
-const processBrowserViewSchema = v.object({
+/** @internal */
+export const processBrowserViewSchema = v.object({
 	status: processBrowserStatusFilterSchema,
 	processType: v.pipe(v.string(), v.maxLength(200)),
 	sort: processBrowserSortSchema,
@@ -183,10 +184,19 @@ export function buildProcessBrowserItem(entry: ProcessBrowseItem): ProcessBrowse
 	};
 }
 
+// Each HTTP row is immutable. Keep its projection while it belongs to a loaded page.
+const browserRows = new WeakMap<ProcessBrowseItem, ProcessBrowserItem>();
+
 export function buildProcessBrowserItems(
 	entries: readonly ProcessBrowseItem[],
 ): ProcessBrowserItem[] {
-	return entries.map(buildProcessBrowserItem);
+	return entries.map((entry) => {
+		const previous = browserRows.get(entry);
+		if (previous) return previous;
+		const row = buildProcessBrowserItem(entry);
+		browserRows.set(entry, row);
+		return row;
+	});
 }
 
 export function hasActiveFilters(filters: ProcessBrowserFilterState): boolean {

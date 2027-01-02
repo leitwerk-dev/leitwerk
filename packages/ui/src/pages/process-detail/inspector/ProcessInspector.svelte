@@ -39,6 +39,12 @@ let {
 	onShowSummary,
 	onReady = () => {},
 }: Props = $props();
+let heading: HTMLHeadingElement;
+$effect(() => {
+	// The first navigation can finish before the inspector module has arrived.
+	target;
+	heading.focus({ preventScroll: true });
+});
 const refreshKey = $derived(
 	detail
 		? JSON.stringify([
@@ -116,7 +122,7 @@ const sections = $derived(
       <p class="breadcrumbs"><button class="breadcrumb" onclick={() => hasAncestorBreadcrumb ? onNavigate({scope:"process", section:"overview"}) : onReturn()}>{detail?.process.title ?? detail?.processDisplayName ?? instanceId}</button>{#if target.scope === "execution" && execution}<span aria-hidden="true"> / </span><button class="breadcrumb" onclick={() => onNavigate({scope:"step", turnId:execution.turnId})}>{step?.description ?? execution.turnId}</button><span aria-hidden="true"> / </span>Execution{:else if target.scope === "step"}<span aria-hidden="true"> / </span>Workflow step{/if}</p>
       <button class="ui-button return-button" data-action="return-to-process" onclick={onReturn}>Return to process</button>
     </div>
-    <div class="identity-row"><h1 id="inspector-heading" tabindex="-1">{target.scope === "execution" ? `${step?.description ?? execution?.turnId ?? "Execution"}${execution ? ` · Attempt ${execution.attemptNumber}` : ""}` : target.scope === "step" ? step?.description ?? target.turnId : "Process inspector"}</h1>
+    <div class="identity-row"><h1 bind:this={heading} id="inspector-heading" tabindex="-1">{target.scope === "execution" ? `${step?.description ?? execution?.turnId ?? "Execution"}${execution ? ` · Attempt ${execution.attemptNumber}` : ""}` : target.scope === "step" ? step?.description ?? target.turnId : "Process inspector"}</h1>
     {#if target.scope === "execution"}<div class="execution-nav"><button class="ui-button" aria-label="Previous execution" disabled={!data.summary?.previousTurnRecordId} onclick={() => data.summary?.previousTurnRecordId && onNavigate({scope:"execution", turnRecordId:data.summary.previousTurnRecordId, section:target.section})}>Previous</button><button class="ui-button" aria-label="Next execution" disabled={!data.summary?.nextTurnRecordId} onclick={() => data.summary?.nextTurnRecordId && onNavigate({scope:"execution", turnRecordId:data.summary.nextTurnRecordId, section:target.section})}>Next</button></div>{/if}</div>
     {#if target.scope === "execution" && wide.current}{@render executionDetails(target.turnRecordId)}{/if}
   </header>

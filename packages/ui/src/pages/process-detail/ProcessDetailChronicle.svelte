@@ -23,7 +23,11 @@ import ModalShell from "../../components/ModalShell.svelte";
 import ProcessActionsMenu from "../../components/ProcessActionsMenu.svelte";
 import type { ProcessDetailData } from "../../lib/api.js";
 import { shouldIgnorePlainShortcut } from "../../lib/keyboard.js";
-import { historyState, loadEarlierProcessHistory } from "../../lib/processes.svelte.js";
+import {
+	historyState,
+	loadEarlierProcessHistory,
+	refreshProcessDetail,
+} from "../../lib/processes.svelte.js";
 import type { ProcessDetailActions } from "./process-detail-actions.svelte.js";
 import { fitChronicleToViewport } from "./process-detail-chronicle-dom.js";
 import { createProcessDetailChronicleScroll } from "./process-detail-chronicle-scroll.svelte.js";
@@ -342,7 +346,10 @@ function handleWindowKeydown(event: KeyboardEvent) {
 			{#if loading && !detail}
 				<div class="chronicle-state">Loading this process timeline…</div>
 			{:else if error && !detail}
-				<div class="chronicle-state chronicle-error">{error}</div>
+				<div class="chronicle-state chronicle-error" role="alert">
+					{error}
+					<button class="ui-button" onclick={() => void refreshProcessDetail(instanceId)}>Try again</button>
+				</div>
 			{:else if detail}
 				{#if error}
 					<div class="refresh-banner">{error} — showing the last process state we loaded.</div>
@@ -350,7 +357,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 				{#if detail.timeline.history?.beforeTurnRecordId}
 					<div class="history-loader">
-						<button class="secondary-button" disabled={$historyState.loading} onclick={() => void loadEarlierProcessHistory()}>
+						<button class="ui-button" disabled={$historyState.loading} onclick={() => void loadEarlierProcessHistory()}>
 							{$historyState.loading ? "Loading earlier steps…" : "Load earlier steps"}
 						</button>
 						{#if $historyState.error}<p role="alert">{$historyState.error}. Try again.</p>{/if}
