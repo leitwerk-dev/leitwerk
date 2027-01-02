@@ -3780,6 +3780,65 @@ describe("ProcessDetailPage", () => {
 		);
 	});
 
+	it("checks the focused compact prompt before a keyboard submission and discards superseded input", async () => {
+		const detail = createActionRequiredDetail();
+		const action = detail.actions[0];
+		if (!action) throw new Error("Missing action");
+		setSingleTextareaActionForm(action, "Notes");
+		const { target, viewport } = await mountSubject(detail);
+		const metrics = await installActionChronicleLayout(target, viewport, 500);
+		const composer = await scrollToCompactActionComposer(target, viewport, metrics);
+		composer?.querySelector<HTMLButtonElement>(".options-button")?.click();
+		await flushUi();
+		const model = target.querySelector<HTMLSelectElement>(
+			'select[id$="__next-turn-model-profile"]',
+		);
+		if (!model) throw new Error("Missing override");
+		model.value = "gpt-5-mini";
+		model.dispatchEvent(new Event("change", { bubbles: true }));
+		await flushUi();
+		target.querySelector<HTMLButtonElement>(".action-header-controls button")?.click();
+		await flushUi();
+		const compact = await scrollToCompactActionComposer(target, viewport, metrics);
+		const prompt = compact?.querySelector<HTMLTextAreaElement>("textarea");
+		if (!prompt) throw new Error("Missing compact prompt");
+		prompt.focus();
+		const edit = (value: string) => {
+			prompt.value = value;
+			prompt.dispatchEvent(new Event("input", { bubbles: true }));
+		};
+		const send = () =>
+			prompt.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "Enter",
+					ctrlKey: true,
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+		const pending = Promise.withResolvers<ProcessActionModelPreview>();
+		mockFetchProcessActionModelPreview.mockReturnValueOnce(pending.promise);
+		edit("First");
+		send();
+		await flushUi();
+		expect(mockFetchProcessActionModelPreview).toHaveBeenLastCalledWith("agt_1", "approve_patch", {
+			message: "First",
+		});
+		expect(mockPostProcessAction).not.toHaveBeenCalled();
+		edit("Final");
+		pending.resolve(createActionModelPreview());
+		await flushUi();
+		expect(mockPostProcessAction).not.toHaveBeenCalled();
+		send();
+		await flushUi();
+		expect(mockPostProcessAction).toHaveBeenCalledExactlyOnceWith(
+			"agt_1",
+			"approve_patch",
+			{ message: "Final" },
+			{ nextTurnModelProfileId: "gpt-5-mini", schedule: { mode: "now" } },
+		);
+	});
+
 	it("omits an override from compact submission when the current preview is not applicable", async () => {
 		const detail = createActionRequiredDetail();
 		const action = detail.actions[0];

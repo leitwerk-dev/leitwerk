@@ -2,7 +2,7 @@ import type {
 	ProcessActionModelPreview,
 	ProcessActionSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { untrack } from "svelte";
+import { tick, untrack } from "svelte";
 import {
 	type ActionConfirmation,
 	actionPresentation,
@@ -159,6 +159,7 @@ export function createProcessDetailActions(args: {
 
 	const previewRequest = new LatestRequest("We couldn't refresh the action model preview");
 	let preview = $state.raw<ProcessActionModelPreview | null>(null);
+	let previewWork: Promise<void> | null = null;
 	let previewDraft = $state.raw<{
 		scope: string;
 		actionId: string;
@@ -197,10 +198,18 @@ export function createProcessDetailActions(args: {
 		if (!draft) return;
 		const { actionId: id, input } = draft;
 		const instanceId = args.instanceId;
-		return previewRequest.schedule(key, async (isCurrent) => {
-			const value = await fetchProcessActionModelPreview(instanceId, id, input);
-			if (isCurrent()) preview = value;
-		});
+		previewWork = previewRequest.run(
+			async (isCurrent) => {
+				const value = await fetchProcessActionModelPreview(instanceId, id, input);
+				if (isCurrent()) preview = value;
+			},
+			true,
+			key,
+		);
+		return () => {
+			previewRequest.invalidate();
+			previewWork = null;
+		};
 	});
 	const openActionModelPreviewLoading = $derived(
 		previewKey !== null && (previewKey !== previewRequest.key || previewRequest.loading),
@@ -306,7 +315,29 @@ export function createProcessDetailActions(args: {
 	async function submitActionDecision(action: ProcessActionSummary, mode?: Mode) {
 		if (!actionSectionActions.some((candidate) => candidate.id === action.id)) return;
 		const split = actionPresentation(action, Boolean(editingScheduledActionId)) === "split";
-		if (mode && !split) return;
+		if (pending || (mode && !split)) return;
+		const override = drafts.getActionModelOverrideValue(action.id);
+		if (override && !editingScheduledActionId && mode !== "defaults") {
+			// A keyboard submission may leave focus in an edited field. Join the
+			// same preview as blur, and never submit if the operator edits again.
+			const previous = previewKey;
+			commitActionPreview(action.id);
+			if (openActionModelPreviewLoading) {
+				if (previewKey === previous) return;
+				const requested = previewKey;
+				await tick();
+				const work = previewWork;
+				if (!work || previewKey !== requested) return;
+				await work;
+				if (
+					work !== previewWork ||
+					requested !== previewKey ||
+					drafts.getActionModelOverrideValue(action.id) !== override ||
+					JSON.stringify(drafts.buildActionPayload(action)) !== JSON.stringify(previewInput)
+				)
+					return;
+			}
+		}
 		const instanceId = args.instanceId;
 		const submittedScope = scope;
 		await dispatch(
