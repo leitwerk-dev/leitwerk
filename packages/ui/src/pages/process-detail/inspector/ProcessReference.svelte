@@ -69,29 +69,34 @@ const source = $derived(
 );
 let contextView = $state<"map" | "list">("map");
 let contextList = $state<HTMLUListElement>();
-let fullTree = $state.raw<ProcessDetailData["instanceTree"] | null>(null);
+let fullTree = $state.raw<{ instanceId: string; tree: ProcessDetailData["instanceTree"] } | null>(
+	null,
+);
 let mapError = $state<string | null>(null);
 let mapAttempt = $state(0);
 const instanceId = $derived(detail.process.id);
+const pageTree = $derived(detail.instanceTree);
+const planRevision = $derived(detail.process.planRevision);
+const sessionSignature = $derived(detail.session.signature);
+// The compact tree is bounded to the current page. Title changes and streamed
+// text leave it unchanged, while an accepted turn can precede a session upload.
 const mapRevision = $derived(
-	target.scope === "process" && target.section === "context-map" && detail.instanceTree.partial
-		? JSON.stringify([
-				instanceId,
-				detail.process.planRevision,
-				detail.process.updatedAt,
-				detail.session.signature,
-			])
+	target.scope === "process" && target.section === "context-map" && pageTree.partial
+		? JSON.stringify([instanceId, planRevision, sessionSignature, pageTree])
 		: null,
 );
 $effect(() => {
-	if (!mapRevision) return;
+	if (!mapRevision) {
+		fullTree = null;
+		return;
+	}
 	mapAttempt;
-	fullTree = null;
 	mapError = null;
+	const owner = instanceId;
 	let cancelled = false;
-	void fetchProcessContextMap(instanceId).then(
+	void fetchProcessContextMap(owner).then(
 		(result) => {
-			if (!cancelled) fullTree = result;
+			if (!cancelled) fullTree = { instanceId: owner, tree: result };
 		},
 		(error) => {
 			if (!cancelled)
@@ -102,7 +107,9 @@ $effect(() => {
 		cancelled = true;
 	};
 });
-const tree = $derived(detail.instanceTree.partial ? fullTree : detail.instanceTree);
+const tree = $derived(
+	!pageTree.partial ? pageTree : fullTree?.instanceId === instanceId ? fullTree.tree : null,
+);
 const contextLabels = $derived(new Map(tree?.nodes.map((node) => [node.id, node.label])));
 const suppliedProducts = $derived.by(() => {
 	const products = new Map<string, ProcessDetailData["instanceTree"]["edges"]>();
@@ -212,10 +219,9 @@ function selectExecution(turnRecordId: string) {
       <div class="context-heading"><h2>Context map</h2><div class="context-views" role="group" aria-label="Context map view"><button class="ui-button" aria-pressed={contextView === "map"} onclick={() => contextView = "map"}>Map</button><button class="ui-button" aria-pressed={contextView === "list"} onclick={() => contextView = "list"}>List</button></div></div>
       <details class="map-description" data-disclosure-key="context-map-description"><summary>About this map</summary><p class="note">Conversation inheritance and explicitly supplied products. Unconnected executions can have unknown context; they are not assumed to be fresh.</p></details>
       {#if mapRevision && mapError}
-        <p class="notice" role="status">{mapError}</p><button class="ui-button" onclick={() => mapAttempt++}>Retry</button>
-      {:else if !tree}
-        <p class="note" role="status">Loading context map…</p>
-      {:else}
+        <p class="notice" role="status">{mapError}{tree ? " Showing the last loaded context map." : ""}</p><button class="ui-button" onclick={() => mapAttempt++}>Retry</button>
+      {/if}
+      {#if tree}
         {#if target.turnRecordId && !contextLabels.has(target.turnRecordId)}<p class="notice" role="status">The selected execution is unavailable in this process.</p>{/if}
         {#if !tree.nodes.length}<p class="note">No execution context has been recorded yet.</p>
         {:else if contextView === "map"}<ConversationTreeDiagram {tree} selectedTurnRecordId={target.turnRecordId} onSelectExecution={selectExecution} {onReady} />
@@ -233,6 +239,8 @@ function selectExecution(turnRecordId: string) {
             {/each}
           </ul>
         {/if}
+      {:else if !mapError}
+        <p class="note" role="status">Loading context map…</p>
       {/if}
     </section>
   {/if}

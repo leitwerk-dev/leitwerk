@@ -255,7 +255,7 @@ for (const width of [1280, 390]) {
 	test(`keeps a long context map navigable without page scrolling at ${width}px`, async ({
 		page,
 		leitwerk,
-	}) => {
+	}, testInfo) => {
 		await page.setViewportSize({ width, height: 844 });
 		const process = leitwerk.ctx.deps.processes.create({
 			processId: "single_prompt_process",
@@ -265,7 +265,7 @@ for (const width of [1280, 390]) {
 			externalId: "tracker:demo/project#42",
 			externalUrl: "https://issues.example.test/demo/42",
 		});
-		const records = Array.from({ length: 30 }, (_, index) =>
+		const records = Array.from({ length: 80 }, (_, index) =>
 			leitwerk.ctx.deps.turnRecords.create({
 				instanceId: process.id,
 				turnId: "delivery",
@@ -275,7 +275,8 @@ for (const width of [1280, 390]) {
 				endedAt: new Date(Date.UTC(2026, 8, 1, 10, index, 1)).toISOString(),
 			}),
 		);
-		const selected = records[records.length - 1];
+		// Pick a turn outside the initial Chronicle window.
+		const selected = records[22];
 		const base = `/processes/${process.id}`;
 		await page.goto(`${base}?inspect=process&section=overview`);
 		const inspector = page.locator('[data-section="process-inspector"]');
@@ -286,6 +287,10 @@ for (const width of [1280, 390]) {
 		await page.goto(`${base}?inspect=process&section=context-map&turnRecordId=${selected.id}`);
 		const node = inspector.locator('.tree-node[aria-pressed="true"]');
 		await expect(node).toBeInViewport();
+		await expect(inspector.locator(".tree-node")).toHaveCount(records.length);
+		await expect(inspector.getByRole("link", { name: "Context map", exact: true })).toBeInViewport({
+			ratio: 1,
+		});
 		await expect(inspector.locator(".context-list")).toHaveCount(0);
 		const pane = page.locator('[data-role="inspector-scroll"]');
 		await expect
@@ -303,6 +308,11 @@ for (const width of [1280, 390]) {
 		await inspector.getByRole("button", { name: "Show selected", exact: true }).click();
 		await expect(inspector.getByLabel("Map zoom")).toHaveText("100%");
 		await expect(node).toBeInViewport();
+		await page.evaluate(() => document.fonts.ready);
+		await page.screenshot({
+			path: testInfo.outputPath(`context-map-${width}.png`),
+			animations: "disabled",
+		});
 		await inspector.getByText("About this map", { exact: true }).click();
 		await map.evaluate((element) => {
 			element.scrollTop = 640;
@@ -329,6 +339,15 @@ for (const width of [1280, 390]) {
 				url.searchParams.get("inspect") === "execution" &&
 				url.searchParams.get("turnRecordId") === selected.id,
 		);
+		const history = page.waitForResponse((response) =>
+			response.url().includes(`/api/processes/${process.id}/history?beforeTurnRecordId=`),
+		);
+		await inspector.getByRole("button", { name: "Show in chronicle" }).click();
+		expect((await history).ok()).toBe(true);
+		await expect(
+			page.locator(`[data-section="chronicle-turn"][data-turn-record-id="${selected.id}"]`),
+		).toBeInViewport();
+		await expectNoPageOverflow(page);
 	});
 }
 

@@ -5409,6 +5409,74 @@ describe("inspector return and direct routes", () => {
 		);
 	});
 
+	it("keeps context map position through a refresh and retry, but clears it for another process", async () => {
+		const detail = createInspectionDetail();
+		detail.instanceTree.partial = true;
+		const tree = (label: string): ProcessDetailData["instanceTree"] => ({
+			currentLeafId: null,
+			nodes: [
+				{
+					id: "producer",
+					parentId: null,
+					timestamp: detail.process.createdAt,
+					label,
+					pathType: "primary",
+					resultState: "succeeded",
+				},
+			],
+			edges: [],
+		});
+		const refresh = Promise.withResolvers<ProcessDetailData["instanceTree"]>();
+		const second = Promise.withResolvers<ProcessDetailData["instanceTree"]>();
+		mockFetchProcessContextMap
+			.mockResolvedValueOnce(tree("Earlier plan"))
+			.mockReturnValueOnce(refresh.promise)
+			.mockResolvedValueOnce(tree("Revised plan"))
+			.mockReturnValueOnce(second.promise);
+		window.history.replaceState(null, "", "/processes/agt_1?inspect=process&section=context-map");
+		window.dispatchEvent(new PopStateEvent("popstate"));
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		const viewport = target.querySelector<HTMLElement>(".tree-viewport");
+		if (!viewport) throw new Error("Missing context map");
+		viewport.scrollTo = vi.fn();
+		target.querySelector<HTMLButtonElement>('[aria-label="Zoom out"]')?.click();
+		await flushUi();
+		viewport.scrollLeft = 458;
+		replaceSnapshot({
+			...detail,
+			process: { ...detail.process, title: "Renamed", updatedAt: "2026-01-02T00:00:00Z" },
+		});
+		await flushUi();
+		expect(mockFetchProcessContextMap).toHaveBeenCalledTimes(1);
+		// A new execution can appear before the next Pi session upload.
+		replaceSnapshot({ ...detail, instanceTree: { ...tree("New step"), partial: true } });
+		await flushUi();
+		expect(mockFetchProcessContextMap).toHaveBeenCalledTimes(2);
+		expect(viewport.isConnected).toBe(true);
+		refresh.reject(new Error("Map unavailable"));
+		await flushUi();
+		expect(target.textContent).toContain("Map unavailable");
+		expect(viewport.textContent).toContain("Earlier plan");
+		[...target.querySelectorAll<HTMLButtonElement>(".context-map-section button")]
+			.find((button) => button.textContent === "Retry")
+			?.click();
+		await flushUi();
+		expect(viewport.textContent).toContain("Revised plan");
+		expect(target.textContent).not.toContain("Map unavailable");
+		expect(viewport.scrollLeft).toBe(458);
+		expect(target.querySelector('[aria-label="Map zoom"]')?.textContent).toBe("67%");
+
+		replaceSnapshot({ ...detail, process: { ...detail.process, id: "agt_2" } });
+		await flushUi();
+		expect(mockFetchProcessContextMap).toHaveBeenLastCalledWith("agt_2");
+		expect(target.textContent).not.toContain("Revised plan");
+		expect(target.textContent).toContain("Loading context map");
+		second.resolve(tree("Second process"));
+		await flushUi();
+		expect(target.querySelector(".tree-viewport")?.textContent).toContain("Second process");
+	});
+
 	it("reveals an inspected execution from an earlier page already in flight", async () => {
 		const full = createInspectionDetail();
 		const latest = structuredClone(full);
