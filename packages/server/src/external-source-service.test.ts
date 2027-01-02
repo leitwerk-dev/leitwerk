@@ -620,6 +620,65 @@ describe("ExternalSourceService", () => {
 		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
 	});
 
+	it.each([
+		["file", " file ", true],
+		[undefined, "  ", true],
+		["file", " file ", false],
+		[undefined, "  ", false],
+	] as const)("consumes matching queued input when %j re-arms before %j arrives (fenced %s)", async (queuedKey, incomingKey, fenced) => {
+		const { deps, service } = createHarness();
+		const { id: instanceId } = createWaitingProcess(deps);
+		const target = { instanceId, armingId: "review:file_instruction" };
+		deps.processes.update(instanceId, { lifecycleStatus: "active" });
+		await service.fire({ ...target, mergeKey: queuedKey, input: { instruction: "First" } });
+		deps.processes.update(instanceId, { lifecycleStatus: "waiting" });
+		const generation = service.listArmed("example.file.instruction")[0].generation;
+		expect(generation).toBeTruthy();
+		const result = await service.fire({
+			...target,
+			generation: fenced ? generation : undefined,
+			mergeKey: incomingKey,
+			input: { instruction: "Second" },
+		});
+		expect(result.ok).toBe(true);
+		await service.drainQueued(instanceId);
+		expect(deps.turnRecords.listByInstance(instanceId)).toMatchObject([
+			{ turnResultMarkdown: "First\n\nSecond" },
+		]);
+		expect(
+			deps.events.listByInstanceEventTypes(instanceId, [
+				"external_source_consumed",
+				"external_source_dropped",
+			]),
+		).toMatchObject([{ eventType: "external_source_consumed", data: { queuedCount: 2 } }]);
+		expect(deps.pendingExternalSourceFires.listByInstance(instanceId)).toEqual([]);
+	});
+
+	it("leaves a queued group untouched when the incoming generation was superseded", async () => {
+		const { deps, service } = createHarness();
+		const { id: instanceId } = createWaitingProcess(deps);
+		const { generation, id: armingId } = service.listArmed("example.file.instruction")[0];
+		const target = { instanceId, armingId, mergeKey: "file" };
+		deps.processes.update(instanceId, { lifecycleStatus: "active" });
+		await service.fire({ ...target, input: { instruction: "First" } });
+		const pending = deps.pendingExternalSourceFires.listByInstance(instanceId);
+		expect(pending).toHaveLength(1);
+		deps.processes.update(instanceId, { lifecycleStatus: "waiting" });
+		deps.events.create({ instanceId, eventType: "turn_selected" });
+		expect(
+			await service.fire({ ...target, generation, input: { instruction: "Stale" } }),
+		).toMatchObject({
+			ok: false,
+			code: "external_source_superseded",
+		});
+		expect(deps.pendingExternalSourceFires.listByInstance(instanceId)).toEqual(pending);
+		expect(deps.turnRecords.listByInstance(instanceId)).toEqual([]);
+		await service.drainQueued(instanceId);
+		expect(deps.turnRecords.listByInstance(instanceId)).toMatchObject([
+			{ turnResultMarkdown: "First" },
+		]);
+	});
+
 	it("honors a new drain request at the retry limit", async () => {
 		const { deps, service } = createHarness();
 		const { id } = createWaitingProcess(deps);

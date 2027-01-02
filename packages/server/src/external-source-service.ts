@@ -287,6 +287,14 @@ function providerRecordsFrom(
 	return Object.keys(value).length > 0 ? [value] : [];
 }
 
+function pendingGroup(
+	rows: readonly PendingExternalSourceFire[],
+	target: Pick<ExternalSourceFireInput, "armingId" | "mergeKey">,
+) {
+	const key = trimToNull(target.mergeKey);
+	return rows.filter((row) => row.armingId === target.armingId && row.mergeKey === key);
+}
+
 function mergePendingFires(
 	fires: readonly Pick<PendingExternalSourceFire, "input" | "event" | "queuedCount">[],
 ): {
@@ -765,17 +773,9 @@ export function createExternalSourceService(
 			if (incoming.generation && (!arming || generationFor(arming) !== incoming.generation))
 				return reject("external_source_superseded", "External source subscription was superseded");
 			if (arming) {
-				// Include earlier matching fires if the turn rearmed while this delivery waited for the lock.
-				const pending = incoming.generation
-					? []
-					: ctx.deps.pendingExternalSourceFires
-							.listByInstance(ctx.instanceId)
-							.filter(
-								(row) =>
-									row.armingId === incoming.armingId &&
-									row.mergeKey === trimToNull(incoming.mergeKey),
-							);
-				return consume(ctx, arming, pending, incoming);
+				// Once the generation is current, use the same group as a queued drain.
+				const rows = ctx.deps.pendingExternalSourceFires.listByInstance(ctx.instanceId);
+				return consume(ctx, arming, pendingGroup(rows, incoming), incoming);
 			}
 			const known = findKnownArming(ctx.process.processId, incoming.armingId);
 			if (!known)
@@ -856,9 +856,7 @@ export function createExternalSourceService(
 							"external_source_superseded",
 							"Reconcile the newly armed subscription first",
 						);
-					const pending = rows.filter(
-						(row) => row.armingId === first.armingId && row.mergeKey === first.mergeKey,
-					);
+					const pending = pendingGroup(rows, first);
 					const key = JSON.stringify([
 						generationFor(arming),
 						...pending.map((row) => [row.id, row.queuedCount]),
