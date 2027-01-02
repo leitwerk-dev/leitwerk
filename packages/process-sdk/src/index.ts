@@ -93,6 +93,7 @@ export type {
 	CatalogExtensionAPI,
 	Codec,
 	CompiledProcess,
+	CompiledTurnAction,
 	ExtensionProcessDefinition,
 	ExternalActionSource,
 	ExternalEventDescription,

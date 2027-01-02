@@ -71,9 +71,15 @@ describe("ProcessActionRegistry", () => {
 			server: { actions: [{ id: "do_thing", label: "Do thing", async plan() {} }] },
 		});
 
-		expect(registry.getAction("test_process", "do_thing")).toBeDefined();
-		expect(registry.getAction("test_process", "nonexistent")).toBeUndefined();
-		expect(registry.getAction("unknown_process", "do_thing")).toBeUndefined();
+		expect(
+			registry.resolveAction(makeFakeAgent({ processId: "test_process" }), "do_thing"),
+		).toBeDefined();
+		expect(
+			registry.resolveAction(makeFakeAgent({ processId: "test_process" }), "nonexistent"),
+		).toBeUndefined();
+		expect(
+			registry.resolveAction(makeFakeAgent({ processId: "unknown_process" }), "do_thing"),
+		).toBeUndefined();
 		expect(registry.listVisibleActions("test_process", makeFakeAgent())).toEqual([]);
 	});
 
@@ -92,9 +98,15 @@ describe("ProcessActionRegistry", () => {
 			},
 		});
 
-		expect(registry.isTurnScopedAction("ticket_issue_process", "approve_plan")).toBe(true);
-		expect(registry.isTurnScopedAction("ticket_issue_process", "request_revision")).toBe(true);
-		expect(registry.isTurnScopedAction("ticket_issue_process", "handoff_review")).toBe(false);
+		expect(
+			Boolean(registry.resolveAction(makeFakeAgent(), "approve_plan")?.resolvedTurnAction),
+		).toBe(true);
+		expect(
+			Boolean(registry.resolveAction(makeFakeAgent(), "request_revision")?.resolvedTurnAction),
+		).toBe(true);
+		expect(
+			Boolean(registry.resolveAction(makeFakeAgent(), "handoff_review")?.resolvedTurnAction),
+		).toBe(false);
 		expect(registry.listVisibleActions("ticket_issue_process", makeFakeAgent())).toEqual([
 			expect.objectContaining({
 				id: "approve_plan",
@@ -142,19 +154,11 @@ describe("ProcessActionRegistry", () => {
 		});
 		const process = makeFakeAgent();
 
-		expect(
-			registry.resolveActionPreview("ticket_issue_process", process, "approve_plan"),
-		).toMatchObject({
+		expect(registry.resolveAction(process, "approve_plan")?.summary.preview).toMatchObject({
 			candidateSelectedTurnId: "implement",
 			lifecycleStatus: null,
 		});
-		expect(
-			registry.resolveActionScheduling("ticket_issue_process", process, "approve_plan"),
-		).toEqual({
-			definition: { preview: { kind: "trigger", trigger: "plan_approved" } },
-			candidateSelectedTurnId: "implement",
-			lifecycleStatus: null,
-		});
+		expect(registry.resolveAction(process, "approve_plan")?.summary.supportsScheduling).toBe(true);
 	});
 
 	it.each([
@@ -190,11 +194,9 @@ describe("ProcessActionRegistry", () => {
 			},
 		});
 		const process = makeFakeAgent();
-		expect(
-			registry.resolveActionScheduling("ticket_issue_process", process, "approve_plan"),
-		).toBeNull();
+		expect(registry.resolveAction(process, "approve_plan")?.summary.supportsScheduling).toBe(false);
 
-		expect(registry.resolveActionPreview("ticket_issue_process", process, "approve_plan")).toEqual({
+		expect(registry.resolveAction(process, "approve_plan")?.summary.preview).toEqual({
 			definition: { kind: "trigger", trigger: "plan_approved" },
 			candidateSelectedTurnId: "implement",
 			lifecycleStatus: null,
@@ -247,11 +249,11 @@ describe("ProcessActionRegistry", () => {
 			},
 		});
 		const process = makeFakeAgent();
-		expect(registry.resolveActionPreview("ticket_issue_process", process, "inspect")).toEqual(
+		expect(registry.resolveAction(process, "inspect")?.summary.preview).toEqual(
 			target ? { definition: preview, ...target } : null,
 		);
-		expect(registry.resolveActionScheduling("ticket_issue_process", process, "inspect")).toEqual(
-			target ? { definition: { preview }, ...target } : null,
+		expect(registry.resolveAction(process, "inspect")?.summary.supportsScheduling).toEqual(
+			target !== null,
 		);
 	});
 
@@ -276,30 +278,23 @@ describe("ProcessActionRegistry", () => {
 		const implementationProcess = makeFakeAgent({ selectedTurnId: "implementation_review" });
 
 		expect(
-			registry.resolveTurnScopedAction("ticket_issue_process", planProcess, "approve_plan", "ui"),
+			registry.resolveAction(planProcess, "approve_plan", "ui")?.resolvedTurnAction,
 		).toMatchObject({
-			kind: "ui_human_action",
+			externalTrigger: undefined,
 			turnId: "plan_review",
-			turnType: "human",
 			acceptanceState: "accepted",
 			semanticEntryRefKey: "plan",
 		});
 		expect(
-			registry.resolveTurnScopedAction(
-				"ticket_issue_process",
-				implementationProcess,
-				"apply_review",
-				"ui",
-			),
+			registry.resolveAction(implementationProcess, "apply_review", "ui")?.resolvedTurnAction,
 		).toMatchObject({
-			kind: "ui_human_action",
+			externalTrigger: undefined,
 			turnId: "implementation_review",
-			turnType: "human",
 			acceptanceState: "requires_changes",
 			semanticEntryRefKey: "review",
 		});
 		expect(
-			registry.resolveTurnScopedAction("ticket_issue_process", planProcess, "accept_change", "ui"),
+			registry.resolveAction(planProcess, "accept_change", "ui")?.resolvedTurnAction,
 		).toBeNull();
 	});
 
@@ -324,6 +319,8 @@ describe("ProcessActionRegistry", () => {
 						resume_waiting: {
 							label: "Resume waiting",
 							description: "Return to watching",
+							// Dynamically loaded JS can supply fields excluded by the TypeScript definition.
+							...{ externalTriggers: [{ id: "external", label: "External" }] },
 							acceptanceState: "accepted",
 							to: "watch",
 						},
@@ -343,21 +340,30 @@ describe("ProcessActionRegistry", () => {
 			lifecycleStatus: "error",
 			stateJson: JSON.stringify({}),
 		});
+		expect(registry.resolveAction(errorProcess, "resume_waiting", "external")?.visible).toBe(false);
+		expect(
+			registry.getSelectedTurnSummary("repair_process", {
+				...activeProcess,
+				lifecycleStatus: "waiting",
+			})?.externalTriggers,
+		).toEqual([]);
 		expect(registry.listVisibleActions("repair_process", activeProcess)).toEqual([]);
 		expect(registry.listVisibleActions("repair_process", errorProcess)).toMatchObject([
 			{ id: "resume_waiting", label: "Resume waiting", description: "Return to watching" },
 		]);
-		expect(registry.isTurnScopedAction("repair_process", "resume_waiting")).toBe(true);
 		expect(
-			registry.resolveTurnScopedAction("repair_process", errorProcess, "resume_waiting", "ui"),
+			Boolean(registry.resolveAction(errorProcess, "resume_waiting")?.resolvedTurnAction),
+		).toBe(true);
+		expect(
+			registry.resolveAction(errorProcess, "resume_waiting", "ui")?.resolvedTurnAction,
 		).toMatchObject({
-			kind: "ui_human_action",
+			externalTrigger: undefined,
 			turnId: "repair",
 			acceptanceState: "accepted",
 		});
-		expect(
-			registry.resolveActionScheduling("repair_process", errorProcess, "resume_waiting"),
-		).toBeNull();
+		expect(registry.resolveAction(errorProcess, "resume_waiting")?.summary.supportsScheduling).toBe(
+			false,
+		);
 	});
 
 	it("preserves human-turn actions, resolution, and scheduling while parked in error", () => {
@@ -387,16 +393,12 @@ describe("ProcessActionRegistry", () => {
 		expect(registry.listVisibleActions("human_error_process", errorHuman)).toMatchObject([
 			{ id: "approve", label: "Approve" },
 		]);
-		expect(
-			registry.resolveTurnScopedAction("human_error_process", errorHuman, "approve", "ui"),
-		).toMatchObject({
-			kind: "ui_human_action",
+		expect(registry.resolveAction(errorHuman, "approve", "ui")?.resolvedTurnAction).toMatchObject({
+			externalTrigger: undefined,
 			turnId: "review",
 			acceptanceState: "accepted",
 		});
-		expect(
-			registry.resolveActionScheduling("human_error_process", errorHuman, "approve"),
-		).not.toBeNull();
+		expect(registry.resolveAction(errorHuman, "approve")?.summary.supportsScheduling).toBe(true);
 	});
 
 	it("exposes external trigger summaries for the selected human turn", () => {
@@ -446,16 +448,9 @@ describe("ProcessActionRegistry", () => {
 			],
 		});
 		expect(
-			registry.resolveTurnScopedAction(
-				"poem_creator_process",
-				process,
-				"request_poem_revision",
-				"external",
-			),
+			registry.resolveAction(process, "request_poem_revision", "external")?.resolvedTurnAction,
 		).toMatchObject({
-			kind: "external_human_trigger",
 			turnId: "poem_review",
-			turnType: "external",
 			acceptanceState: "requires_changes",
 			externalTrigger: { id: "poem_review_file", actionId: "request_poem_revision" },
 		});
@@ -582,12 +577,8 @@ describe("ProcessActionRegistry", () => {
 			],
 		});
 		expect(
-			registry.resolveTurnScopedAction(
-				"single_prompt_external_complete_process",
-				process,
-				"complete_external_prompt",
-				"external",
-			),
+			registry.resolveAction(process, "complete_external_prompt", "external")?.resolvedTurnAction ??
+				null,
 		).toBeNull();
 	});
 });

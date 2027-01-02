@@ -4,7 +4,11 @@ import {
 	type ProcessProject,
 	toErrorMessage,
 } from "@leitwerk-dev/domain";
-import type { ProcessActionExecutionSource } from "@leitwerk-dev/process-sdk";
+import {
+	isLlmTurnDefinition,
+	type ProcessActionDefinition,
+	type ProcessActionExecutionSource,
+} from "@leitwerk-dev/process-sdk";
 import { validateProcessActionInput } from "./process-action-input-validation.js";
 import type { ProcessActionRegistry, ResolvedTurnScopedAction } from "./process-action-registry.js";
 import { Mutation } from "./process-engine/mutation.js";
@@ -14,12 +18,11 @@ import type { TurnRecordMarkdownLookup } from "./turn-result-markdown.js";
 
 interface PlannedProcessActionSuccess {
 	ok: true;
-	action: NonNullable<ReturnType<ProcessActionRegistry["getAction"]>>;
+	action: ProcessActionDefinition;
 	actionLabel: string;
 	resolvedTurnAction: ResolvedTurnScopedAction | null;
 	mutation: Mutation;
 	candidateProcess: ProcessInstance;
-	candidateSelectedTurnId: string | null;
 }
 
 export interface PlannedProcessActionFailure {
@@ -30,15 +33,11 @@ export interface PlannedProcessActionFailure {
 
 export type PlannedProcessActionResult = PlannedProcessActionSuccess | PlannedProcessActionFailure;
 
-export async function planProcessAction(input: {
+interface ActionPlanInput {
 	processGraphs: ProcessGraphRegistry;
 	processActionRegistry: Pick<
 		ProcessActionRegistry,
-		| "getAction"
-		| "isTurnScopedAction"
-		| "listVisibleActions"
-		| "resolveContextData"
-		| "resolveTurnScopedAction"
+		"resolveAction" | "resolveContextData" | "getTurnDefinition"
 	>;
 	process: ProcessInstance;
 	projects: readonly ProcessProject[];
@@ -47,11 +46,38 @@ export async function planProcessAction(input: {
 	actionInput: Record<string, unknown>;
 	actionSource?: ProcessActionExecutionSource;
 	actor?: Actor;
-	allowHiddenTurnScopedAction?: boolean;
-	requirePurePlan?: boolean;
-}): Promise<PlannedProcessActionResult> {
-	const action = input.processActionRegistry.getAction(input.process.processId, input.actionId);
-	if (!action) {
+	purpose?: "execute" | "preview" | "scheduled_preview";
+	nextTurnModelProfileId?: string | null;
+}
+export async function preflightScheduledActionRequest(
+	input: Omit<ActionPlanInput, "purpose" | "actionSource">,
+) {
+	const resolved = input.processActionRegistry.resolveAction(input.process, input.actionId);
+	if (resolved && !resolved.summary.supportsScheduling) {
+		return {
+			ok: false,
+			code: "action_not_schedulable",
+			error: `Action '${input.actionId}' does not support scheduling`,
+		} as const;
+	}
+	return planResolvedAction({ ...input, purpose: "preview" }, resolved);
+}
+
+export function planProcessAction(input: ActionPlanInput) {
+	const resolved = input.processActionRegistry.resolveAction(
+		input.process,
+		input.actionId,
+		input.actionSource,
+	);
+	return planResolvedAction(input, resolved);
+}
+
+async function planResolvedAction(
+	input: ActionPlanInput,
+	resolved: ReturnType<ProcessActionRegistry["resolveAction"]>,
+): Promise<PlannedProcessActionResult> {
+	const purpose = input.purpose ?? "execute";
+	if (!resolved) {
 		return {
 			ok: false,
 			code: "action_not_found",
@@ -59,36 +85,10 @@ export async function planProcessAction(input: {
 		};
 	}
 
+	const { action, resolvedTurnAction } = resolved;
 	const inputValidation = validateProcessActionInput(action, input.actionInput);
-	if (inputValidation) {
-		return inputValidation;
-	}
-
-	const contextData = input.processActionRegistry.resolveContextData(
-		input.process.processId,
-		input.process,
-	);
-	const visibleAction = input.processActionRegistry
-		.listVisibleActions(input.process.processId, input.process)
-		.find((candidate) => candidate.id === input.actionId);
-	const actionSource = input.actionSource ?? "ui";
-	const resolvedTurnAction = input.processActionRegistry.resolveTurnScopedAction(
-		input.process.processId,
-		input.process,
-		input.actionId,
-		actionSource,
-	);
-	const isTurnScopedAction = input.processActionRegistry.isTurnScopedAction(
-		input.process.processId,
-		input.actionId,
-	);
-	const isVisible =
-		actionSource === "external"
-			? resolvedTurnAction !== null || !isTurnScopedAction
-			: visibleAction !== undefined ||
-				!isTurnScopedAction ||
-				input.allowHiddenTurnScopedAction === true;
-	if (!isVisible) {
+	if (inputValidation) return inputValidation;
+	if (!resolved.visible && purpose !== "scheduled_preview") {
 		return {
 			ok: false,
 			code: "action_not_visible",
@@ -97,15 +97,21 @@ export async function planProcessAction(input: {
 	}
 
 	const failed = (error: string) => ({ ok: false, code: "action_failed", error }) as const;
+	if (!action.plan && input.nextTurnModelProfileId !== undefined)
+		return failed("Next-turn model override is only available for actions that declare plan(...)");
 	const execute =
 		action.plan ??
-		(!input.requirePurePlan && action.executionMode === "side_effect" ? action.execute : undefined);
+		(purpose === "execute" && action.executionMode === "side_effect" ? action.execute : undefined);
 	if (!execute)
 		return failed(
-			input.requirePurePlan
+			purpose !== "execute"
 				? `Action '${action.id}' does not declare a pure plan(...) hook`
 				: `Action '${action.id}' does not declare plan(...) or side-effect execute(...)`,
 		);
+	const contextData = input.processActionRegistry.resolveContextData(
+		input.process.processId,
+		input.process,
+	);
 	const mutation = new Mutation(input.process);
 	const plan = createProcessPlan(
 		mutation,
@@ -120,13 +126,22 @@ export async function planProcessAction(input: {
 	const failure = plan.finish();
 	if (failure) return failed(failure.message);
 	const candidateProcess = mutation.process;
+	if (input.nextTurnModelProfileId !== undefined) {
+		const turnId = candidateProcess.selectedTurnId;
+		const target = turnId
+			? input.processActionRegistry.getTurnDefinition(input.process.processId, turnId)
+			: undefined;
+		if (!target || !isLlmTurnDefinition(target))
+			return failed(
+				"Next-turn model override is only available when the action selects an LLM turn",
+			);
+	}
 	return {
 		ok: true,
 		action,
-		actionLabel: visibleAction?.label ?? action.label,
+		actionLabel: action.label,
 		resolvedTurnAction,
 		mutation,
 		candidateProcess,
-		candidateSelectedTurnId: candidateProcess.selectedTurnId,
 	};
 }

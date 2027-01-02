@@ -450,18 +450,6 @@ export interface ProcessActionSchedulingDefinition {
 }
 
 /** @internal */
-export interface HumanTurnActionView {
-	actionId: string;
-	acceptanceState: TurnAcceptanceState;
-	label?: string;
-	description?: string;
-	/** @internal Action can abort the process. */
-	destructive?: boolean;
-	preview?: ProcessActionPreviewDefinition;
-	scheduling?: ProcessActionSchedulingDefinition;
-}
-
-/** @internal */
 export interface HumanTurnNotesField {
 	id: string;
 	label: string;

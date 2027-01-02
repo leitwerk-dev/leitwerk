@@ -105,7 +105,7 @@ async function executeAction<TState>(
 	state: TState,
 	input: Record<string, unknown> = {},
 ) {
-	const plan = process.server.actions.get(actionId)?.plan;
+	const plan = process.turns.get(selectedTurnId)?.actions?.get(actionId)?.plan;
 	if (!plan) throw new Error(`Missing action plan '${actionId}'`);
 	const transitions: unknown[] = [];
 	const queuedInputs: unknown[] = [];

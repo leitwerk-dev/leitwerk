@@ -118,10 +118,11 @@ const generatedRegistry = buildProcessActionRegistry({ processes: processGraphs 
 const hiddenAction = action("hidden", { plan: async () => {} });
 const processActionRegistry = {
 	...generatedRegistry,
-	getAction(candidateProcessId: string, actionId: string) {
-		return candidateProcessId === processId && actionId === hiddenAction.id
-			? hiddenAction
-			: generatedRegistry.getAction(candidateProcessId, actionId);
+	resolveAction(...args: Parameters<typeof generatedRegistry.resolveAction>) {
+		const resolved = generatedRegistry.resolveAction(...args);
+		return resolved && args[1] === hiddenAction.id
+			? { ...resolved, action: hiddenAction }
+			: resolved;
 	},
 };
 const config = getDefaultConfig();

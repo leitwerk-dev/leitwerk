@@ -164,6 +164,8 @@ const review = humanTurn({
 });
 ```
 
+The selected turn determines an action’s label, route and effect. Two turns can reuse an action ID if their form definitions match. Scheduling and preview evaluate the plan on a copy of the process, including any change to its default model. At execution the server checks the action again against the current process under the process lock.
+
 The form fields `primaryPrompt` and `publish` in this example are internal APIs. Their behavior can change between releases.
 
 Leitwerk supplies Retry and Continue. A server extension can request a retry through `deps.commands.retryProcess(instanceId)` under the process lock.

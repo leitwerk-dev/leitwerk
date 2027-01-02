@@ -296,21 +296,22 @@ function createSchedulableActionRegistry(): ProcessActionRegistry {
 		label: "Approve plan",
 		async plan() {},
 	};
+	const summary = {
+		id: action.id,
+		label: action.label,
+		description: null,
+		preview: null,
+		hasPurePlan: true,
+		supportsScheduling: true,
+	};
 	return {
-		getAction: () => action,
-		isTurnScopedAction: () => false,
+		decisionTurns: [],
+		resolveAction: () => ({ action, visible: true, summary, resolvedTurnAction: null }),
 		listVisibleActions: () => [],
 		getSelectedTurnSummary: () => null,
 		getTurnDefinition: () => undefined,
 		getProcessGraph: () => undefined,
 		resolveContextData: () => ({ params: {}, state: {} }),
-		resolveTurnScopedAction: () => null,
-		resolveActionPreview: () => null,
-		resolveActionScheduling: () => ({
-			definition: { label: "Approve plan" },
-			candidateSelectedTurnId: null,
-			lifecycleStatus: null,
-		}),
 	};
 }
 

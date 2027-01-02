@@ -39,19 +39,22 @@ function createAttributionActionRegistry(): ProcessActionRegistry {
 		label: "Record decision",
 		async plan() {},
 	};
+	const summary = {
+		id: action.id,
+		label: action.label,
+		description: null,
+		preview: null,
+		hasPurePlan: true,
+		supportsScheduling: false,
+	};
 	return {
-		getAction: () => action,
-		isTurnScopedAction: () => false,
-		listVisibleActions: () => [
-			{ id: action.id, label: action.label, description: null, preview: null },
-		],
-		resolveContextData: () => ({ params: {}, state: {} }),
-		resolveTurnScopedAction: () => null,
+		decisionTurns: [],
+		resolveAction: () => ({ action, visible: true, summary, resolvedTurnAction: null }),
+		listVisibleActions: () => [summary],
 		getSelectedTurnSummary: () => null,
 		getTurnDefinition: () => undefined,
 		getProcessGraph: () => undefined,
-		resolveActionPreview: () => null,
-		resolveActionScheduling: () => null,
+		resolveContextData: () => ({ params: {}, state: {} }),
 	};
 }
 

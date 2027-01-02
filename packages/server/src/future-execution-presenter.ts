@@ -9,10 +9,7 @@ import type {
 } from "@leitwerk-dev/protocol/http-contracts";
 import type { RepositoryBundle } from "./db/repositories.js";
 import { buildActionSummaryForProcess } from "./process-action-presenter.js";
-import {
-	listCurrentVisibleActions,
-	type ProcessOperatorAttentionDeps,
-} from "./process-operator-attention.js";
+import type { ProcessOperatorAttentionDeps } from "./process-operator-attention.js";
 
 export interface FutureExecutionPresenterDeps
 	extends Pick<RepositoryBundle, "futureExecutions" | "processes"> {
@@ -128,7 +125,10 @@ export function getScheduledActionDetailForProcess(
 	if (!scheduledAction?.actionId) {
 		return null;
 	}
-	const action = deps.processActionRegistry.getAction(process.processId, scheduledAction.actionId);
+	const action = deps.processActionRegistry.resolveAction(
+		process,
+		scheduledAction.actionId,
+	)?.summary;
 	if (!action) {
 		return null;
 	}
@@ -145,10 +145,8 @@ export function getScheduledActionDetailForProcess(
 		input: payload.input,
 		nextTurnModelProfileId: payload.nextTurnModelProfileId,
 		action: buildActionSummaryForProcess(deps, process, {
-			...listCurrentVisibleActions(deps, process).find((candidate) => candidate.id === action.id),
-			id: action.id,
-			form: action.form,
-			label: actionLabel.trim() ? actionLabel : action.label,
+			...action,
+			label: actionLabel,
 			supportsScheduling: true,
 		}),
 	};

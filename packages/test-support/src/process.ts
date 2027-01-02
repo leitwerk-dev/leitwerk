@@ -543,7 +543,7 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 						entryTurnId: definition.entryTurnId,
 						entryTurnIds: [definition.entryTurnId, ...definition.alternateEntryTurnIds],
 						/** @public */
-						turns: turns.map(([id, { definition: turn, humanView }]) => ({
+						turns: turns.map(([id, { definition: turn, actions }]) => ({
 							id,
 							kind: turn.kind,
 							description: turn.description,
@@ -557,8 +557,33 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 										publishedProduct: turn.publishedProduct,
 										consumedProducts: turn.consumedProducts,
 									}
-								: humanView
-									? { humanView }
+								: actions
+									? {
+											humanView: {
+												actions: [...actions.values()].map(
+													({
+														id,
+														acceptanceState,
+														label,
+														description,
+														destructive,
+														preview,
+														scheduling,
+													}) => ({
+														actionId: id,
+														acceptanceState,
+														label,
+														description,
+														destructive,
+														preview,
+														scheduling,
+													}),
+												),
+												externalTriggers: [...actions.values()].flatMap(({ externalTrigger }) =>
+													externalTrigger ? [externalTrigger] : [],
+												),
+											},
+										}
 									: {}),
 						})),
 						/** @public */
@@ -716,9 +741,15 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 					input: Record<string, unknown> = {},
 					fixture?: ExtensionProcessFixture<TParams, TState>,
 				): Promise<TestObservation<ExtensionProcessEffects<TState>>> {
-					const action = server.actions.get(id);
-					if (!action) throw new Error(`Unknown action '${id}'`);
 					const { ctx, result } = effects(fixture);
+					const turnId = ctx.process.selectedTurnId;
+					const action =
+						(turnId && definition.turns.get(turnId)?.actions?.get(id)) || server.actions.get(id);
+					if (!action) throw new Error(`Unknown action '${id}'`);
+					if ("firstTurnId" in action)
+						throw new Error(
+							`Action '${id}' is not available for selected turn '${String(turnId)}'`,
+						);
 					await action.plan?.(structuredClone(input), ctx);
 					await action.execute?.(structuredClone(input), ctx);
 					return observe(result);

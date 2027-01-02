@@ -43,12 +43,12 @@ import type {
 import type { ToolCallRendererDefinition } from "./tool-renderers.js";
 import type {
 	EventBus,
-	HumanTurnActionView,
 	HumanTurnExternalTrigger,
 	PiTreeEntry,
 	ProcessActionPreviewDefinition,
 	ProcessActionSchedulingDefinition,
 	ProcessPiConfig,
+	TurnAcceptanceState,
 } from "./types.js";
 
 export type {
@@ -739,9 +739,21 @@ export type ServerTurnOutcomeHandler<TParams = unknown, TState = unknown> = (
 
 /** @internal */
 export interface BuiltServerProcessDefinition<TParams = unknown, TState = unknown> {
-	actions: ReadonlyMap<string, ProcessActionDefinition<TParams, TState>>;
+	/** Standalone actions and data-only listings for turn action IDs. @internal */
+	actions: ReadonlyMap<string, ProcessActionDefinition<TParams, TState> & { firstTurnId?: TurnId }>;
 	turnOutcomeHandlers: ReadonlyMap<string, readonly ServerTurnOutcomeHandler<TParams, TState>[]>;
 	cleanupHandlers: readonly ProcessCleanupHandler<TParams, TState>[];
+}
+
+/** A planner and its display metadata belong to the same turn. @internal */
+export interface CompiledTurnAction<TParams = unknown, TState = unknown>
+	extends ProcessActionDefinition<TParams, TState> {
+	turnId: TurnId;
+	acceptanceState: TurnAcceptanceState;
+	description?: string;
+	destructive?: boolean;
+	externalTrigger?: HumanTurnExternalTrigger;
+	previewTarget?: ProcessTurnTransition;
 }
 
 /** @public */
@@ -749,13 +761,8 @@ export interface ProcessTurnBinding<TTurn = TurnDefinition> {
 	definition: TTurn;
 	/** @internal */
 	readonly transitions: readonly ProcessTurnTransition[];
-	/** @internal */
-	readonly humanView?: {
-		actions: readonly HumanTurnActionView[];
-		externalTriggers: readonly HumanTurnExternalTrigger[];
-	};
-	/** Operator recovery actions exposed when this turn is parked in `error`. @internal */
-	readonly errorActions?: readonly HumanTurnActionView[];
+	/** Operator actions on a human turn, or recovery actions on an LLM turn. @internal */
+	readonly actions?: ReadonlyMap<string, CompiledTurnAction>;
 }
 
 /** @public */

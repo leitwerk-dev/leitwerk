@@ -14,30 +14,15 @@ import {
 export function buildActionSummaryForProcess(
 	deps: Pick<ProcessOperatorAttentionDeps, "processActionRegistry">,
 	process: ProcessInstance,
-	action: Pick<VisibleProcessActionSummary, "id" | "label" | "form"> &
-		Partial<Pick<VisibleProcessActionSummary, "description" | "preview" | "destructive">> & {
-			supportsScheduling?: boolean;
-		},
+	action: VisibleProcessActionSummary,
 ): ProcessActionSummary {
-	const actionId = action.id;
-	const preview =
-		action.preview ??
-		deps.processActionRegistry?.resolveActionPreview(process.processId, process, actionId) ??
-		null;
-	const hasPurePlan =
-		typeof deps.processActionRegistry?.getAction(process.processId, actionId)?.plan === "function";
+	const { preview, hasPurePlan, supportsScheduling } = action;
 	const turnDef = preview?.candidateSelectedTurnId
 		? deps.processActionRegistry?.getTurnDefinition(
 				process.processId,
 				preview.candidateSelectedTurnId,
 			)
 		: undefined;
-	const supportsScheduling =
-		action.supportsScheduling ??
-		Boolean(
-			hasPurePlan &&
-				deps.processActionRegistry?.resolveActionScheduling(process.processId, process, actionId),
-		);
 	return {
 		id: action.id,
 		label: action.label,

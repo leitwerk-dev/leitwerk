@@ -1,9 +1,20 @@
 import { serializeFutureLaunchPayload } from "@leitwerk-dev/protocol";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createFutureExecutionLifecycle } from "./future-execution/lifecycle.js";
 import { projectLaunchPlanModelState } from "./future-execution/model-projection.js";
 import { reconcileFutureExecutionModelBlocks } from "./future-execution/reconciliation.js";
+import { createLaunchPipeline } from "./launch-pipeline.js";
+import { buildProcessActionRegistry } from "./process-action-registry.js";
+import { createProcessEngine } from "./process-engine/engine.js";
+import { createServerProcessModelPolicy } from "./process-model-policy/index.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
+import {
+	createFixtureHumanTurn,
+	createFixtureLlmTurn,
+	createFixtureProcess,
+	createProcessGraphRegistry,
+} from "./test-helpers/process-fixtures.js";
 import {
 	createModelAvailabilitySnapshot,
 	createTestLaunchPlan,
@@ -36,6 +47,91 @@ function scheduleLaunch(deps: ReturnType<typeof createTestDeps>) {
 }
 
 describe("future execution lifecycle model reconciliation", () => {
+	it.each([
+		undefined,
+		"first",
+	])("schedules against the selected action's candidate state (override %s)", async (override) => {
+		const { config } = createTestModelPolicy();
+		const deps = createTestDeps();
+		const processGraphs = createProcessGraphRegistry([
+			createFixtureProcess({
+				id: "policy",
+				entry: "review",
+				turns: {
+					other: createFixtureHumanTurn({
+						actions: { proceed: { label: "Finish", acceptanceState: "accepted", complete: true } },
+					}),
+					review: createFixtureHumanTurn({
+						actions: {
+							proceed: {
+								label: "Run",
+								acceptanceState: "accepted",
+								schedulable: true,
+								to: "run",
+								effect: () => ({ processPatch: { defaultModelProfileId: "second" } }),
+							},
+						},
+					}),
+					run: createFixtureLlmTurn("Run"),
+				},
+			}),
+		]);
+		const processActionRegistry = buildProcessActionRegistry({ processes: processGraphs });
+		const processOperations = createProcessOperationCoordinator();
+		const availability = createModelAvailabilitySnapshot([
+			{ profileId: "first", modelId: "one" },
+			{ profileId: "second", modelId: "two", availability: "unavailable" },
+		]);
+		const lifecycle = createFutureExecutionLifecycle({
+			...deps,
+			processGraphs,
+			processActionRegistry,
+			processOperations,
+			processModelPolicy: createServerProcessModelPolicy({
+				config,
+				processGraphs,
+				processActionRegistry,
+			}),
+			commands: createProcessEngine({
+				...deps,
+				processOperations,
+				processGraphs,
+				getSupervisor: () => undefined,
+			}),
+			launchPipeline: createLaunchPipeline({
+				launchRuns: deps.launchRuns,
+				broadcaster: deps.broadcaster,
+			}),
+			modelStatusCache: { snapshot: () => availability },
+		});
+		const process = deps.processes.create({
+			processId: "policy",
+			selectedTurnId: "review",
+			lifecycleStatus: "waiting",
+			defaultModelProfileId: "first",
+		});
+		const result = await lifecycle.scheduleAction(process, "proceed", {
+			input: {},
+			inputProvided: true,
+			nextTurnModelProfileId: override,
+			nextTurnModelProfileIdProvided: override !== undefined,
+			schedule: { mode: "once", runAt: "2099-01-01T00:00:00.000Z" },
+			scheduleProvided: true,
+		});
+		expect(result).toMatchObject({
+			kind: "scheduled",
+			execution: {
+				modelSelection: { modelProfileId: override ?? "second" },
+				blockedReason: override ? null : { code: "model_unavailable" },
+			},
+		});
+		expect(deps.processes.getById(process.id)).toEqual(process);
+		expect(await lifecycle.reconcileModelAvailability({ availability })).toMatchObject({
+			kind: "reconciled",
+			changed: 0,
+		});
+	});
+
 	it("strictly blocks malformed launch model configuration without a synthetic availability revision", () => {
 		const { policy } = createTestModelPolicy();
 		const result = projectLaunchPlanModelState(

@@ -452,11 +452,10 @@ describe("buildExtensionCatalog", () => {
 		expect(compiled.graph.turns.get("decide")?.transitions).toEqual([
 			{ trigger: "go", nextTurnId: "work" },
 		]);
-		expect(compiled.turns.get("decide")?.humanView?.actions).toMatchObject([
-			{ actionId: "go", label: "Continue" },
-		]);
+		const action = compiled.turns.get("decide")?.actions?.get("go");
+		expect(action).toMatchObject({ id: "go", label: "Continue" });
 		const transition = vi.fn(async () => {});
-		await compiled.server.actions.get("go")?.plan?.(
+		await action?.plan?.(
 			{},
 			createTestServerProcessContext({
 				process: createTestProcessInstance({ processId: "composed", selectedTurnId: "decide" }),

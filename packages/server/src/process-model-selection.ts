@@ -80,8 +80,7 @@ export function createProcessModelSelection(
 				turnRecords: deps.turnRecords,
 				actionId,
 				actionInput,
-				allowHiddenTurnScopedAction: scheduledAction?.actionId === actionId,
-				requirePurePlan: true,
+				purpose: scheduledAction?.actionId === actionId ? "scheduled_preview" : "preview",
 			});
 			if (!planned.ok) {
 				return {
@@ -93,7 +92,7 @@ export function createProcessModelSelection(
 				};
 			}
 
-			const turnId = planned.candidateSelectedTurnId;
+			const turnId = planned.candidateProcess.selectedTurnId;
 			if (!turnId) return { kind: "not_applicable", turnId: null, description: null };
 
 			const candidateTurnDef = deps.processActionRegistry.getTurnDefinition(

@@ -5,8 +5,8 @@ import {
 	type ProcessActionDefinition,
 } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
+import { preflightScheduledActionRequest } from "./process-action-planner.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
-import { preflightScheduledActionRequest } from "./scheduled-action-preflight.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
 import {
 	createDefaultTestProcessGraphRegistry,
@@ -94,7 +94,7 @@ describe("preflightScheduledActionRequest", () => {
 			actionInput: {},
 		});
 
-		expect(result).toMatchObject({ ok: true, candidateSelectedTurnId: "implement" });
+		expect(result).toMatchObject({ ok: true, candidateProcess: { selectedTurnId: "implement" } });
 		expect(executed).toBe(0);
 	});
 
