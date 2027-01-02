@@ -6,7 +6,7 @@
 # server listens on port 8080, owns durable state, and uses the configured runner
 # to create or connect workers.
 
-FROM node:26-bookworm-slim@sha256:367679cf9792759492a486e4aa4b421764d71a9546a6dae8aab81a99eb797b3e AS dependencies
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS dependencies
 WORKDIR /app
 
 # Keep dependency installation independent of frequently changing source files.
@@ -36,7 +36,7 @@ COPY turbo.json tsconfig.json biome.json ./
 RUN npm run build
 RUN npm run build:ext-ui
 
-FROM node:26-bookworm-slim@sha256:367679cf9792759492a486e4aa4b421764d71a9546a6dae8aab81a99eb797b3e AS server-base
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS server-base
 WORKDIR /app
 ENV NODE_ENV=production
 # Application compilation must not influence the dependency-layer cache key.
