@@ -223,7 +223,19 @@ export async function bootstrapWorkerRuntime(
 		return materializeRunRoot(plan, git, deps.payload.resume);
 	};
 
-	const pendingInputs = (deps.payload.pendingInputs ?? []).map(inputDeliveryToItem);
+	const { state } = deps.payload.turnStart;
+	const pendingInputs = [
+		...(deps.payload.acknowledgedTargetedInputs ?? []).map((input, index) => {
+			if (
+				state.kind !== "accepted" ||
+				!input.target ||
+				state.targetedInputIds?.[index] !== input.inputId
+			)
+				throw new Error("Acknowledged input does not match the accepted targeted batch");
+			return { ...inputDeliveryToItem(input), acknowledged: true as const };
+		}),
+		...(deps.payload.pendingInputs ?? []).map(inputDeliveryToItem),
+	];
 	const diagnostics: string[] = [];
 	let preparedPi: PiManagedBootstrapResult | null = null;
 	let credentialRefresh: BootstrapWorkerRuntimeResult["credentialRefresh"];

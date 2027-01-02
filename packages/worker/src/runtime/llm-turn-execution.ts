@@ -155,6 +155,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 			: promptIdentity,
 	);
 	const hasActiveTurnResume = retainedPrompt !== null;
+	const acknowledgedBatch = preTurnTargetedInputs.some((item) => item.acknowledged);
 	const semanticEntryRefs = readProcessSemanticEntryRefs(input.ctx.state);
 	const treePlan = resolveAcceptedTurnTreePlan({
 		preparedStart: input.preparedTurnStart,
@@ -247,6 +248,14 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		forkPiEntryId: treePlan.forkPiEntryId,
 	};
 	const runOnBranch = async (): Promise<WorkerTurnOutcomePayload> => {
+		if (acknowledgedBatch && (!input.replacement || !hasActiveTurnResume))
+			throw failWithWorkerError(
+				"turn.targeted_input_missing",
+				"infrastructure",
+				`Turn '${turnId}' is missing the retained prompt for an acknowledged targeted input`,
+				null,
+				{ restorePrimaryLeaf: false, recoveryContext: null },
+			);
 		let promptText: string | null = null;
 		if (!continuation && !targetedFollowUp) {
 			try {
@@ -273,12 +282,17 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 				`Turn '${turnId}' failed to position the instance tree`,
 			);
 		}
+		let promptParentId = input.preparedTurnStart.forkPiEntryId;
+		let allowDescendantParent =
+			!continuation &&
+			(preTurnTargetedInputs.length === 0 ||
+				input.preparedTurnStart.startTarget.kind === "current_leaf");
 		if (!continuation && input.turnDef.context === "compacted") {
 			try {
 				const expectedParentId = hasActiveTurnResume
 					? input.preparedTurnStart.forkPiEntryId
 					: activePiHandle.getLeafId();
-				await ensureIdentifiedCompaction({
+				promptParentId = await ensureIdentifiedCompaction({
 					piHandle: activePiHandle,
 					identity: compaction,
 					expectedParentId,
@@ -288,6 +302,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 					requireExisting: hasActiveTurnResume,
 					reuseWithoutBranching: hasActiveTurnResume,
 				});
+				allowDescendantParent = preTurnTargetedInputs.length === 0;
 				trace({
 					level: "info",
 					code: "turn.context_compacted",
@@ -307,18 +322,22 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 		}
 		if (preTurnTargetedInputs.length > 0) {
 			const productRefs = readProcessProductRefs(input.ctx.state);
-			const targetValidationError = validatePreTurnTargetedInputs({
-				turnId,
-				inputs: preTurnTargetedInputs,
-				startTarget: input.preparedTurnStart.startTarget,
-				semanticEntryRefs,
-				productRefs,
-				currentLeafId: hasActiveTurnResume
-					? input.preparedTurnStart.forkPiEntryId
-					: prePositionLeafId,
-				rootEntryId,
-				entryExists: (entryId) => activePiHandle.getEntry(entryId) !== undefined,
-			});
+			// Acknowledgement can advance the semantic or product ref. The accepted
+			// fork and exact retained prompts now prove the original input targets.
+			const targetValidationError =
+				!acknowledgedBatch &&
+				validatePreTurnTargetedInputs({
+					turnId,
+					inputs: preTurnTargetedInputs,
+					startTarget: input.preparedTurnStart.startTarget,
+					semanticEntryRefs,
+					productRefs,
+					currentLeafId: hasActiveTurnResume
+						? input.preparedTurnStart.forkPiEntryId
+						: prePositionLeafId,
+					rootEntryId,
+					entryExists: (entryId) => activePiHandle.getEntry(entryId) !== undefined,
+				});
 			if (targetValidationError) {
 				throw new TurnExecutionError(
 					turnId,
@@ -328,20 +347,25 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 				);
 			}
 			try {
-				await applyPreTurnTargetedInputs({
+				promptParentId = await applyPreTurnTargetedInputs({
 					piHandle: activePiHandle,
 					inputs: preTurnTargetedInputsToApply,
 					pathType,
-					...(hasActiveTurnResume
-						? {
-								recoveryBaseEntryId: input.preparedTurnStart.forkPiEntryId,
-								reuseExistingWithoutBranching: true,
-								requireExisting: true,
-							}
-						: {}),
+					recovery: hasActiveTurnResume
+						? { parentId: promptParentId, allowDescendantParent }
+						: undefined,
 					onApplied: input.callbacks.onPreTurnTargetedInputApplied,
 				});
+				allowDescendantParent = false;
 			} catch (error: unknown) {
+				if (acknowledgedBatch)
+					throw failWithWorkerError(
+						"turn.targeted_input_mismatch",
+						"infrastructure",
+						`Turn '${turnId}' cannot verify the acknowledged input batch: ${toErrorMessage(error)}`,
+						null,
+						{ restorePrimaryLeaf: false, recoveryContext: null },
+					);
 				throw failFromCaughtError(
 					"turn.targeted_input_apply_failed",
 					error,
@@ -358,11 +382,8 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 					piHandle: activePiHandle,
 					identity: promptIdentity,
 					content,
-					expectedParentId:
-						!continuation && input.turnDef.context === "compacted"
-							? (findIdentifiedPrompt(activePiHandle, compaction)?.id ?? null)
-							: input.preparedTurnStart.forkPiEntryId,
-					allowDescendantParent: !continuation || preTurnTargetedInputs.length > 0,
+					expectedParentId: promptParentId,
+					allowDescendantParent,
 					requireOnCurrentBranch: true,
 				});
 			// Pi requires a user message after an assistant reply. Reuse an existing

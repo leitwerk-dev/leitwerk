@@ -192,8 +192,16 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 		};
 	}
 
-	function buildPendingInputsSnapshot(instanceId: string): InputDelivery[] {
-		return deps.inputs.listUnconsumed(instanceId).map(toInputDelivery);
+	function acknowledgedTargetedInputs(start: TurnStartRecord): InputDelivery[] {
+		if (start.state.kind !== "accepted" || !start.state.targetedInputIds?.length) return [];
+		const ids = start.state.targetedInputIds;
+		const batch = deps.inputs.listByIds(start.instanceId, ids);
+		if (batch.length !== ids.length || batch.some((row, i) => row.id !== ids[i] || !row.target))
+			throw new Error("Missing or invalid targeted input for accepted turn");
+		const acknowledged = batch.filter((row) => row.consumedAt !== null);
+		if (acknowledged.some((row, i) => row.id !== ids[i]))
+			throw new Error("Targeted inputs were acknowledged out of order");
+		return acknowledged.map(toInputDelivery);
 	}
 
 	return {
@@ -236,7 +244,8 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 				if (start.turnType === "llm") retryForkPiEntryId = recovery.fork;
 			}
 			const treePaths = storageLayout(instanceId);
-			const pendingInputs = buildPendingInputsSnapshot(instanceId);
+			const pendingInputs = deps.inputs.listUnconsumed(instanceId).map(toInputDelivery);
+			const acknowledged = acknowledgedTargetedInputs(start);
 			const llmPreparation = resolveTurnPreparation(start, deps);
 			const resumeLeafEntryId = treePaths.resume
 				? (deps.turnRecords.getLatestSucceededPrimaryByInstance(instanceId)?.resultPiEntryId ??
@@ -278,6 +287,7 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 				turnStart: start,
 				...(retryForkPiEntryId !== undefined ? { retryForkPiEntryId } : {}),
 				...(start.state.kind === "accepted" ? { acceptedPreparedStart } : {}),
+				...(acknowledged.length ? { acknowledgedTargetedInputs: acknowledged } : {}),
 				pendingInputs,
 				treePaths: {
 					primaryTreeFile: treePaths.primaryTreeFile,

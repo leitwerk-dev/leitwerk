@@ -1,4 +1,5 @@
 import {
+	firstTargetedInputBatch,
 	type ServerToWorkerMessage,
 	WORKER_API_VERSION,
 	type WorkerStartPayload,
@@ -272,12 +273,7 @@ export function decideWorkerInputEffect(input: {
 	if (input.sessionTainted) return { kind: "blocked", reason: "session_tainted" };
 	if (head.target) {
 		if (!input.mayStartTurn) return { kind: "none" };
-		const targeted: TargetedInputItem[] = [];
-		for (const item of input.items) {
-			if (!item.target) break;
-			targeted.push(item as TargetedInputItem);
-		}
-		return { kind: "start_turn", inputs: targeted };
+		return { kind: "start_turn", inputs: firstTargetedInputBatch(input.items) };
 	}
 	const ordinary: InputItem[] = [];
 	for (const item of input.items) {
@@ -551,7 +547,8 @@ function removeAppliedTargeted(
 			break;
 		queue.shift();
 		last = Math.max(last, item.sequence);
-		outputs.push(inputConsumedFact(item, "append_message", item.meta ?? {}));
+		if (!head.acknowledged)
+			outputs.push(inputConsumedFact(item, "append_message", item.meta ?? {}));
 	}
 	return { ...state, inputQueue: queue, lastSequenceConsumed: last };
 }

@@ -145,25 +145,20 @@ function handleWorkerInputConsumed(
 	instanceId: string,
 	payload: WorkerInputConsumedPayload,
 ): void {
-	if (payload.inputId) {
-		deps.inputs.markConsumed(payload.inputId);
-		const input = deps.inputs
-			.listByInstance(instanceId)
-			.find((candidate) => candidate.id === payload.inputId);
-		if (input) {
-			deps.broadcaster.broadcast(
-				createDurableWsFrame({
-					type: "process.input.acknowledged",
-					payload: {
-						instanceId,
-						inputId: input.id,
-						sequence: input.sequence,
-					},
-					instanceId,
-				}),
-			);
-		}
-	}
+	const { inputId, sequence } = payload;
+	if (
+		typeof inputId !== "string" ||
+		!Number.isSafeInteger(sequence) ||
+		!deps.inputs.markConsumed(instanceId, inputId, sequence)
+	)
+		return;
+	deps.broadcaster.broadcast(
+		createDurableWsFrame({
+			type: "process.input.acknowledged",
+			payload: { instanceId, inputId, sequence },
+			instanceId,
+		}),
+	);
 	const semanticEntryRefPatch = deriveInputConsumedSemanticEntryRefPatch(payload);
 	if (Object.keys(semanticEntryRefPatch).length > 0) {
 		void deps.commands.updateSemanticEntryRefs(instanceId, semanticEntryRefPatch).catch(() => {});

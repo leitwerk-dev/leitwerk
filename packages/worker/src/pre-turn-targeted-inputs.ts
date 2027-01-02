@@ -13,7 +13,7 @@ import type { readProcessProductRefs, readProcessSemanticEntryRefs } from "./wor
 
 export type PreTurnTargetedInput = Pick<
 	InputItem,
-	"inputId" | "sequence" | "source" | "bodyMarkdown"
+	"inputId" | "sequence" | "source" | "bodyMarkdown" | "acknowledged"
 > & {
 	target: NonNullable<InputItem["target"]>;
 };
@@ -123,28 +123,22 @@ export async function applyPreTurnTargetedInputs(input: {
 	inputs: readonly PreTurnTargetedInput[];
 	pathType: ProcessTurnRecordPathType;
 	/** Active-start recovery validates acknowledged inputs on the retained branch. */
-	recoveryBaseEntryId?: string | null;
-	reuseExistingWithoutBranching?: boolean;
-	requireExisting?: boolean;
+	recovery?: { parentId: string | null; allowDescendantParent: boolean };
 	onApplied?(inputId: string, sequence: number, meta?: AppliedTargetedInputMetadata): void;
-}): Promise<void> {
-	if (input.inputs.length === 0) {
-		return;
-	}
-	for (const targetedInput of input.inputs) {
+}): Promise<string | null> {
+	let parentId = input.recovery ? input.recovery.parentId : input.piHandle.getLeafId();
+	for (const [index, targetedInput] of input.inputs.entries()) {
 		const targetEntryId = await ensureIdentifiedPrompt({
 			piHandle: input.piHandle,
 			identity: { kind: "process_input", processInputId: targetedInput.inputId },
 			content: targetedInput.bodyMarkdown,
-			expectedParentId:
-				input.recoveryBaseEntryId === undefined
-					? input.piHandle.getLeafId()
-					: input.recoveryBaseEntryId,
-			allowDescendantParent: input.recoveryBaseEntryId !== undefined,
-			requireOnCurrentBranch: input.reuseExistingWithoutBranching,
-			reuseWithoutBranching: input.reuseExistingWithoutBranching,
-			requireExisting: input.requireExisting,
+			expectedParentId: parentId,
+			allowDescendantParent: index === 0 && input.recovery?.allowDescendantParent,
+			requireOnCurrentBranch: !!input.recovery,
+			reuseWithoutBranching: !!input.recovery,
+			requireExisting: !!input.recovery,
 		});
+		parentId = targetEntryId;
 		const semanticRef = resolveTargetSemanticRef(targetedInput.target);
 		input.onApplied?.(targetedInput.inputId, targetedInput.sequence, {
 			...(input.pathType === "primary" ? { currentPrimaryPathLeafId: targetEntryId } : {}),
@@ -155,4 +149,5 @@ export async function applyPreTurnTargetedInputs(input: {
 			targetEntryId,
 		});
 	}
+	return parentId;
 }

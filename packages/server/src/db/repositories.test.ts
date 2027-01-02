@@ -369,7 +369,7 @@ describe("ProcessInputRepo", () => {
 			bodyMarkdown: "Second",
 		});
 
-		inputs.markConsumed(inp1.id);
+		inputs.markConsumed(process.id, inp1.id, inp1.sequence);
 
 		const unconsumed = inputs.listUnconsumed(process.id);
 		expect(unconsumed).toHaveLength(1);

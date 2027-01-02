@@ -606,6 +606,8 @@ export type TurnStartRecordState = {
 			turnRecordId: string;
 			/** @internal */
 			acceptedWorkerLeaseId: string;
+			/** FIFO batch associated with this LLM attempt, absent on older starts. @internal */
+			targetedInputIds?: string[];
 	  }
 	| {
 			/** @internal */

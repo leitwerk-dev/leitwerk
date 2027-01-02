@@ -44,6 +44,18 @@ export interface InputDelivery {
 	bodyMarkdown: string;
 }
 
+/** The next turn uses the first contiguous group of targeted inputs after ordinary deliveries. @internal */
+export function firstTargetedInputBatch<T extends Pick<InputDelivery, "target">>(
+	items: readonly T[],
+) {
+	const batch: (T & { target: ProcessInputTarget })[] = [];
+	for (const item of items) {
+		if (item.target) batch.push(item as T & { target: ProcessInputTarget });
+		else if (batch.length) break;
+	}
+	return batch;
+}
+
 /** @internal */
 export interface WorkerRuntimeContextSnapshot {
 	/** @internal */
@@ -155,6 +167,8 @@ interface WorkerStartPayloadBase extends WorkerRuntimeContextSnapshot {
 	 */
 	/** @internal */
 	acceptedPreparedStart?: PreparedTurnStart | null;
+	/** Already applied on this accepted start. Verify on the retained tree without redelivery. @internal */
+	acknowledgedTargetedInputs?: InputDelivery[];
 	/** @internal */
 	pendingInputs: InputDelivery[];
 	/** @internal */

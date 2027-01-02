@@ -47,6 +47,8 @@ The current `TurnStartRecord` owns the recovery instructions. Retry starts at th
 
 A replacement worker reuses the accepting lease’s tree plan. Before the prompt exists, the worker can position the tree at the recorded fork. Once the prompt exists, the worker checks its start ID, purpose, content and ancestry and resumes from the retained leaf. It preserves any later inputs and tool results.
 
+For a turn prompted by targeted action inputs, the last input identifies the prompt. At acceptance the server records the ordered input IDs for that turn. A replacement checks already acknowledged inputs against the retained branch without delivering them again. If acknowledged content is missing, changed, or on another branch, recovery reports an infrastructure failure. The server accepts an input acknowledgement only for the matching process, input ID and sequence.
+
 Tree snapshot upload must succeed before `worker.turn_outcome` or `worker.turn_failed`. Upload failures become infrastructure failures. The server rejects [mismatched terminal reports](server-worker-lifecycle.md) without changing the current attempt. Recording errors for a matching report become infrastructure failures and preserve any produced result entry and continuation eligibility. Session-global Pi events and unknown SDK events are stored as `worker.trace`.
 
 ## Preparation phase

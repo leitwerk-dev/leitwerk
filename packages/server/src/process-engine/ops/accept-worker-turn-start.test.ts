@@ -130,6 +130,71 @@ function setup({
 }
 
 describe("worker turn acceptance", () => {
+	it("keeps only acknowledged members of the accepted targeted batch for a replacement", async () => {
+		const { deps, id, start, lease, accept, payload } = setup();
+		const queue = (sequence: number, targeted = true) =>
+			deps.inputs.create({
+				instanceId: id,
+				sequence,
+				source: targeted ? "action_prompt" : "app_steer",
+				kind: "instruction",
+				target: targeted ? { semanticRef: "currentPrimaryPathLeaf" } : null,
+				bodyMarkdown: `Instruction ${sequence}`,
+			});
+		const prior = queue(1);
+		deps.inputs.markConsumed(id, prior.id, 1);
+		const ordinary = queue(2, false);
+		const first = queue(3);
+		const second = queue(4);
+		queue(5, false);
+		queue(6);
+		expect(await accept()).toMatchObject({ ok: true });
+		deps.inputs.markConsumed(id, ordinary.id, 2);
+		deps.inputs.markConsumed(id, first.id, 3);
+		expect(await accept()).toMatchObject({ ok: true });
+		deps.leases.update(lease.id, { state: "exited", exitedAt: new Date().toISOString() });
+		deps.leases.create({
+			instanceId: id,
+			workerId: "replacement",
+			state: "busy",
+			turnStartRecordId: start.id,
+		});
+		expect(payload("replacement")).toMatchObject({
+			acknowledgedTargetedInputs: [{ inputId: first.id, bodyMarkdown: "Instruction 3" }],
+			pendingInputs: [{ inputId: second.id }, { sequence: 5 }, { sequence: 6 }],
+		});
+		deps.inputs.markConsumed(id, second.id, 4);
+		expect(payload("replacement")?.acknowledgedTargetedInputs?.map((row) => row.inputId)).toEqual([
+			first.id,
+			second.id,
+		]);
+	});
+
+	it("rejects a foreign input in an accepted batch and permits a legacy start without a batch", async () => {
+		const { deps, id, start, accept, payload } = setup();
+		const foreign = deps.processes.create({ processId: "ticket_issue_process" });
+		const input = deps.inputs.create({
+			instanceId: foreign.id,
+			sequence: 1,
+			source: "action_prompt",
+			kind: "instruction",
+			target: { semanticRef: "currentPrimaryPathLeaf" },
+			bodyMarkdown: "Other process",
+		});
+		deps.inputs.markConsumed(foreign.id, input.id, 1);
+		expect(await accept()).toMatchObject({ ok: true });
+		const state = deps.turnStarts.getById(start.id)?.state;
+		if (state?.kind !== "accepted") throw new Error("Missing acceptance");
+		expect(payload()).toMatchObject({ processSnapshot: { id }, pendingInputs: [] });
+		expect(payload()?.acknowledgedTargetedInputs).toBeUndefined();
+		deps.turnStarts.compareAndSetState({
+			id: start.id,
+			expectedKind: "accepted",
+			state: { ...state, targetedInputIds: [input.id] },
+		});
+		expect(() => payload()).toThrow("Missing or invalid targeted input");
+	});
+
 	it("replays acceptance without creating a second attempt or replacing the start", async () => {
 		const { id, deps, start, accept } = setup();
 		const expected = { ok: true, data: { turnRecordId: start.proposedTurnRecordId } };

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type AutomaticTurnDefinition, createEventBus, llmTurn } from "@leitwerk-dev/process-sdk";
@@ -695,6 +695,101 @@ describe("worker runtime harness", () => {
 			{ parentId: leaf, content, details },
 		]);
 		expect(branch.some((entry) => entry.id === later)).toBe(when === "after");
+	});
+
+	it.each([
+		"partial",
+		"complete",
+		"old snapshot",
+		"sibling",
+		"changed content",
+	])("recovers a targeted handoff after acknowledgement (%s)", async (scenario) => {
+		const { harness, startPayload, seed, leaf, piFactory } = await seededLlmHarness();
+		await seed.close();
+		const { primaryTreeFile: treeFile, workspaceRoot } = startPayload.treePaths;
+		const oldSnapshot = readFileSync(treeFile);
+		const batch = [1, 2].map((sequence) => ({
+			...targetedInput(sequence),
+			source: "action_prompt",
+			kind: "instruction",
+		}));
+		startPayload.pendingInputs = batch;
+		const result = await harness.startLlmTo("worker.turn_outcome");
+		const ready = await harness.waitForMessage("worker.ready");
+		const { turnStart } = startPayload;
+		if (ready.payload.receipt.kind !== "llm" || turnStart.state.kind !== "starting")
+			throw new Error("Missing prepared LLM start");
+		const consumed = harness.outgoing.filter((message) => message.type === "worker.input_consumed");
+		expect(consumed).toHaveLength(2);
+		await harness.stop("interrupted");
+
+		// A replacement loads the persisted volume independently of the lost worker.
+		const restored = new StubPiTreeHandleFactory();
+		if (scenario === "old snapshot") writeFileSync(treeFile, oldSnapshot);
+		if (scenario === "sibling") {
+			await restored.createPrimaryTreeHandle({
+				treeFile,
+				workspaceRoot,
+				instanceId: INSTANCE_ID,
+				resume: true,
+			});
+			const sibling = restored.sessions[0];
+			await sibling.branch(leaf);
+			await sibling.appendUserMessage("Other branch");
+			await sibling.close();
+		}
+		const count = scenario === "partial" ? 1 : 2;
+		const replacement = createWorkerRuntimeHarness({
+			adapters: {
+				piFactory: restored,
+				gitOps: new FakeGitOps(new Map()),
+				resolveWorkerProcess: () => llmProcess(false, "full"),
+			},
+		});
+		const accepted = structuredClone(startPayload);
+		accepted.turnStart.state = {
+			kind: "accepted",
+			start: turnStart.state.start,
+			turnRecordId: turnStart.proposedTurnRecordId,
+			acceptedWorkerLeaseId: startPayload.workerLeaseId,
+			targetedInputIds: batch.map((item) => item.inputId),
+		};
+		accepted.workerLeaseId = "lease_2";
+		accepted.acceptedPreparedStart = ready.payload.receipt.preparedStart;
+		accepted.pendingInputs = batch.slice(count);
+		accepted.acknowledgedTargetedInputs = batch.slice(0, count);
+		if (scenario === "changed content")
+			accepted.acknowledgedTargetedInputs[0].bodyMarkdown = "Changed";
+		accepted.processSnapshot.stateJson = JSON.stringify({
+			semanticEntryRefs: {
+				currentPrimaryPathLeaf: {
+					entryId: consumed[count - 1].payload.targetEntryId,
+					turnRecordId: null,
+				},
+			},
+		});
+		await replacement.start(accepted);
+		if (scenario === "partial" || scenario === "complete") {
+			const resumed = await replacement.waitForMessage("worker.turn_outcome");
+			expect(resumed.payload.turnRecordId).toBe(result.payload.turnRecordId);
+			const branch = restored.sessions[0].getBranch();
+			expect(branch.slice(0, piFactory.sessions[1].getBranch().length)).toEqual(
+				piFactory.sessions[1].getBranch(),
+			);
+			expect(branch.filter((item) => item.type === "custom_message")).toHaveLength(2);
+			expect(
+				replacement.outgoing
+					.filter((message) => message.type === "worker.input_consumed")
+					.map((message) => message.payload.inputId),
+			).toEqual(batch.slice(count).map((item) => item.inputId));
+		} else {
+			const failure = await replacement.waitForMessage("worker.turn_failed");
+			expect(failure.payload.turnRecordId).toBe(result.payload.turnRecordId);
+			expect(failure.payload.errorSummary).toContain("acknowledged");
+			expect(failure.payload.recoveryContext).toBeUndefined();
+			expect(types(replacement)).not.toContain("worker.input_consumed");
+			expect(restored.sessions.at(-1)?.prompts).toEqual([]);
+		}
 	});
 
 	it("waits for accepted-start activation before cleanup", async () => {

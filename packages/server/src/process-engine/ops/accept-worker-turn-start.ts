@@ -1,5 +1,6 @@
 import type { WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
 import type { LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
+import { firstTargetedInputBatch } from "@leitwerk-dev/worker-protocol";
 import { resolveStartRecovery } from "../../turn-recovery.js";
 import { accept, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
@@ -128,6 +129,13 @@ export const AcceptWorkerTurnStart: OperationSpec<
 			lease.bootstrapReceipt.kind === "llm" ? lease.bootstrapReceipt.preparedStart : null;
 		const { start: preparedStart } = start.state;
 		const acceptedLlmStart = preparedStart.kind === "llm" ? preparedStart : null;
+		// Consumption can be committed before the terminal report arrives. Keep the
+		// exact batch so a replacement can still identify a prompt-only follow-up.
+		const targetedInputIds = acceptedLlmStart
+			? firstTargetedInputBatch(ctx.deps.inputs.listUnconsumed(start.instanceId)).map(
+					(item) => item.id,
+				)
+			: [];
 		const mutation = new Mutation(ctx.process);
 		if (recovery.record) mutation.resetTurnRecovery();
 		mutation.write((tx) => {
@@ -139,6 +147,7 @@ export const AcceptWorkerTurnStart: OperationSpec<
 					start: preparedStart,
 					turnRecordId: start.proposedTurnRecordId,
 					acceptedWorkerLeaseId: lease.id,
+					...(targetedInputIds.length ? { targetedInputIds } : {}),
 				},
 			});
 			tx.createTurn({

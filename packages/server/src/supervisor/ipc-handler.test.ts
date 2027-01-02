@@ -441,6 +441,29 @@ describe("createIpcHandler", () => {
 		});
 
 		const handler = createTestIpcHandler(t);
+		const foreign = t.processes.create({ processId: "ticket_issue_process" });
+		const other = t.inputs.create({
+			instanceId: foreign.id,
+			sequence: 1,
+			source: "app_steer",
+			kind: "instruction",
+			bodyMarkdown: "Other process",
+		});
+		const stale = (inputId: string, sequence: number) =>
+			handler.handleMessage(
+				baseEnvelope("worker.input_consumed", process.id, workerId, {
+					inputId,
+					sequence,
+					deliveryMode: "prompt",
+					currentPrimaryPathLeafId: "wrong",
+				}),
+			);
+		stale(input.id, 2);
+		stale(other.id, 1);
+		await flushAsyncWork();
+		expect(t.inputs.listUnconsumed(process.id)).toEqual([input]);
+		expect(t.inputs.listUnconsumed(foreign.id)).toEqual([other]);
+		expect(t.processes.getById(process.id)?.stateJson).toBe(process.stateJson);
 
 		handler.handleMessage(
 			baseEnvelope("worker.input_consumed", process.id, workerId, {
@@ -451,6 +474,7 @@ describe("createIpcHandler", () => {
 				rootEntryId: "user-1",
 			}),
 		);
+		stale(input.id, 1);
 		await flushAsyncWork();
 
 		const row = t.inputs.listByInstance(process.id).find((i) => i.id === input.id);

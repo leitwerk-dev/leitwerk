@@ -187,7 +187,7 @@ export function createWorkerAdoptionCoordinator(deps: WorkerAdoptionCoordinatorD
 			const deliverInputs: InputDelivery[] = [];
 			for (const input of deps.inputs.listUnconsumed(instanceId)) {
 				if (input.sequence <= lastSequenceConsumed) {
-					deps.inputs.markConsumed(input.id);
+					deps.inputs.markConsumed(instanceId, input.id, input.sequence);
 				} else {
 					deliverInputs.push(toInputDelivery(input));
 				}
