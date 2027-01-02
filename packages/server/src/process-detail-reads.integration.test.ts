@@ -26,7 +26,10 @@ import { ProcessUiSnapshotAssembler } from "./process-ui-snapshot-presenter.js";
 import { ProcessDiagnosticsAssembler } from "./routes/process-diagnostics-assembler.js";
 import { ProcessPrimaryPathAssembler } from "./routes/process-primary-path-assembler.js";
 import { createProjectedSessionSnapshotStore } from "./session-summary-projection.js";
-import { createAcceptedWorkerTurn } from "./test-helpers/accepted-turn-start.js";
+import {
+	createAcceptedLlmTurnStart,
+	createAcceptedWorkerTurn,
+} from "./test-helpers/accepted-turn-start.js";
 import { createDefaultTestProcessGraphRegistry } from "./test-helpers/process-fixtures.js";
 import { createStructuralStateJson } from "./test-helpers/structural-process-fixtures.js";
 import { createTestDeps } from "./test-helpers/unit-deps.js";
@@ -521,6 +524,105 @@ it("keeps current-turn page reads and bytes bounded with cold and warm readers; 
 	});
 });
 
+it("keeps unmatched recorded tools alongside retained answers and redacted results", async () => {
+	const { deps, source } = fixture;
+	const { process, turn } = createRunningTurn();
+	const instanceId = process.id;
+	deps.turnRecords.update(turn.id, {
+		status: "succeeded",
+		resultPiEntryId: "answer",
+		endedAt: turn.startedAt,
+	});
+	const messages = [
+		{
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "", redacted: true },
+				{ type: "toolCall", id: "kept", name: "read", arguments: { path: "README" } },
+				{ type: "toolCall", id: "partial", name: "read", arguments: { path: "LICENSE" } },
+			],
+		},
+		{
+			role: "toolResult",
+			toolCallId: "kept",
+			toolName: "read",
+			content: "[REDACTED]",
+			details: { truncated: true, private: "private details" },
+		},
+		{ role: "assistant", content: "Retained answer" },
+	];
+	const ids = ["calls", "result", "answer"];
+	await source.writeSnapshot(
+		instanceId,
+		[
+			{ type: "session", version: 3, id: "session", timestamp: turn.startedAt, cwd: "/tmp" },
+			{
+				type: "custom_message",
+				id: "prompt",
+				parentId: null,
+				timestamp: turn.startedAt,
+				customType: "leitwerk",
+				content: "Request",
+				details: { kind: "turn_prompt", startRecordId: turn.turnStartRecordId },
+			},
+			...messages.map((message, index) => ({
+				type: "message",
+				id: ids[index],
+				timestamp: turn.startedAt,
+				parentId: ids[index - 1] ?? "prompt",
+				message,
+			})),
+		]
+			.map((entry) => JSON.stringify(entry))
+			.join("\n"),
+	);
+	const results = ["kept", "partial", "extra"].map((toolCallId) => {
+		const data = { turnRecordId: turn.id, toolName: "read", toolCallId };
+		deps.events.create({ instanceId, eventType: "pi.tool.call", data });
+		return deps.events.create({
+			instanceId,
+			eventType: "pi.tool.result",
+			data: { ...data, result: `recorded ${toolCallId}` },
+		});
+	});
+	deps.events.create({
+		instanceId,
+		eventType: "pi.stream.delta",
+		data: {
+			turnRecordId: turn.id,
+			streamType: "thinking",
+			text: "unredacted delta",
+		},
+	});
+
+	const reader = new ProcessInspectionReader(deps);
+	const trace = await reader.trace(instanceId, turn.id, {
+		itemId: `event:${results[0].eventSequence}`,
+	});
+	expect(trace?.target).toEqual({ state: "available", itemId: "entry:result" });
+	expect(trace?.messages.find((m) => m.id === "entry:result")?.truncated).toBe(true);
+	expect(trace?.events.map((event) => event.data.toolCallId)).toEqual([
+		"partial",
+		"extra",
+		"extra",
+	]);
+	expect(trace?.reasoning.toolCalls.map((tool) => tool.resultText)).toEqual([
+		"recorded partial",
+		"recorded extra",
+	]);
+	const reasoning = (await reader.reasoning(instanceId, turn.id))?.reasoning;
+	expect(reasoning?.assistant.text).toBe("Retained answer");
+	expect(reasoning?.toolCalls.map((tool) => tool.resultText)).toEqual([
+		"[REDACTED]",
+		"recorded partial",
+		"recorded extra",
+	]);
+	expect(reasoning?.toolCalls[0].truncated).toBe(true);
+	expect(JSON.stringify([trace, reasoning])).not.toMatch(
+		/recorded kept|private details|unredacted delta/,
+	);
+});
+
 it("opens inspection summary without reading sessions or immutable content", async () => {
 	const { deps } = fixture;
 	const process = deps.processes.create({
@@ -609,6 +711,125 @@ it("keeps context observations captured before session loading", async () => {
 		state: "recorded",
 		value: [],
 	});
+});
+
+it("keeps startup and context links process-wide while paging retained evidence by owner", async () => {
+	const { deps, db, source } = fixture;
+	const { id: instanceId } = createWaitingReviewProcess();
+	const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+	const lease = deps.leases.create({ instanceId, workerId: "shared", state: "idle" });
+	db.$client
+		.prepare("UPDATE worker_leases SET started_at = ?, connected_at = ?, ready_at = ? WHERE id = ?")
+		.run(at(-3), at(-2), at(-1), lease.id);
+	const records = Array.from({ length: 41 }, (_, i) => {
+		const turn = { instanceId, id: `turn-${i}`, turnId: "generate_plan", turnType: "llm" } as const;
+		const start = createAcceptedLlmTurnStart({ deps }, turn, lease.id);
+		db.$client
+			.prepare("UPDATE turn_start_records SET created_at = ? WHERE id = ?")
+			.run(at(i ? i * 2 - 1 : -4), start.id);
+		return deps.turnRecords.create({
+			...turn,
+			status: "succeeded",
+			startedAt: at(i * 2),
+			endedAt: at(i * 2 + 1),
+			forkPiEntryId: i ? `answer-${i - 1}` : null,
+			resultPiEntryId: `answer-${i}`,
+			turnStartRecordId: start.id,
+			acceptedWorkerLeaseId: lease.id,
+		});
+	});
+	const [producer, consumer] = records;
+	deps.executionInspections.append({
+		instanceId,
+		version: 1,
+		id: "supplied",
+		timestamp: consumer.startedAt,
+		turnRecordId: consumer.id,
+		startRecordId: `tsr_${consumer.id}`,
+		workerLeaseId: lease.id,
+		fact: {
+			kind: "supplied_context",
+			origin: {
+				pathType: "primary",
+				contextMode: "full",
+				startTarget: { kind: "entry", entryId: "answer-0" },
+				forkPiEntryId: "answer-0",
+			},
+			products: [
+				{
+					name: "plan",
+					producerTurnRecordId: producer.id,
+					entryId: "answer-0",
+					content: { state: "recorded", value: "private plan" },
+				},
+			],
+		},
+	});
+	deps.turnAnnotations.create({
+		instanceId,
+		annotationType: "turn_milestone",
+		references: [{ kind: "turn_record", turnRecordId: producer.id, role: "subject" }],
+		// Written later than the page boundary, still owned by the earlier execution.
+		createdAt: at(4),
+		payload: { resultSummary: "Saved plan", event: { private: "raw event" } },
+	});
+	const note = deps.inputs.create({
+		instanceId,
+		sequence: 1,
+		bodyMarkdown: "Earlier note",
+		source: "app_steer",
+		kind: "instruction",
+	});
+	db.$client.prepare("UPDATE process_inputs SET received_at = ? WHERE id = ?").run(at(1), note.id);
+	const entries = [
+		{ type: "session", version: 3, id: "session", timestamp: at(0), cwd: "/tmp" },
+		...records.map((record) => ({
+			type: "message",
+			id: record.resultPiEntryId,
+			parentId: record.forkPiEntryId,
+			timestamp: record.endedAt,
+			message: { role: "assistant", content: [{ type: "text", text: `Result for ${record.id}` }] },
+		})),
+	];
+	await createProjectedSessionSnapshotStore(source, deps).writeSnapshot(
+		instanceId,
+		entries.map((entry) => JSON.stringify(entry)).join("\n"),
+	);
+
+	const assembler = new ProcessUiSnapshotAssembler(deps);
+	const current = await assembler.assemble(instanceId);
+	expect(current?.startup.attempts).toMatchObject([
+		{ startRecordId: producer.turnStartRecordId, status: "succeeded" },
+	]);
+	expect(current?.timeline.history?.beforeTurnRecordId).toBe(consumer.id);
+	expect(current?.timeline.inputs).toEqual([]);
+	expect(current?.primaryPath.turnAnnotations).toEqual([]);
+	expect(Object.keys(current?.timeline.tracePreviewsByTurnRecordId ?? {})).toEqual(
+		records.slice(1).map((record) => record.id),
+	);
+	expect(current?.instanceTree.partial).toBe(true);
+	expect(JSON.stringify(current)).not.toMatch(/raw event|private plan|Earlier note/);
+
+	const earlier = assembler.history(instanceId, consumer.id);
+	expect(earlier?.timeline.turns).toMatchObject([{ id: producer.id, resultSummary: "Saved plan" }]);
+	expect(earlier?.timeline.inputs).toMatchObject([{ id: note.id }]);
+	expect(Object.keys(earlier?.timeline.tracePreviewsByTurnRecordId ?? {})).toEqual([producer.id]);
+	expect(earlier?.primaryPath.throughEventSequence).toBe(current?.primaryPath.throughEventSequence);
+	expect(earlier).not.toHaveProperty("startup");
+	expect(earlier).not.toHaveProperty("instanceTree");
+	expect((await assembler.assemble(instanceId, consumer.id))?.startup).toEqual(current?.startup);
+	expect(assembler.history(createWaitingReviewProcess().id, consumer.id)).toBeNull();
+
+	const map = new ProcessInspectionReader(deps).contextMap(instanceId);
+	expect(map?.edges.filter((edge) => edge.hasContext)).toHaveLength(40);
+	expect(map?.edges).toContainEqual(
+		expect.objectContaining({
+			sourceNodeId: producer.id,
+			targetNodeId: consumer.id,
+			productLabels: ["plan"],
+		}),
+	);
+	expect(JSON.stringify(map)).not.toContain("private plan");
 });
 
 it("pages long process histories without reading all turns, leases, annotations or summaries", async () => {

@@ -35,6 +35,8 @@ import type {
 	ProcessActionModelPreviewResponseBody,
 	ProcessBrowseResponseBody,
 	ProcessDetailUiSnapshotResponseBody,
+	ProcessHistoryPage,
+	ProcessInstanceTreeResponseBody,
 	ProcessModelConfigPatch,
 	ProcessModelConfigResponseBody,
 	ProcessRetryConfig,
@@ -621,14 +623,32 @@ export async function launchLauncher(
 	);
 }
 
-export async function fetchProcessDetail(
-	instanceId: string,
-	beforeTurnRecordId?: string,
-): Promise<ProcessDetailData> {
+export async function fetchProcessDetail(instanceId: string): Promise<ProcessDetailData> {
 	return requestStatusJson(
-		`/api/processes/${encodeURIComponent(instanceId)}/ui-snapshot${beforeTurnRecordId ? `?beforeTurnRecordId=${encodeURIComponent(beforeTurnRecordId)}` : ""}`,
+		`/api/processes/${encodeURIComponent(instanceId)}/ui-snapshot`,
 		"Couldn't load this process",
 		"Malformed process UI snapshot response",
+	);
+}
+
+export function fetchProcessHistory(
+	instanceId: string,
+	beforeTurnRecordId: string,
+): Promise<ProcessHistoryPage> {
+	return requestStatusJson(
+		`/api/processes/${encodeURIComponent(instanceId)}/history?beforeTurnRecordId=${encodeURIComponent(beforeTurnRecordId)}`,
+		"Couldn't load earlier steps",
+		"Malformed process history response",
+	);
+}
+
+export function fetchProcessContextMap(
+	instanceId: string,
+): Promise<ProcessInstanceTreeResponseBody> {
+	return requestStatusJson(
+		`/api/processes/${encodeURIComponent(instanceId)}/context-map`,
+		"Couldn't load the context map",
+		"Malformed context map response",
 	);
 }
 

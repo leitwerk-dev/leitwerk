@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
-import { asUnknownRecord, type ProcessEvent, type ProcessTurnRecord } from "@leitwerk-dev/domain";
-import type {
-	InspectionTraceBlock,
-	InspectionTraceMessage,
-	PiSessionContentBlock,
+import { asUnknownRecord, type ProcessTurnRecord } from "@leitwerk-dev/domain";
+import {
+	extractPiSessionMessageText,
+	type InspectionTraceBlock,
+	type InspectionTraceMessage,
+	isToolResultTruncated,
+	type PiSessionContentBlock,
 } from "@leitwerk-dev/protocol";
 import type { TraceInspectionCapture } from "./db/execution-inspection-repo.js";
 import type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
+import type { indexTurnActivity } from "./turn-activity.js";
 
 function blocks(messageId: string, content: unknown): InspectionTraceBlock[] {
 	const raw =
@@ -68,7 +71,7 @@ export function buildInspectionTraceMessages(input: {
 	scope?: "execution" | "unassigned_branch";
 	owner(entryId: string): string | null;
 	captures: readonly TraceInspectionCapture[];
-	events: readonly ProcessEvent[];
+	activity?: ReturnType<typeof indexTurnActivity>;
 }): InspectionTraceMessage[] {
 	const messages: InspectionTraceMessage[] = [];
 	const included = new Set<string>();
@@ -78,24 +81,6 @@ export function buildInspectionTraceMessages(input: {
 			? input.tree.getBranch(input.record.resultPiEntryId)
 			: []
 		: input.tree.entries;
-	const leaseTurnKey = (lease: string, turn: string) => `${lease}\0${turn}`;
-	const leaseTurnByEntryId = new Map<string, string>();
-	for (const item of input.captures) {
-		if (
-			item.fact.kind === "entry_link" &&
-			item.fact.piTurnId &&
-			!leaseTurnByEntryId.has(item.fact.entryId)
-		)
-			leaseTurnByEntryId.set(
-				item.fact.entryId,
-				leaseTurnKey(item.workerLeaseId, item.fact.piTurnId),
-			);
-	}
-	const eventsByLeaseTurn = Map.groupBy(leaseTurnByEntryId.size ? input.events : [], ({ data }) =>
-		typeof data.workerLeaseId === "string" && typeof data.turnId === "string"
-			? leaseTurnKey(data.workerLeaseId, data.turnId)
-			: null,
-	);
 	for (const entry of entries) {
 		if (unassigned) {
 			if (input.owner(entry.id) !== null || !["message", "custom_message"].includes(entry.type))
@@ -117,32 +102,15 @@ export function buildInspectionTraceMessages(input: {
 						};
 		const record = message as unknown as Record<string, unknown>;
 		const id = `entry:${entry.id}`;
-		const candidateEvents = eventsByLeaseTurn.get(leaseTurnByEntryId.get(entry.id) ?? "") ?? [];
 		const messageBlocks = blocks(id, record.content);
-		const toolCallIds =
-			candidateEvents.length && message.role === "assistant"
-				? new Set(
-						messageBlocks.flatMap(({ content }) =>
-							content.type === "toolCall" ? [content.id] : [],
-						),
-					)
-				: null;
-		const aliases = candidateEvents
-			.filter(({ eventType, data }) => {
-				if (message.role === "assistant")
-					return (
-						eventType === "pi.stream.delta" ||
-						((eventType === "pi.tool.call" || eventType === "pi.tool.started") &&
-							typeof data.toolCallId === "string" &&
-							toolCallIds?.has(data.toolCallId))
-					);
-				return (
-					message.role === "toolResult" &&
-					(eventType === "pi.tool.result" || eventType === "pi.tool.completed") &&
-					data.toolCallId === record.toolCallId
-				);
-			})
-			.map((event) => `event:${event.eventSequence}`);
+		const toolCallId = typeof record.toolCallId === "string" ? record.toolCallId : null;
+		const aliases =
+			input.activity?.retained(
+				entry.id,
+				message.role,
+				messageBlocks.map(({ content }) => content),
+				toolCallId,
+			) ?? [];
 		messages.push({
 			id,
 			entryId: entry.id,
@@ -150,9 +118,16 @@ export function buildInspectionTraceMessages(input: {
 			role: message.role,
 			timestamp: entry.timestamp,
 			blocks: messageBlocks,
-			toolCallId: typeof record.toolCallId === "string" ? record.toolCallId : null,
+			toolCallId,
 			toolName: typeof record.toolName === "string" ? record.toolName : null,
 			isError: record.isError === true,
+			...(message.role === "toolResult" && {
+				truncated: isToolResultTruncated({
+					resultText: extractPiSessionMessageText(record.content),
+					resultDetails: record.details,
+					resultValue: record.content,
+				}),
+			}),
 		});
 		included.add(entry.id);
 	}

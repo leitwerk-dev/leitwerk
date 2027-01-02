@@ -36,7 +36,7 @@ let railListElement = $state<HTMLDivElement | null>(null);
 let expandedGroups = $state<Record<string, boolean>>({});
 let previousAnchorId: string | null = null;
 let previousGroupId: string | null = null;
-const rows = $derived(buildChronicleRailRows(railItems, detail?.timeline.turns));
+const rows = $derived(buildChronicleRailRows(railItems));
 const records = $derived(
 	new Map(detail?.timeline.turns.map((record) => [record.id, record]) ?? []),
 );

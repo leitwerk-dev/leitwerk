@@ -31,6 +31,24 @@ export function registerProcessDetailRoutes(app: FastifyInstance, deps: RouteDep
 	const primaryPathAssembler = new ProcessPrimaryPathAssembler(deps);
 	const uiSnapshotAssembler = new ProcessUiSnapshotAssembler(deps);
 	const inspection = new ProcessInspectionReader(deps);
+	app.get<{ Params: { instanceId: string } }>(
+		"/api/processes/:instanceId/context-map",
+		async (req, reply) =>
+			inspection.contextMap(req.params.instanceId) ??
+			reply.code(404).send({ error: "Process not found" }),
+	);
+	app.get<{ Params: { instanceId: string }; Querystring: { beforeTurnRecordId?: string } }>(
+		"/api/processes/:instanceId/history",
+		async (req, reply) => {
+			const before = req.query.beforeTurnRecordId;
+			if (typeof before !== "string" || !before)
+				return reply.code(400).send({ error: "A history cursor is required" });
+			return (
+				uiSnapshotAssembler.history(req.params.instanceId, before) ??
+				reply.code(404).send({ error: "History cursor not found in this process" })
+			);
+		},
+	);
 	app.get<{
 		Params: { instanceId: string; turnRecordId: string };
 		Querystring: { section?: string; entryId?: string; itemId?: string; boundaryFor?: string };

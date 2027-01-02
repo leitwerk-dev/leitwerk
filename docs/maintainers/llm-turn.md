@@ -79,10 +79,12 @@ After acceptance, each Pi model call records an immutable revision containing th
 
 ## Browser rebuild
 
-Process detail uses three HTTP/WS surfaces:
+Process detail rebuilds from HTTP snapshots and live frames.
 
 1. `GET /api/processes/:instanceId/ui-snapshot` for authoritative initial and reconnect state.
 2. `primary_path.*` frames for live updates.
 3. `GET /api/processes/:instanceId/turn-records/:turnRecordId/inspection?section=summary|trace|context|configuration` for expanded inspection.
+4. `GET /api/processes/:instanceId/history?beforeTurnRecordId=…` for earlier Chronicle pages.
+5. `GET /api/processes/:instanceId/context-map` for process-wide lineage when the initial page contains a partial tree.
 
 Event ingestion atomically persists each event, its monotonic sequence, and a compact turn summary (at most 1,024 characters each of recent reasoning and assistant text, current tool status, counts, usage, and `throughEventSequence`, without full tool payloads). Initial page loads read compact summaries rather than replaying full event logs or parsing JSONL trees. Expanded live traces load all recorded activity for the `turnRecordId`, buffer incoming `pi.*` frames during async fetches, and deduplicate by `eventSequence`.

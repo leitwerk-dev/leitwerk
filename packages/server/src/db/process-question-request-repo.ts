@@ -1,5 +1,5 @@
 import type { Actor, NormalizedQuestion, ProcessQuestionRequest } from "@leitwerk-dev/domain";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
@@ -39,15 +39,22 @@ export function createProcessQuestionRequestRepo(db: LeitwerkDb) {
 			.get();
 		return row ? map(row) : null;
 	};
-	const list = (instanceId?: string, openOnly = false): ProcessQuestionRequest[] => {
-		const filters = [
-			...(instanceId ? [eq(s.processQuestionRequests.instanceId, instanceId)] : []),
-			...(openOnly ? [eq(s.processQuestionRequests.status, "open")] : []),
-		];
+	const list = (
+		instanceId?: string,
+		openOnly = false,
+		turnRecordIds?: string[],
+	): ProcessQuestionRequest[] => {
+		const requests = s.processQuestionRequests;
 		return db
 			.select()
-			.from(s.processQuestionRequests)
-			.where(filters.length ? and(...filters) : undefined)
+			.from(requests)
+			.where(
+				and(
+					instanceId ? eq(requests.instanceId, instanceId) : undefined,
+					openOnly ? eq(requests.status, "open") : undefined,
+					turnRecordIds ? inArray(requests.turnRecordId, turnRecordIds) : undefined,
+				),
+			)
 			.orderBy(asc(s.processQuestionRequests.askedAt))
 			.all()
 			.map(map);
@@ -56,7 +63,8 @@ export function createProcessQuestionRequestRepo(db: LeitwerkDb) {
 		/** @internal */
 		getById,
 		/** @internal */
-		listByInstance: (instanceId: string) => list(instanceId),
+		listByInstance: (instanceId: string, turnRecordIds?: string[]) =>
+			list(instanceId, false, turnRecordIds),
 		/** @internal */
 		listOpen: (instanceId?: string) => list(instanceId, true),
 		/** @internal */

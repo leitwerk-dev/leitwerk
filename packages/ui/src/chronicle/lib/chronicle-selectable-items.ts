@@ -110,31 +110,6 @@ function buildTerminalItem(
 	};
 }
 
-function retryLineageRootTurnRecordId(
-	item: Pick<
-		ChronicleProjection["turnRailItems"][number],
-		"turnRecordId" | "retryLineageRootTurnRecordId"
-	>,
-): string {
-	return item.retryLineageRootTurnRecordId ?? item.turnRecordId;
-}
-
-function sharesRetryLineage(
-	left: Pick<
-		ChronicleProjection["turnRailItems"][number],
-		"turnId" | "turnRecordId" | "retryLineageRootTurnRecordId"
-	>,
-	right: Pick<
-		ChronicleProjection["turnRailItems"][number],
-		"turnId" | "turnRecordId" | "retryLineageRootTurnRecordId"
-	>,
-): boolean {
-	return (
-		left.turnId === right.turnId &&
-		retryLineageRootTurnRecordId(left) === retryLineageRootTurnRecordId(right)
-	);
-}
-
 export function buildChronicleSelectableItems(
 	input: BuildChronicleSelectableItemsInput,
 ): ChronicleSelectableItem[] {
@@ -143,49 +118,34 @@ export function buildChronicleSelectableItems(
 		items.push(buildPromptItem(input.projection.promptItem));
 	}
 
-	const turnRailItemsByTurnRecordId = new Map(
-		input.projection.turnRailItems.map((item) => [item.turnRecordId, item]),
-	);
 	let llmTurnCount = 0;
-
-	for (const timelineItem of input.projection.timelineItems) {
-		if (timelineItem.kind === "turn_cluster" || timelineItem.kind === "live_tail") {
-			const railItem = turnRailItemsByTurnRecordId.get(timelineItem.turnRecordId);
-			if (!railItem) {
-				continue;
-			}
-			if (railItem.presentation === "llm_turn") {
-				llmTurnCount += 1;
-			}
-			items.push({
-				kind: "turn",
-				anchorId: railItem.anchorId,
-				turnId: railItem.turnId,
-				turnRecordId: railItem.turnRecordId,
-				label: railItem.kindLabel,
-				title: railItem.title,
-				detail: null,
-				hierarchy: railItem.hierarchy,
-				tone: railItem.presentation,
-				markerText:
-					railItem.presentation === "llm_turn"
-						? String(llmTurnCount)
-						: railItem.presentation === "automatic_turn"
-							? "Auto"
-							: railItem.presentation === "external_trigger"
-								? "Ext"
-								: "You",
-				status: railItem.status,
-				isFailed: railItem.isFailed,
-				...(railItem.iteration ? { iteration: railItem.iteration } : {}),
-			});
+	for (const railItem of input.projection.turnRailItems) {
+		if (railItem.presentation === "llm_turn") {
+			llmTurnCount += 1;
 		}
-
-		// Leaf outcomes are sub-content of their owning turn and are intentionally
-		// not surfaced as standalone rail waypoints. The rail is a turn-level
-		// navigator; a result is reached by selecting its parent turn. Scroll sync
-		// maps a leaf outcome scrolled into view back to its parent turn rail item
-		// (see resolveChronicleRailAnchorIdFromActiveAnchor).
+		items.push({
+			kind: "turn",
+			anchorId: railItem.anchorId,
+			turnId: railItem.turnId,
+			turnRecordId: railItem.turnRecordId,
+			label: railItem.kindLabel,
+			title: railItem.title,
+			detail: null,
+			hierarchy: railItem.hierarchy,
+			tone: railItem.presentation,
+			markerText:
+				railItem.presentation === "llm_turn"
+					? String(llmTurnCount)
+					: railItem.presentation === "automatic_turn"
+						? "Auto"
+						: railItem.presentation === "external_trigger"
+							? "Ext"
+							: "You",
+			status: railItem.status,
+			isFailed: railItem.isFailed,
+			...(railItem.retry && { retry: railItem.retry }),
+			...(railItem.iteration ? { iteration: railItem.iteration } : {}),
+		});
 	}
 
 	if (input.projection.terminalRailItem) {
@@ -285,65 +245,19 @@ export function resolveChronicleRailAnchorIdFromActiveAnchor(
 		return null;
 	}
 
-	const turnRailItemsByTurnRecordId = new Map(
-		projection.turnRailItems.map((item) => [item.turnRecordId, item]),
+	// Every attempt is selectable. A result always belongs to that exact
+	// execution, even when a later retry shares its turn id.
+	const owner = projection.timelineItems.find(
+		(item) => "anchorId" in item && item.anchorId === activeAnchorId,
 	);
-
-	// Leaf outcomes are no longer standalone rail waypoints. When a leaf outcome
-	// scrolls into view, highlight its owning turn rail item instead of leaving
-	// the rail blank.
-	const leafOutcomeTimelineItem = projection.timelineItems.find(
-		(item) => item.kind === "leaf_outcome" && item.anchorId === activeAnchorId,
+	if (!owner || !("turnRecordId" in owner) || !owner.turnRecordId) return null;
+	return (
+		items.find(
+			(item) =>
+				(item.kind === "turn" || item.kind === "action") &&
+				item.turnRecordId === owner.turnRecordId,
+		)?.anchorId ?? null
 	);
-	if (leafOutcomeTimelineItem && leafOutcomeTimelineItem.kind === "leaf_outcome") {
-		const ownerTurnRecordId = leafOutcomeTimelineItem.turnRecordId;
-		if (ownerTurnRecordId) {
-			const ownerTurnRailItem = turnRailItemsByTurnRecordId.get(ownerTurnRecordId);
-			const ownerTurnAnchor = [...items].reverse().find((item) => {
-				if (item.kind !== "turn") {
-					return false;
-				}
-				if (item.turnRecordId === ownerTurnRecordId) {
-					return true;
-				}
-				const visibleTurnRailItem = turnRailItemsByTurnRecordId.get(item.turnRecordId);
-				return Boolean(
-					ownerTurnRailItem &&
-						visibleTurnRailItem &&
-						sharesRetryLineage(ownerTurnRailItem, visibleTurnRailItem),
-				);
-			});
-			if (ownerTurnAnchor) {
-				return ownerTurnAnchor.anchorId;
-			}
-		}
-	}
-
-	const hiddenTurnRailItem = projection.turnRailItems.find(
-		(item) => item.anchorId === activeAnchorId,
-	);
-	if (!hiddenTurnRailItem) {
-		return null;
-	}
-
-	const replacementActionItem = items.find(
-		(item) => item.kind === "action" && item.turnRecordId === hiddenTurnRailItem.turnRecordId,
-	);
-	if (replacementActionItem) {
-		return replacementActionItem.anchorId;
-	}
-
-	const replacementTurnItem = [...items].reverse().find((item) => {
-		if (item.kind !== "turn") {
-			return false;
-		}
-		const visibleTurnRailItem = turnRailItemsByTurnRecordId.get(item.turnRecordId);
-		if (!visibleTurnRailItem) {
-			return item.turnRecordId === hiddenTurnRailItem.turnRecordId;
-		}
-		return sharesRetryLineage(hiddenTurnRailItem, visibleTurnRailItem);
-	});
-	return replacementTurnItem?.anchorId ?? null;
 }
 
 export function resolveSelectableTurnAnchorId(

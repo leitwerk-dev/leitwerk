@@ -25,6 +25,7 @@ import { makeActiveTurn, makeTracePreview, makeTurnRecord } from "../test-suppor
 const {
 	mockDeleteFutureExecution,
 	mockFetchProcessActionModelPreview,
+	mockFetchProcessContextMap,
 	mockFetchProcessDetail,
 	mockFetchTicketCreationTools,
 	mockFetchInspectionTrace,
@@ -38,6 +39,7 @@ const {
 } = vi.hoisted(() => ({
 	mockDeleteFutureExecution: vi.fn(),
 	mockFetchProcessActionModelPreview: vi.fn(),
+	mockFetchProcessContextMap: vi.fn(),
 	mockFetchProcessDetail: vi.fn(),
 	mockFetchTicketCreationTools: vi.fn(),
 	mockFetchInspectionTrace: vi.fn(),
@@ -72,6 +74,7 @@ const {
 
 vi.mock("../lib/api", () => ({
 	fetchProcessActionModelPreview: mockFetchProcessActionModelPreview,
+	fetchProcessContextMap: mockFetchProcessContextMap,
 	fetchProcessDetail: async (...args: unknown[]) =>
 		serveSnapshot(await mockFetchProcessDetail(...args)),
 	fetchTicketCreationTools: mockFetchTicketCreationTools,
@@ -1513,6 +1516,7 @@ beforeEach(() => {
 	]);
 	mockLaunchTicketCreation.mockReset();
 	mockSubmitQuestionAnswers.mockReset();
+	mockFetchProcessContextMap.mockReset();
 	mockFetchInspectionTrace.mockReset();
 	mockFetchInspectionTrace.mockImplementation(
 		async (requestInstanceId: string, turnRecordId: string) =>
@@ -5102,6 +5106,38 @@ describe("inspector return and direct routes", () => {
 		expect(trigger?.tabIndex).toBe(0);
 		expect(window.history.state.inspection.reveal).toBeUndefined();
 	});
+	it("loads cross-page product links only on opening the context map and drops delayed maps", async () => {
+		const detail = createInspectionDetail();
+		detail.instanceTree.partial = true;
+		const delayed = Promise.withResolvers<ProcessDetailData["instanceTree"]>();
+		mockFetchProcessContextMap.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce({
+			nodes: [
+				{ id: "producer", label: "Earlier plan", resultState: "succeeded" },
+				{ id: "consumer", label: "Implementation", resultState: "succeeded" },
+			],
+			edges: [
+				{ id: "plan", targetNodeId: "consumer", sourceNodeId: "producer", productLabels: ["plan"] },
+			],
+		});
+		window.history.replaceState(null, "", "/processes/agt_1?inspect=process&section=overview");
+		window.dispatchEvent(new PopStateEvent("popstate"));
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		expect(mockFetchProcessContextMap).not.toHaveBeenCalled();
+		target.querySelector<HTMLAnchorElement>('a[href*="section=context-map"]')?.click();
+		await flushUi();
+		expect(mockFetchProcessContextMap).toHaveBeenCalledWith("agt_1");
+		expect(target.textContent).toContain("Loading context map");
+		target.querySelectorAll<HTMLButtonElement>(".context-views button")[1].click();
+		replaceSnapshot({ ...detail, session: { signature: "newer" } });
+		await flushUi();
+		delayed.resolve({ nodes: [], edges: [], currentLeafId: null });
+		await flushUi();
+		expect(target.querySelector(".context-list")?.textContent).toContain(
+			"Supplied plan from Earlier plan",
+		);
+	});
+
 	it("reveals the explicitly selected execution even when inspection started there", async () => {
 		const { target } = await mountSubject(createInspectionDetail());
 		await flushUi();

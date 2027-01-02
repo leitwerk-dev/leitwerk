@@ -10,6 +10,7 @@ import { derived, get, writable } from "svelte/store";
 import {
 	fetchProcessBrowse,
 	fetchProcessDetail,
+	fetchProcessHistory,
 	fetchProcessSidebar,
 	fetchProcessSidebarInstances,
 	type ProcessBrowseRequest,
@@ -18,7 +19,7 @@ import {
 } from "./api";
 import { applyPrimaryPathFrame, isFullPrimaryPathDetailFrame } from "./primary-path-detail.js";
 import { replayPrimaryPathFramesAfterSnapshot } from "./primary-path-replay.js";
-import { mergeProcessHistory } from "./process-history.js";
+import { mergeProcessHistory, sameHistoryRevision } from "./process-history.js";
 import { createProcessList } from "./process-list.js";
 import { createRequestGuard } from "./request-guard.js";
 import { classifyWsEvent, type WsAction } from "./ws-classifier.js";
@@ -100,6 +101,11 @@ const detailGuard = createRequestGuard();
 const historyGuard = createRequestGuard();
 export const historyState = writable({ loading: false, error: null as string | null });
 
+function resetHistory() {
+	historyGuard.invalidate();
+	historyState.set({ loading: false, error: null });
+}
+
 export async function loadEarlierProcessHistory() {
 	const current = get(detailState).data;
 	const before = current?.timeline.history?.beforeTurnRecordId;
@@ -107,10 +113,15 @@ export async function loadEarlierProcessHistory() {
 	const generation = historyGuard.next();
 	historyState.set({ loading: true, error: null });
 	try {
-		const older = await fetchProcessDetail(current.process.id, before);
+		const older = await fetchProcessHistory(current.process.id, before);
 		if (historyGuard.isStale(generation)) return;
+		if (!sameHistoryRevision(current, older)) {
+			resetHistory();
+			await loadProcessDetail(current.process.id);
+			return;
+		}
 		detailState.update((state) =>
-			state.data?.process.id === current.process.id
+			state.data?.timeline.history?.beforeTurnRecordId === before
 				? { ...state, data: mergeProcessHistory(state.data, older) }
 				: state,
 		);
@@ -166,6 +177,7 @@ export function setCurrentDetailInstanceId(instanceId: string | null) {
 		return;
 	}
 	if (detailInstanceId) {
+		resetHistory();
 		clearPendingPrimaryPathFrames(detailInstanceId);
 	}
 	detailInstanceId = instanceId;
@@ -246,9 +258,9 @@ export async function loadProcessDetail(instanceId: string) {
 		if (detailGuard.isStale(gen)) return;
 		const loadedAtMs = Date.now();
 		const previous = get(detailState).data;
+		if (previous && !sameHistoryRevision(previous, result)) resetHistory();
 		const retained =
-			previous?.process.id === instanceId &&
-			previous.timeline.history &&
+			previous?.timeline.history &&
 			previous.timeline.turns.some((turn) => turn.id === result.timeline.turns[0]?.id)
 				? mergeProcessHistory(result, previous)
 				: result;
@@ -281,8 +293,6 @@ function scheduleLoadProcessDetail(instanceId: string, delayMs = 120) {
 }
 
 export function clearDetail() {
-	historyGuard.invalidate();
-	historyState.set({ loading: false, error: null });
 	setCurrentDetailInstanceId(null);
 	clearPendingPrimaryPathFrames();
 	detailReload.clear();

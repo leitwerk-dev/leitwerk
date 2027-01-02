@@ -161,6 +161,20 @@ export function createProcessTurnRecordRepo(db: LeitwerkDb) {
 				.map(rowToProcessTurnRecord);
 		},
 
+		/** Lineage needs identities and boundaries. Read the selected output separately. @internal */
+		listForInspection(instanceId: string): ProcessTurnRecord[] {
+			return db
+				.select({
+					...getTableColumns(s.turnRecords),
+					turnResultMarkdown: sql<null>`null`,
+					errorSummary: sql<null>`null`,
+				})
+				.from(s.turnRecords)
+				.where(eq(s.turnRecords.instanceId, instanceId))
+				.all()
+				.map(rowToProcessTurnRecord);
+		},
+
 		/** Only absent summaries need repair; don't read every retained turn at startup. @internal */
 		listMissingSummaries(instanceId: string): ProcessTurnRecord[] {
 			return db

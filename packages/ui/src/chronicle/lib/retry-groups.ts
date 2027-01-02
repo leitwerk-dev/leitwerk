@@ -1,6 +1,7 @@
 /**
  * Only adjacent, explicitly linked retries of failed attempts form a group. Mapped
- * attempts also need the same item key.
+ * attempts also need the same frozen item. Check only the preceding item
+ * so a retry chain never requires following parent pointers.
  */
 export function groupRetryChains<T>(
 	items: readonly T[],
@@ -9,24 +10,33 @@ export function groupRetryChains<T>(
 		turnId: string;
 		parentTurnRecordId?: string | null;
 		failed: boolean;
-		itemKey?: string;
+		iteration?: { runId: string; itemKey: string; index: number };
 	} | null,
 ): T[][] {
 	const groups: T[][] = [];
+	let parent: ReturnType<typeof record> = null;
+	let rootParent: string | null | undefined;
 	for (const item of items) {
 		const current = record(item);
 		const group = groups.at(-1);
-		const previous = group?.at(-1);
-		const parent = previous === undefined ? null : record(previous);
 		if (
+			group &&
 			current &&
 			parent?.failed &&
 			current.parentTurnRecordId === parent.id &&
 			current.turnId === parent.turnId &&
-			current.itemKey === parent.itemKey
-		)
-			group?.push(item);
-		else groups.push([item]);
+			current.iteration?.runId === parent.iteration?.runId &&
+			current.iteration?.itemKey === parent.iteration?.itemKey &&
+			current.iteration?.index === parent.iteration?.index &&
+			current.id !== parent.id &&
+			current.id !== rootParent
+		) {
+			group.push(item);
+		} else {
+			groups.push([item]);
+			rootParent = current?.parentTurnRecordId;
+		}
+		parent = current;
 	}
 	return groups;
 }

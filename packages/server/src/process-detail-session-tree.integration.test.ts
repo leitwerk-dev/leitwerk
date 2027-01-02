@@ -250,6 +250,15 @@ describe("process detail HTTP route", () => {
 			}),
 		]);
 		expect(JSON.stringify(instanceTree)).not.toMatch(/private|secret|hidden|diagnostic|toolResult/);
+		const url = `${harness.address}/api/processes/${process.id}`;
+		const map = await fetch(`${url}/context-map`);
+		expect(await map.json()).toEqual(instanceTree);
+		const page = await fetch(`${url}/history?beforeTurnRecordId=turn-implement`);
+		expect(await page.json()).toMatchObject({
+			timeline: { turns: [{ id: "turn-plan" }], history: { beforeTurnRecordId: null } },
+		});
+		expect((await fetch(`${url}/history`)).status).toBe(400);
+		expect((await fetch(`${url}/history?beforeTurnRecordId=missing`)).status).toBe(404);
 	});
 
 	it("bounds the sidebar overview and exposes paginated server-side browse/search", async () => {

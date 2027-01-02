@@ -19,12 +19,14 @@ function titleCase(value: string): string {
 }
 
 /** Compact recorded context relationships. Current definitions supply labels only. @internal */
-export function presentProcessInstanceTree(input: {
+export function presentProcessInstanceTree<
+	T extends Pick<ProcessRunTurnView, "turnId" | "description">,
+>(input: {
 	process: ProcessInstance;
 	turnRecords: readonly ProcessTurnRecord[];
 	leases?: readonly WorkerLease[];
 	observations?: readonly InspectionContextObservation[];
-	turnDetails?: readonly ProcessRunTurnView[];
+	turnDetails?: readonly T[];
 	currentPiEntryId?: string | null;
 }): ProcessInstanceTreeResponseBody {
 	const records = [...input.turnRecords].sort(

@@ -16,7 +16,8 @@ type GlobalWithConfig = typeof globalThis & { [CONFIG_KEY]?: UiRuntimeTransportC
 
 function snapshot(id: string, turns: string[], before: string | null): ProcessDetailData {
 	return {
-		process: { id, lifecycleStatus: "waiting" },
+		process: { id, lifecycleStatus: "waiting", planRevision: 1 },
+		session: { signature: "original" },
 		timeline: {
 			turns: turns.map((id) => ({ id, startedAt: id, status: "completed" })),
 			history: { beforeTurnRecordId: before },
@@ -45,6 +46,7 @@ afterEach(() => {
 it("keeps live state and newer records when older history arrives", () => {
 	const live = snapshot("a", ["02", "03"], "02");
 	live.process.lifecycleStatus = "active";
+	live.primaryPath.throughEventSequence = 15;
 	const older = snapshot("a", ["01", "02"], null);
 	older.timeline.turns[1].status = "in_progress";
 	older.timeline.turns.push({
@@ -56,6 +58,36 @@ it("keeps live state and newer records when older history arrives", () => {
 	expect(merged.timeline.turns.map((t) => t.id)).toEqual(["01", "02", "03"]);
 	expect(merged.timeline.turns[1].status).toBe("completed");
 	expect(merged.timeline.history?.beforeTurnRecordId).toBeNull();
+	expect(merged.primaryPath.throughEventSequence).toBe(15);
+	expect(merged.instanceTree).toBe(live.instanceTree);
+	expect(merged.startup).toBe(live.startup);
+});
+
+it.each([
+	"plan",
+	"session",
+])("drops loaded and pending history after a %s change", async (change) => {
+	const pending = Promise.withResolvers<Response>();
+	const revised = snapshot("a", ["03"], "03");
+	if (change === "plan") revised.process.planRevision++;
+	else revised.session.signature = "replacement";
+	const fetch = vi
+		.fn()
+		.mockResolvedValueOnce(Response.json(snapshot("a", ["03"], "03")))
+		.mockResolvedValueOnce(Response.json(snapshot("a", ["02"], "02")))
+		.mockReturnValueOnce(pending.promise)
+		.mockResolvedValueOnce(Response.json(revised));
+	(globalThis as GlobalWithConfig)[CONFIG_KEY] = { fetchImpl: fetch };
+	await loadProcessDetail("a");
+	await loadEarlierProcessHistory();
+	expect(get(detailState).data?.timeline.turns.map((t) => t.id)).toEqual(["02", "03"]);
+	const earlier = loadEarlierProcessHistory();
+	await loadProcessDetail("a");
+	pending.resolve(Response.json(snapshot("a", ["01"], null)));
+	await earlier;
+	expect(get(detailState).data?.timeline.turns.map((t) => t.id)).toEqual(["03"]);
+	expect(get(detailState).data?.timeline.history?.beforeTurnRecordId).toBe("03");
+	expect(get(historyState)).toEqual({ loading: false, error: null });
 });
 
 it("discards a delayed history response after switching processes and permits retry after failure", async () => {

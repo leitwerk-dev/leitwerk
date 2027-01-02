@@ -4,7 +4,6 @@ import type {
 	ChronicleSelectableItem,
 	ChronicleSelectableTurnItem,
 } from "./chronicle-selectable-items.js";
-import { groupRetryChains } from "./retry-groups.js";
 
 export interface ChronicleRepeatedTurns {
 	kind: "repeated";
@@ -20,55 +19,19 @@ export type ChronicleRailRow =
 
 /** Distinct mapped items are separate business work and never fold into history. */
 function isHistoricalTurn(item: ChronicleSelectableItem): item is ChronicleSelectableTurnItem {
-	return item.kind === "turn" && item.status === "completed" && !item.isFailed && !item.iteration;
+	return (
+		item.kind === "turn" &&
+		item.status === "completed" &&
+		!item.isFailed &&
+		!item.iteration &&
+		!item.retry
+	);
 }
 
 /** Fold consecutive complete cycles; keep the latest result beside its pending decision. */
 export function buildChronicleRailRows(
 	items: readonly ChronicleSelectableItem[],
-	records?: readonly ProcessTimelineTurnSummary[],
 ): ChronicleRailRow[] {
-	if (records) {
-		const byId = new Map(records.map((record) => [record.id, record]));
-		const groups = groupRetryChains(items, (item) => {
-			if (item.kind !== "turn") return null;
-			const record = byId.get(item.turnRecordId);
-			return record
-				? {
-						id: record.id,
-						turnId: record.turnId,
-						parentTurnRecordId: record.parentTurnRecordId,
-						failed: record.outcome === "failed",
-						itemKey: record.iteration?.itemKey,
-					}
-				: null;
-		});
-		const rows: ChronicleRailRow[] = [];
-		let pending: ChronicleSelectableItem[] = [];
-		for (const group of groups) {
-			if (group.length === 1) {
-				pending.push(group[0]);
-				continue;
-			}
-			rows.push(...buildChronicleRailRows(pending));
-			pending = [];
-			const attempts = (group as ChronicleSelectableTurnItem[]).map((item, index) => ({
-				...item,
-				retry: { index: index + 1, total: group.length },
-			}));
-			rows.push({
-				kind: "repeated",
-				id: attempts[0].anchorId,
-				retryCount: attempts.length,
-				sequence: attempts[0].title,
-				items: attempts.slice(0, -1),
-			});
-			const latest = attempts[attempts.length - 1];
-			rows.push({ kind: "item", id: latest.anchorId, item: latest });
-		}
-		return [...rows, ...buildChronicleRailRows(pending)];
-	}
-
 	const rows: ChronicleRailRow[] = [];
 	const latestResultIndex =
 		items.at(-1)?.kind === "action" || items.at(-1)?.kind === "terminal"
@@ -76,6 +39,20 @@ export function buildChronicleRailRows(
 			: -1;
 	let index = 0;
 	while (index < items.length) {
+		const first = items[index];
+		if (first.kind === "turn" && first.retry?.index === 1) {
+			const last = index + first.retry.total - 1;
+			rows.push({
+				kind: "repeated",
+				id: first.anchorId,
+				retryCount: first.retry.total,
+				sequence: first.title,
+				items: items.slice(index, last) as ChronicleSelectableTurnItem[],
+			});
+			rows.push({ kind: "item", id: items[last].anchorId, item: items[last] });
+			index = last + 1;
+			continue;
+		}
 		let end = index;
 		while (end < items.length && end !== latestResultIndex && isHistoricalTurn(items[end])) end++;
 		let period = 0;

@@ -1,13 +1,17 @@
 import type { ProcessTimelineTurnSummary } from "@leitwerk-dev/protocol";
 import { describe, expect, it } from "vitest";
+import { makeTurnRecord } from "../../test-support/timeline.js";
+import { buildChronicleProjection } from "./chronicle-projection.js";
 import {
 	buildChronicleRailRows,
 	describeRailHistory,
 	formatRailElapsed,
 } from "./chronicle-rail-groups.js";
-import type {
-	ChronicleSelectableItem,
-	ChronicleSelectableTurnItem,
+import {
+	buildChronicleSelectableItems,
+	type ChronicleSelectableItem,
+	type ChronicleSelectableTurnItem,
+	resolveChronicleRailAnchorIdFromActiveAnchor,
 } from "./chronicle-selectable-items.js";
 
 function history(ids: string[]): ChronicleSelectableTurnItem[] {
@@ -38,6 +42,76 @@ const pending: ChronicleSelectableItem = {
 };
 
 describe("turn rail history", () => {
+	function project(
+		turnRecords: ProcessTimelineTurnSummary[],
+		extra: Partial<Parameters<typeof buildChronicleProjection>[0]> = {},
+	) {
+		const projection = buildChronicleProjection({
+			turnRecords,
+			inputs: [],
+			leafOutcomeSnapshots: [],
+			activeTurn: null,
+			definesLeafOutcome: false,
+			...extra,
+		});
+		const items = buildChronicleSelectableItems({ projection, pendingRailItem: null });
+		return { projection, items, rows: buildChronicleRailRows(items) };
+	}
+
+	it("keeps a note and a result between attempts visible in both views and selects the exact result owner", () => {
+		const at = (second: number) => `2026-04-18T10:00:0${second}.000Z`;
+		const turns = [
+			makeTurnRecord({ id: "first", outcome: "failed", createdAt: at(1) }),
+			makeTurnRecord({ id: "retry", parentTurnRecordId: "first", createdAt: at(3) }),
+		];
+		const note = project(turns, {
+			inputs: [
+				{
+					id: "note",
+					sequence: 1,
+					source: "app_steer",
+					kind: "instruction",
+					bodyMarkdown: "Change direction",
+					receivedAt: at(2),
+					consumedAt: null,
+				},
+			],
+		});
+		expect(note.projection.timelineGroups.map((group) => group[0].kind)).toEqual([
+			"turn_cluster",
+			"operator_input",
+			"turn_cluster",
+		]);
+		expect(note.rows.map((row) => row.kind)).toEqual(["item", "item"]);
+		const result = project(turns, {
+			leafOutcomeSnapshots: [
+				{
+					id: "leaf",
+					instanceId: "process",
+					leafEntryId: "output",
+					turnRecordId: "first",
+					status: "ready",
+					rendererId: null,
+					schemaVersion: null,
+					props: {},
+					fallbackMarkdown: "Result",
+					warningCode: null,
+					warningMessage: null,
+					anchoredAt: at(2),
+					createdAt: at(2),
+				},
+			],
+		});
+		expect(result.rows.map((row) => row.kind)).toEqual(["item", "item"]);
+		expect(
+			resolveChronicleRailAnchorIdFromActiveAnchor(
+				result.projection,
+				result.items,
+				"chronicle-leaf-outcome-leaf",
+			),
+		).toEqual("chronicle-turn-first");
+	});
+
 	it("never folds distinct mapped items but groups retries of one item", () => {
 		const items = history(["Investigate", "Investigate", "Investigate", "Investigate"]).map(
 			(item, index) => ({
@@ -58,19 +132,21 @@ describe("turn rail history", () => {
 			"item",
 			"item",
 		]);
-		const records = items.map(
-			(item, index) =>
-				({
-					id: item.turnRecordId,
-					turnId: item.turnId,
-					outcome: index === 1 ? "failed" : "completed",
-					parentTurnRecordId: index === 2 ? items[1]?.turnRecordId : null,
-					iteration: item.iteration,
-				}) as ProcessTimelineTurnSummary,
+		const records = items.map((item, index) =>
+			makeTurnRecord({
+				id: item.turnRecordId,
+				turnId: item.turnId,
+				outcome: index === 1 ? "failed" : "completed",
+				parentTurnRecordId: index === 2 ? items[1]?.turnRecordId : null,
+				iteration: item.iteration,
+			}),
 		);
-		const rows = buildChronicleRailRows(items, records);
+		const { rows } = project(records);
 		expect(rows.map((row) => row.kind)).toEqual(["item", "repeated", "item", "item"]);
-		expect(rows[1]).toMatchObject({ retryCount: 2, items: [items[1]] });
+		expect(rows[1]).toMatchObject({
+			retryCount: 2,
+			items: [{ turnRecordId: items[1].turnRecordId }],
+		});
 		expect(rows[1]).toMatchObject({ items: [{ retry: { index: 1, total: 2 } }] });
 		expect(rows[2]).toMatchObject({ item: { retry: { index: 2, total: 2 } } });
 		const crossItemRecords = records.map((record, index) =>
@@ -78,9 +154,13 @@ describe("turn rail history", () => {
 				? { ...record, iteration: { ...record.iteration, itemKey: "c" } }
 				: record,
 		);
-		expect(
-			buildChronicleRailRows(items, crossItemRecords).every((row) => row.kind === "item"),
-		).toBe(true);
+		expect(project(crossItemRecords).rows.every((row) => row.kind === "item")).toBe(true);
+		const anotherRun = records.map((record, index) =>
+			index === 2 && record.iteration
+				? { ...record, iteration: { ...record.iteration, runId: "next" } }
+				: record,
+		);
+		expect(project(anotherRun).rows.every((row) => row.kind === "item")).toBe(true);
 	});
 	it("folds complete cycles and leaves the newest result beside its review", () => {
 		const items = history([

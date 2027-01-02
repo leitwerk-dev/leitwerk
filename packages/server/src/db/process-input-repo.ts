@@ -8,6 +8,7 @@ import type {
 import { parseActorOrSystem, SYSTEM_ACTOR, serializeActor } from "@leitwerk-dev/domain";
 import { and, asc, eq, isNull, max } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
+import { type HistoryWindow, historyWindow } from "./history-window.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
@@ -51,7 +52,7 @@ function rowToProcessInput(row: typeof s.processInputs.$inferSelect): ProcessInp
 
 /** @internal */
 export function createProcessInputRepo(db: LeitwerkDb) {
-	const list = (instanceId: string, unconsumed = false): ProcessInput[] =>
+	const list = (instanceId: string, unconsumed = false, window?: HistoryWindow): ProcessInput[] =>
 		db
 			.select()
 			.from(s.processInputs)
@@ -59,6 +60,7 @@ export function createProcessInputRepo(db: LeitwerkDb) {
 				and(
 					eq(s.processInputs.instanceId, instanceId),
 					unconsumed ? isNull(s.processInputs.consumedAt) : undefined,
+					historyWindow(s.processInputs.receivedAt, window),
 				),
 			)
 			.orderBy(asc(s.processInputs.sequence))
@@ -87,7 +89,7 @@ export function createProcessInputRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listByInstance: (instanceId: string) => list(instanceId),
+		listByInstance: (instanceId: string, window?: HistoryWindow) => list(instanceId, false, window),
 		/** @internal */
 		listUnconsumed: (instanceId: string) => list(instanceId, true),
 

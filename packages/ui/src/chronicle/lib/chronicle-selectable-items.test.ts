@@ -32,7 +32,6 @@ function createProjection(): Pick<
 		turnRailItems: [
 			{
 				turnRecordId: "trn_one",
-				retryLineageRootTurnRecordId: "trn_one",
 				turnId: "turn_one",
 				title: "Turn One",
 				status: "completed",
@@ -512,7 +511,6 @@ describe("chronicle selectable items", () => {
 				if (root) {
 					turnRailItems.push({
 						...common,
-						retryLineageRootTurnRecordId: root,
 						status: "completed",
 						isFailed,
 						presentation,
