@@ -82,7 +82,7 @@ describe("planProcessAction", () => {
 			},
 		});
 		const review = "## Review\n\nTighten the rollout steps.";
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_review",
 			instanceId: process.id,
 			turnId: "review_plan",

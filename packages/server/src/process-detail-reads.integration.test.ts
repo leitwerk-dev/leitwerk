@@ -113,7 +113,7 @@ function createRunningTurn() {
 		lifecycleStatus: "active",
 		stateJson: createStructuralStateJson(),
 	});
-	const turn = deps.turnRecords.create({
+	const turn = deps.seedAcceptedTurn({
 		instanceId: process.id,
 		turnId: "generate_plan",
 		status: "running",
@@ -386,7 +386,7 @@ it("keeps current-turn page reads and bytes bounded with cold and warm readers; 
 		lifecycleStatus: "active",
 		stateJson: createStructuralStateJson(),
 	});
-	const turn = deps.turnRecords.create({
+	const turn = deps.seedAcceptedTurn({
 		id: "trn_bounded_history",
 		instanceId: process.id,
 		turnId: "implement",
@@ -629,7 +629,7 @@ it("opens inspection summary without reading sessions or immutable content", asy
 		processId: "ticket_issue_process",
 		stateJson: createStructuralStateJson(),
 	});
-	const turn = deps.turnRecords.create({
+	const turn = deps.seedAcceptedTurn({
 		instanceId: process.id,
 		turnId: "generate_plan",
 		status: "failed",
@@ -846,15 +846,18 @@ it("pages long process histories without reading all turns, leases, annotations 
 		.run("2025-12-31T23:59:00.000Z", lease.id);
 	for (let i = 0; i < 121; i++) {
 		const startedAt = new Date(Date.UTC(2026, 0, 1, 0, 0, Math.floor(i / 3))).toISOString();
-		const turn = deps.turnRecords.create({
+		const record = {
 			id: `trn_page_${String(i).padStart(4, "0")}`,
 			instanceId: process.id,
 			turnId: "plan_review",
-			turnType: i === 0 ? "automatic" : "human",
-			status: "succeeded",
+			status: "succeeded" as const,
 			startedAt,
 			endedAt: startedAt,
-		});
+		};
+		const turn =
+			i === 0
+				? deps.seedAcceptedTurn({ ...record, turnType: "automatic" })
+				: deps.turnRecords.create({ ...record, turnType: "human" });
 		ids.push(turn.id);
 		deps.events.create({
 			instanceId: process.id,

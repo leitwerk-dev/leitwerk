@@ -153,7 +153,7 @@ describe("durable process changes", () => {
 
 	it("publishes the committed primary path, milestone and captured leaf after unlock", async () => {
 		const { deps, id, engine, engineDeps, host, frames, lifecycle } = fixture();
-		const turn = deps.turnRecords.create({ instanceId: id, turnId: "draft", status: "running" });
+		const turn = deps.seedAcceptedTurn({ instanceId: id, turnId: "draft", status: "running" });
 		const question = deps.questionRequests.createIdempotent({
 			instanceId: id,
 			turnRecordId: turn.id,

@@ -1,3 +1,4 @@
+import type { ProcessTurnRecord } from "@leitwerk-dev/domain";
 import { getDefaultConfig } from "../config/config-loader.js";
 import { createDatabase, createInMemoryDatabase, type LeitwerkDb } from "../db/database.js";
 import { createAllRepos, type RepositoryBundle } from "../db/repositories.js";
@@ -7,11 +8,13 @@ import {
 	type ServerProcessModelPolicy,
 } from "../process-model-policy/index.js";
 import { type Broadcaster, createBroadcaster } from "../ws/broadcast.js";
-import { createAcceptedWorkerTurn } from "./accepted-turn-start.js";
+import { type AcceptedWorkerTurnInput, createAcceptedWorkerTurn } from "./accepted-turn-start.js";
 import { createDefaultTestProcessGraphRegistry } from "./process-fixtures.js";
 
 /** @internal */
 export interface TestDeps extends RepositoryBundle {
+	/** Seed worker history or an accepted running turn. Set current for a failed recovery target. @internal */
+	seedAcceptedTurn(input: AcceptedWorkerTurnInput & { current?: boolean }): ProcessTurnRecord;
 	/** @internal */
 	db: LeitwerkDb;
 	/** @internal */
@@ -74,42 +77,12 @@ export function createTestDeps(
 			expiresAt: new Date(Date.now() + 60_000).toISOString(),
 		})),
 	});
-	const createTurnRecord = repos.turnRecords.create.bind(repos.turnRecords);
-	const rawTurnRepos = {
-		...repos,
-		turnRecords: { ...repos.turnRecords, create: createTurnRecord },
-	};
-	repos.turnRecords.create = (input) => {
-		const turnType = input.turnType ?? "llm";
-		if (
-			(turnType === "llm" || turnType === "automatic") &&
-			(!input.turnStartRecordId || !input.acceptedWorkerLeaseId)
-		) {
-			const turnRecordId = input.id ?? `trn_fixture_${crypto.randomUUID()}`;
-			const isCurrent =
-				input.status === "running" || input.status === "failed" || input.status === undefined;
-			return createAcceptedWorkerTurn(
-				{ deps: rawTurnRepos },
-				{ ...input, id: turnRecordId, turnType },
-				{
-					id: `tsr_fixture_${turnRecordId}`,
-					workerId: `wkr_fixture_${turnRecordId}`,
-					current: isCurrent,
-					model: {
-						profileId: input.modelProfileId ?? "fixture-model",
-						providerId: "fixture-provider",
-						modelId: "fixture-model",
-						thinkingLevel: "low",
-					},
-					piResourceSnapshotDigest: "fixture-resource-snapshot",
-				},
-			);
-		}
-		return createTurnRecord(input);
-	};
 	return {
 		db,
 		...repos,
+		seedAcceptedTurn({ current, ...input }) {
+			return createAcceptedWorkerTurn({ deps: repos }, input, { current });
+		},
 		broadcaster: createBroadcaster(),
 		processModelPolicy,
 		getModelAvailabilitySnapshot,

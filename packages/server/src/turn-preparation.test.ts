@@ -117,7 +117,7 @@ describe("LLM turn preparation checkpoints", () => {
 			selectedTurnId: "analyze",
 			lifecycleStatus: "active",
 		});
-		const record = deps.turnRecords.create({ instanceId, turnId: "analyze", status: "running" });
+		const record = deps.seedAcceptedTurn({ instanceId, turnId: "analyze", status: "running" });
 		const current = deps.processes.getById(instanceId)?.currentExecution;
 		const checkpoint = {
 			instanceId,

@@ -582,11 +582,12 @@ describe("server-owned turn readiness", () => {
 		let ready = false;
 		const s = setup(() => ready);
 		s.deps.processes.update(s.process.id, { selectedTurnId: "work", lifecycleStatus: "error" });
-		const failed = s.deps.turnRecords.create({
+		const failed = s.deps.seedAcceptedTurn({
 			instanceId: s.process.id,
 			turnId: "work",
 			turnType: "automatic",
 			status: "failed",
+			current: true,
 		});
 		expect(await s.engine.retryProcess(s.process.id)).toMatchObject({
 			ok: true,

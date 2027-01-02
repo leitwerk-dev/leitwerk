@@ -184,11 +184,12 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			lifecycleStatus: "error",
 			metadata: { externalRef: "JRA-123" },
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_2",
 			instanceId: process.id,
 			turnId: "implement",
 			status: "failed",
+			current: true,
 			attemptNumber: 2,
 			pathType: "primary",
 			forkPiEntryId: "pi_pre_impl",
@@ -223,11 +224,12 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			selectedTurnId: "implement",
 			lifecycleStatus: "error",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_retry_restart",
 			instanceId: process.id,
 			turnId: "implement",
 			status: "failed",
+			current: true,
 			attemptNumber: 1,
 			pathType: "primary",
 			forkPiEntryId: "pi_pre_impl",
@@ -266,12 +268,13 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			treeMessage("assistant-timeout-2", "primary-leaf-7", "Timed-out leaf", 2),
 			treeMessage("assistant-timeout-2-latest", "assistant-timeout-2", "Latest saved progress", 3),
 		]);
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_timeout_2",
 			instanceId: process.id,
 			turnId: "implement",
 			turnType: "llm",
 			status: "failed",
+			current: true,
 			attemptNumber: 2,
 			pathType: "primary",
 			forkPiEntryId: "primary-leaf-7",
@@ -335,12 +338,13 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			treeMessage("primary-leaf-custom", null, "Primary leaf", 1),
 			treeMessage("assistant-timeout-custom", "primary-leaf-custom", "Timed-out leaf", 2),
 		]);
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_missing_markdown",
 			instanceId: process.id,
 			turnId: "implement",
 			turnType: "llm",
 			status: "failed",
+			current: true,
 			attemptNumber: 5,
 			pathType: "primary",
 			forkPiEntryId: "primary-leaf-custom",
@@ -383,12 +387,13 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			treeMessage("primary-leaf-derived", null, "Primary leaf", 1),
 			treeMessage("assistant-derived-1", "primary-leaf-derived", "Saved progress", 2),
 		]);
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_timeout_derived",
 			instanceId: process.id,
 			turnId: "implement",
 			turnType: "llm",
 			status: "failed",
+			current: true,
 			attemptNumber: 3,
 			pathType: "primary",
 			forkPiEntryId: "primary-leaf-derived",
@@ -429,12 +434,13 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			treeMessage("assistant-timeout-repeat", "primary-leaf-repeat", "Timed-out leaf", 2),
 			treeMessage("user-continue-repeat", "assistant-timeout-repeat", "continue", 3),
 		]);
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_continue_4",
 			instanceId: process.id,
 			turnId: "implement",
 			turnType: "llm",
 			status: "failed",
+			current: true,
 			attemptNumber: 4,
 			pathType: "primary",
 			forkPiEntryId: "primary-leaf-repeat",
@@ -489,12 +495,13 @@ describe("createProcessEngine retry lifecycle effects", () => {
 				3,
 			),
 		]);
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_continue_custom_5",
 			instanceId: process.id,
 			turnId: "implement",
 			turnType: "llm",
 			status: "failed",
+			current: true,
 			attemptNumber: 5,
 			pathType: "primary",
 			forkPiEntryId: "primary-leaf-repeat-custom",
@@ -534,12 +541,13 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			treeMessage("primary-leaf-live", null, "Primary leaf", 1),
 			treeMessage("assistant-timeout-live", "primary-leaf-live", "Timed-out leaf", 2),
 		]);
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_timeout_stale_primary",
 			instanceId: process.id,
 			turnId: "implement",
 			turnType: "llm",
 			status: "failed",
+			current: true,
 			attemptNumber: 6,
 			pathType: "primary",
 			forkPiEntryId: "primary-leaf-live",
@@ -580,12 +588,13 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			treeSession(),
 			treeMessage("primary-leaf-9", null, "Primary leaf", 1),
 		]);
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_timeout_3",
 			instanceId: process.id,
 			turnId: "implement",
 			turnType: "llm",
 			status: "failed",
+			current: true,
 			attemptNumber: 3,
 			pathType: "primary",
 			forkPiEntryId: "primary-leaf-9",
@@ -630,12 +639,13 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			treeSession(),
 			treeMessage("root-leaf", null, "Primary leaf", 1),
 		]);
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_failed_no_leaf",
 			instanceId: process.id,
 			turnId: "implement",
 			turnType: "llm",
 			status: "failed",
+			current: true,
 			attemptNumber: 1,
 			pathType: "primary",
 			forkPiEntryId: "root-leaf",
@@ -662,7 +672,7 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			selectedTurnId: "implement",
 			lifecycleStatus: "active",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_1",
 			instanceId: process.id,
 			turnId: "implement",
@@ -705,11 +715,12 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			selectedTurnId: "implement",
 			lifecycleStatus: "error",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_failed_1",
 			instanceId: process.id,
 			turnId: "implement",
 			status: "failed",
+			current: true,
 			attemptNumber: 1,
 			pathType: "primary",
 			forkPiEntryId: "pi_pre_impl",
@@ -878,7 +889,7 @@ describe("createProcessEngine process transition effects", () => {
 			lifecycleStatus: "waiting",
 			stateJson: JSON.stringify({}),
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_plan_source",
 			instanceId: process.id,
 			turnId: "generate_plan",
@@ -1301,7 +1312,7 @@ describe("createProcessEngine future action cleanup", () => {
 			selectedTurnId: "implement",
 			lifecycleStatus: "active",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_active",
 			instanceId: process.id,
 			turnId: "implement",
@@ -1479,7 +1490,7 @@ describe("createProcessEngine future action cleanup", () => {
 				lifecycleStatus: "active",
 				title: "PROJ-123",
 			});
-			deps.turnRecords.create({
+			deps.seedAcceptedTurn({
 				id: "trn_plan_1",
 				instanceId: process.id,
 				turnId: "generate_plan",
@@ -1543,7 +1554,7 @@ describe("createProcessEngine future action cleanup", () => {
 				lifecycleStatus: "active",
 				title: "PROJ-124",
 			});
-			deps.turnRecords.create({
+			deps.seedAcceptedTurn({
 				id: "trn_plan_1",
 				instanceId: process.id,
 				turnId: "generate_plan",
@@ -1616,7 +1627,7 @@ describe("createProcessEngine future action cleanup", () => {
 				lifecycleStatus: "active",
 				title: "PROJ-456",
 			});
-			deps.turnRecords.create({
+			deps.seedAcceptedTurn({
 				id: "trn_impl_1",
 				instanceId: process.id,
 				turnId: "implement",

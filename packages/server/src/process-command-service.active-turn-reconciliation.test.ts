@@ -61,7 +61,7 @@ describe("createProcessEngine active-turn reconciliation", () => {
 			prepareTurnStarts: prepareSuccessfulLlmTurnStarts(),
 		});
 
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			instanceId: process.id,
 			id: "trn_commit_and_merge_1",
 			turnId: "commit_and_merge",

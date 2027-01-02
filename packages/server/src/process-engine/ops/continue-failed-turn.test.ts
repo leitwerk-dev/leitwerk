@@ -26,11 +26,12 @@ async function continueFailedTurn(options: {
 			},
 		}),
 	});
-	const failed = deps.turnRecords.create({
+	const failed = deps.seedAcceptedTurn({
 		id: "failed",
 		instanceId,
 		turnId: "implement",
 		status: "failed",
+		current: true,
 		attemptNumber: 2,
 		modelProfileId: "claude_fast",
 		pathType: options.pathType ?? "primary",

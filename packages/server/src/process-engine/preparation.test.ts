@@ -10,13 +10,16 @@ import {
 	createTestModelPolicy,
 } from "../test-helpers/process-model-fixtures.js";
 import { prepareSuccessfulLlmTurnStarts } from "../test-helpers/turn-start-preflight-fixtures.js";
+import type { TestDeps } from "../test-helpers/unit-deps.js";
 import { commitMutation, Mutation } from "./mutation.js";
 import { RetryFailedTurn } from "./ops/retry-failed-turn.js";
 import { prepareMutation } from "./preparation.js";
 import { selectTurn } from "./transitions.js";
 import type { ProcessEngineDeps } from "./types.js";
 
-function dependencies(processModelPolicy = createTestModelPolicy().policy): ProcessEngineDeps {
+function dependencies(
+	processModelPolicy = createTestModelPolicy().policy,
+): ProcessEngineDeps & TestDeps {
 	return {
 		...createOwnedTestDeps(),
 		processOperations: createProcessOperationCoordinator(),
@@ -62,10 +65,11 @@ describe("worker start preparation", () => {
 			selectedTurnModelKind: selected ? "inherited" : null,
 			selectedTurnModelSource: selected ? "catalog_default" : null,
 		});
-		const failed = deps.turnRecords.create({
+		const failed = deps.seedAcceptedTurn({
 			instanceId: id,
 			turnId: "run",
 			status: "failed",
+			current: true,
 			modelProfileId: "first",
 			modelSelectionProvenance: { kind: "inherited", source: "catalog_default" },
 		});

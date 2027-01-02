@@ -35,11 +35,12 @@ describe("RetryFailedTurn", () => {
 				failedTurnRecovery: { turnRecordId: "old", strategy: "continue" },
 			},
 		});
-		const failed = deps.turnRecords.create({
+		const failed = deps.seedAcceptedTurn({
 			id: "trn_impl_2",
 			instanceId,
 			turnId: "implement",
 			status: "failed",
+			current: true,
 			attemptNumber: 2,
 			pathType: "primary",
 			forkPiEntryId,

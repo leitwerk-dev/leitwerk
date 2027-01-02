@@ -218,7 +218,7 @@ describe("preflightScheduledActionRequest", () => {
 				},
 			}),
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_plan_1",
 			instanceId: process.id,
 			turnId: "generate_plan",

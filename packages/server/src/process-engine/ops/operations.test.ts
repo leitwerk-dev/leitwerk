@@ -58,7 +58,7 @@ function setup({ registryReady = true } = {}) {
 		turnResultMarkdown: "Created issue",
 	} as const;
 	const running = () =>
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: payload.turnRecordId,
 			instanceId: id,
 			turnId: payload.turnId,

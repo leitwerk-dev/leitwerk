@@ -347,7 +347,7 @@ describe("post-commit notifications", () => {
 
 	it("continues after a failed acknowledgment callback or extension listener", async () => {
 		const { id, deps, engine, host, afterSuccess, logger } = fixture(true);
-		const turn = deps.turnRecords.create({
+		const turn = deps.seedAcceptedTurn({
 			instanceId: id,
 			turnId: "publish",
 			turnType: "automatic",

@@ -33,7 +33,7 @@ function setup(selectedTurnId = "implement") {
 function runningTurn() {
 	const fixture = setup();
 	const { deps, id } = fixture;
-	const turn = deps.turnRecords.create({
+	const turn = deps.seedAcceptedTurn({
 		instanceId: id,
 		turnId: "implement",
 		status: "running",

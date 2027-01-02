@@ -1,5 +1,7 @@
 import type { ResolvedTurnStart } from "@leitwerk-dev/domain";
 import type { AppContext } from "../app.js";
+import type { CreateProcessTurnRecordInput } from "../db/process-turn-record-repo.js";
+import { generateId } from "../db/repo-helpers.js";
 
 /** @internal */
 type AcceptedTurnRepos = Pick<
@@ -19,14 +21,18 @@ export const createAcceptedLlmTurn = createAcceptedWorkerTurn;
 export const createAcceptedLlmTurnStart = createAcceptedWorkerTurnStart;
 
 /** @internal */
+export type AcceptedWorkerTurnInput = Omit<
+	CreateProcessTurnRecordInput,
+	"turnType" | "turnStartRecordId" | "acceptedWorkerLeaseId"
+> & {
+	/** @internal */
+	turnType?: "llm" | "automatic";
+};
+
+/** Seed an already accepted attempt. Only running turns are current by default. @internal */
 export function createAcceptedWorkerTurn(
 	ctx: AcceptedTurnContext | null,
-	input: Parameters<AcceptedTurnRepos["turnRecords"]["create"]>[0] & {
-		/** @internal */
-		id: string;
-		/** @internal */
-		turnType: "llm" | "automatic";
-	},
+	input: AcceptedWorkerTurnInput,
 	options: Parameters<typeof createAcceptedWorkerTurnStart>[3] & {
 		/** @internal */
 		current?: boolean;
@@ -36,15 +42,17 @@ export function createAcceptedWorkerTurn(
 ) {
 	if (!ctx) throw new Error("Server context not initialized");
 	const { deps: repos } = ctx;
-	const current = options.current ?? input.status === "running";
+	const id = input.id ?? generateId("trn");
+	const current = options.current ?? (input.status ?? "running") === "running";
 	const lease = repos.leases.create({
 		instanceId: input.instanceId,
-		workerId: options.workerId ?? `wkr_${input.id}`,
+		workerId: options.workerId ?? `wkr_${id}`,
 		state: current ? (input.status === "failed" ? "failed" : "busy") : "exited",
 	});
-	const start = createAcceptedWorkerTurnStart(ctx, input, lease.id, options);
+	const start = createAcceptedWorkerTurnStart(ctx, { ...input, id }, lease.id, options);
 	const record = repos.turnRecords.create({
 		...input,
+		id,
 		turnStartRecordId: start.id,
 		acceptedWorkerLeaseId: lease.id,
 	});
@@ -72,6 +80,7 @@ function createAcceptedWorkerTurnStart(
 		instanceId: string;
 		/** @internal */
 		turnId: string;
+		modelProfileId?: string | null;
 	},
 	acceptedWorkerLeaseId: string,
 	options: {
@@ -113,7 +122,7 @@ function createAcceptedWorkerTurnStart(
 					: (options.preparedStart ?? {
 							kind: "llm",
 							model: options.model ?? {
-								profileId: "fixture-profile",
+								profileId: input.modelProfileId ?? "fixture-profile",
 								providerId: "fixture-provider",
 								modelId: "fixture-model",
 								thinkingLevel: "off",

@@ -135,11 +135,12 @@ describe("actor attribution on lifecycle events", () => {
 			selectedTurnId: "implement",
 			lifecycleStatus: "error",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_1",
 			instanceId: process.id,
 			turnId: "implement",
 			status: "failed",
+			current: true,
 			attemptNumber: 1,
 			pathType: "primary",
 			forkPiEntryId: "pi_pre_impl",
