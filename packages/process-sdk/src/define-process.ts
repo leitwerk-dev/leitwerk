@@ -9,6 +9,7 @@ import type {
 } from "@leitwerk-dev/domain";
 import { isUnknownRecord } from "@leitwerk-dev/domain";
 import { assertValidModelRequirements } from "@leitwerk-dev/protocol";
+import { normalizeFormNumbers } from "@leitwerk-dev/protocol/form-contract";
 import type {
 	CompiledProcess,
 	CompiledTurnAction,
@@ -730,17 +731,6 @@ function cloneStateForFormPatch<TState>(state: TState): TState {
 	return structuredClone(state);
 }
 
-function normalizeFormStateValue(field: FormDefinition["fields"][number], value: unknown): unknown {
-	if (field.kind === "number") {
-		const parsed = typeof value === "number" ? value : Number(String(value).trim());
-		if (!Number.isFinite(parsed)) {
-			throw new Error(`Field '${field.id}' must be a number`);
-		}
-		return parsed;
-	}
-	return value;
-}
-
 function applyFormStateFields<TState>(input: {
 	form?: FormDefinition;
 	inputValue: Record<string, unknown>;
@@ -772,7 +762,7 @@ function applyFormStateFields<TState>(input: {
 			}
 			target = target[segment] as Record<string, unknown>;
 		}
-		target[segments[segments.length - 1] as string] = normalizeFormStateValue(field, rawValue);
+		target[segments[segments.length - 1] as string] = rawValue;
 	}
 	return nextState as TState;
 }
@@ -1481,9 +1471,11 @@ function actionPlanner<TParams, TState>(
 ): NonNullable<ProcessActionDefinition<TParams, TState>["plan"]> {
 	const { effect, form } = spec;
 	return async (inputValue, ctx) => {
+		const { input, errors } = normalizeFormNumbers(form?.fields ?? [], inputValue);
+		if (errors.length) throw new Error(errors[0].message);
 		const execution = {
 			ctx: makeProcessServerRuntimeContext(ctx),
-			input: inputValue,
+			input,
 			turnId,
 			actionId,
 		};
@@ -1505,7 +1497,7 @@ function actionPlanner<TParams, TState>(
 		);
 		const state = applyFormStateFields({
 			form,
-			inputValue,
+			inputValue: input,
 			state: result?.state ?? ctx.state,
 		});
 		await applyProcessEffectPlan(ctx, state === undefined ? result : { ...result, state }, route);

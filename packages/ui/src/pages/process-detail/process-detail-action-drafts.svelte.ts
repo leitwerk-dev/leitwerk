@@ -1,3 +1,4 @@
+import { normalizeFormNumbers } from "@leitwerk-dev/protocol/form-contract";
 import type {
 	ProcessActionFieldDefinition,
 	ProcessActionSummary,
@@ -86,26 +87,11 @@ export function createProcessDetailActionDrafts(args: {
 	}
 
 	function buildActionPayload(action: ProcessActionSummary): Record<string, unknown> {
-		if (!action.form) {
-			return {};
-		}
-		return Object.fromEntries(
-			action.form.fields.map((field) => {
-				const rawValue = getActionFieldValue(action.id, field);
-				if (field.kind === "number") {
-					if (typeof rawValue === "number") {
-						return [field.id, rawValue];
-					}
-					const trimmed = String(rawValue).trim();
-					if (trimmed === "") {
-						return [field.id, rawValue];
-					}
-					const parsed = Number(trimmed);
-					return [field.id, Number.isFinite(parsed) ? parsed : rawValue];
-				}
-				return [field.id, rawValue];
-			}),
+		const fields = action.form?.fields ?? [];
+		const values = Object.fromEntries(
+			fields.map((field) => [field.id, getActionFieldValue(action.id, field)]),
 		);
+		return normalizeFormNumbers(fields, values).input;
 	}
 
 	function reset() {

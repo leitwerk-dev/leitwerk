@@ -107,6 +107,40 @@ function makeUiProcess(
 }
 
 describe("buildProcessLauncherRegistry", () => {
+	it("normalizes declared numbers consistently for launcher drafts and admission", async () => {
+		const inputs: Record<string, unknown>[] = [];
+		const registry = buildRegistry([
+			makeUiProcess("numeric", {
+				launchConfigSchema: {
+					id: "limits",
+					title: "Limits",
+					fields: [
+						{ id: "limit", label: "Limit", kind: "number", required: true },
+						{ id: "count", label: "Count", kind: "number" },
+					],
+				},
+				resolveLaunchConfig(input) {
+					inputs.push(input);
+					return {
+						ok: true,
+						launchConfig: { processId: "test_process", params: { repoPath: "test" } },
+					};
+				},
+			}),
+		]);
+		for (const resolve of [registry.resolveUiLauncherPreview, registry.resolveUiLauncher]) {
+			expect((await resolve("numeric", { limit: "0", count: "  " })).ok).toBe(true);
+			expect(await resolve("numeric", { limit: " ", count: null })).toMatchObject({
+				ok: false,
+				errors: [
+					{ fieldId: "limit", code: "required" },
+					{ fieldId: "count", code: "invalid_number" },
+				],
+			});
+		}
+		expect(inputs).toEqual([{ limit: 0 }, { limit: 0 }]);
+	});
+
 	it("shares overview and selected readiness and rechecks at preparation time", async () => {
 		let configured = true;
 		const registry = buildRegistry([

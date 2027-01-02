@@ -4175,6 +4175,44 @@ describe("ProcessDetailPage", () => {
 		).toBe("Keep this approval-only note");
 	});
 
+	it("omits cleared optional numbers and keeps zero in both action preview and submission", async () => {
+		const detail = createActionRequiredDetail();
+		const action = detail.actions[0];
+		if (!action) throw new Error("Missing action");
+		action.form = {
+			id: "amount",
+			title: "Amount",
+			fields: [
+				{ id: "quantity", kind: "number", label: "Quantity" },
+				{ id: "limit", kind: "number", label: "Limit", required: true },
+			],
+		};
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]')?.click();
+		await flushUi();
+		const limit = target.querySelector<HTMLInputElement>("#process-action-approve_patch-limit");
+		if (!limit) throw new Error("Expected numeric input");
+		limit.value = "0";
+		limit.dispatchEvent(new Event("input", { bubbles: true }));
+		await flushUi();
+		expect(mockFetchProcessActionModelPreview).toHaveBeenLastCalledWith("agt_1", "approve_patch", {
+			limit: 0,
+		});
+		target
+			.querySelector<HTMLButtonElement>(
+				'form[data-action-form-id="approve_patch"] button[type="submit"]',
+			)
+			?.click();
+		await flushUi();
+		expect(mockPostProcessAction).toHaveBeenCalledWith(
+			"agt_1",
+			"approve_patch",
+			{ limit: 0 },
+			{ schedule: { mode: "now" } },
+		);
+	});
+
 	it("drops the previous notes and model when a new decision reuses the action id", async () => {
 		const detail = createActionRequiredDetailWithPromptForms();
 		const { target } = await mountSubject(detail);

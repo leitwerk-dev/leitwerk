@@ -1,4 +1,5 @@
 <script lang="ts">
+import { normalizeFormNumbers } from "@leitwerk-dev/protocol/form-contract";
 import type {
 	FutureLaunchSummary,
 	LauncherModelConfigDefaults,
@@ -606,27 +607,7 @@ function createFieldInputValues(
 function buildLaunchInputFromValues(
 	values: Record<string, LauncherFieldInputValue>,
 ): Record<string, unknown> {
-	const nextInput: Record<string, unknown> = {};
-	for (const field of launcher.launchConfigSchema.fields) {
-		const value = values[field.id];
-		switch (field.kind) {
-			case "boolean":
-				nextInput[field.id] = value === true;
-				break;
-			case "number": {
-				const rawValue = typeof value === "string" ? value : "";
-				if (rawValue === "") {
-					continue;
-				}
-				const normalizedValue = Number(rawValue);
-				nextInput[field.id] = Number.isFinite(normalizedValue) ? normalizedValue : rawValue;
-				break;
-			}
-			default:
-				nextInput[field.id] = typeof value === "string" ? value : "";
-		}
-	}
-	return nextInput;
+	return normalizeFormNumbers(launcher.launchConfigSchema.fields, { ...values }).input;
 }
 
 function buildLaunchInput(): Record<string, unknown> {

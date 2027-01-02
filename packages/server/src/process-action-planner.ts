@@ -9,7 +9,7 @@ import {
 	type ProcessActionDefinition,
 	type ProcessActionExecutionSource,
 } from "@leitwerk-dev/process-sdk";
-import { validateProcessActionInput } from "./process-action-input-validation.js";
+import { parseProcessActionInput } from "./process-action-input-validation.js";
 import type { ProcessActionRegistry, ResolvedTurnScopedAction } from "./process-action-registry.js";
 import { Mutation } from "./process-engine/mutation.js";
 import { createProcessPlan } from "./process-engine/transitions.js";
@@ -86,8 +86,8 @@ async function planResolvedAction(
 	}
 
 	const { action, resolvedTurnAction } = resolved;
-	const inputValidation = validateProcessActionInput(action, input.actionInput);
-	if (inputValidation) return inputValidation;
+	const parsed = parseProcessActionInput(action, input.actionInput);
+	if (!parsed.ok) return parsed;
 	if (!resolved.visible && purpose !== "scheduled_preview") {
 		return {
 			ok: false,
@@ -119,7 +119,7 @@ async function planResolvedAction(
 		{ kind: "action", actor: input.actor },
 	);
 	try {
-		await execute(input.actionInput, plan.context);
+		await execute(parsed.input, plan.context);
 	} catch (error) {
 		return failed(toErrorMessage(error));
 	}

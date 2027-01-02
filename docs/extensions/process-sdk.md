@@ -168,6 +168,8 @@ The selected turn determines an action’s label, route and effect. Two turns ca
 
 The form fields `primaryPrompt` and `publish` in this example are internal APIs. Their behavior can change between releases.
 
+For `kind: "number"`, the server passes finite numbers to action hooks. It converts numeric strings and accepts zero. An omitted, empty, or whitespace-only optional field leaves its state path unchanged. A required number rejects those inputs. Both kinds reject `null`, booleans, and nonnumeric values.
+
 Leitwerk supplies Retry and Continue. A server extension can request a retry through `deps.commands.retryProcess(instanceId)` under the process lock.
 
 ### External actions

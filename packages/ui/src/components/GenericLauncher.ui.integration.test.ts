@@ -562,6 +562,25 @@ describe("GenericLauncher", () => {
 		expect(titleInput.value).toBe("");
 	});
 
+	it("omits a blank optional number and submits a typed zero in the same form", async () => {
+		const launcher = createLauncher({
+			fields: [
+				{ id: "count", kind: "number", label: "Count" },
+				{ id: "limit", kind: "number", label: "Limit" },
+			],
+		});
+		const { target } = mountSubject({ launcher, initialValues: { count: "   " } });
+		await flush();
+		const limit = (await waitForSelector(target, "#test-launcher-form-limit")) as HTMLInputElement;
+		setControlValue(limit, "0");
+		limit.dispatchEvent(new Event("blur"));
+		await waitForValidation(target);
+		expect(vi.mocked(evaluateLauncherDraft).mock.lastCall?.[1].launcherInput).toEqual({ limit: 0 });
+		target.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+		await flush();
+		expect(vi.mocked(launchLauncher).mock.lastCall?.[2]).toEqual({ limit: 0 });
+	});
+
 	it("checks one draft after the latest dependent choices settle", async () => {
 		const launcher = createLauncher();
 		launcher.launchConfigSchema.fields = [

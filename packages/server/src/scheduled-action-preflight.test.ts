@@ -98,6 +98,50 @@ describe("preflightScheduledActionRequest", () => {
 		expect(executed).toBe(0);
 	});
 
+	it("passes only supplied finite numbers to the action planner", async () => {
+		const planned: Record<string, unknown>[] = [];
+		const registry = buildRegistry({
+			id: "approve_plan",
+			label: "Approve plan",
+			form: {
+				id: "settings",
+				title: "Settings",
+				fields: [
+					{ id: "limit", label: "Limit", kind: "number", required: true },
+					{ id: "count", label: "Count", kind: "number" },
+				],
+			},
+			plan: async (input, ctx) => {
+				planned.push(input);
+				await ctx.transition({ turnId: "implement", trigger: "plan_approved" });
+			},
+		});
+		const preflight = (actionInput: Record<string, unknown>) =>
+			preflightScheduledActionRequest({
+				processGraphs,
+				processActionRegistry: registry,
+				process: createPlanReviewProcess(),
+				projects: [],
+				turnRecords: { getById: () => null },
+				actionId: "approve_plan",
+				actionInput,
+			});
+		const input = { limit: "0", count: "  ", note: " " };
+		expect((await preflight(input)).ok).toBe(true);
+		expect(input).toEqual({ limit: "0", count: "  ", note: " " });
+		for (const invalid of [
+			{},
+			{ limit: "" },
+			{ limit: " " },
+			{ limit: 1, count: null },
+			{ limit: Number.POSITIVE_INFINITY },
+			{ limit: false },
+		]) {
+			expect(await preflight(invalid)).toMatchObject({ ok: false, code: "invalid_action_input" });
+		}
+		expect(planned).toEqual([{ limit: 0, note: " " }]);
+	});
+
 	it("validates required form fields before scheduling", async () => {
 		const turnRecords = { getById: () => null };
 		let executed = 0;
