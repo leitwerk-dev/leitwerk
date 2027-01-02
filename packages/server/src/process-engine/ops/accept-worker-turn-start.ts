@@ -1,5 +1,6 @@
 import type { WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
 import type { LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
+import { resolveStartRecovery } from "../../turn-recovery.js";
 import { accept, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 
@@ -23,10 +24,17 @@ function receiptMatchesStart(
 function preparedStartMatchesDefinition(
 	prepared: NonNullable<Extract<WorkerBootstrapReceipt, { kind: "llm" }>["preparedStart"]>,
 	definition: LlmTurnDefinition,
+	recoveryFork?: string | null,
 ): boolean {
 	if (prepared.pathType !== definition.branchType || prepared.contextMode !== definition.context) {
 		return false;
 	}
+	if (
+		recoveryFork !== undefined &&
+		(prepared.forkPiEntryId !== recoveryFork ||
+			prepared.startTarget.kind !== (recoveryFork === null ? "root" : "entry"))
+	)
+		return false;
 	switch (prepared.startTarget.kind) {
 		case "current_leaf":
 			return prepared.forkPiEntryId === null || prepared.forkPiEntryId.trim() !== "";
@@ -92,12 +100,19 @@ export const AcceptWorkerTurnStart: OperationSpec<
 			?.turns.get(start.turnId)?.definition;
 		if (definition?.kind !== start.turnType)
 			return reject("turn_start_invalid", "Current process definition rejects this worker start");
+		const recovery = resolveStartRecovery(start, ctx.deps);
+		if (!recovery)
+			return reject("turn_start_invalid", "Recovery requires a matching failed attempt");
 		if (definition.kind === "llm") {
 			if (
 				lease.bootstrapReceipt.kind !== "llm" ||
 				start.state.start.kind !== "llm" ||
 				!lease.bootstrapReceipt.preparedStart ||
-				!preparedStartMatchesDefinition(lease.bootstrapReceipt.preparedStart, definition) ||
+				!preparedStartMatchesDefinition(
+					lease.bootstrapReceipt.preparedStart,
+					definition,
+					recovery.fork,
+				) ||
 				lease.bootstrapReceipt.verifiedResourceSnapshotDigest !==
 					start.state.start.piResourceSnapshotDigest ||
 				lease.bootstrapReceipt.resolvedModel.providerId !== start.state.start.model.providerId ||
@@ -109,15 +124,12 @@ export const AcceptWorkerTurnStart: OperationSpec<
 				);
 		} else if (lease.bootstrapReceipt.kind !== "automatic")
 			return reject("worker_receipt_invalid", "Automatic start requires an automatic receipt");
-		const parent = start.recoveryTurnRecordId
-			? ctx.deps.turnRecords.getById(start.recoveryTurnRecordId)
-			: null;
 		const prepared =
 			lease.bootstrapReceipt.kind === "llm" ? lease.bootstrapReceipt.preparedStart : null;
 		const { start: preparedStart } = start.state;
 		const acceptedLlmStart = preparedStart.kind === "llm" ? preparedStart : null;
 		const mutation = new Mutation(ctx.process);
-		if (start.startKind === "continue") mutation.updateMetadata(["continuation"]);
+		if (recovery.record) mutation.resetTurnRecovery();
 		mutation.write((tx) => {
 			tx.changeStart({
 				id: start.id,
@@ -135,7 +147,7 @@ export const AcceptWorkerTurnStart: OperationSpec<
 				turnId: start.turnId,
 				turnType: start.turnType,
 				status: "running",
-				attemptNumber: (parent?.attemptNumber ?? 0) + 1,
+				attemptNumber: (recovery.record?.attemptNumber ?? 0) + 1,
 				parentTurnRecordId: start.recoveryTurnRecordId,
 				pathType: prepared?.pathType ?? "primary",
 				forkPiEntryId: prepared?.forkPiEntryId ?? null,

@@ -41,7 +41,13 @@ sequenceDiagram
     I->>W: worker.turn_terminal_recorded
 ```
 
-Before acceptance, LLM bootstrap may inspect the retained session tree to produce `preparedStart` without prompting Pi or mutating the tree. After acceptance, `worker.turn_start_accepted` is sent once the durable commit and lock release complete, and execution uses that recorded fork provenance. Tree snapshot upload must succeed before `worker.turn_outcome` / `worker.turn_failed`; upload failures become infrastructure failures. The server rejects [mismatched terminal reports](server-worker-lifecycle.md) without changing the current attempt. Recording errors for a matching report become infrastructure failures and preserve any produced result entry and continuation metadata for Continue and Retry. Session-global Pi events and unknown SDK events are stored as `worker.trace`, not turn-local `pi.*` activity.
+Before acceptance, LLM bootstrap may inspect the retained session tree to produce `preparedStart` without prompting Pi or mutating the tree. The server verifies the worker’s receipt against the reservation. Acceptance creates the attempt. The server sends `worker.turn_start_accepted` after the durable commit and lock release. Replaying the acknowledgement keeps that attempt.
+
+The current `TurnStartRecord` owns the recovery instructions. Retry starts at the failed attempt’s recorded fork, including a root fork when the entry ID is null. Continue uses the saved entry, prompt and primary leaf on its reservation. Startup retry carries the same instructions forward. A newly selected turn uses its own context policy. The process’s failure metadata tells clients whether they can offer Continue.
+
+A replacement worker reuses the accepting lease’s tree plan. Before the prompt exists, the worker can position the tree at the recorded fork. Once the prompt exists, the worker checks its start ID, purpose, content and ancestry and resumes from the retained leaf. It preserves any later inputs and tool results.
+
+Tree snapshot upload must succeed before `worker.turn_outcome` or `worker.turn_failed`. Upload failures become infrastructure failures. The server rejects [mismatched terminal reports](server-worker-lifecycle.md) without changing the current attempt. Recording errors for a matching report become infrastructure failures and preserve any produced result entry and continuation eligibility. Session-global Pi events and unknown SDK events are stored as `worker.trace`.
 
 ## Preparation phase
 
@@ -51,7 +57,8 @@ Before allocation, the server applies model requirements and resolves the profil
 
 After acceptance, the worker runs the turn’s optional deterministic `prepare(ctx)` before evaluating `prompt`. Preparation can call authorized integration tools, read `ctx.scopedSettings`, report progress, and send diagnostics to `worker.trace`. The worker sends its bounded, non-secret JSON result as `turn.prepared`. A prompt callback receives it as `ctx.prepared`.
 
-- The server stores the first valid checkpoint per attempt. A replacement worker reuses the current attempt’s checkpoint. Continue reuses the failed attempt’s checkpoint. Retry and recovery without a checkpoint run preparation again.
+- The server stores the first valid checkpoint per attempt. A JSON `null` is a valid checkpoint. If a Continue attempt has no checkpoint of its own, the server follows consecutive failed Continue parents until it finds one. Each link must match the instance, turn, mapped item and accepted attempt. Missing links and cycles fail recovery.
+- Worker dispatch, outcome handlers and mapped item yields use the same checkpoint. A replacement worker reuses it with the original source record ID. No worker repeats preparation or emits a new `turn.prepared` for inherited data. Retry, ordinary selection and recovery without a checkpoint run preparation again.
 - Preparation failures park the owning turn in `error` without prompting Pi.
 - With `askQuestions: true`, the optional `resolveAskQuestions(ctx)` predicate runs after preparation. Returning `false` hides `ask_questions` and its prompt guidance.
 - `executionPurpose` exposes declared non-secret settings through `ctx.scopedSettings`. The system prompt stays unchanged.

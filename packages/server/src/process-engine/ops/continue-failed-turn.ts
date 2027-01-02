@@ -1,18 +1,13 @@
 import {
-	CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY,
-	CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY,
-	CONTINUE_PROMPT_METADATA_KEY,
-	CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY,
-	inferTerminalRecordingFailedTurnRecoveryContext,
 	normalizeContinuePrompt,
 	parseSemanticEntryRefsFromStateJsonLenient,
-	readFailedTurnRecoveryContext,
 	SYSTEM_ACTOR,
 	toErrorMessage,
 } from "@leitwerk-dev/domain";
 import { createTurnContinuationIndex } from "@leitwerk-dev/protocol";
 import type { ReadonlyPiSessionTree } from "../../pi-session-tree.js";
 import { isTurnAvailableForProcessGraph } from "../../process-graph.js";
+import { failedTurnRecovery, matchesAcceptedAttempt } from "../../turn-recovery.js";
 import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { reserveRecoveryStart } from "../transitions.js";
@@ -42,18 +37,20 @@ export const ContinueFailedTurn: OperationSpec<ContinueFailedTurnInput> = {
 			return reject("stale_turn_record", "Only the current failed turn record can be continued");
 		}
 		const failedRun = deps.turnRecords.getById(input.turnRecordId);
-		if (failedRun?.status !== "failed") {
+		if (
+			failedRun?.status !== "failed" ||
+			acceptedStart.instanceId !== process.id ||
+			!matchesAcceptedAttempt(acceptedStart, failedRun)
+		) {
 			return reject("retry_target_missing", "No failed turn record is available for continuation");
 		}
 		if (failedRun.turnType !== "llm") {
 			return reject("invalid_transition", "Only failed LLM turns can be continued");
 		}
 
-		const recovery =
-			readFailedTurnRecoveryContext(process.metadata, failedRun.id) ??
-			inferTerminalRecordingFailedTurnRecoveryContext(failedRun);
+		const recovery = failedTurnRecovery(process.metadata, failedRun);
 		if (
-			!recovery ||
+			!recovery.eligible ||
 			!isTurnAvailableForProcessGraph(deps.processGraphs, process.processId, failedRun.turnId)
 		)
 			return reject("invalid_transition", "This failed turn is not continuable");
@@ -96,27 +93,18 @@ export const ContinueFailedTurn: OperationSpec<ContinueFailedTurnInput> = {
 			);
 
 		const continuePrompt =
-			normalizeContinuePrompt(input.options?.prompt) ??
-			normalizeContinuePrompt(userPrompt) ??
-			normalizeContinuePrompt(process.metadata?.[CONTINUE_PROMPT_METADATA_KEY]) ??
-			recovery.suggestedContinuePrompt;
+			normalizeContinuePrompt(input.options?.prompt) ?? recovery.defaultPrompt(userPrompt);
 		const mutation = new Mutation(process);
 		reserveRecoveryStart(mutation, failedRun, acceptedStart, {
 			startKind: "continue",
 			turnType: "llm",
 			continuation: {
 				continueFromPiEntryId,
-				continuePrompt: continuePrompt ?? "",
+				continuePrompt,
 				savedPrimaryLeafEntryId,
 			},
 		});
-		mutation.updateMetadata(["retry"], (metadata) => {
-			metadata[CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY] = failedRun.id;
-			metadata[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY] = continueFromPiEntryId;
-			metadata[CONTINUE_PROMPT_METADATA_KEY] = continuePrompt;
-			if (restoreLeaf) metadata[CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY] = restoreLeaf;
-			else delete metadata[CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY];
-		});
+		mutation.resetTurnRecovery();
 		mutation.event(
 			{
 				eventType: "continue_scheduled",

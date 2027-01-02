@@ -12,7 +12,10 @@ import type {
 	TurnStartRecord,
 	WorkerBootstrapReceipt,
 } from "@leitwerk-dev/domain";
-import type { ConfigSnapshot } from "@leitwerk-dev/protocol/config-snapshot";
+import type {
+	WorkerPiConfig,
+	WorkerRuntimeConfigSnapshot,
+} from "@leitwerk-dev/protocol/config-snapshot";
 import type { InferOutput } from "valibot";
 import type { dockerRegistryCredentialSchema } from "./docker-config.js";
 import { IPC_PROTOCOL_VERSION, type IpcEnvelope } from "./ipc-codec.js";
@@ -111,7 +114,7 @@ export interface AutomaticWorkerStartBootstrap {
 }
 
 /** @internal */
-export type WorkerRuntimeSettingsSnapshot = ConfigSnapshot["workers"];
+export type WorkerRuntimeSettingsSnapshot = WorkerRuntimeConfigSnapshot;
 
 /** @internal */
 export interface DevelopmentToolsStartConfig {
@@ -144,6 +147,8 @@ interface WorkerStartPayloadBase extends WorkerRuntimeContextSnapshot {
 	workerLeaseId: string;
 	/** @internal */
 	turnStart: TurnStartRecord;
+	/** Fork of the failed attempt on an unaccepted Retry. An explicit null means tree root. @internal */
+	retryForkPiEntryId?: string | null;
 	/**
 	 * The immutable pre-acceptance tree plan from the lease that first accepted
 	 * this start. It is supplied only when a replacement resumes a running turn.
@@ -192,7 +197,7 @@ export type WorkerStartPayload =
 			/** @internal */
 			bootstrap: LlmWorkerStartBootstrap;
 			/** @internal */
-			configSnapshot: ConfigSnapshot;
+			workerPiConfig: WorkerPiConfig;
 	  })
 	| (WorkerStartPayloadBase & {
 			/** @internal */

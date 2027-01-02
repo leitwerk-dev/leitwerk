@@ -14,6 +14,7 @@ import {
 import {
 	applyOutcomeContract,
 	type MappedLlmTurnSpec,
+	type MappedTurnIteration,
 	resolveOutcomeContract,
 	SafeOutcomePlanningError,
 	stripNullOptionalOutcomeParameters,
@@ -22,6 +23,7 @@ import {
 import { validateTurnOutcome } from "../../domain-logic/outcome-tools.js";
 import { findOutcomeTransition } from "../../domain-logic/process-state-machine.js";
 import { captureLeafOutcomeSnapshot } from "../../leaf-outcome-snapshot-capture.js";
+import { currentMappedIteration } from "../../mapped-iteration.js";
 import type { ProcessActionRegistry } from "../../process-action-registry.js";
 import {
 	deriveTurnOutcomeProductRefPatch,
@@ -31,6 +33,7 @@ import {
 	deriveTurnOutcomeSemanticEntryRefPatch,
 	mergeSemanticEntryRefPatchIntoStateJson,
 } from "../../semantic-entry-ref-state.js";
+import { resolveTurnPreparation } from "../../turn-preparation.js";
 import {
 	accept,
 	admitTerminalReport,
@@ -38,7 +41,7 @@ import {
 	type RejectedDecision,
 	reject,
 } from "../decision.js";
-import { applyMappedItemOutcome, mappedIteration } from "../mapped-turns.js";
+import { applyMappedItemOutcome } from "../mapped-turns.js";
 import { createDeferredExtensionEvent, Mutation } from "../mutation.js";
 import { createProcessPlan, selectTurn, transitionStartReferences } from "../transitions.js";
 import type { ProcessEngineDeps } from "../types.js";
@@ -50,26 +53,22 @@ export interface TurnOutcomeInput {
 }
 
 function resolveDefinition(
-	deps: ProcessEngineDeps,
 	registry: ProcessActionRegistry,
 	process: ProcessInstance,
 	start: TurnStartRecord,
-	turnId: string,
+	iteration: MappedTurnIteration | undefined,
 ) {
-	const definition = registry.getTurnDefinition(process.processId, turnId);
+	const definition = registry.getTurnDefinition(process.processId, start.turnId);
 	if (definition?.kind !== "llm") return definition;
 	// Validate against exactly the tools the worker saw. Older accepted starts
 	// can lack a frozen contract and need the same mapped item as at preparation.
 	const accepted = start.state.kind === "accepted" ? start.state.start : undefined;
 	if (accepted?.kind === "llm" && accepted.outcomeContract)
 		return applyOutcomeContract(definition, accepted.outcomeContract);
-	const ref = start.iteration;
-	const item = ref ? deps.mappedRuns?.getItem(ref.runId, ref.itemIndex) : undefined;
-	const run = ref ? deps.mappedRuns?.getById(ref.runId) : undefined;
 	const snapshot = resolveOutcomeContract(
 		definition,
 		registry.resolveContextData(process.processId, process),
-		item && run ? mappedIteration(run.id, run.itemCount, item) : undefined,
+		iteration,
 	);
 	return applyOutcomeContract(definition, snapshot);
 }
@@ -138,6 +137,7 @@ async function applyOutcome(
 	projects: readonly ProcessProject[],
 	payload: TurnOutcomePayload,
 	start: TurnStartRecord,
+	iteration: MappedTurnIteration | undefined,
 	spec?: MappedLlmTurnSpec,
 ): Promise<RejectedDecision | undefined> {
 	const { turnRecordId, turnId, outcome, params } = payload;
@@ -149,13 +149,7 @@ async function applyOutcome(
 	});
 	if (payload.state !== undefined) mutation.patch.stateJson = JSON.stringify(payload.state);
 	const { process } = mutation;
-	const preparation = deps.events
-		.listByInstanceTurnRecordEventTypes(process.id, turnRecordId, ["turn.prepared"])
-		.at(-1)?.data;
-	const prepared =
-		preparation && typeof preparation === "object" && "data" in preparation
-			? preparation.data
-			: undefined;
+	const prepared = resolveTurnPreparation(start, deps)?.data;
 	const event = {
 		turnRecordId,
 		turnId,
@@ -173,7 +167,7 @@ async function applyOutcome(
 			mappedRuns,
 			payload,
 			spec,
-			iteration: start.iteration,
+			iteration,
 			prepared,
 		});
 		if (failure) return failure;
@@ -365,8 +359,15 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 		mutation.patch.currentExecution = null;
 		if (process.lifecycleStatus === "error") mutation.patch.lifecycleStatus = "active";
 		let definition: TurnDefinition | undefined;
+		let iteration: MappedTurnIteration | undefined;
 		try {
-			definition = resolveDefinition(deps, registry, mutation.process, start, turnId);
+			iteration = currentMappedIteration(start, deps.mappedRuns);
+			if (start.iteration && !iteration)
+				return reject(
+					"stale_mapped_item",
+					`Mapped item '${start.iteration.itemKey}' is no longer the current item of '${turnId}'`,
+				);
+			definition = resolveDefinition(registry, mutation.process, start, iteration);
 		} catch (error) {
 			return reject(
 				"invalid_outcome_contract",
@@ -409,6 +410,7 @@ export const TurnOutcome: OperationSpec<TurnOutcomeInput> = {
 			projects,
 			payload,
 			start,
+			iteration,
 			definition?.kind === "llm" ? definition.forEach : undefined,
 		);
 		if (failure) return failure;

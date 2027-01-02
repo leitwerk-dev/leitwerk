@@ -21,7 +21,6 @@ import {
 	type PiTreePlanningOptions,
 } from "../pi-adapter.js";
 import { createCanonicalPiResourceBundle, sha256Digest } from "../pi-resource-bundle.js";
-import { createTestConfigSnapshot } from "../test-helpers/config-snapshot.js";
 import { workerProcess } from "../test-helpers/worker-process.js";
 import type { RunRootGitOps } from "../workspace/run-root.js";
 import { nodeWorkerRuntimeScheduler } from "./adapters.js";
@@ -198,24 +197,13 @@ describe("bootstrapWorkerRuntime", () => {
 				},
 			],
 		};
-		const configSnapshot = createTestConfigSnapshot();
-		configSnapshot.pi.agent_dir = path.join(root, "agent-root");
-		configSnapshot.pi.default_model_profile = model.profileId;
-		configSnapshot.pi.model_profiles = [
-			{
-				id: model.profileId,
-				provider: model.providerId,
-				model_id: model.modelId,
-				thinking_level: model.thinkingLevel,
-			},
-		];
 		const bootstrapped = await bootstrapWorkerRuntime({
 			instanceId: processSnapshot.id,
 			payload: {
 				processSnapshot,
 				projectSnapshots: [],
 				pendingInputs: [],
-				configSnapshot,
+				workerPiConfig: { agentDir: path.join(root, "agent-root") },
 				workerLeaseId: "lease-1",
 				turnStart: {
 					id: "start-1",
@@ -277,11 +265,10 @@ describe("bootstrapWorkerRuntime", () => {
 			openai: { type: "api_key", key: "sk-test" },
 		});
 		expect(lstatSync(authPath).mode & 0o777).toBe(0o600);
-		expect(bootstrapped.startPayload).toMatchObject({
-			bootstrap: {
-				credential: { providerId: "openai", revision: 1, values: {} },
-			},
-		});
+		expect(JSON.stringify(bootstrapped)).not.toContain("sk-test");
+		expect(JSON.stringify(bootstrapped)).not.toContain(
+			Buffer.from(bundle.bytes).toString("base64"),
+		);
 		expect(bootstrapped.readyPayload.receipt).toMatchObject({
 			readyAt: bootstrapNow,
 			credentialRevision: 1,
@@ -294,11 +281,8 @@ describe("bootstrapWorkerRuntime", () => {
 				forkPiEntryId: null,
 			},
 		});
-		await activatePreparedStart({
-			instanceId: processSnapshot.id,
-			piFactory,
-			activation: bootstrapped,
-		});
+		const { piHandle } = await activatePreparedStart(bootstrapped.activation);
+		await piHandle?.close();
 		expect(piFactory.options[0]).toMatchObject({
 			workspaceRoot,
 			sessionCwd: sessionTarget,
@@ -378,17 +362,6 @@ describe("bootstrapWorkerRuntime", () => {
 			thinkingLevel: "low",
 		};
 		const bundle = managedBundle(model);
-		const configSnapshot = createTestConfigSnapshot();
-		configSnapshot.pi.agent_dir = path.join(root, "agent-root");
-		configSnapshot.pi.default_model_profile = model.profileId;
-		configSnapshot.pi.model_profiles = [
-			{
-				id: model.profileId,
-				provider: model.providerId,
-				model_id: model.modelId,
-				thinking_level: model.thinkingLevel,
-			},
-		];
 		const piFactory = new CapturingPiTreeHandleFactory();
 		const prepareDevelopmentTools = vi.fn(() => {
 			throw new Error("opted-out process must not prepare development tools");
@@ -400,7 +373,7 @@ describe("bootstrapWorkerRuntime", () => {
 				processSnapshot,
 				projectSnapshots: [],
 				pendingInputs: [],
-				configSnapshot,
+				workerPiConfig: { agentDir: path.join(root, "agent-root") },
 				workerLeaseId: "lease-root-review",
 				turnStart: {
 					id: "start-root-review",

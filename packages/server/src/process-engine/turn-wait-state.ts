@@ -48,7 +48,7 @@ export function turnWaitPredicate(
 }
 
 export function writeTurnWait(mutation: Mutation, wait: PendingTurnWait | null): void {
-	mutation.updateMetadata([], (metadata) => {
+	mutation.updateMetadata((metadata) => {
 		if (wait) metadata[KEY] = wait;
 		else delete metadata[KEY];
 	});

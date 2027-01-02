@@ -1,9 +1,4 @@
-import {
-	CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY,
-	CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY,
-	CONTINUE_PROMPT_METADATA_KEY,
-	FAILED_TURN_RECOVERY_METADATA_KEY,
-} from "@leitwerk-dev/domain";
+import { FAILED_TURN_RECOVERY_METADATA_KEY } from "@leitwerk-dev/domain";
 import { humanTurn } from "@leitwerk-dev/process-sdk";
 import { describe, expect, it } from "vitest";
 import { buildProcessActionRegistry } from "../../process-action-registry.js";
@@ -262,9 +257,9 @@ describe("errorActions execution", () => {
 					strategy: "continue",
 					failureCode: "outcome_rejected",
 				},
-				[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY]: "entry_1",
-				[CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY]: "trn_1",
-				[CONTINUE_PROMPT_METADATA_KEY]: "Retry",
+				continueFromPiEntryId: "entry_1",
+				continueFromTurnRecordId: "trn_1",
+				continuePrompt: "Retry",
 				retryForkPiEntryId: "entry_0",
 				retryFromTurnRecordId: "trn_0",
 			},

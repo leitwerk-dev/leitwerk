@@ -4,6 +4,7 @@ import {
 	type PreparedTurnStart,
 	type ProcessTurnRecordPathType,
 	type ProcessTurnType,
+	type TurnStartContinuation,
 	type WorkerErrorClass,
 } from "@leitwerk-dev/domain";
 import type { LlmTurnDefinition, WorkerProcessContext } from "@leitwerk-dev/process-sdk";
@@ -42,7 +43,6 @@ import {
 	positionHandleForTurn,
 	resolveAcceptedTurnTreePlan,
 	resolveRootEntryIdFromHandle,
-	resolveTurnContinuationState,
 	restoreHandleAfterTurn,
 } from "../turn-tree-planning.js";
 import type { TurnTerminal } from "../worker-ipc-reporter.js";
@@ -111,6 +111,8 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 	turnId: string;
 	turnRecordId: string;
 	turnStartRecordId: string;
+	replacement: boolean;
+	continuation: TurnStartContinuation | null;
 	preparedTurnStart: PreparedTurnStart;
 	preTurnTargetedInputs?: readonly PreTurnTargetedInput[];
 	scheduler: WorkerRuntimeScheduler;
@@ -131,34 +133,39 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 	const rootEntryId = resolveRootEntryIdFromHandle(activePiHandle);
 	const pathType: ProcessTurnRecordPathType = input.turnDef.branchType;
 	const preTurnTargetedInputs = input.preTurnTargetedInputs ?? [];
-	const continuationState = resolveTurnContinuationState({
-		process: input.ctx.process,
-		turnId,
-		state: input.ctx.state,
-	});
+	const { continuation } = input;
 	const currentLeafIdBeforePlan = activePiHandle.getLeafId();
-	const kickoff = { kind: "turn_prompt", startRecordId, purpose: "kickoff" } as const;
+	const promptIdentity = {
+		kind: "turn_prompt",
+		startRecordId,
+		purpose: continuation ? "continue" : "kickoff",
+	} as const;
 	const compaction = { kind: "turn_compaction", startRecordId } as const;
-	const acceptedStartKickoff = findIdentifiedPrompt(activePiHandle, kickoff);
-	const hasActiveTurnResume =
-		!continuationState &&
-		acceptedStartKickoff !== null &&
-		activePiHandle.isResumed &&
-		currentLeafIdBeforePlan !== null;
+	const targetedFollowUp =
+		!continuation &&
+		preTurnTargetedInputs.length > 0 &&
+		preTurnTargetedInputs.every((item) => item.source === "action_prompt");
+	const retainedPrompt = findIdentifiedPrompt(
+		activePiHandle,
+		targetedFollowUp
+			? {
+					kind: "process_input",
+					processInputId: preTurnTargetedInputs[preTurnTargetedInputs.length - 1].inputId,
+				}
+			: promptIdentity,
+	);
+	const hasActiveTurnResume = retainedPrompt !== null;
 	const semanticEntryRefs = readProcessSemanticEntryRefs(input.ctx.state);
 	const treePlan = resolveAcceptedTurnTreePlan({
 		preparedStart: input.preparedTurnStart,
 		turnDef: input.turnDef,
 		piHandle: activePiHandle,
+		replacement: input.replacement,
 		hasActiveTurnResume,
-		continuationState,
+		continuation,
 		semanticEntryRefs,
 		currentLeafIdBeforePlan,
 	});
-	const targetedFollowUp =
-		!continuationState &&
-		preTurnTargetedInputs.length > 0 &&
-		preTurnTargetedInputs.every((item) => item.source === "action_prompt");
 	const validateOutcome = input.turnDef.validateOutcome?.bind(input.turnDef);
 	const toolSession = createTurnOutcomeToolSession({
 		turnId,
@@ -241,7 +248,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 	};
 	const runOnBranch = async (): Promise<WorkerTurnOutcomePayload> => {
 		let promptText: string | null = null;
-		if (!continuationState && !targetedFollowUp) {
+		if (!continuation && !targetedFollowUp) {
 			try {
 				promptText = await input.turnDef.prompt({ ...input.ctx, prepared: input.prepared });
 			} catch (error: unknown) {
@@ -266,7 +273,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 				`Turn '${turnId}' failed to position the instance tree`,
 			);
 		}
-		if (!continuationState && input.turnDef.context === "compacted") {
+		if (!continuation && input.turnDef.context === "compacted") {
 			try {
 				const expectedParentId = hasActiveTurnResume
 					? input.preparedTurnStart.forkPiEntryId
@@ -278,6 +285,7 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 					allowDescendantParent:
 						hasActiveTurnResume && input.preparedTurnStart.startTarget.kind === "current_leaf",
 					requireOnCurrentBranch: hasActiveTurnResume,
+					requireExisting: hasActiveTurnResume,
 					reuseWithoutBranching: hasActiveTurnResume,
 				});
 				trace({
@@ -305,7 +313,9 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 				startTarget: input.preparedTurnStart.startTarget,
 				semanticEntryRefs,
 				productRefs,
-				currentLeafId: prePositionLeafId,
+				currentLeafId: hasActiveTurnResume
+					? input.preparedTurnStart.forkPiEntryId
+					: prePositionLeafId,
 				rootEntryId,
 				entryExists: (entryId) => activePiHandle.getEntry(entryId) !== undefined,
 			});
@@ -341,31 +351,31 @@ export async function executeLlmTurn<TOutcome extends string>(input: {
 			}
 		}
 		let initialPromptPlan: LogicalTurnPromptPlan;
-		if (continuationState) {
+		const content = continuation?.continuePrompt ?? toolSession.addPromptSuffix(promptText ?? "");
+		if (hasActiveTurnResume) {
+			if (!targetedFollowUp)
+				validateIdentifiedPrompt({
+					piHandle: activePiHandle,
+					identity: promptIdentity,
+					content,
+					expectedParentId:
+						!continuation && input.turnDef.context === "compacted"
+							? (findIdentifiedPrompt(activePiHandle, compaction)?.id ?? null)
+							: input.preparedTurnStart.forkPiEntryId,
+					allowDescendantParent: !continuation || preTurnTargetedInputs.length > 0,
+					requireOnCurrentBranch: true,
+				});
+			// Pi requires a user message after an assistant reply. Reuse an existing
+			// prompt, tool result or user input as-is without rewinding the branch.
+			const leaf = currentLeafIdBeforePlan && activePiHandle.getEntry(currentLeafIdBeforePlan);
 			initialPromptPlan = {
-				continueUserPrompt: continuationState.continuePrompt ?? DEFAULT_CONTINUE_PROMPT,
-				identifiedPrompt: { ...kickoff, purpose: "continue" },
+				continueUserPrompt:
+					leaf && leaf.message?.role === "assistant" ? DEFAULT_CONTINUE_PROMPT : null,
 			};
 		} else if (targetedFollowUp) {
 			initialPromptPlan = { continueUserPrompt: null };
 		} else {
-			const content = toolSession.addPromptSuffix(promptText ?? "");
-			if (hasActiveTurnResume) {
-				validateIdentifiedPrompt({
-					piHandle: activePiHandle,
-					identity: kickoff,
-					content,
-					expectedParentId:
-						input.turnDef.context === "compacted"
-							? (findIdentifiedPrompt(activePiHandle, compaction)?.id ?? null)
-							: input.preparedTurnStart.forkPiEntryId,
-					allowDescendantParent: true,
-					requireOnCurrentBranch: true,
-				});
-				initialPromptPlan = { continueUserPrompt: DEFAULT_CONTINUE_PROMPT };
-			} else {
-				initialPromptPlan = { continueUserPrompt: content, identifiedPrompt: kickoff };
-			}
+			initialPromptPlan = { continueUserPrompt: content, identifiedPrompt: promptIdentity };
 		}
 
 		const executeLogicalPromptPlan = (

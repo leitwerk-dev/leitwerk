@@ -32,6 +32,25 @@ describe("ensureIdentifiedPrompt", () => {
 		expect(piHandle.getTree()).toHaveLength(1);
 	});
 
+	it("does not mistake the same start's Continue prompt for a missing kickoff", async () => {
+		const piHandle = new StubPiTreeHandle({ treeFile: "identified-prompt-purpose" });
+		const identity = {
+			kind: "turn_prompt",
+			startRecordId: "start-1",
+			purpose: "continue",
+		} as const;
+		await piHandle.appendCustomMessage({ details: identity, content: "Continue now" });
+		await expect(
+			ensureIdentifiedPrompt({
+				piHandle,
+				identity: { ...identity, purpose: "kickoff" },
+				content: "New prompt",
+				expectedParentId: null,
+			}),
+		).rejects.toThrow("mismatched Leitwerk prompt purpose");
+		expect(piHandle.getBranch()).toHaveLength(1);
+	});
+
 	it("rejects an identity whose existing content differs", async () => {
 		const piHandle = new StubPiTreeHandle({ treeFile: "identified-prompt-mismatch" });
 		const identity = { kind: "process_input" as const, processInputId: "input-1" };

@@ -138,7 +138,7 @@ export function createTestModelPolicy(
 ): {
 	config: LeitwerkConfig;
 	policy: ServerProcessModelPolicy;
-	graph: ReadonlyMap<string, unknown>;
+	graph: ReturnType<typeof createProcessGraphRegistry>;
 	processActionRegistry: { getTurnDefinition: () => ReturnType<typeof createTestLlmTurn> };
 } {
 	const config = getDefaultConfig();

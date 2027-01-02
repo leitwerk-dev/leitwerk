@@ -48,12 +48,7 @@ describe("RetryFailedTurn", () => {
 		expect(result.ok).toBe(true);
 		const current = deps.processes.getById(instanceId);
 		expect(current).toMatchObject({ selectedTurnId: "implement", lifecycleStatus: "active" });
-		expect(current?.metadata).toEqual({
-			externalRef: "JRA-123",
-			...(forkPiEntryId
-				? { retryForkPiEntryId: "pi_pre_impl", retryFromTurnRecordId: failed.id }
-				: {}),
-		});
+		expect(current?.metadata).toEqual({ externalRef: "JRA-123" });
 		if (current?.currentExecution?.kind !== "worker_start") throw new Error("Missing retry start");
 		expect(deps.turnStarts.getById(current.currentExecution.id)).toMatchObject({
 			startKind: "retry",

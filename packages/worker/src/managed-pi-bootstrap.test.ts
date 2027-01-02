@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { VERSION as PI_VERSION } from "@earendil-works/pi-coding-agent";
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { writeManagedPiCredentialFiles } from "./managed-pi-agent-dir.js";
 import {
 	buildManagedPiCredentialFiles,
+	loadManagedPiSettings,
 	readAndValidateManagedPiResourceManifest,
 } from "./managed-pi-bootstrap.js";
 import {
@@ -37,7 +38,12 @@ const start: Extract<ResolvedTurnStart, { kind: "llm" }> = {
 	piSettings: { theme: "dark" },
 };
 
-async function materializeTestBundle(input: { modelId?: string }) {
+async function materializeTestBundle(input: {
+	modelId?: string;
+	workerApiVersion?: string;
+	protocolVersion?: string;
+	piVersion?: string;
+}) {
 	const root = await mkdtemp(path.join(tmpdir(), "managed-pi-bootstrap-test-"));
 	roots.push(root);
 	const targetDir = path.join(root, "agent");
@@ -55,9 +61,9 @@ async function materializeTestBundle(input: { modelId?: string }) {
 		providerWorkerConfig: null,
 		declaredCredentialPaths: ["auth.json"],
 		compatibility: {
-			workerApiVersion: WORKER_API_VERSION,
-			piVersion: PI_VERSION,
-			protocolVersion: IPC_PROTOCOL_VERSION,
+			workerApiVersion: input.workerApiVersion ?? WORKER_API_VERSION,
+			piVersion: input.piVersion ?? PI_VERSION,
+			protocolVersion: input.protocolVersion ?? IPC_PROTOCOL_VERSION,
 		},
 		provenance: immutableFiles.map((file) => ({
 			kind: "generated",
@@ -81,6 +87,75 @@ async function materializeTestBundle(input: { modelId?: string }) {
 }
 
 describe("managed Pi bootstrap validation", () => {
+	it.each([
+		{ timeout: null, maxRetries: null, expectedTimeout: undefined, expectedMax: undefined },
+		{ timeout: "15s", maxRetries: 0, expectedTimeout: 15_000, expectedMax: 0 },
+	])("reads captured legacy retry policy without modifying the verified file %j", async ({
+		timeout,
+		maxRetries,
+		expectedTimeout,
+		expectedMax,
+	}) => {
+		const root = await mkdtemp(path.join(tmpdir(), "managed-pi-settings-"));
+		roots.push(root);
+		const file = path.join(root, "settings.json");
+		const bytes = JSON.stringify({
+			retry: {
+				enabled: false,
+				maxRetries: 2,
+				baseDelay: "5s",
+				provider: { timeout, maxRetries, maxRetryDelay: "30s" },
+			},
+		});
+		await writeFile(file, bytes);
+		const settings = await loadManagedPiSettings(root, root);
+		expect(settings.getRetrySettings()).toMatchObject({
+			enabled: false,
+			maxRetries: 2,
+			baseDelayMs: 5_000,
+		});
+		expect(settings.getProviderRetrySettings()).toEqual({
+			timeoutMs: expectedTimeout,
+			maxRetries: expectedMax,
+			maxRetryDelayMs: 30_000,
+		});
+		expect(await readFile(file, "utf8")).toBe(bytes);
+	});
+
+	it("continues an immutable snapshot from the previous worker with the same Pi runtime", async () => {
+		const { targetDir, bundle } = await materializeTestBundle({
+			workerApiVersion: "2026-09-16",
+			protocolVersion: "leitwerk/worker-ipc/v1",
+		});
+		await expect(
+			readAndValidateManagedPiResourceManifest({
+				agentDir: targetDir,
+				resourceDigest: bundle.digest,
+				start,
+			}),
+		).resolves.toMatchObject({ model: start.model });
+	});
+
+	it.each([
+		{ workerApiVersion: "2026-09-16" },
+		{ protocolVersion: "leitwerk/worker-ipc/v1" },
+		{ workerApiVersion: "unknown" },
+		{
+			workerApiVersion: "2026-09-16",
+			protocolVersion: "leitwerk/worker-ipc/v1",
+			piVersion: "other",
+		},
+	])("rejects incompatible resource producer %j", async (compatibility) => {
+		const { targetDir, bundle } = await materializeTestBundle(compatibility);
+		await expect(
+			readAndValidateManagedPiResourceManifest({
+				agentDir: targetDir,
+				resourceDigest: bundle.digest,
+				start,
+			}),
+		).rejects.toThrow("Invalid managed Pi resource snapshot");
+	});
+
 	it("validates the generated manifest and projects OpenAI into standard auth.json", async () => {
 		const { targetDir, bundle } = await materializeTestBundle({});
 		const manifest = await readAndValidateManagedPiResourceManifest({

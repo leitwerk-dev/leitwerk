@@ -6,6 +6,7 @@ import type {
 	ProcessInstance,
 	ProcessProject,
 	ProcessSemanticEntryRefKey,
+	TurnStartContinuation,
 } from "@leitwerk-dev/domain";
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import type { AutomaticTurnDefinition, LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
@@ -24,6 +25,7 @@ import {
 	activatePreparedStart,
 	type BootstrapWorkerRuntimeResult,
 	bootstrapWorkerRuntime,
+	type PreparedStartActivation,
 } from "./bootstrap.js";
 import type { WorkerRuntimeSettings } from "./settings.js";
 
@@ -60,6 +62,7 @@ export interface PreparedLlmSession extends PreparedSessionBase {
 	kind: "llm";
 	definition: LlmTurnDefinition;
 	preparedTurnStart: PreparedTurnStart;
+	continuation: TurnStartContinuation | null;
 	piAvailable: boolean;
 }
 
@@ -78,13 +81,13 @@ export interface WorkerBootstrapCompletion {
 }
 
 function prepareSession(
+	payload: WorkerStartPayload,
 	bootstrapped: BootstrapWorkerRuntimeResult,
 	settings: WorkerRuntimeSettings,
 ): PreparedWorkerSession {
-	const payload = bootstrapped.startPayload;
+	const { processSnapshot } = bootstrapped.activation;
 	const process = bootstrapped.resolvedWorkerProcess;
-	if (!process)
-		throw new Error(`Worker process '${bootstrapped.processSnapshot.processId}' is unavailable`);
+	if (!process) throw new Error(`Worker process '${processSnapshot.processId}' is unavailable`);
 	const selectedTurnId = payload.turnStart.turnId;
 	const definition = process.turns.get(selectedTurnId)?.definition;
 	if (definition?.kind !== "automatic" && definition?.kind !== "llm")
@@ -93,9 +96,12 @@ function prepareSession(
 	if (turnStartState.kind !== "starting" && turnStartState.kind !== "accepted") {
 		throw new Error(`Worker start '${payload.turnStart.id}' has no prepared turn`);
 	}
-	const preparedKind =
-		turnStartState.kind === "starting" ? turnStartState.start.kind : payload.turnStart.turnType;
-	if (definition.kind !== preparedKind) {
+	const preparedKind = turnStartState.start.kind;
+	if (
+		definition.kind !== preparedKind ||
+		payload.turnStart.turnType !== preparedKind ||
+		payload.bootstrap.kind !== preparedKind
+	) {
 		throw new Error(
 			`Prepared ${preparedKind} start does not match selected ${definition.kind} turn`,
 		);
@@ -103,7 +109,7 @@ function prepareSession(
 	const base = {
 		outcomeContract:
 			turnStartState.start?.kind === "llm" ? turnStartState.start.outcomeContract : undefined,
-		processSnapshot: bootstrapped.processSnapshot,
+		processSnapshot,
 		projectSnapshots: bootstrapped.projectSnapshots,
 		params: process.params,
 		state: process.state,
@@ -138,6 +144,7 @@ function prepareSession(
 		kind: "llm",
 		definition,
 		preparedTurnStart,
+		continuation: payload.turnStart.continuation,
 		piAvailable: false,
 	};
 }
@@ -163,7 +170,7 @@ export class WorkerLiveResources {
 	#dockerCredentials = new DockerRegistryCredentials();
 	#activeTurnAbort: AbortController | null = null;
 	#toolPreparationAbort: AbortController | null = null;
-	#provisional = new Map<string, BootstrapWorkerRuntimeResult>();
+	#provisional: PreparedStartActivation | null = null;
 
 	constructor(private readonly deps: WorkerLiveResourcesDeps) {}
 
@@ -180,14 +187,21 @@ export class WorkerLiveResources {
 			!id?.trim() ||
 			!turnId?.trim() ||
 			!proposedTurnRecordId?.trim() ||
+			payload.turnStart.instanceId !== this.deps.instanceId ||
+			(payload.processSnapshot.currentExecution &&
+				payload.processSnapshot.currentExecution.id !== id) ||
 			payload.processSnapshot.selectedTurnId !== turnId ||
 			(state.kind === "accepted" && state.turnRecordId !== proposedTurnRecordId)
 		)
 			throw new Error("Worker start does not identify the selected turn and its reserved record");
+		if (this.#provisional || this.#piHandle || this.#toolPreparationAbort) {
+			throw new Error("Worker already owns a prepared or active session");
+		}
 		const toolPreparationAbort = new AbortController();
 		this.#toolPreparationAbort = toolPreparationAbort;
+		let bootstrapped: BootstrapWorkerRuntimeResult | undefined;
 		try {
-			const bootstrapped = await bootstrapWorkerRuntime({
+			bootstrapped = await bootstrapWorkerRuntime({
 				instanceId: this.deps.instanceId,
 				payload,
 				piFactory: this.deps.piFactory,
@@ -207,8 +221,8 @@ export class WorkerLiveResources {
 				onToolDiagnosticTrace: this.deps.diagnosticTrace,
 				resolveWorkerProcess: this.deps.resolveWorkerProcess,
 			});
-			const session = prepareSession(bootstrapped, settings);
-			this.#provisional.set(session.startRecordId, bootstrapped);
+			const session = prepareSession(payload, bootstrapped, settings);
+			this.#provisional = bootstrapped.activation;
 			return {
 				session,
 				pendingInputs: bootstrapped.pendingInputs,
@@ -220,6 +234,7 @@ export class WorkerLiveResources {
 			};
 		} catch (error) {
 			this.#dockerCredentials.dispose();
+			await bootstrapped?.activation.preparedPi?.dispose();
 			throw error;
 		} finally {
 			if (this.#toolPreparationAbort === toolPreparationAbort) this.#toolPreparationAbort = null;
@@ -230,14 +245,15 @@ export class WorkerLiveResources {
 		if (session.startRecordId !== startRecordId || session.proposedTurnRecordId !== turnRecordId) {
 			throw new Error("Accepted turn record id does not match the prepared worker start");
 		}
-		const activation = this.#provisional.get(startRecordId);
-		if (!activation) throw new Error("Prepared worker start activation is unavailable");
-		this.#provisional.delete(startRecordId);
-		const activated = await activatePreparedStart({
-			instanceId: this.deps.instanceId,
-			piFactory: this.deps.piFactory,
-			activation,
-		});
+		const activation = this.#provisional;
+		if (
+			activation?.turnStart.id !== startRecordId ||
+			activation.turnStart.proposedTurnRecordId !== turnRecordId
+		) {
+			throw new Error("Prepared worker start activation is unavailable");
+		}
+		this.#provisional = null;
+		const activated = await activatePreparedStart(activation);
 		this.#piHandle = activated.piHandle;
 		return { diagnostics: activated.diagnostics };
 	}
@@ -304,10 +320,16 @@ export class WorkerLiveResources {
 
 	async cleanup(): Promise<void> {
 		this.#dockerCredentials.dispose();
-		this.#provisional.clear();
-		await this.#piHandle?.close();
+		const pending = this.#provisional?.preparedPi;
+		const active = this.#piHandle;
+		this.#provisional = null;
 		this.#piHandle = null;
-		this.deps.gitOps.cleanupRepositoryCredentials?.();
+		try {
+			if (active) await active.close();
+			else await pending?.dispose();
+		} finally {
+			this.deps.gitOps.cleanupRepositoryCredentials?.();
+		}
 	}
 }
 

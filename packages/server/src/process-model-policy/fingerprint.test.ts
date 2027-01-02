@@ -4,6 +4,7 @@ import {
 	createTestProcessInstance,
 	createTestTurnStart,
 } from "../test-helpers/process-model-fixtures.js";
+import { createServerProcessModelPolicy } from "./index.js";
 
 describe("server process model policy fingerprint", () => {
 	it("ignores classification metadata, restriction ordering and catalog presentation order", () => {
@@ -42,18 +43,53 @@ describe("server process model policy fingerprint", () => {
 		);
 	});
 
-	it("remains sensitive to nested worker config named availabilityRevision", () => {
+	it("remains sensitive to nested prepared worker config named availabilityRevision", () => {
 		const process = createTestProcessInstance({
 			currentExecution: { kind: "worker_start", id: "s1" },
 			planRevision: 1,
 		});
-		const start = createTestTurnStart();
-		const fingerprint = (availabilityRevision: number) =>
-			createTestModelPolicy({
-				profiles: [
-					{ id: "first", model_id: "one", provider_options: { nested: { availabilityRevision } } },
-				],
-			}).policy.fingerprint({ process, currentStart: start });
+		const { policy } = createTestModelPolicy();
+		const fingerprint = (availabilityRevision: number) => {
+			const start = createTestTurnStart();
+			if (start.state.kind !== "starting" || start.state.start.kind !== "llm")
+				throw new Error("Missing LLM fixture");
+			start.state.start.providerWorkerConfig = {
+				version: 1,
+				value: { nested: { availabilityRevision } },
+			};
+			return policy.fingerprint({ process, currentStart: start });
+		};
 		expect(fingerprint(1)).not.toBe(fingerprint(2));
+	});
+
+	it("only invalidates adoption for inputs that affect this start", () => {
+		const { config, graph, processActionRegistry } = createTestModelPolicy();
+		if (!config.process_configs?.policy) throw new Error("Missing process fixture");
+		const request = { process: createTestProcessInstance(), currentStart: createTestTurnStart() };
+		const fingerprint = () =>
+			createServerProcessModelPolicy({
+				config,
+				processGraphs: graph,
+				processActionRegistry,
+			}).fingerprint(request);
+		const original = fingerprint();
+		config.workers.log_worker_events_to_stdout = !config.workers.log_worker_events_to_stdout;
+		config.pi.retry.max_retries++;
+		config.pi.model_profiles[0].thinking_level = "high";
+		config.pi.model_profiles[0].provider_options = { region: "other" };
+		config.pi.model_profiles[1].model_id = "unrelated";
+		config.process_configs.other = {
+			turn_configs: {},
+			pi: { system_prompt_template: "unrelated" },
+		};
+		expect(fingerprint()).toBe(original);
+		config.workers.turn_max_duration = "3h";
+		const changedTimeout = fingerprint();
+		expect(changedTimeout).not.toBe(original);
+		config.process_configs.policy.pi = { append_system_prompt_template: "new prompt" };
+		const changedPrompt = fingerprint();
+		expect(changedPrompt).not.toBe(changedTimeout);
+		config.pi.model_profiles[0].model_id = "other";
+		expect(fingerprint()).not.toBe(changedPrompt);
 	});
 });

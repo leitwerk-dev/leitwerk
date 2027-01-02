@@ -112,7 +112,6 @@ export function createInProcessWorkerSpawn(
 							return piFactory.prepareManagedBootstrap(input);
 						},
 						inspectPrimaryTree: (input) => piFactory.inspectPrimaryTree(input),
-						createPrimaryTreeHandle: (input) => piFactory.createPrimaryTreeHandle(input),
 					}
 				: piFactory,
 			stderr,

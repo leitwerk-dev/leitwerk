@@ -2,10 +2,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { ProcessInstance, ProcessProject, WorkerBootstrapReceipt } from "@leitwerk-dev/domain";
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
-import type {
-	RepositoryCredentialRequirement,
-	ResolvedProcessPiConfig,
-} from "@leitwerk-dev/process-sdk";
+import type { RepositoryCredentialRequirement } from "@leitwerk-dev/process-sdk";
 import { repositoryHttpsUrl } from "@leitwerk-dev/process-sdk";
 import { createTemplateContext, resolveProcessPiConfig } from "@leitwerk-dev/process-sdk/pi-config";
 import type {
@@ -28,13 +25,17 @@ import {
 	buildManagedPiCredentialFiles,
 	readAndValidateManagedPiResourceManifest,
 } from "../managed-pi-bootstrap.js";
-import type { PiTreeHandle, PiTreeHandleFactory } from "../pi-adapter.js";
+import type { PiManagedBootstrapResult, PiTreeHandle, PiTreeHandleFactory } from "../pi-adapter.js";
 import {
 	materializeCanonicalPiResourceBundle,
 	persistPiResourceBundleForStart,
 	verifyCanonicalPiResourceBundle,
 } from "../pi-resource-bundle.js";
-import { prepareFreshLlmTurnStart, restorePrimaryPathLeaf } from "../turn-tree-planning.js";
+import {
+	prepareFreshLlmTurnStart,
+	restorePrimaryPathLeaf,
+	type TreePositionInput,
+} from "../turn-tree-planning.js";
 import {
 	buildProcessSnapshotSeed,
 	inputDeliveryToItem,
@@ -76,14 +77,14 @@ export interface AcceptedStartActivationResult {
 }
 
 /** @internal */
-export interface BootstrapWorkerRuntimeResult {
-	startPayload: WorkerStartPayload;
-	managedAgentDir: string | null;
-	managedModelProfileId: string | null;
-	workspaceRoot: string;
-	sessionCwd: string;
+export interface PreparedStartActivation extends TreePositionInput {
+	preparedPi: PiManagedBootstrapResult | null;
 	processSnapshot: ProcessInstance;
-	resolvedPiConfig: ResolvedProcessPiConfig;
+}
+
+/** @internal */
+export interface BootstrapWorkerRuntimeResult {
+	activation: PreparedStartActivation;
 	resolvedWorkerProcess?: ResolvedWorkerProcess;
 	projectSnapshots: ProcessProject[];
 	diagnostics: string[];
@@ -101,24 +102,6 @@ export interface BootstrapWorkerRuntimeResult {
 		providerId: string;
 		/** @internal */
 		revision: number;
-	};
-}
-
-function withoutCredentialValues(payload: WorkerStartPayload): WorkerStartPayload {
-	const withoutCredentials = {
-		...payload,
-		repositoryCredentials: undefined,
-		dockerRegistryCredentials: undefined,
-	} as WorkerStartPayload;
-	if (!isLlmWorkerStartPayload(withoutCredentials) || !withoutCredentials.bootstrap.credential) {
-		return withoutCredentials;
-	}
-	return {
-		...withoutCredentials,
-		bootstrap: {
-			...withoutCredentials.bootstrap,
-			credential: { ...withoutCredentials.bootstrap.credential, values: {} },
-		},
 	};
 }
 
@@ -164,34 +147,13 @@ export function validateRepositoryCredentials(input: {
 	}
 }
 
-export async function activatePreparedStart(input: {
-	instanceId: string;
-	piFactory: PiTreeHandleFactory;
-	activation: BootstrapWorkerRuntimeResult;
-}): Promise<AcceptedStartActivationResult> {
-	const prepared = input.activation;
-	if (!isLlmWorkerStartPayload(prepared.startPayload)) {
-		return { piHandle: null, diagnostics: [] };
-	}
-	if (!prepared.managedAgentDir) throw new Error("Managed Pi agent directory is unavailable");
-	const piHandle = await input.piFactory.createPrimaryTreeHandle({
-		instanceId: input.instanceId,
-		treeFile: prepared.startPayload.treePaths.primaryTreeFile,
-		workspaceRoot: prepared.workspaceRoot,
-		sessionCwd: prepared.sessionCwd,
-		resume: prepared.startPayload.resume,
-		agentDir: prepared.managedAgentDir,
-		configSnapshot: prepared.startPayload.configSnapshot,
-		modelProfileId: prepared.managedModelProfileId,
-		piConfig: prepared.resolvedPiConfig,
-		...(prepared.startPayload.iteration ? { iteration: prepared.startPayload.iteration } : {}),
-	});
+export async function activatePreparedStart(
+	prepared: PreparedStartActivation,
+): Promise<AcceptedStartActivationResult> {
+	if (!prepared.preparedPi) return { piHandle: null, diagnostics: [] };
+	const piHandle = await prepared.preparedPi.open();
 	try {
-		const diagnostics = await restorePrimaryPathLeaf(
-			piHandle,
-			prepared.processSnapshot,
-			prepared.startPayload,
-		);
+		const diagnostics = await restorePrimaryPathLeaf(piHandle, prepared.processSnapshot, prepared);
 		return { piHandle, diagnostics };
 	} catch (error) {
 		await piHandle.close();
@@ -283,30 +245,10 @@ export async function bootstrapWorkerRuntime(
 		return materializeRunRoot(plan, git, deps.payload.resume);
 	};
 
-	const resolvedPiConfig = llmPayload
-		? resolveProcessPiConfig({
-				processId,
-				processPiConfig: resolvedWorkerProcess?.piConfig,
-				turns: resolvedWorkerProcess?.turns?.values(),
-				configSnapshot: llmPayload.configSnapshot,
-				templateContext: createTemplateContext({
-					params: resolvedWorkerProcess?.params,
-					process: processSnapshot,
-					projects: projectSnapshots,
-				}),
-			})
-		: { systemPrompt: "", availableToolNames: [] };
-
-	const sessionCwd = resolvedPiConfig.sessionCwd
-		? path.resolve(workspaceRoot, resolvedPiConfig.sessionCwd)
-		: workspaceRoot;
 	const pendingInputs = (deps.payload.pendingInputs ?? []).map(inputDeliveryToItem);
 	const diagnostics: string[] = [];
-	let managedAgentDir: string | null = null;
+	let preparedPi: PiManagedBootstrapResult | null = null;
 	let credentialRefresh: BootstrapWorkerRuntimeResult["credentialRefresh"];
-	let managedModelProfileId: string | null = null;
-	let loadedAgentsFiles: Array<{ path: string; sizeBytes: number }> = [];
-	let loadedSkillFiles: Array<{ name: string; path: string }> = [];
 	let receipt: WorkerBootstrapReceipt;
 	const runRoot = await prepareRunRoot();
 	if ("submoduleWarnings" in runRoot) diagnostics.push(...(runRoot.submoduleWarnings ?? []));
@@ -337,17 +279,6 @@ export async function bootstrapWorkerRuntime(
 				: null;
 		if (!start || start.kind !== "llm")
 			throw new Error("LLM worker start lacks resolved LLM inputs");
-		const configuredProfile = llmPayload.configSnapshot.pi.model_profiles.find(
-			(profile) => profile.id === start.model.profileId,
-		);
-		if (
-			!configuredProfile ||
-			configuredProfile.provider !== start.model.providerId ||
-			configuredProfile.model_id !== start.model.modelId
-		) {
-			throw new Error("Resolved LLM start model does not match the worker model catalog");
-		}
-		managedModelProfileId = start.model.profileId;
 		if (start.piResourceSnapshotDigest !== llmPayload.bootstrap.resourceBundle.digest) {
 			throw new Error("LLM worker start resource digest does not match the delivered bundle");
 		}
@@ -358,9 +289,21 @@ export async function bootstrapWorkerRuntime(
 		) {
 			throw new Error("Selected model profile does not match the resolved LLM start");
 		}
-		const root = llmPayload.configSnapshot.pi.agent_dir;
-		managedAgentDir = resolveManagedPiAgentDir({
-			agentDirRoot: root,
+		const resolvedPiConfig = resolveProcessPiConfig({
+			processPiConfig: resolvedWorkerProcess?.piConfig,
+			turns: resolvedWorkerProcess?.turns?.values(),
+			promptTemplates: llmPayload.workerPiConfig,
+			templateContext: createTemplateContext({
+				params: resolvedWorkerProcess?.params,
+				process: processSnapshot,
+				projects: projectSnapshots,
+			}),
+		});
+		const sessionCwd = resolvedPiConfig.sessionCwd
+			? path.resolve(workspaceRoot, resolvedPiConfig.sessionCwd)
+			: workspaceRoot;
+		const managedAgentDir = resolveManagedPiAgentDir({
+			agentDirRoot: llmPayload.workerPiConfig.agentDir,
 			instanceId: deps.instanceId,
 			startOrLeaseId: deps.payload.workerLeaseId,
 		});
@@ -409,33 +352,6 @@ export async function bootstrapWorkerRuntime(
 			manifest,
 			credential: deliveredCredential,
 		});
-		const prepared = await deps.piFactory.prepareManagedBootstrap({
-			agentDir: managedAgentDir,
-			workspaceRoot,
-			sessionCwd,
-			configSnapshot: llmPayload.configSnapshot,
-			piConfig: resolvedPiConfig,
-			manifest,
-			expectedModel: { providerId: start.model.providerId, modelId: start.model.modelId },
-		});
-		if (
-			prepared.resolvedModel.providerId !== start.model.providerId ||
-			prepared.resolvedModel.modelId !== start.model.modelId
-		) {
-			throw new Error("Prepared Pi model does not match the resolved LLM start");
-		}
-		diagnostics.push(...prepared.diagnostics);
-		loadedAgentsFiles = prepared.loadedAgentsFiles;
-		loadedSkillFiles = prepared.loadedSkillFiles;
-		const credentialRevision = deliveredCredential?.revision ?? null;
-		if (deliveredCredential && credentialRevision !== null) {
-			credentialRefresh = {
-				agentDir: managedAgentDir,
-				declaredCredentialPaths: manifest.declaredCredentialPaths,
-				providerId: deliveredCredential.providerId,
-				revision: credentialRevision,
-			};
-		}
 		const preparedStart =
 			deps.payload.turnStart.state.kind === "accepted"
 				? deps.payload.acceptedPreparedStart
@@ -450,6 +366,34 @@ export async function bootstrapWorkerRuntime(
 		if (!preparedStart) {
 			throw new Error("Accepted LLM worker start lacks its original prepared tree start");
 		}
+		preparedPi = await deps.piFactory.prepareManagedBootstrap({
+			instanceId: deps.instanceId,
+			treeFile: llmPayload.treePaths.primaryTreeFile,
+			resume: llmPayload.resume,
+			agentDir: managedAgentDir,
+			workspaceRoot,
+			sessionCwd,
+			piConfig: resolvedPiConfig,
+			manifest,
+			...(llmPayload.iteration ? { iteration: llmPayload.iteration } : {}),
+		});
+		if (
+			preparedPi.resolvedModel.providerId !== start.model.providerId ||
+			preparedPi.resolvedModel.modelId !== start.model.modelId
+		) {
+			await preparedPi.dispose();
+			throw new Error("Prepared Pi model does not match the resolved LLM start");
+		}
+		diagnostics.push(...preparedPi.diagnostics);
+		const credentialRevision = deliveredCredential?.revision ?? null;
+		if (deliveredCredential && credentialRevision !== null) {
+			credentialRefresh = {
+				agentDir: managedAgentDir,
+				declaredCredentialPaths: manifest.declaredCredentialPaths,
+				providerId: deliveredCredential.providerId,
+				revision: credentialRevision,
+			};
+		}
 		receipt = {
 			kind: "llm",
 			startRecordId: deps.payload.turnStart.id,
@@ -457,8 +401,8 @@ export async function bootstrapWorkerRuntime(
 			receiptEpoch: deps.payload.workerLeaseId,
 			verifiedResourceSnapshotDigest: llmPayload.bootstrap.resourceBundle.digest,
 			credentialRevision,
-			loadedResourceIds: prepared.loadedResourceIds,
-			resolvedModel: { providerId: start.model.providerId, modelId: start.model.modelId },
+			loadedResourceIds: preparedPi.loadedResourceIds,
+			resolvedModel: preparedPi.resolvedModel,
 			preparedStart,
 			readyAt: deps.scheduler.now().toISOString(),
 		};
@@ -471,18 +415,20 @@ export async function bootstrapWorkerRuntime(
 			readyAt: deps.scheduler.now().toISOString(),
 		};
 	}
-	// Pi credentials are file-backed after bootstrap. The complete result and
-	// deferred activation must not retain or mutate the IPC credential values.
+	// Activation retains tree position and prepared services only. Credential
+	// values and the bundle archive can be released with the start message.
+	const { turnStart, resume, resumeLeafEntryId, retryForkPiEntryId } = deps.payload;
 	return {
-		startPayload: withoutCredentialValues(deps.payload),
-		managedAgentDir,
-		managedModelProfileId,
-		workspaceRoot,
-		sessionCwd,
+		activation: {
+			turnStart,
+			resume,
+			resumeLeafEntryId,
+			retryForkPiEntryId,
+			processSnapshot,
+			preparedPi,
+		},
 		resolvedWorkerProcess,
 		projectSnapshots,
-		processSnapshot,
-		resolvedPiConfig,
 		diagnostics,
 		readyPayload: {
 			resumed: deps.payload.resume,
@@ -490,8 +436,8 @@ export async function bootstrapWorkerRuntime(
 			workspaceRoot: deps.payload.treePaths.workspaceRoot,
 			aggregatedAgentsSources: runRoot.aggregatedAgentsMdSources,
 			loadedSkills: runRoot.loadedSkills,
-			loadedAgentsFiles,
-			loadedSkillFiles,
+			loadedAgentsFiles: preparedPi?.loadedAgentsFiles ?? [],
+			loadedSkillFiles: preparedPi?.loadedSkillFiles ?? [],
 			rootEntryId: null,
 			receipt,
 			...(preparedTools

@@ -1,11 +1,10 @@
 import { access, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type {
 	AgentSession,
 	AgentSessionEvent,
 	AgentSessionServices,
-	EventBus,
 	ModelRuntime,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -31,12 +30,9 @@ import {
 	hasErrorCode,
 	isEnoent,
 	type OutcomeToolParameterSpec,
-	parseDurationMs,
 } from "@leitwerk-dev/process-sdk";
-import { resolvePiAgentDir } from "@leitwerk-dev/process-sdk/pi-config";
-import type { ConfigSnapshot } from "@leitwerk-dev/protocol";
 import type { WorkerMappedItem } from "@leitwerk-dev/worker-protocol";
-import type { ManagedPiResourceManifest } from "./managed-pi-bootstrap.js";
+import { loadManagedPiSettings, type ManagedPiResourceManifest } from "./managed-pi-bootstrap.js";
 import {
 	assertResultStayedOnExecutionBranch,
 	isPiBranchDriftError,
@@ -81,10 +77,6 @@ export interface PiTreeHandleOptions {
 	resume: boolean;
 	/** @internal */
 	agentDir?: string;
-	/** @internal */
-	configSnapshot?: ConfigSnapshot;
-	/** @internal */
-	modelProfileId?: string | null;
 	/** Active mapped-turn item, for test doubles that script per-item behavior. @internal */
 	iteration?: WorkerMappedItem;
 	/** @internal */
@@ -99,23 +91,16 @@ export interface PiTreeHandleOptions {
 }
 
 /** @internal */
-export interface PiManagedBootstrapOptions {
+export interface PiManagedBootstrapOptions extends PiTreeHandleOptions {
 	agentDir: string;
-	workspaceRoot: string;
 	sessionCwd: string;
-	configSnapshot: ConfigSnapshot;
-	piConfig: PiTreeHandleOptions["piConfig"];
 	manifest: ManagedPiResourceManifest;
-	expectedModel: {
-		/** @internal */
-		providerId: string;
-		/** @internal */
-		modelId: string;
-	};
 }
 
-/** @internal */
+/** Opens one accepted session or releases its unused services. @internal */
 export interface PiManagedBootstrapResult {
+	open(): Promise<PiTreeHandle>;
+	dispose(): Promise<void>;
 	loadedResourceIds: string[];
 	loadedAgentsFiles: Array<{
 		/** @internal */
@@ -144,8 +129,6 @@ export interface PiTreeHandleFactory {
 	prepareManagedBootstrap(opts: PiManagedBootstrapOptions): Promise<PiManagedBootstrapResult>;
 	/** @internal */
 	inspectPrimaryTree(opts: PiTreePlanningOptions): Promise<PiTreePlanningSnapshot>;
-	/** @internal */
-	createPrimaryTreeHandle(opts: PiTreeHandleOptions): Promise<PiTreeHandle>;
 }
 
 /** @internal */
@@ -1773,7 +1756,11 @@ export class SdkPiTreeHandle implements PiTreeHandle {
 				console.warn(`Failed to abort streaming Pi handle '${this.sessionId}' during close`, error);
 			}
 		}
-		this.session.dispose();
+		try {
+			this.session.dispose();
+		} finally {
+			await this.session.modelRuntime.dispose();
+		}
 	}
 }
 
@@ -1874,39 +1861,6 @@ function validateManagedLoadedResources(input: {
 	return loadedResourceIds;
 }
 
-async function createManagedAgentSessionServices(input: {
-	eventBus?: EventBus;
-	agentDir: string;
-	sessionCwd: string;
-	workspaceRoot: string;
-	piConfig?: PiTreeHandleOptions["piConfig"];
-}): Promise<AgentSessionServices> {
-	const { createAgentSessionServices, ModelRuntime, SettingsManager } = await import(
-		"@earendil-works/pi-coding-agent"
-	);
-	const settingsManager = SettingsManager.create(input.sessionCwd, input.agentDir, {
-		projectTrusted: false,
-	});
-	const modelRuntime = await ModelRuntime.create({
-		authPath: path.join(input.agentDir, "auth.json"),
-		modelsPath: path.join(input.agentDir, "models.json"),
-		allowModelNetwork: true,
-	});
-	return createAgentSessionServices({
-		cwd: input.sessionCwd,
-		agentDir: input.agentDir,
-		modelRuntime,
-		settingsManager,
-		resourceLoaderOptions: {
-			eventBus: input.eventBus,
-			...(await buildLeitwerkResourceLoaderOptions(input.workspaceRoot, input.agentDir, {
-				systemPrompt: input.piConfig?.systemPrompt,
-				appendSystemPrompt: input.piConfig?.appendSystemPrompt,
-			})),
-		},
-	});
-}
-
 function formatPiRuntimeDiagnostics(
 	diagnostics: readonly PiRuntimeDiagnosticSummary[] | undefined,
 ): string {
@@ -1918,36 +1872,6 @@ function formatPiRuntimeDiagnostics(
 		return "";
 	}
 	return ` Pi extension diagnostics: ${messages.join("; ")}`;
-}
-
-function resolveModelSelection(
-	modelProfileId: string | null | undefined,
-	configSnapshot: ConfigSnapshot | undefined,
-	modelRuntime: ModelRuntime,
-	diagnostics?: readonly PiRuntimeDiagnosticSummary[],
-): { model?: ReturnType<ModelRuntime["getModel"]>; thinkingLevel?: string } {
-	if (!modelProfileId) {
-		return {};
-	}
-
-	const profile = configSnapshot?.pi.model_profiles.find(
-		(candidate) => candidate.id === modelProfileId,
-	);
-	if (!profile) {
-		throw new Error(`Unknown model profile '${modelProfileId}'`);
-	}
-
-	const model = modelRuntime.getModel(profile.provider, profile.model_id);
-	if (!model) {
-		throw new Error(
-			`Unable to resolve configured model '${profile.provider}/${profile.model_id}' for profile '${modelProfileId}'.${formatPiRuntimeDiagnostics(diagnostics)}`,
-		);
-	}
-
-	return {
-		model,
-		thinkingLevel: profile.thinking_level,
-	};
 }
 
 async function ensureSessionFileExists(input: {
@@ -1974,39 +1898,124 @@ async function ensureSessionFileExists(input: {
 	}
 }
 
-function applyPiRetryOverrides(
+async function openPreparedTree(
+	opts: PiManagedBootstrapOptions,
 	services: AgentSessionServices,
-	configSnapshot: ConfigSnapshot | undefined,
-): void {
-	const piRetryConfig = configSnapshot?.pi.retry;
-	const retryOverrides = {
-		enabled: piRetryConfig?.enabled ?? true,
-		maxRetries: piRetryConfig?.max_retries ?? 3,
-		baseDelayMs: parseDurationMs(piRetryConfig?.base_delay ?? "2s", 2_000),
-		provider: {
-			...(piRetryConfig?.provider.timeout
-				? {
-						timeoutMs: parseDurationMs(piRetryConfig.provider.timeout, 0),
-					}
-				: {}),
-			...(piRetryConfig?.provider.max_retries !== null &&
-			piRetryConfig?.provider.max_retries !== undefined
-				? { maxRetries: piRetryConfig.provider.max_retries }
-				: {}),
-			maxRetryDelayMs: parseDurationMs(piRetryConfig?.provider.max_retry_delay ?? "60s", 60_000),
-		},
-	};
-	services.settingsManager.applyOverrides({ retry: retryOverrides as never });
+	model: NonNullable<ReturnType<ModelRuntime["getModel"]>>,
+	thinkingLevel: string,
+	runDetails: PiRunDetails,
+): Promise<PiTreeHandle> {
+	const { CURRENT_SESSION_VERSION, createAgentSessionFromServices, SessionManager } = await import(
+		"@earendil-works/pi-coding-agent"
+	);
+	await ensureSessionFileExists({
+		treeFile: opts.treeFile,
+		instanceId: opts.instanceId,
+		sessionCwd: opts.sessionCwd,
+		sessionVersion: CURRENT_SESSION_VERSION,
+	});
+	const { session } = await createAgentSessionFromServices({
+		services,
+		sessionManager: SessionManager.open(
+			opts.treeFile,
+			path.dirname(opts.treeFile),
+			opts.sessionCwd,
+		),
+		model,
+		thinkingLevel: thinkingLevel as ModelThinkingLevel,
+		customTools: [
+			LEITWERK_TOOL_BOOTSTRAP,
+			(await createRepositoryBashTool(opts.sessionCwd)) as ToolDefinition,
+		],
+		noTools: "builtin",
+	});
+	try {
+		getMutableSession(session)._refreshToolRegistry({ activeToolNames: [] });
+		return new SdkPiTreeHandle(session, {
+			treeFile: opts.treeFile,
+			isResumed: opts.resume,
+			availableToolNames: runDetails.availableToolNames,
+			runDetails,
+		});
+	} catch (error) {
+		session.dispose();
+		throw error;
+	}
 }
 
-function managedServicesKey(agentDir: string, sessionCwd: string): string {
-	return `${path.resolve(agentDir)}\0${path.resolve(sessionCwd)}`;
+async function prepareManagedSession(
+	opts: PiManagedBootstrapOptions,
+	modelRuntime: ModelRuntime,
+): Promise<PiManagedBootstrapResult> {
+	const { createAgentSessionServices, createEventBus } = await import(
+		"@earendil-works/pi-coding-agent"
+	);
+	const { agentDir, sessionCwd, workspaceRoot, piConfig, manifest } = opts;
+	const { providerId, modelId, thinkingLevel } = manifest.model;
+	const settingsManager = await loadManagedPiSettings(sessionCwd, agentDir);
+	const loaderOptions = await buildLeitwerkResourceLoaderOptions(workspaceRoot, agentDir, piConfig);
+	const eventBus = createEventBus();
+	const reports: unknown[] = [];
+	const unsubscribe = eventBus.on("leitwerk:provider-startup-transient", (report) => {
+		reports.push(report);
+	});
+	const services = await createAgentSessionServices({
+		cwd: sessionCwd,
+		agentDir,
+		modelRuntime,
+		settingsManager,
+		resourceLoaderOptions: { eventBus, ...loaderOptions },
+	}).finally(unsubscribe);
+	const diagnostics = collectPiRuntimeDiagnostics(services);
+	const fatal = diagnostics.filter((item) => item.type === undefined || item.type === "error");
+	if (fatal.length > 0) {
+		const [extensionError] = services.resourceLoader.getExtensions().errors;
+		if (fatal.length === 1 && extensionError && reports.length === 1) {
+			const failure = ProviderStartupFailure.fromReport(opts, extensionError, reports[0]);
+			if (failure) throw failure;
+		}
+		throw new Error(`Pi managed bootstrap failed.${formatPiRuntimeDiagnostics(fatal)}`);
+	}
+	const model = modelRuntime.getModel(providerId, modelId);
+	if (!model) {
+		throw new Error(
+			`Unable to resolve managed Pi model '${providerId}/${modelId}'.${formatPiRuntimeDiagnostics(diagnostics)}`,
+		);
+	}
+	const loadedResourceIds = validateManagedLoadedResources({
+		services,
+		manifest,
+		agentDir,
+		workspaceRoot,
+	});
+	const runDetails = toPiRunDetails(services, piConfig?.availableToolNames ?? []);
+	let pending = true;
+	return {
+		loadedResourceIds,
+		loadedAgentsFiles: runDetails.loadedAgentsFiles,
+		loadedSkillFiles: runDetails.loadedSkills,
+		resolvedModel: { providerId: model.provider, modelId: model.id },
+		diagnostics: diagnostics.map((diagnostic) => diagnostic.message),
+		async open() {
+			if (!pending) throw new Error("Prepared Pi session has already been consumed");
+			pending = false;
+			try {
+				return await openPreparedTree(opts, services, model, thinkingLevel, runDetails);
+			} catch (error) {
+				await modelRuntime.dispose();
+				throw error;
+			}
+		},
+		async dispose() {
+			if (!pending) return;
+			pending = false;
+			await modelRuntime.dispose();
+		},
+	};
 }
 
 /** @internal */
 export class SdkPiTreeHandleFactory implements PiTreeHandleFactory {
-	private readonly preparedServices = new Map<string, AgentSessionServices>();
-
 	/** @internal */
 	constructor() {
 		// Module loading can overlap IPC connection and workspace materialization.
@@ -2018,125 +2027,22 @@ export class SdkPiTreeHandleFactory implements PiTreeHandleFactory {
 	async prepareManagedBootstrap(
 		opts: PiManagedBootstrapOptions,
 	): Promise<PiManagedBootstrapResult> {
-		const { createEventBus } = await import("@earendil-works/pi-coding-agent");
-		const eventBus = createEventBus();
-		const reports: unknown[] = [];
-		const unsubscribe = eventBus.on("leitwerk:provider-startup-transient", (report) => {
-			reports.push(report);
+		const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
+		const modelRuntime = await ModelRuntime.create({
+			authPath: path.join(opts.agentDir, "auth.json"),
+			modelsPath: path.join(opts.agentDir, "models.json"),
+			allowModelNetwork: true,
 		});
-		const services = await createManagedAgentSessionServices({
-			eventBus,
-			agentDir: opts.agentDir,
-			sessionCwd: opts.sessionCwd,
-			workspaceRoot: opts.workspaceRoot,
-			piConfig: opts.piConfig,
-		}).finally(unsubscribe);
-		applyPiRetryOverrides(services, opts.configSnapshot);
-		const diagnostics = collectPiRuntimeDiagnostics(services);
-		const fatalDiagnostics = diagnostics.filter(
-			(diagnostic) => diagnostic.type === undefined || diagnostic.type === "error",
-		);
-		if (fatalDiagnostics.length > 0) {
-			const [extensionError] = services.resourceLoader.getExtensions().errors;
-			if (fatalDiagnostics.length === 1 && extensionError && reports.length === 1) {
-				const failure = ProviderStartupFailure.fromReport(opts, extensionError, reports[0]);
-				if (failure) throw failure;
-			}
-			throw new Error(
-				`Pi managed bootstrap failed.${formatPiRuntimeDiagnostics(fatalDiagnostics)}`,
-			);
+		try {
+			return await prepareManagedSession(opts, modelRuntime);
+		} catch (error) {
+			await modelRuntime.dispose();
+			throw error;
 		}
-		const model = services.modelRuntime.getModel(
-			opts.expectedModel.providerId,
-			opts.expectedModel.modelId,
-		);
-		if (!model) {
-			throw new Error(
-				`Unable to resolve managed Pi model '${opts.expectedModel.providerId}/${opts.expectedModel.modelId}'.${formatPiRuntimeDiagnostics(diagnostics)}`,
-			);
-		}
-		const loadedResourceIds = validateManagedLoadedResources({
-			services,
-			manifest: opts.manifest,
-			agentDir: opts.agentDir,
-			workspaceRoot: opts.workspaceRoot,
-		});
-		const runDetails = toPiRunDetails(services, opts.piConfig?.availableToolNames ?? []);
-		this.preparedServices.set(managedServicesKey(opts.agentDir, opts.sessionCwd), services);
-		return {
-			loadedResourceIds,
-			loadedAgentsFiles: runDetails.loadedAgentsFiles,
-			loadedSkillFiles: runDetails.loadedSkills,
-			resolvedModel: { ...opts.expectedModel },
-			diagnostics: diagnostics.map((diagnostic) => diagnostic.message),
-		};
 	}
 
 	/** @internal */
 	async inspectPrimaryTree(opts: PiTreePlanningOptions): Promise<PiTreePlanningSnapshot> {
 		return inspectPiTreeForPlanning(opts);
-	}
-
-	/** @internal */
-	async createPrimaryTreeHandle(opts: PiTreeHandleOptions): Promise<PiTreeHandle> {
-		const { CURRENT_SESSION_VERSION, createAgentSessionFromServices, SessionManager } =
-			await import("@earendil-works/pi-coding-agent");
-		const agentDir = resolvePiAgentDir({
-			agentDir: opts.agentDir,
-			configSnapshot: opts.configSnapshot,
-			fallbackDir: opts.workspaceRoot,
-		});
-		const sessionCwd = opts.sessionCwd ?? opts.workspaceRoot;
-		const availableToolNames = opts.piConfig?.availableToolNames ?? [];
-		const key = managedServicesKey(agentDir, sessionCwd);
-		const preparedServices = this.preparedServices.get(key);
-		if (preparedServices) this.preparedServices.delete(key);
-		const services =
-			preparedServices ??
-			(await createManagedAgentSessionServices({
-				agentDir,
-				sessionCwd,
-				workspaceRoot: opts.workspaceRoot,
-				piConfig: opts.piConfig,
-			}));
-		if (!preparedServices) applyPiRetryOverrides(services, opts.configSnapshot);
-		await ensureSessionFileExists({
-			treeFile: opts.treeFile,
-			instanceId: opts.instanceId,
-			sessionCwd,
-			sessionVersion: CURRENT_SESSION_VERSION,
-		});
-		const sessionManager = SessionManager.open(
-			opts.treeFile,
-			path.dirname(opts.treeFile),
-			sessionCwd,
-		);
-		const modelSelection = resolveModelSelection(
-			opts.modelProfileId,
-			opts.configSnapshot,
-			services.modelRuntime,
-			collectPiRuntimeDiagnostics(services),
-		);
-		const { session } = await createAgentSessionFromServices({
-			services,
-			sessionManager,
-			...(modelSelection.model ? { model: modelSelection.model } : {}),
-			...(modelSelection.thinkingLevel
-				? { thinkingLevel: modelSelection.thinkingLevel as never }
-				: {}),
-			customTools: [
-				LEITWERK_TOOL_BOOTSTRAP,
-				(await createRepositoryBashTool(sessionCwd)) as ToolDefinition,
-			],
-			noTools: "builtin",
-		});
-		getMutableSession(session)._refreshToolRegistry({ activeToolNames: [] });
-		const runDetails = toPiRunDetails(services, availableToolNames);
-		return new SdkPiTreeHandle(session, {
-			treeFile: opts.treeFile,
-			isResumed: opts.resume,
-			availableToolNames,
-			runDetails,
-		});
 	}
 }

@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { ConfigSnapshot } from "@leitwerk-dev/protocol";
+import type { WorkerPiConfig } from "@leitwerk-dev/protocol/config-snapshot";
 import Mustache from "mustache";
 import type { LlmTurnDefinition } from "./define-process.js";
 import {
@@ -232,27 +232,21 @@ Guidelines:
 /** @internal */
 export function resolveProcessPiConfig(input: {
 	/** @internal */
-	processId: string;
-	/** @internal */
 	processPiConfig?: ProcessPiConfig;
 	/** @internal */
 	turns?: Iterable<ProcessToolSource>;
 	/** @internal */
-	configSnapshot?: ConfigSnapshot;
+	promptTemplates?: Omit<WorkerPiConfig, "agentDir">;
 	/** @internal */
 	templateContext: TemplateContext;
 }): ResolvedProcessPiConfig {
-	const processConfig = input.configSnapshot?.process_configs?.[input.processId];
-	const processPiOverride = processConfig?.pi;
 	const availableToolNames = collectProcessAvailableToolNames(input.turns);
-
-	const configSystemPromptTemplate = input.configSnapshot?.pi?.system_prompt_template;
 	const systemPromptTemplate =
-		processPiOverride?.system_prompt_template ??
+		input.promptTemplates?.systemPromptTemplate ??
 		input.processPiConfig?.systemPromptTemplate ??
-		configSystemPromptTemplate;
+		input.promptTemplates?.defaultSystemPromptTemplate;
 	const appendSystemPromptTemplate =
-		processPiOverride?.append_system_prompt_template ??
+		input.promptTemplates?.appendSystemPromptTemplate ??
 		input.processPiConfig?.appendSystemPromptTemplate;
 
 	const resolvedSystemPrompt = systemPromptTemplate
@@ -285,23 +279,4 @@ export function expandPiAgentDir(agentDir: string): string {
 		return homedir() + agentDir.slice(1);
 	}
 	return agentDir;
-}
-
-/** @internal */
-export function resolvePiAgentDir(options: {
-	/** @internal */
-	agentDir?: string | null;
-	/** @internal */
-	configSnapshot?: ConfigSnapshot;
-	/** @internal */
-	fallbackDir: string;
-}): string {
-	const configuredAgentDir =
-		typeof options.agentDir === "string" && options.agentDir.trim() !== ""
-			? options.agentDir
-			: typeof options.configSnapshot?.pi?.agent_dir === "string" &&
-					options.configSnapshot.pi.agent_dir.trim() !== ""
-				? options.configSnapshot.pi.agent_dir
-				: options.fallbackDir;
-	return expandPiAgentDir(configuredAgentDir);
 }

@@ -25,6 +25,7 @@ import { createAllRepos } from "./db/repositories.js";
 import { createFileBackedProcessSessionSnapshotStore } from "./process-session-store.js";
 import { createProjectedSessionSnapshotStore } from "./session-summary-projection.js";
 import { createAcceptedLlmTurn } from "./test-helpers/accepted-turn-start.js";
+import { createTestTurnStart } from "./test-helpers/process-model-fixtures.js";
 import {
 	createStructuralProcessState,
 	createStructuralStateJson,
@@ -919,7 +920,7 @@ describe("process detail HTTP route", () => {
 		]);
 	});
 
-	it("projects retry replacement state without exposing process metadata", async () => {
+	it("projects only the pending retry and ignores obsolete retry metadata", async () => {
 		const process = harness.ctx.deps.processes.create({
 			processId: "process_detail_session_tree_test",
 			lifecycleStatus: "active",
@@ -943,7 +944,24 @@ describe("process detail HTTP route", () => {
 			errorSummary: "Provider timed out",
 		});
 
-		const response = await fetch(`${harness.address}/api/processes/${process.id}/ui-snapshot`);
+		const url = `${harness.address}/api/processes/${process.id}/ui-snapshot`;
+		const initial = await (await fetch(url)).json();
+		expect(initial.timeline.turns).toContainEqual(
+			expect.objectContaining({ id: "trn_retry_failed" }),
+		);
+		const start = harness.ctx.deps.turnStarts.create(
+			createTestTurnStart({
+				instanceId: process.id,
+				turnId: "implement",
+				startKind: "startup_retry",
+				recoveryTurnRecordId: "trn_retry_failed",
+			}),
+		);
+		harness.ctx.deps.processes.update(process.id, {
+			metadata: null,
+			currentExecution: { kind: "worker_start", id: start.id },
+		});
+		const response = await fetch(url);
 		expect(response.status).toBe(200);
 		const snapshot = await response.json();
 		expect(snapshot.process.metadata).toBeUndefined();

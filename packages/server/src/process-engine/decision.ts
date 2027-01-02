@@ -1,4 +1,5 @@
 import type { TurnFailedPayload, TurnOutcomePayload } from "@leitwerk-dev/domain";
+import { matchesAcceptedAttempt } from "../turn-recovery.js";
 import type { DecisionMetadata, Mutation } from "./mutation.js";
 import type { DecideContext, EngineErrorCode } from "./types.js";
 
@@ -73,7 +74,7 @@ export function admitTerminalReport(
 		!record ||
 		record.instanceId !== process.id ||
 		record.status !== "running" ||
-		record.turnStartRecordId !== start.id
+		!matchesAcceptedAttempt(start, record)
 	)
 		return reject("stale_turn_record", "The accepted attempt is missing or no longer running");
 	if (

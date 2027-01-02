@@ -1,21 +1,85 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import type { ExecutionInspectionCapture } from "@leitwerk-dev/domain";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { ManagedPiResourceManifest } from "./managed-pi-bootstrap.js";
 import { SdkPiTreeHandleFactory } from "./pi-adapter.js";
 
 import {
-	createConfig,
 	createPiProviderFixture,
 	createTempRoot,
+	openTestProvider,
 	providerExtensionSource,
 	writePiExtension,
 } from "./test-helpers/pi-provider.js";
 
 describe("SdkPiTreeHandleFactory Pi provider extensions", () => {
+	it("keeps prepared sessions independent in one agent directory and pins explicit thinking off", async () => {
+		const root = await createTempRoot();
+		const agentDir = path.join(root, "agent");
+		const workspaceRoot = path.join(root, "workspace");
+		await mkdir(agentDir);
+		await mkdir(workspaceRoot);
+		await writeFile(
+			path.join(agentDir, "settings.json"),
+			JSON.stringify({ defaultThinkingLevel: "high" }),
+		);
+		await writeFile(
+			path.join(agentDir, "models.json"),
+			JSON.stringify({
+				providers: {
+					offline: {
+						baseUrl: "https://model.invalid",
+						api: "openai-completions",
+						models: [{ id: "synth", name: "Synthetic", reasoning: true }],
+					},
+				},
+			}),
+		);
+		const factory = new SdkPiTreeHandleFactory();
+		const treePath = (name: string) => path.join(root, `${name}.jsonl`);
+		async function prepare(thinkingLevel: "off" | "low") {
+			const prepared = await factory.prepareManagedBootstrap({
+				agentDir,
+				workspaceRoot,
+				sessionCwd: workspaceRoot,
+				instanceId: thinkingLevel,
+				treeFile: treePath(thinkingLevel),
+				resume: false,
+				manifest: {
+					schemaVersion: 1,
+					model: { profileId: "p", providerId: "offline", modelId: "synth", thinkingLevel },
+					providerOptions: {},
+					providerWorkerConfig: null,
+					declaredCredentialPaths: ["auth.json"],
+					provenance: [],
+					compatibility: { workerApiVersion: "test", piVersion: "test" },
+				},
+			});
+			onTestFinished(() => prepared.dispose());
+			return prepared;
+		}
+		const off = await prepare("off");
+		const low = await prepare("low");
+		for (const [prepared, thinkingLevel] of [
+			[low, "low"],
+			[off, "off"],
+		] as const) {
+			await expect(readFile(treePath(thinkingLevel))).rejects.toMatchObject({ code: "ENOENT" });
+			const handle = await prepared.open();
+			try {
+				await expect(prepared.open()).rejects.toThrow("already been consumed");
+				expect(handle.getBranch()).toContainEqual(
+					expect.objectContaining({ type: "thinking_level_change", thinkingLevel }),
+				);
+			} finally {
+				await handle.close();
+			}
+		}
+	});
+
 	it("preflights standard Pi resources and reports loaded provenance", async () => {
 		const root = await createTempRoot();
 		const agentDir = path.join(root, "agent");
@@ -69,12 +133,15 @@ describe("SdkPiTreeHandleFactory Pi provider extensions", () => {
 			agentDir,
 			workspaceRoot,
 			sessionCwd: workspaceRoot,
-			configSnapshot: createConfig(agentDir),
+			instanceId: "prepared",
+			treeFile: path.join(root, "tree.jsonl"),
+			resume: false,
 			piConfig: { availableToolNames: [] },
 			manifest,
-			expectedModel: { providerId: "extension-provider", modelId: "extension-model" },
 		});
 
+		await result.dispose();
+		await expect(result.open()).rejects.toThrow("already been consumed");
 		expect(result.resolvedModel).toEqual({
 			providerId: "extension-provider",
 			modelId: "extension-model",
@@ -142,13 +209,13 @@ describe("SdkPiTreeHandleFactory Pi provider extensions", () => {
 				providerExtensionSource(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`),
 			);
 			await writeFile(path.join(agentDir, "auth.json"), "{}\n");
-			const handle = await new SdkPiTreeHandleFactory().createPrimaryTreeHandle({
+			const handle = await openTestProvider({
 				instanceId: "untrusted-project-pi-test",
 				treeFile: path.join(root, "tree.jsonl"),
 				workspaceRoot,
 				sessionCwd: repoDir,
-				configSnapshot: createConfig(agentDir),
-				modelProfileId: "extension-profile",
+				resume: false,
+				agentDir,
 				piConfig: { availableToolNames: [], appendSystemPrompt: "DEFENSIVE_REVIEW" },
 			});
 			try {
@@ -246,13 +313,12 @@ describe("SdkPiTreeHandleFactory Pi provider extensions", () => {
 		await writePiExtension(agentDir, source);
 
 		await expect(
-			new SdkPiTreeHandleFactory().createPrimaryTreeHandle({
+			openTestProvider({
 				instanceId: "pi-provider-extension-failure-test",
 				treeFile: path.join(root, "tree.jsonl"),
 				workspaceRoot,
 				resume: false,
-				configSnapshot: createConfig(agentDir),
-				modelProfileId: "extension-profile",
+				agentDir,
 			}),
 		).rejects.toThrow(expectedError);
 	});
@@ -296,13 +362,12 @@ it.each([
 				supportsStrictMode,
 			).replaceAll("openai-completions", api),
 		);
-		const handle = await new SdkPiTreeHandleFactory().createPrimaryTreeHandle({
+		const handle = await openTestProvider({
 			instanceId: "strict-schema-test",
 			treeFile: path.join(root, "tree.jsonl"),
 			workspaceRoot: root,
 			resume: false,
-			configSnapshot: createConfig(agentDir),
-			modelProfileId: "extension-profile",
+			agentDir,
 		});
 		try {
 			const parameters = {

@@ -1,10 +1,6 @@
 import {
 	asUnknownRecord as asRecord,
-	CONTINUE_PROMPT_METADATA_KEY,
-	DEFAULT_CONTINUE_PROMPT,
 	formatProcessIdentifier as formatDefinition,
-	inferTerminalRecordingFailedTurnRecoveryContext,
-	normalizeContinuePrompt,
 	type ProcessEvent,
 	type ProcessInput,
 	type ProcessInstance,
@@ -12,7 +8,6 @@ import {
 	type ProcessTurnAnnotation,
 	type ProcessTurnRecord,
 	parseProcessStateJsonLenient,
-	readFailedTurnRecoveryContext,
 	trimString as stringValue,
 	trimToNull as stringValueOrNull,
 	type TurnStartRecord,
@@ -74,6 +69,7 @@ import {
 import { presentSessionTransferOperation } from "./session-transfer-service.js";
 import { buildStartupEvidence, presentProcessStartupSummary } from "./startup-evidence.js";
 import { normalizeTurnProgressLinks, normalizeTurnProgressReport } from "./turn-progress.js";
+import { failedTurnRecovery, matchesAcceptedAttempt } from "./turn-recovery.js";
 
 export function projectProcessForUiSnapshot(process: ProcessInstance): ProcessUiSnapshotProcess {
 	return {
@@ -282,6 +278,8 @@ export function presentProcessTimelineTurns(input: {
 	/** @internal */
 	currentExecutionTurnRecordId?: string | null;
 	/** @internal */
+	pendingRetryTurnRecordId?: string | null;
+	/** @internal */
 	turnRecords: readonly ProcessTurnRecord[];
 	/** @internal */
 	turnAnnotations: readonly ProcessTurnAnnotation[];
@@ -320,9 +318,8 @@ export function presentProcessTimelineTurns(input: {
 		!input.activeTurn &&
 		!hasRunningTurn &&
 		input.process.lifecycleStatus === "active" &&
-		input.currentExecutionTurnRecordId == null &&
-		typeof input.process.metadata?.retryFromTurnRecordId === "string"
-			? input.process.metadata.retryFromTurnRecordId
+		input.currentExecutionTurnRecordId == null
+			? input.pendingRetryTurnRecordId
 			: null;
 
 	for (const durableTurnRecord of sortedTurnRecords) {
@@ -660,7 +657,7 @@ export function buildCurrentTurnRecovery(input: {
 	/** @internal */
 	turnStarts: {
 		/** @internal */
-		getById(id: string): import("@leitwerk-dev/domain").TurnStartRecord | null;
+		getById(id: string): TurnStartRecord | null;
 	};
 	/** @internal */
 	turnRecords: readonly ProcessTurnRecord[];
@@ -679,51 +676,41 @@ export function buildCurrentTurnRecovery(input: {
 	if (input.process.lifecycleStatus !== "error") {
 		return null;
 	}
-	const failedTurnRecordId = resolveCurrentExecutionTurnRecordId(input.process, input.turnStarts);
-	if (!failedTurnRecordId) {
-		return null;
-	}
+	const acceptedStart =
+		input.process.currentExecution && input.turnStarts.getById(input.process.currentExecution.id);
+	if (acceptedStart?.state.kind !== "accepted") return null;
+	const failedTurnRecordId = acceptedStart.state.turnRecordId;
 	const failedTurnRecord = input.turnRecords.find(
 		(turnRecord) => turnRecord.id === failedTurnRecordId,
 	);
 	if (
 		!failedTurnRecord ||
 		failedTurnRecord.status !== "failed" ||
-		failedTurnRecord.turnId !== input.process.selectedTurnId
+		failedTurnRecord.turnId !== input.process.selectedTurnId ||
+		!matchesAcceptedAttempt(acceptedStart, failedTurnRecord)
 	) {
 		return null;
 	}
-	const recoveryContext =
-		readFailedTurnRecoveryContext(input.process.metadata, failedTurnRecord.id) ??
-		inferTerminalRecordingFailedTurnRecoveryContext(failedTurnRecord);
+	const recovery = failedTurnRecovery(input.process.metadata, failedTurnRecord);
 	const continuationBounds = { endedAt: failedTurnRecord.endedAt };
 	const canContinue =
-		failedTurnRecord.turnType === "llm" &&
-		recoveryContext !== null &&
+		recovery.eligible &&
 		(input.continuation?.hasProgress ??
 			hasTurnContinuationProgress(input.piEntries, failedTurnRecord, continuationBounds));
 	const rawErrorSummary = stringValueOrNull(failedTurnRecord.errorSummary);
 	const presentation = formatProcessErrorPresentation(rawErrorSummary, failedTurnRecord.errorClass);
-	const acceptedStart =
-		input.process.currentExecution?.kind === "worker_start"
-			? input.turnStarts.getById(input.process.currentExecution.id)
-			: null;
 	const acceptedLlmStart =
-		acceptedStart?.state.kind === "accepted" && acceptedStart.state.start.kind === "llm"
-			? acceptedStart.state.start
-			: null;
+		acceptedStart.state.start.kind === "llm" ? acceptedStart.state.start : null;
 	return {
 		turnRecordId: failedTurnRecord.id,
 		title: input.selectedTurnDescription ?? formatDefinition(failedTurnRecord.turnId),
 		summary: presentation.summary,
 		guidance: presentation.guidance,
 		technicalDetail: presentation.technicalDetail,
-		defaultContinuePrompt:
+		defaultContinuePrompt: recovery.defaultPrompt(
 			input.continuation?.userPrompt ??
-			resolveTurnContinuationUserPrompt(input.piEntries, failedTurnRecord, continuationBounds) ??
-			normalizeContinuePrompt(input.process.metadata?.[CONTINUE_PROMPT_METADATA_KEY]) ??
-			recoveryContext?.suggestedContinuePrompt ??
-			DEFAULT_CONTINUE_PROMPT,
+				resolveTurnContinuationUserPrompt(input.piEntries, failedTurnRecord, continuationBounds),
+		),
 		canContinue,
 		supportsModelOverride: failedTurnRecord.turnType === "llm",
 		defaultModelProfileId: acceptedLlmStart?.model.profileId ?? failedTurnRecord.modelProfileId,
@@ -913,6 +900,7 @@ export function buildProcessUiSnapshotProjections(input: {
 		input.process,
 		input.turnStarts ?? { getById: () => null },
 	);
+	const start = input.process.currentExecution && input.turnStarts?.getById(input.process.currentExecution.id);
 	const recovery = buildCurrentTurnRecovery({
 		process: input.process,
 		turnRecords: input.turnRecords,
@@ -954,6 +942,8 @@ export function buildProcessUiSnapshotProjections(input: {
 				events: input.events,
 				activeTurn,
 				currentExecutionTurnRecordId,
+				pendingRetryTurnRecordId:
+					start?.state.kind === "starting" && !start.continuation ? start.recoveryTurnRecordId : null,
 				selectedTurnType: input.selectedTurn?.kind ?? null,
 				activeModelProfileId: input.activeModelProfileId,
 			}),

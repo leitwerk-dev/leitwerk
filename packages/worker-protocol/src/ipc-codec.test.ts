@@ -71,13 +71,12 @@ describe("ipc-codec", () => {
 		});
 
 		it("reports old worker IPC protocols as incompatible", () => {
-			expect(
-				validateEnvelope({ ...sampleEnvelope(), protocol: "orchestrator-v2/worker-ipc/v1" }),
-			).toEqual({
-				ok: false,
-				error:
-					"Worker IPC protocol 'orchestrator-v2/worker-ipc/v1' is incompatible with expected protocol 'leitwerk/worker-ipc/v1'",
-			});
+			expect(validateEnvelope({ ...sampleEnvelope(), protocol: "leitwerk/worker-ipc/v1" })).toEqual(
+				{
+					ok: false,
+					error: `Worker IPC protocol 'leitwerk/worker-ipc/v1' is incompatible with expected protocol '${IPC_PROTOCOL_VERSION}'`,
+				},
+			);
 		});
 	});
 });

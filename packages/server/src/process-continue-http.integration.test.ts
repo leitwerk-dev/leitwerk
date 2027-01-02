@@ -277,6 +277,11 @@ function getProcess(instanceId: string) {
 	return requireHarness().ctx.deps.processes.getById(instanceId);
 }
 
+function currentStart(instanceId: string) {
+	const current = getProcess(instanceId)?.currentExecution;
+	return current ? requireHarness().ctx.deps.turnStarts.getById(current.id) : null;
+}
+
 function postContinue(
 	process: { id: string },
 	turnRecordId: string,
@@ -290,7 +295,7 @@ function postContinue(
 }
 
 describe("POST /api/processes/:instanceId/turn-records/:turnRecordId/continue", () => {
-	it("accepts a custom prompt and persists it into continuation metadata", async () => {
+	it("accepts a custom prompt and persists it on the new start", async () => {
 		const process = seedContinueProcess({
 			turnRecordId: "trn_impl_1",
 			metadata: buildFailedTurnRecoveryMetadata("trn_impl_1", {
@@ -305,9 +310,9 @@ describe("POST /api/processes/:instanceId/turn-records/:turnRecordId/continue", 
 		});
 
 		expect(response.statusCode).toBe(200);
-		expect(getProcess(process.id)).toMatchObject({
-			metadata: {
-				continueFromTurnRecordId: "trn_impl_1",
+		expect(currentStart(process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_1",
+			continuation: {
 				continueFromPiEntryId: "assistant-timeout",
 				continuePrompt: "Please call markdown_result with the final summary.",
 			},
@@ -328,9 +333,9 @@ describe("POST /api/processes/:instanceId/turn-records/:turnRecordId/continue", 
 		const response = await postContinue(process, "trn_impl_reschedule");
 
 		expect(response.statusCode).toBe(200);
-		expect(getProcess(process.id)).toMatchObject({
-			metadata: {
-				continueFromTurnRecordId: "trn_impl_reschedule",
+		expect(currentStart(process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_reschedule",
+			continuation: {
 				continueFromPiEntryId: "assistant-timeout",
 				continuePrompt: "Use the operator-approved prompt.",
 			},
@@ -396,12 +401,14 @@ describe("POST /api/processes/:instanceId/turn-records/:turnRecordId/continue", 
 		expect(response.statusCode).toBe(200);
 		expect(getProcess(process.id)).toMatchObject({
 			lifecycleStatus: "active",
-			metadata: {
-				continueFromTurnRecordId: "trn_impl_compacted",
+		});
+		expect(currentStart(process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_compacted",
+			continuation: {
 				continueFromPiEntryId: "compact-after-overflow",
 			},
 		});
-		expect(getProcess(process.id)?.metadata ?? {}).not.toMatchObject({
+		expect(currentStart(process.id)?.continuation).not.toMatchObject({
 			continuePrompt: "continue later",
 		});
 	});
@@ -420,8 +427,10 @@ describe("POST /api/processes/:instanceId/turn-records/:turnRecordId/continue", 
 		expect(response.statusCode).toBe(200);
 		expect(getProcess(process.id)).toMatchObject({
 			lifecycleStatus: "active",
-			metadata: {
-				continueFromTurnRecordId: "trn_impl_stale",
+		});
+		expect(currentStart(process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_stale",
+			continuation: {
 				continueFromPiEntryId: "assistant-timeout",
 			},
 		});

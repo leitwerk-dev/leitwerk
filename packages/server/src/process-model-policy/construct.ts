@@ -4,6 +4,7 @@ import { assertValidModelRequirements, compareModelProfileIds } from "@leitwerk-
 import type { LeitwerkConfig } from "../config/config-types.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import { getProcessGraph, type ProcessGraphRegistry } from "../process-graph.js";
+import { buildWorkerPiConfig, buildWorkerRuntimeSettingsSnapshot } from "../worker-config.js";
 import type {
 	PolicyProcess,
 	PolicyProfile,
@@ -42,7 +43,6 @@ export function constructPolicySnapshot(input: {
 		provider: profile.provider,
 		modelId: profile.model_id,
 		thinkingLevel: profile.thinking_level ?? "off",
-		providerOptions: profile.provider_options ?? {},
 		labels: [...new Set(profile.labels ?? [])].sort(compareModelProfileIds),
 		default: profile.default ?? false,
 		capabilities: structuredClone(input.capabilities?.(profile.provider, profile.model_id) ?? {}),
@@ -121,6 +121,7 @@ export function constructPolicySnapshot(input: {
 			: null;
 		processesById.set(processId, {
 			id: processId,
+			workerPiConfig: buildWorkerPiConfig(configSnapshot, processId),
 			requirements,
 			turnRequirements,
 			allowedProfileIds: allowed,
@@ -153,20 +154,6 @@ export function constructPolicySnapshot(input: {
 		profiles,
 		profilesById: new Map(profiles.map((profile) => [profile.id, profile])),
 		processesById,
-		workerStaticConfig: {
-			pi: {
-				...configSnapshot.pi,
-				model_profiles: configSnapshot.pi.model_profiles
-					.map(({ labels: _labels, default: _default, ...profile }) => profile)
-					.sort((a, b) => compareModelProfileIds(a.id, b.id)),
-			},
-			workers: configSnapshot.workers,
-			processPi: Object.fromEntries(
-				Object.entries(configSnapshot.process_configs ?? {}).map(([id, value]) => [
-					id,
-					value.pi ?? null,
-				]),
-			),
-		},
+		workerRuntimeSettings: buildWorkerRuntimeSettingsSnapshot(configSnapshot),
 	};
 }

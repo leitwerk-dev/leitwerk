@@ -28,7 +28,7 @@ export function failTurn(
 	});
 	// The accepted worker-start anchor remains current while its linked record fails.
 	mutation.patch.lifecycleStatus = "error";
-	mutation.updateMetadata(["retry", "continuation"], (metadata) => {
+	mutation.resetTurnRecovery((metadata) => {
 		if (
 			record.turnType === "llm" &&
 			payload.recoveryContext &&

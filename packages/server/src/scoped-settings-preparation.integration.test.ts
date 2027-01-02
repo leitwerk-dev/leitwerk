@@ -6,7 +6,7 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createModelStatusCache } from "./model-providers/model-status-cache.js";
 import { createModelProviderRegistry } from "./model-providers/registry.js";
-import { createPiResourceBundleCache } from "./pi-resources/index.js";
+import { assemblePiResourceSnapshot, createPiResourceBundleCache } from "./pi-resources/index.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessEngine } from "./process-engine/engine.js";
 import { prepareCreatedTurnStarts } from "./process-engine/turn-start-preflight.js";
@@ -203,6 +203,84 @@ describe("scoped settings at the turn preparation boundary", () => {
 		expect(JSON.parse(Buffer.from(generated.content).toString("utf8"))).toMatchObject({
 			compatibility: { piVersion: PI_RUNTIME_VERSION },
 		});
+	});
+
+	it("keeps the original Pi model and native retry settings through automatic startup recovery", async () => {
+		const { config, failBootstrap, commands, process, currentStart, deps } = await setup();
+		const profile = config.pi.model_profiles[0];
+		delete profile.thinking_level;
+		config.pi.retry = {
+			enabled: false,
+			max_retries: 2,
+			base_delay: "5s",
+			provider: { timeout: "15s", max_retries: 0, max_retry_delay: "30s" },
+		};
+		const failed = await failBootstrap();
+		config.pi.retry.max_retries = 7;
+		profile.thinking_level = "high";
+		deps.bundleCache.gc();
+		expect(await commands.retryStartupAutomatically(process.id, failed.id)).toMatchObject({
+			ok: true,
+		});
+		const start = preparedStart(currentStart());
+		expect(start.model.thinkingLevel).toBe("off");
+		expect(start.piResourceSnapshotDigest).toBe(failed.prepared.piResourceSnapshotDigest);
+		const bundle = deps.bundleCache.get(start.piResourceSnapshotDigest);
+		if (!bundle) throw new Error("Missing rebuilt bundle");
+		const file = verifyCanonicalPiResourceBundle(bundle.bytes).find(
+			(item) => item.path === "settings.json",
+		);
+		if (!file) throw new Error("Missing settings");
+		expect(JSON.parse(Buffer.from(file.content).toString("utf8")).retry).toEqual({
+			enabled: false,
+			maxRetries: 2,
+			baseDelayMs: 5_000,
+			provider: { timeoutMs: 15_000, maxRetries: 0, maxRetryDelayMs: 30_000 },
+		});
+	});
+
+	it("recreates an evicted v1 resource archive only at its recorded digest", async () => {
+		const { process, commands, repos, failBootstrap, currentStart, deps, modelStatusCache } =
+			await setup();
+		const { id, prepared } = await failBootstrap();
+		const failed = currentStart().state;
+		if (failed.kind !== "bootstrap_failed") throw new Error("Missing failed start");
+		const piSettings = {
+			retry: {
+				enabled: true,
+				maxRetries: 2,
+				baseDelay: "5s",
+				provider: { timeout: null, maxRetries: null, maxRetryDelay: "30s" },
+			},
+		};
+		const { bundle } = await assemblePiResourceSnapshot({
+			model: prepared.model,
+			providerOptions: prepared.providerOptions,
+			providerWorkerConfig: prepared.providerWorkerConfig,
+			piSettings,
+			piContributions: [],
+			declaredCredentialPaths: ["auth.json"],
+			compatibility: {
+				workerApiVersion: "2026-09-16",
+				piVersion: PI_RUNTIME_VERSION,
+				protocolVersion: "leitwerk/worker-ipc/v1",
+			},
+		});
+		repos.turnStarts.compareAndSetState({
+			id,
+			expectedKind: "bootstrap_failed",
+			state: {
+				...failed,
+				start: { ...prepared, piSettings, piResourceSnapshotDigest: bundle.digest },
+			},
+		});
+		// Replacing the failed record also restarts the retry backoff.
+		vi.advanceTimersByTime(31_000);
+		await modelStatusCache.refresh();
+		expect(deps.bundleCache.has(bundle.digest)).toBe(false);
+		expect(await commands.retryStartupAutomatically(process.id, id)).toMatchObject({ ok: true });
+		expect(preparedStart(currentStart()).piResourceSnapshotDigest).toBe(bundle.digest);
+		expect(deps.bundleCache.get(bundle.digest)?.bytes).toEqual(Uint8Array.from(bundle.bytes));
 	});
 
 	it.each([

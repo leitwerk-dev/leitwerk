@@ -4,8 +4,6 @@ import path from "node:path";
 import { SdkPiTreeHandleFactory } from "@leitwerk-dev/worker";
 import { verifyCanonicalPiResourceBundle } from "@leitwerk-dev/worker-protocol";
 import { expect, it, onTestFinished } from "vitest";
-import { getDefaultConfig } from "../config/config-loader.js";
-import { buildWorkerConfigSnapshot } from "../supervisor/worker-start-payload-builder.js";
 import { assemblePiResourceSnapshot } from "./assemble.js";
 
 const transient =
@@ -56,10 +54,11 @@ async function bootstrap(source: string, extra?: string) {
 		agentDir,
 		workspaceRoot,
 		sessionCwd: workspaceRoot,
-		configSnapshot: buildWorkerConfigSnapshot(getDefaultConfig()),
+		instanceId: "test",
+		treeFile: path.join(root, "tree.jsonl"),
+		resume: false,
 		piConfig: { availableToolNames: [] },
 		manifest: generated,
-		expectedModel: model,
 	});
 }
 

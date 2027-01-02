@@ -245,12 +245,14 @@ export async function executeSelectedTurn(
 		}
 		return executeLlmTurn({
 			ctx,
-			...(turnDef.prepare ? { prepared } : {}),
+			prepared,
 			piHandle,
 			turnDef,
 			turnId,
 			turnRecordId,
 			turnStartRecordId: session.startRecordId,
+			replacement: session.startAccepted,
+			continuation: session.continuation,
 			preparedTurnStart: session.preparedTurnStart,
 			preTurnTargetedInputs: input.targetedInputs,
 			scheduler: input.scheduler,

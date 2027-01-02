@@ -161,7 +161,7 @@ export type SessionTransferConfig = v.InferOutput<typeof sessionTransferSchema>;
 /** @internal */
 export type DevelopmentToolsConfig = v.InferOutput<typeof developmentToolsSchema>;
 
-/** Server-owned config. `auth` and runner wiring are intentionally server-only and are not part of the worker ConfigSnapshot. @public */
+/** Server-owned config. Authentication and runner wiring stay on the server. @public */
 export interface LeitwerkConfig extends ConfigSnapshot {
 	server: ServerConfigSnapshot;
 	storage: StorageConfigSnapshot;

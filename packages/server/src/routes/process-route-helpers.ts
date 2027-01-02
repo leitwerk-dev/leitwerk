@@ -71,6 +71,7 @@ import type { SessionTransferService } from "../session-transfer-service.js";
 import type { SkillCatalogService } from "../skills/catalog-service.js";
 import type { WorkerSupervisor } from "../supervisor/worker-supervisor.js";
 import type { ToolApprovalGate } from "../tool-approval-gate.js";
+import { buildWorkerPiConfig } from "../worker-config.js";
 import type { Broadcaster } from "../ws/broadcast.js";
 
 export const PRIMARY_PATH_ACTIVE_TURN_EVENT_LIMIT = 500;
@@ -267,10 +268,9 @@ export function buildProcessRunDetailsView(
 		projects,
 	});
 	const resolvedPiConfig = resolveProcessPiConfig({
-		processId: process.processId,
 		processPiConfig: processDef?.piConfig,
 		turns: processDef?.turns.values(),
-		configSnapshot: config,
+		promptTemplates: buildWorkerPiConfig(config, process.processId),
 		templateContext,
 	});
 	const contract = getProcessGraph(deps.processGraphs, process.processId);

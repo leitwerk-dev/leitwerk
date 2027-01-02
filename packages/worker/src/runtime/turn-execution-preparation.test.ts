@@ -32,6 +32,7 @@ function session(process: ResolvedWorkerProcess, checkpoint?: unknown): Prepared
 		startRecordId: "start_1",
 		proposedTurnRecordId: "turn_1",
 		startAccepted: true,
+		continuation: null,
 		...(checkpoint === undefined
 			? {}
 			: { llmPreparation: { sourceTurnRecordId: "turn_1", data: checkpoint } }),

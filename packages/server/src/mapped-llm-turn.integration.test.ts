@@ -101,7 +101,10 @@ const processDefinition = defineProcess<Params, State>({
 				label: ({ item }) => `Item ${item.name}`,
 				stateAfterSnapshot: ({ state }) => ({ kept: state.kept }),
 				yields: {
-					keep: ({ ctx }) => ({ id: ctx.item.id, keep: true }),
+					keep: ({ ctx, event }) => {
+						expect(event.prepared).toEqual({ itemId: ctx.item.id });
+						return { id: ctx.item.id, keep: true };
+					},
 					drop: ({ ctx }) => ({ id: ctx.item.id, keep: false }),
 				},
 				collect: ({ state }, results) => ({
@@ -243,6 +246,38 @@ it("returns correction feedback and accepts only the corrected assessment within
 	expect(f.ctx.deps.leafOutcomeSnapshots.listByInstance(f.id)).toContainEqual(
 		expect.objectContaining({ turnRecordId: records[0].id, props: { id: "a", keep: true } }),
 	);
+});
+
+it("continues a mapped item with its original preparation in validation and yield", async () => {
+	let first = true;
+	const f = await fixture([items[0]], (context) => {
+		if (!context.iteration)
+			return { calls: [{ toolName: "summarized", args: {} }], textChunks: ["Summary"] };
+		if (first) {
+			first = false;
+			return { calls: [{ toolName: "abort_turn", args: { reason: "Pause for review" } }] };
+		}
+		return { calls: [{ toolName: "keep", args: { reason: "relevant", markdown: "Final" } }] };
+	});
+
+	await f.wait("error");
+	const [failed] = f.ctx.deps.turnRecords.listByInstance(f.id);
+	const response = await f.ctx.app.inject({
+		method: "POST",
+		url: `/api/processes/${f.id}/turn-records/${failed.id}/continue`,
+		payload: { prompt: "Continue now" },
+	});
+	expect(response.statusCode, response.body).toBe(200);
+	await f.wait("completed");
+	const [, continued] = f.ctx.deps.turnRecords.listByInstance(f.id);
+	expect(continued).toMatchObject({
+		parentTurnRecordId: failed.id,
+		iteration: failed.iteration,
+		status: "succeeded",
+	});
+	expect(f.ctx.deps.events.listByInstanceEventTypes(f.id, ["turn.prepared"], -1)).toMatchObject([
+		{ data: { turnRecordId: failed.id, data: { itemId: "a" } } },
+	]);
 });
 
 it("runs one durable LLM turn per frozen item, retries the failed item, and collects once", async () => {

@@ -136,7 +136,10 @@ export async function applyPreTurnTargetedInputs(input: {
 			piHandle: input.piHandle,
 			identity: { kind: "process_input", processInputId: targetedInput.inputId },
 			content: targetedInput.bodyMarkdown,
-			expectedParentId: input.recoveryBaseEntryId ?? input.piHandle.getLeafId(),
+			expectedParentId:
+				input.recoveryBaseEntryId === undefined
+					? input.piHandle.getLeafId()
+					: input.recoveryBaseEntryId,
 			allowDescendantParent: input.recoveryBaseEntryId !== undefined,
 			requireOnCurrentBranch: input.reuseExistingWithoutBranching,
 			reuseWithoutBranching: input.reuseExistingWithoutBranching,

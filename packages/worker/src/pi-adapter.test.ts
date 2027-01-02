@@ -192,6 +192,7 @@ function createFakeSdkHandle(
 
 	const sessionBase = {
 		sessionId: "sdk-1",
+		modelRuntime: { dispose: vi.fn(async () => {}) },
 		sessionManager,
 		settingsManager: {
 			getRetrySettings: vi.fn(
@@ -2174,6 +2175,7 @@ describe("SdkPiTreeHandle", () => {
 		expect(unsubscribeFns).toHaveLength(1);
 		expect(unsubscribeFns[0]).toHaveBeenCalledOnce();
 		expect(session.dispose).toHaveBeenCalledOnce();
+		expect(session.modelRuntime.dispose).toHaveBeenCalledOnce();
 	});
 
 	it("logs a warning when aborting a streaming session during close fails", async () => {
@@ -2193,6 +2195,7 @@ describe("SdkPiTreeHandle", () => {
 			expect.any(Error),
 		);
 		expect(session.dispose).toHaveBeenCalledOnce();
+		expect(session.modelRuntime.dispose).toHaveBeenCalledOnce();
 	});
 });
 

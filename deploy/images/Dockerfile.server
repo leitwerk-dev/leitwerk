@@ -78,7 +78,7 @@ COPY --link --from=compiled /app ./
 
 LABEL org.opencontainers.image.title="leitwerk-server" \
 	org.opencontainers.image.description="leitwerk server" \
-	leitwerk.dev/server-api-version="2026-09-16"
+	leitwerk.dev/server-api-version="2027-01-02"
 
 EXPOSE 8080
 ENV LEITWERK_CONFIG_PATH=/etc/leitwerk/leitwerk.yaml

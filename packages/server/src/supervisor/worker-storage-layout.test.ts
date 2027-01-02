@@ -102,6 +102,7 @@ describe("createWorkerStorageLayout", () => {
 		expect(paths.primaryTreeFile).toBe("/pv/tree/primary.jsonl");
 		expect(paths.workspaceRoot).toBe("/pv/workspace");
 		expect(paths.piResourceBundlesDir).toBe("/pv/pi-resource-bundles");
+		expect(resolveWorkerPiAgentDir(config)).toBe("/pv/pi-agent");
 		expect(paths.resume).toBe(true);
 	});
 });

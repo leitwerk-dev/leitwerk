@@ -167,7 +167,7 @@ export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unk
 		}
 		const { action, actionLabel, mutation, resolvedTurnAction } = plannedAction;
 		if (ctx.process.lifecycleStatus === "error" && mutation.process.lifecycleStatus !== "error") {
-			mutation.updateMetadata(["retry", "continuation"]);
+			mutation.resetTurnRecovery();
 		}
 		let publishedFormField: { productName: string; markdown: string } | null = null;
 		try {

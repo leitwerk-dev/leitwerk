@@ -158,6 +158,11 @@ function treeMessage(
 	};
 }
 
+function currentStart(deps: ReturnType<typeof createTestDeps>, instanceId: string) {
+	const current = deps.processes.getById(instanceId)?.currentExecution;
+	return current ? deps.turnStarts.getById(current.id) : null;
+}
+
 function primaryLeafStateJson(entryId: string, turnRecordId: string) {
 	return JSON.stringify({
 		semanticEntryRefs: { currentPrimaryPathLeaf: { entryId, turnRecordId } },
@@ -199,11 +204,11 @@ describe("createProcessEngine retry lifecycle effects", () => {
 		expect(deps.processes.getById(process.id)).toMatchObject({
 			selectedTurnId: "implement",
 			lifecycleStatus: "active",
-			metadata: {
-				externalRef: "JRA-123",
-				retryForkPiEntryId: "pi_pre_impl",
-				retryFromTurnRecordId: "trn_impl_2",
-			},
+			metadata: { externalRef: "JRA-123" },
+		});
+		expect(currentStart(deps, process.id)).toMatchObject({
+			startKind: "retry",
+			recoveryTurnRecordId: "trn_impl_2",
 		});
 		expect(supervisor.spawnCalls).toEqual([process.id]);
 		expect(deps.events.listByInstance(process.id, 10).map((event) => event.eventType)).toContain(
@@ -287,9 +292,11 @@ describe("createProcessEngine retry lifecycle effects", () => {
 			selectedTurnId: "implement",
 			lifecycleStatus: "active",
 			selectedTurnModelProfileId: "claude_fast",
-			metadata: {
-				externalRef: "JRA-789",
-				continueFromTurnRecordId: "trn_impl_timeout_2",
+			metadata: { externalRef: "JRA-789" },
+		});
+		expect(currentStart(deps, process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_timeout_2",
+			continuation: {
 				continueFromPiEntryId: "assistant-timeout-2-latest",
 			},
 		});
@@ -306,7 +313,7 @@ describe("createProcessEngine retry lifecycle effects", () => {
 		);
 	});
 
-	it("persists a custom continue prompt and structured recovery metadata into continuation metadata", async () => {
+	it("persists a custom Continue prompt on the reservation and clears the old recovery controls", async () => {
 		const deps = createTestDeps();
 		const treeFilesDir = await createTempRoot();
 		const process = deps.processes.create({
@@ -351,18 +358,14 @@ describe("createProcessEngine retry lifecycle effects", () => {
 		});
 
 		expect(result.ok).toBe(true);
-		expect(deps.processes.getById(process.id)).toMatchObject({
-			metadata: {
-				externalRef: "JRA-790",
-				continueFromTurnRecordId: "trn_impl_missing_markdown",
+		expect(currentStart(deps, process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_missing_markdown",
+			continuation: {
 				continueFromPiEntryId: "assistant-timeout-custom",
 				continuePrompt: "Please call markdown_result with the final operator summary.",
 			},
 		});
-		expect(deps.processes.getById(process.id)?.metadata).toHaveProperty(
-			"failedTurnRecovery.turnRecordId",
-			"trn_impl_missing_markdown",
-		);
+		expect(deps.processes.getById(process.id)?.metadata).toEqual({ externalRef: "JRA-790" });
 	});
 
 	it("continues from the latest saved descendant when the failed turn never recorded a result leaf", async () => {
@@ -402,9 +405,9 @@ describe("createProcessEngine retry lifecycle effects", () => {
 		const result = await commands.continueFailedTurn(process.id, "trn_impl_timeout_derived");
 
 		expect(result.ok).toBe(true);
-		expect(deps.processes.getById(process.id)).toMatchObject({
-			metadata: {
-				continueFromTurnRecordId: "trn_impl_timeout_derived",
+		expect(currentStart(deps, process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_timeout_derived",
+			continuation: {
 				continueFromPiEntryId: "assistant-derived-1",
 			},
 		});
@@ -448,9 +451,9 @@ describe("createProcessEngine retry lifecycle effects", () => {
 		const result = await commands.continueFailedTurn(process.id, "trn_impl_continue_4");
 
 		expect(result.ok).toBe(true);
-		expect(deps.processes.getById(process.id)).toMatchObject({
-			metadata: {
-				continueFromTurnRecordId: "trn_impl_continue_4",
+		expect(currentStart(deps, process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_continue_4",
+			continuation: {
 				continueFromPiEntryId: "user-continue-repeat",
 				continuePrompt: "continue",
 			},
@@ -507,9 +510,9 @@ describe("createProcessEngine retry lifecycle effects", () => {
 		const result = await commands.continueFailedTurn(process.id, "trn_impl_continue_custom_5");
 
 		expect(result.ok).toBe(true);
-		expect(deps.processes.getById(process.id)).toMatchObject({
-			metadata: {
-				continueFromTurnRecordId: "trn_impl_continue_custom_5",
+		expect(currentStart(deps, process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_continue_custom_5",
+			continuation: {
 				continueFromPiEntryId: "user-continue-repeat-custom",
 				continuePrompt: "Continue from this exact branch and keep the previous tool choice.",
 			},
@@ -554,8 +557,10 @@ describe("createProcessEngine retry lifecycle effects", () => {
 		expect(result.ok).toBe(true);
 		expect(deps.processes.getById(process.id)).toMatchObject({
 			lifecycleStatus: "active",
-			metadata: {
-				continueFromTurnRecordId: "trn_impl_timeout_stale_primary",
+		});
+		expect(currentStart(deps, process.id)).toMatchObject({
+			recoveryTurnRecordId: "trn_impl_timeout_stale_primary",
+			continuation: {
 				continueFromPiEntryId: "assistant-timeout-live",
 			},
 		});
