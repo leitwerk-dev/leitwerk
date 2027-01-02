@@ -9,7 +9,14 @@ it("correlates diagnostics with the PR revision and bounds signed job logs witho
 		const u = new URL(String(url));
 		if (u.hostname === "logs.test") {
 			expect(init?.headers).toBeUndefined();
-			return new Response("x".repeat(70000));
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(Buffer.from("x".repeat(40000)));
+					controller.enqueue(Buffer.from(`${"x".repeat(30000)}TAIL_ERROR`));
+					controller.close();
+				},
+			});
+			return new Response(stream);
 		}
 		if (u.pathname.endsWith("/pulls/1")) return Response.json(pr);
 		if (u.pathname.endsWith("/check-runs"))
@@ -49,7 +56,10 @@ it("correlates diagnostics with the PR revision and bounds signed job logs witho
 	const result = await client.getCiDiagnostics("team", "repo", 1, head);
 	expect(result.checks[0].annotations).toEqual([{ path: "test.ts", message: "Mismatch" }]);
 	expect(result.jobs).toHaveLength(1);
-	expect(result.jobs[0].log).toEqual({ text: "x".repeat(65536), truncated: true });
+	expect(result.jobs[0].log).toEqual({
+		text: `${"x".repeat(65536 - "TAIL_ERROR".length)}TAIL_ERROR`,
+		truncated: true,
+	});
 	request.mockClear();
 	await expect(client.getCiDiagnostics("team", "repo", 1, "stale")).rejects.toThrow("stale");
 	expect(request).toHaveBeenCalledTimes(1);

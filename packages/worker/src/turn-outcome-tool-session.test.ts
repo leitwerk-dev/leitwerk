@@ -84,12 +84,26 @@ describe("TurnOutcomeToolSession terminal outcome runtime controls", () => {
 		expect(withMarkdown.tools.map((tool) => tool.name)).toContain("upload_result_images");
 		expect(withMarkdown.addPromptSuffix("test")).toContain("upload_result_images");
 	});
-	it("marks generated outcome tools sequential", () => {
-		const session = createSession();
+	it("marks turn-lifecycle control tools sequential and model-only", () => {
+		const session = createTurnOutcomeToolSession({
+			turnId: "turn",
+			turnRecordId: "turn-record-1",
+			turnDef: turnDef({
+				askQuestions: true,
+				turnResultMarkdown: {
+					mode: "tool_call",
+					toolName: "markdown_result",
+					required: true,
+				},
+			}),
+			requestQuestions: vi.fn(),
+		});
 
-		expect(session.tools.find((tool) => tool.name === "plan_saved")?.executionMode).toBe(
-			"sequential",
-		);
+		for (const name of ["plan_saved", "abort_turn", "ask_questions", "markdown_result"]) {
+			const tool = session.tools.find((candidate) => candidate.name === name);
+			expect(tool?.executionMode).toBe("sequential");
+			expect(tool?.exposure).toBe("model-only");
+		}
 	});
 
 	it("registers ask_questions and resumes the same tool call with ordered answers", async () => {

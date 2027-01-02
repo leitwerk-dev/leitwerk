@@ -26,6 +26,7 @@ export const PI_BUILT_IN_TOOL_NAMES = [
 	"grep",
 	"find",
 	"ls",
+	"codemode",
 ] as const;
 /** @public */
 export type PiBuiltInToolName = (typeof PI_BUILT_IN_TOOL_NAMES)[number];
@@ -249,7 +250,11 @@ export interface PiCustomTool {
 	description: string;
 	/** @internal */
 	parameters: Record<string, unknown>;
-	/** @internal */
+	/** Tool reachability for Pi Code Mode; defaults to `"direct"`. @internal */
+	exposure?: "direct" | "model-only";
+	/** Output JSON schema for programmatic callers such as Pi Code Mode. @internal */
+	outputSchema?: Record<string, unknown>;
+	/** Concurrency mode for Pi tool batches; defaults to `"sequential"`. @internal */
 	executionMode?: "sequential" | "parallel";
 	/** @public */
 	execute(args: Record<string, unknown>, context?: PiCustomToolExecutionContext): Promise<unknown>;

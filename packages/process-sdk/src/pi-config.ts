@@ -199,6 +199,7 @@ const DEFAULT_TOOL_DESCRIPTIONS: Record<PiBuiltInToolName, string> = {
 	grep: "Search file contents",
 	find: "Find files by name/path",
 	ls: "List directory contents",
+	codemode: "Run JavaScript that calls other tools",
 };
 
 function buildDefaultSystemPrompt(availableToolNames: readonly string[]): string {
@@ -212,6 +213,9 @@ function buildDefaultSystemPrompt(availableToolNames: readonly string[]): string
 					})
 					.join("\n")
 			: "- No built-in tools are available for this process unless a turn registers custom tools.";
+	const codemodeGuideline = availableToolNames.includes("codemode")
+		? "\n- Use codemode when it is available to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls."
+		: "";
 	return `You are an expert coding assistant operating inside pi, a coding agent harness. You help users by using the tools made available for the active turn.
 
 Available built-in tools for this process:
@@ -220,7 +224,7 @@ ${toolList}
 In addition to the tools above, you may have access to other custom tools depending on the active turn.
 
 Guidelines:
-- Use only tools that are available in the active turn.
+- Use only tools that are available in the active turn.${codemodeGuideline}
 - Use read/search tools to examine files before editing.
 - Use edit for precise changes when it is available (old text must match exactly).
 - Use write only for new files or complete rewrites when it is available.

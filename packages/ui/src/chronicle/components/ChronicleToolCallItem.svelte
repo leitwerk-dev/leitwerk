@@ -26,6 +26,7 @@ const INTERNAL_TOOL_NAMES = new Set([
 	"write",
 	"edit",
 	"bash",
+	"codemode",
 	"web_search",
 	"web_scrape",
 	"headroom_retrieve",

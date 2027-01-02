@@ -39,7 +39,7 @@ export function buildRepositoryCommitMessagesPrompt<TParams, TState>(
 	useInitialCommitSubject = false,
 ): string {
 	const repositories = ctx.prepared.repositories.map(({ targetSubjects: _, ...repo }) => repo);
-	return `Write one repository-specific commit message and pull/merge request description${useInitialCommitSubject ? "" : " and title"} for each checkout, describing the implemented changes in the prepared Git evidence and the latest implementation summary. Use the accepted plan for intent. Inspect relevant files with read, grep, find, or ls when needed, including AGENTS.md or CONTRIBUTING.md for commit guidance. Leave files uncommitted.${useInitialCommitSubject ? " Delivery takes the merge request title from the first published commit; do not generate a separate title." : ""}
+	return `Write one repository-specific commit message and pull/merge request description${useInitialCommitSubject ? "" : " and title"} for each checkout, describing the implemented changes in the prepared Git evidence and the latest implementation summary. Use the accepted plan for intent. Inspect relevant files with read, grep, find, ls, or codemode when needed, including AGENTS.md or CONTRIBUTING.md for commit guidance. Leave files uncommitted.${useInitialCommitSubject ? " Delivery takes the merge request title from the first published commit; do not generate a separate title." : ""}
 
 ${commitIssueGuidance(ctx.params)}
 

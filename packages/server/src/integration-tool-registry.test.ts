@@ -209,6 +209,7 @@ describe("IntegrationToolRegistry", () => {
 		expect(registry.declarations(["provider_echo"])).toEqual([
 			{
 				name: "provider_echo",
+				executionMode: "sequential",
 				description: "Echo provider arguments",
 				parameters: { type: "object" },
 			},
@@ -636,4 +637,42 @@ it("binds write receipts to the server's process and keeps replay storage out of
 	);
 	expect(executions).toBe(1);
 	expect(writes.records).toMatchObject([{ instanceId: "owner", dedupKey: "write-1" }]);
+});
+
+it("defaults integration tool executionMode to sequential, preserves parallel opt-in, and reserves codemode", () => {
+	const registry = new IntegrationToolRegistry(createInMemoryExternalWriteLog());
+	registry.register({
+		name: "default_tool",
+		description: "Defaults to sequential",
+		parameters: { type: "object" },
+		execute: async () => ({ ok: true }),
+	});
+	registry.register({
+		name: "parallel_read_tool",
+		description: "Explicitly parallel read",
+		executionMode: "parallel",
+		parameters: { type: "object" },
+		execute: async () => ({ ok: true }),
+	});
+	expect(registry.declarations(["default_tool", "parallel_read_tool"])).toMatchObject([
+		{ name: "default_tool", executionMode: "sequential" },
+		{ name: "parallel_read_tool", executionMode: "parallel" },
+	]);
+	expect(() =>
+		registry.register({
+			name: "invalid_mode_tool",
+			description: "Invalid mode",
+			executionMode: "concurrent" as never,
+			parameters: { type: "object" },
+			execute: async () => ({ ok: true }),
+		}),
+	).toThrow("executionMode must be 'sequential' or 'parallel'");
+	expect(() =>
+		registry.register({
+			name: "codemode",
+			description: "Reserved name",
+			parameters: { type: "object" },
+			execute: async () => ({ ok: true }),
+		}),
+	).toThrow("reserved tool name");
 });

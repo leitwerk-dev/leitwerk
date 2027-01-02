@@ -99,11 +99,6 @@ export function forgejoScripts(
 							? `## Record the request in notes.txt\n\nThis scripted run copies the request into the garden notebook. It cannot implement arbitrary changes.\n\n${quotedNote(note)}\n\nCheck the diff and open a local Forgejo pull request.`
 							: "## Weekly garden review\n\n1. Record planting dates and watering observations in notes.txt.\n2. Check the diff and open a local Forgejo pull request.",
 					summary: custom ? "Record the requested garden note" : "Document the garden review",
-					acceptanceCriteria: [
-						custom
-							? "notes.txt contains the submitted request"
-							: "The notes include the weekly review",
-					],
 				}),
 			);
 		if (!input.workspaceRoot) throw new Error("Missing workflow workspace");

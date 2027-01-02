@@ -239,7 +239,6 @@ export function notebookScriptResolver(
 							: []),
 					].join("\n\n"),
 					summary: `Document the weekly ${subject} review`,
-					acceptanceCriteria: [`notes.txt documents the weekly ${subject} review`],
 				});
 			if (
 				!progress.destinationId &&

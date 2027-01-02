@@ -199,6 +199,7 @@ export function registerGitLabDeliveryTools(
 	api.tool({
 		name: "gitlab_list_merge_request_feedback",
 		description: "Read human discussion feedback on the bound merge request",
+		executionMode: "parallel",
 		parameters: projectParameters(),
 		async execute(ctx) {
 			const b = resolveGitLabBinding(ctx, integration);
@@ -239,6 +240,7 @@ export function registerGitLabDeliveryTools(
 		api.tool<Record<string, unknown>>({
 			name,
 			description: "Read or reconcile the process source issue",
+			...(name === "gitlab_get_issue" ? { executionMode: "parallel" as const } : {}),
 			parameters: projectParameters(
 				{
 					issueNumber: { type: "integer" },

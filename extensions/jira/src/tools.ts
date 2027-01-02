@@ -15,6 +15,9 @@ export function registerJiraTools(api: ServerExtensionAPI, integration: JiraInte
 	] as const)
 		api.tool<Record<string, unknown>>({
 			name,
+			...(name === "jira_get_source_issue" || name === "jira_get_issue"
+				? { executionMode: "parallel" as const }
+				: {}),
 			description:
 				name === "jira_get_source_issue" || name === "jira_get_issue"
 					? name === "jira_get_source_issue"

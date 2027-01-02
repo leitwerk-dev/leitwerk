@@ -494,6 +494,7 @@ export function registerGitLabTools(
 	] as const)
 		api.tool<Record<string, unknown>>({
 			name,
+			executionMode: "parallel",
 			description:
 				name === "gitlab_code_search"
 					? "Search blobs in a bound GitLab repository at a full commit. Follow nextPage until null, then read matching files for complete evidence. Search failure is not an empty result."
@@ -567,6 +568,13 @@ export function registerGitLabTools(
 				};
 			},
 		});
+	const parallelReadOnlyTools = new Set<string>([
+		"gitlab_observe_merge_request",
+		"gitlab_get_changes",
+		"gitlab_get_identity",
+		"gitlab_list_failed_jobs",
+		"gitlab_get_job_trace",
+	]);
 	for (const [name, description, required] of [
 		["gitlab_observe_merge_request", "Read the current MR source revision and its latest CI", []],
 		["gitlab_get_changes", "Read the MR changes", []],
@@ -608,6 +616,7 @@ export function registerGitLabTools(
 		api.tool<Record<string, unknown>>({
 			name,
 			description,
+			...(parallelReadOnlyTools.has(name) ? { executionMode: "parallel" as const } : {}),
 			parameters: projectParameters(
 				{
 					pipelineId: { type: "integer" },

@@ -1464,7 +1464,7 @@ export function createRepositoryChangePublication<P>(
 				);
 			},
 			executionPurpose: codingPurposes.implementation,
-			availableTools: ["read", "bash", "edit", "write"],
+			availableTools: ["read", "bash", "edit", "write", "codemode"],
 			resolveIntegrationTools: (_params, state) =>
 				repairReason(state, kind) === "rebase" && !remote(state).reconciliationRequired
 					? []

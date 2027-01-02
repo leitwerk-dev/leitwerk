@@ -102,6 +102,9 @@ export function applyEventToCompactTurnSummary(
 			next.lastTraceKind = "thinking";
 		}
 	} else if (eventType === "pi.tool.call" || eventType === "pi.tool.result") {
+		if (typeof data.parentToolCallId === "string" && data.parentToolCallId.trim() !== "") {
+			return next;
+		}
 		const isResult = eventType === "pi.tool.result";
 		const toolCallId = (readWsEventToolCallId(data) ?? `tool-${event.eventSequence}`).slice(0, 256);
 		if (!isResult) {

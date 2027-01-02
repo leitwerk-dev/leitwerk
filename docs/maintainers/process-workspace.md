@@ -55,7 +55,7 @@ Clones use credential-free locators. For HTTPS, the owning integration supplies 
 
 During worker bootstrap:
 
-- **`AGENTS.md`:** Concatenates component `AGENTS.md` files into workspace root `AGENTS.md` with source provenance comments.
+- **`AGENTS.md`:** Concatenates component `AGENTS.md` files into workspace root `AGENTS.md` ordered by component key, directory depth (shallower before deeper), and relative path, prefixed with directory-scoping/precedence guidance and source provenance comments.
 - **Managed Pi resources:** The server packages non-secret settings, models, extensions, prompts, and bundled skills into an immutable tar snapshot. The worker verifies its digest, caches it in `pi-resource-bundles/`, and materializes it into `pi-agent/` alongside ephemeral `0600` credential files. Ambient `~/.pi/agent` and repository `.pi` resources are ignored.
 - **Attached skills:** Launch-pinned [skill packs](../extensions/skill-packs.md) and dependencies enter the snapshot by revision and survive extension upgrades or removal.
 

@@ -84,7 +84,6 @@ export interface PlanSavedEvent {
 	planRevision: number;
 	summary: string;
 	planMarkdown: string;
-	acceptanceCriteria: string[];
 }
 
 /** @internal */

@@ -23,21 +23,33 @@ export type PromptGuardTimeoutKind = "max_duration" | "inactivity";
 /** Shared by custom tools and one prompt attempt to pause execution budgets safely. */
 export class PromptGuardSuspension {
 	private listener: ((paused: boolean) => void) | null = null;
+	private activeCount = 0;
 
 	suspend(): () => void {
-		this.listener?.(true);
+		this.activeCount += 1;
+		if (this.activeCount === 1) {
+			this.listener?.(true);
+		}
 		let suspended = true;
 		return () => {
 			if (!suspended) return;
 			suspended = false;
-			this.listener?.(false);
+			this.activeCount = Math.max(0, this.activeCount - 1);
+			if (this.activeCount === 0) {
+				this.listener?.(false);
+			}
 		};
 	}
 
 	subscribe(listener: (paused: boolean) => void): () => void {
 		this.listener = listener;
+		if (this.activeCount > 0) {
+			listener(true);
+		}
 		return () => {
-			this.listener = null;
+			if (this.listener === listener) {
+				this.listener = null;
+			}
 		};
 	}
 }

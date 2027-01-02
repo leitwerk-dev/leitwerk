@@ -300,6 +300,7 @@ export function registerForgejoTools(
 		api.tool<Record<string, unknown>>({
 			name,
 			description,
+			executionMode: "parallel",
 			parameters: projectParameters({ [numberName]: { type: "integer" } }),
 			async execute(ctx, args) {
 				const t = target(ctx);

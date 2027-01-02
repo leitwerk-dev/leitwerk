@@ -73,7 +73,6 @@ async function fixture(
 						arguments: {
 							markdown: "# Plan\nUpdate README.md",
 							summary: "Update readme",
-							acceptanceCriteria: ["Readme updated"],
 						},
 					},
 				],

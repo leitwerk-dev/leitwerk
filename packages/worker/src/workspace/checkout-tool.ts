@@ -32,6 +32,7 @@ export function createCheckoutTool(
 			required: ["projectKey"],
 			additionalProperties: false,
 		},
+		outputSchema: {},
 		executionMode: "sequential",
 		async execute(args) {
 			if (typeof args.projectKey !== "string") throw new Error("projectKey is required");

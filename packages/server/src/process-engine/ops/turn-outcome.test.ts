@@ -73,6 +73,7 @@ function fixture(
 }
 
 const plan = { summary: "Initial plan", planMarkdown: "## Plan", acceptanceCriteria: ["A"] };
+const planSavedEvent = { summary: plan.summary, planMarkdown: plan.planMarkdown };
 
 describe("turn outcomes", () => {
 	it("checks worker state against the codec even on a static route without handlers", async () => {
@@ -159,7 +160,7 @@ describe("turn outcomes", () => {
 								state: {},
 							});
 							ctx.applyLifecycleEffects?.({ processPatch: { planRevision: 1 } });
-							ctx.emitEvent("plan_saved", { planRevision: 1, ...plan });
+							ctx.emitEvent("plan_saved", { planRevision: 1, ...planSavedEvent });
 							ctx.queueInput({
 								source: "action_prompt",
 								kind: "instruction",
@@ -210,7 +211,11 @@ describe("turn outcomes", () => {
 			"turn_selected",
 			"turn.lifecycle",
 		]);
-		expect(emit).toHaveBeenCalledWith("plan_saved", { instanceId: id, planRevision: 1, ...plan });
+		expect(emit).toHaveBeenCalledWith("plan_saved", {
+			instanceId: id,
+			planRevision: 1,
+			...planSavedEvent,
+		});
 		expect(emit).toHaveBeenCalledWith("turn_outcome", {
 			instanceId: id,
 			turnRecordId: "attempt",

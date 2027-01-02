@@ -26,6 +26,7 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 	api.tool({
 		name: "github_resolve_git_identity",
 		description: "Resolve the configured GitHub Git identity",
+		executionMode: "parallel",
 		parameters: projectParameters(),
 		async execute(ctx) {
 			const t = target(ctx);
@@ -263,6 +264,7 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 		api.tool<Record<string, unknown>>({
 			name,
 			description,
+			executionMode: "parallel",
 			parameters: projectParameters({ [numberName]: { type: "integer" } }),
 			async execute(ctx, input) {
 				const t = target(ctx);
@@ -276,6 +278,7 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 		name: "github_get_ci_diagnostics",
 		description:
 			"Read failed check annotations and bounded Actions logs for the current request revision",
+		executionMode: "parallel",
 		parameters: projectParameters(
 			{ pullRequestNumber: { type: "integer" }, headSha: { type: "string" } },
 			["pullRequestNumber", "headSha"],
@@ -300,6 +303,7 @@ export function registerGitHubTools(api: ServerExtensionAPI, integration: GitHub
 	api.tool<Record<string, unknown>>({
 		name: "github_get_checks",
 		description: "Read GitHub Actions check runs for a commit",
+		executionMode: "parallel",
 		parameters: projectParameters({ headSha: { type: "string" } }),
 		async execute(ctx, input) {
 			const t = target(ctx);

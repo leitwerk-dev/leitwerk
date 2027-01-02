@@ -21,6 +21,7 @@ export function registerWoodpeckerTools(
 	api.tool<Record<string, unknown>>({
 		name: "woodpecker_lookup_repository",
 		description: "Resolve the current process repository in Woodpecker",
+		executionMode: "parallel",
 		parameters: schema,
 		async execute(ctx) {
 			const t = target(ctx);
@@ -30,6 +31,7 @@ export function registerWoodpeckerTools(
 	api.tool<Record<string, unknown>>({
 		name: "woodpecker_list_pipelines",
 		description: "List recent Woodpecker pipelines for the current process repository",
+		executionMode: "parallel",
 		parameters: schema,
 		async execute(ctx) {
 			const t = target(ctx);
@@ -41,6 +43,7 @@ export function registerWoodpeckerTools(
 	for (const name of ["woodpecker_get_pipeline", "woodpecker_restart_pipeline"] as const) {
 		api.tool<Record<string, unknown>>({
 			name,
+			...(name === "woodpecker_get_pipeline" ? { executionMode: "parallel" as const } : {}),
 			description: name.endsWith("restart_pipeline")
 				? "Restart a diagnosed Woodpecker pipeline"
 				: "Read a Woodpecker pipeline",
@@ -83,6 +86,7 @@ export function registerWoodpeckerTools(
 	api.tool<Record<string, unknown>>({
 		name: "woodpecker_get_step_logs",
 		description: "Read bounded logs for a Woodpecker pipeline step",
+		executionMode: "parallel",
 		parameters: projectParameters(
 			{
 				pipelineNumber: { type: "integer" },

@@ -52,13 +52,20 @@ export class ReplayingRequestBridge<
 				reject(new Error(cancellationError));
 			};
 			signal.addEventListener("abort", onAbort, { once: true });
+			const removeAbort = () => signal.removeEventListener("abort", onAbort);
 			this.pending.set(payload.toolCallId, {
 				payload,
 				resolve,
 				reject,
-				removeAbort: () => signal.removeEventListener("abort", onAbort),
+				removeAbort,
 			});
-			this.emit(payload);
+			try {
+				this.emit(payload);
+			} catch (error) {
+				this.pending.delete(payload.toolCallId);
+				removeAbort();
+				reject(error instanceof Error ? error : new Error(String(error)));
+			}
 		});
 	}
 
@@ -176,7 +183,9 @@ export class WorkerIntegrationToolBridge {
 	): PiCustomTool[] {
 		return declarations.map((declaration) => ({
 			...declaration,
-			executionMode: "sequential" as const,
+			// Expose JSON results directly to Pi Code Mode while direct model calls stay bounded.
+			outputSchema: {},
+			executionMode: declaration.executionMode ?? "sequential",
 			execute: async (args, context) => {
 				if (!context?.toolCallId) {
 					throw new Error("Integration tool call is missing its Pi identity");

@@ -7,7 +7,7 @@ import {
 	deserializeManifest,
 	serializeManifest,
 } from "./manifest.js";
-import { aggregateAgentsMd, collectSkills } from "./resource-aggregator.js";
+import { aggregateAgentsMd, collectSkills, compareAgentsMdSources } from "./resource-aggregator.js";
 
 /** @internal */
 export interface RunRootGitOps {
@@ -192,8 +192,9 @@ async function gatherAgentsAndSkills(
 	const agentsMd = aggregateAgentsMd(agentSources);
 	const skillsMap = collectSkills(skillSources);
 	const aggregatedAgentsMdSources = agentSources
-		.map(({ componentKey, filePath }) => `${componentKey}/${filePath}`)
-		.sort((a, b) => a.localeCompare(b));
+		.filter((source) => source.content.trim() !== "")
+		.sort(compareAgentsMdSources)
+		.map(({ componentKey, filePath }) => `${componentKey}/${filePath}`);
 	return { aggregatedAgentsMdSources, agentsMd, skillsMap };
 }
 

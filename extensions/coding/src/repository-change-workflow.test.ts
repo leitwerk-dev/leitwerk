@@ -41,7 +41,7 @@ function fixture() {
 				turnRecordId: "turn-1",
 				turnId,
 				outcome: turnId === "generate_plan" ? "plan_saved" : "implementation_ready",
-				params: { summary: "Plan", acceptanceCriteria: ["Works"] },
+				params: { summary: "Plan" },
 				turnResultMarkdown: "# Plan",
 			},
 			createTestServerProcessContext({
@@ -68,7 +68,7 @@ describe("repository change routing", () => {
 		const turn = process.turns.generate_commit_message;
 		expect(turn).toMatchObject({
 			kind: "llm",
-			availableTools: ["read", "grep", "find", "ls"],
+			availableTools: ["read", "grep", "find", "ls", "codemode"],
 			consumedProducts: ["plan", "implementation-summary"],
 			prepare: expect.any(Function),
 		});

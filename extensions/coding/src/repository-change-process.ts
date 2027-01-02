@@ -91,7 +91,7 @@ export interface RepositoryChangeProcessConfig<TParams extends RepositoryChangeP
 export function createRepositoryChangeProcess<TParams extends RepositoryChangeParams>(
 	config: RepositoryChangeProcessConfig<TParams>,
 ) {
-	const tools = ["read", "bash", "edit", "write"] as const;
+	const tools = ["read", "bash", "edit", "write", "codemode"] as const;
 	const planDecision = humanTurn<TParams, RepositoryChangeState>({
 		description: "Review Plan",
 		reviewSemanticRef: "plan",
@@ -180,7 +180,7 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 	const generatePlan = llmTurn<TParams, RepositoryChangeState>({
 		description: "Plan",
 		executionPurpose: codingPurposes.planning,
-		availableTools: ["read", "bash"],
+		availableTools: ["read", "bash", "codemode"],
 		askQuestions: true,
 		prompt: buildGeneratePlanPrompt,
 		publishedProduct: "plan",
@@ -192,13 +192,6 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 					"Save a finished, implementable plan after resolving design-critical questions. Required investigation and access must be complete. If blocked, use abort_turn. Use ask_questions for operator decisions when available; otherwise decide within the requested scope and document assumptions.",
 				parameters: {
 					summary: requiredString("One concise sentence summarizing the proposed plan"),
-					acceptanceCriteria: {
-						type: "array",
-						required: true,
-						minItems: 1,
-						items: { type: "string" },
-						description: "Requested outcomes for the repository change, without expanding scope",
-					},
 				},
 				branches: {
 					approval: {
@@ -223,11 +216,6 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 						reason: "Human approval required",
 					};
 					const summary = normalizeMessage(event.params.summary);
-					const acceptanceCriteria = Array.isArray(event.params.acceptanceCriteria)
-						? event.params.acceptanceCriteria.filter(
-								(entry): entry is string => typeof entry === "string" && entry.trim() !== "",
-							)
-						: [];
 					return {
 						state: {
 							...ctx.state,
@@ -265,7 +253,6 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 									planRevision,
 									summary,
 									planMarkdown: event.turnResultMarkdown ?? "",
-									acceptanceCriteria,
 								},
 							},
 						],
@@ -373,7 +360,7 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 		...reviewBranch,
 		description: "Simplify",
 		executionPurpose: codingPurposes.review,
-		availableTools: ["read", "bash"],
+		availableTools: ["read", "bash", "codemode"],
 		startFrom: {
 			kind: "product_ref",
 			productName: "simplification-plan",
@@ -392,7 +379,8 @@ export function createRepositoryChangeProcess<TParams extends RepositoryChangePa
 		prompt: (
 			ctx,
 		) => `Apply justified simplifications only to this implementation's changes in files it created or modified. Skip findings that would touch unrelated code, pre-existing changes, or any other file. If in doubt, leave it unchanged.
-Prefer small, clear changes over fewer lines. Preserve the accepted plan and behavior. Rerun the required checks. Empty findings require no edits. Leave changes uncommitted for delivery.
+Prefer small, clear changes over fewer lines. Preserve the accepted plan and behavior. Empty findings require no edits. Leave changes uncommitted for delivery.
+When you make edits, rerun the required checks in every affected repository and report their outcomes (plus any skipped check with its reason) in the final implementation summary; never claim a check passed without running it. When no edits are needed, state that no simplification edits were applied.
 
 Accepted plan:
 ${ctx.input.plan}
@@ -412,7 +400,7 @@ ${ctx.input["simplification-plan"]}`,
 		...reviewBranch,
 		description: "Write Commit Message",
 		executionPurpose: codingPurposes.implementation,
-		availableTools: ["read", "grep", "find", "ls"],
+		availableTools: ["read", "grep", "find", "ls", "codemode"],
 		startFrom: { kind: "session_root" },
 		consumedProducts: ["plan", "implementation-summary"],
 		prepare: prepareRepositoryCommitMessageEvidence,

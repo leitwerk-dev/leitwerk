@@ -33,7 +33,7 @@ Snapshots are stored below the target process workspace at `.leitwerk/process-an
 
 ## Tool policy
 
-The analysis LLM turn has only `read` and `bash`. It runs in the absolute directory where the Leitwerk server was launched. Its prompt requires read-only inspection, prohibits file modifications, and directs any code/repository inspection to that server launch directory only. Process Analysis does not require any configured `components` entry.
+The analysis LLM turn has only `read`, `bash`, and `codemode`. It runs in the absolute directory where the Leitwerk server was launched. Its prompt requires read-only inspection, prohibits file modifications, and directs any code/repository inspection to that server launch directory only. Process Analysis does not require any configured `components` entry.
 
 ## Follow-up
 

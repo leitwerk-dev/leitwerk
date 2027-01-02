@@ -405,7 +405,6 @@ function createScript(
 								markdown:
 									"# Plan\n\n1. Update `k8s/deployment.yaml`.\n2. Validate the published change.",
 								summary: "Update the service deployment image",
-								acceptanceCriteria: ["The manifest uses the new service image"],
 							},
 						},
 					],

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { applyEventToCompactTurnSummary, emptyCompactTurnSummary } from "./compact-turn-summary.js";
+import { isToolResultTruncated } from "./tool-result-truncation.js";
 
 function summarize(events: [string, Record<string, unknown>][]) {
 	return events.reduce(
@@ -51,4 +52,27 @@ it("retains a bounded preview and the latest tool status instead of accumulating
 	expect(serialized.length).toBeLessThan(1600);
 	expect(serialized).not.toContain("private-path");
 	expect(serialized).not.toContain("private-result");
+});
+
+it("ignores nested tool events with parentToolCallId so parent codemode status stays intact", () => {
+	const summary = summarize([
+		["pi.tool.call", { toolCallId: "cm-1", toolName: "codemode" }],
+		["pi.tool.call", { toolCallId: "cm-1/1", parentToolCallId: "cm-1", toolName: "read" }],
+		["pi.tool.result", { toolCallId: "cm-1/1", parentToolCallId: "cm-1", toolName: "read" }],
+		["pi.tool.result", { toolCallId: "cm-1", toolName: "codemode", isError: true }],
+	]);
+	expect(summary.toolCallCount).toBe(1);
+	expect(summary.currentTool).toEqual({
+		toolCallId: "cm-1",
+		toolName: "codemode",
+		status: "completed",
+		isError: true,
+	});
+	expect(
+		isToolResultTruncated({
+			resultText: "Warning: truncated output (original token count: 15000)",
+			resultDetails: { fullOutputPath: "/tmp/pi-codemode-abc.txt" },
+			resultValue: null,
+		}),
+	).toBe(true);
 });
