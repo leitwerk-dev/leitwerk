@@ -1756,6 +1756,33 @@ describe("launcher validation while editing", () => {
 		field.dispatchEvent(new Event("input", { bubbles: true }));
 	}
 
+	it.each([
+		"rejection",
+		"exception",
+	])("keeps a late launch %s off a newer draft and reports a current error", async (kind) => {
+		const pending = Promise.withResolvers<Awaited<ReturnType<typeof launchLauncher>>>();
+		vi.mocked(launchLauncher).mockReturnValueOnce(pending.promise);
+		const { target } = mountSubject();
+		await waitForValidation(target);
+		button(target).click();
+		expect(launchLauncher).toHaveBeenCalledOnce();
+		const title = input(target, "process-title");
+		edit(title, "New request");
+		title.dispatchEvent(new Event("blur"));
+		await waitForValidation(target);
+		const message = "The original request failed.";
+		if (kind === "exception") pending.reject(new Error(message));
+		else pending.resolve({ kind: "failure", status: 409, error: message });
+		await flush();
+		expect(target.textContent).not.toContain(message);
+		expect(title.value).toBe("New request");
+		expect(button(target).disabled).toBe(false);
+		vi.mocked(launchLauncher).mockRejectedValueOnce(new Error("New request failed."));
+		button(target).click();
+		await flush();
+		expect(target.querySelector('[role="alert"]')?.textContent).toContain("New request failed.");
+	});
+
 	it("keeps untouched errors quiet, validates typing, preserves unrelated errors and gates submission", async () => {
 		vi.mocked(evaluateLauncherDraft).mockImplementation(async (_id, request) => ({
 			...createDraftResult(),

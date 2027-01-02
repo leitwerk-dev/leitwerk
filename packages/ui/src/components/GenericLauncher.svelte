@@ -311,6 +311,8 @@ const validationRequest = $derived({
 const validationKey = $derived(
 	JSON.stringify({ launcherId: launcher.id, request: validationRequest, settingsRevision }),
 );
+// Both server rejections and transport errors apply only to the submitted values.
+const submissionError = $derived(submission.key === validationKey ? submission.error : null);
 const validationPending = $derived(
 	defaultsRequest.loading ||
 		optionsRequest.loading ||
@@ -980,7 +982,7 @@ function finishLaunch(instanceId: string, input: Record<string, unknown>, warnin
 	else onLaunched(instanceId);
 }
 
-async function handleSubmit(event: SubmitEvent) {
+function handleSubmit(event: SubmitEvent) {
 	event.preventDefault();
 	if (submitDisabled) {
 		if (!validationPending) {
@@ -992,51 +994,50 @@ async function handleSubmit(event: SubmitEvent) {
 	}
 	pendingOptions = null;
 	submitSuccess = null;
-	return submission.run(async (isCurrent) => {
-		const id = launcher.id;
-		const store = drafts;
-		const submitted = store?.get(id);
-		const submittedKey = validationKey;
-		const { title, launcherInput, modelConfig, schedule, skillIds } = validationRequest;
-		const submit = editingFutureLaunch ? updateScheduledLaunch : launchLauncher;
-		const result = await submit(
-			editingFutureLaunch?.id ?? id,
-			title,
-			launcherInput,
-			modelConfig,
-			schedule,
-			skillIds,
-		);
-		if (result.kind === "failure") {
-			if (isCurrent()) submission.error = result.error;
-			return;
-		}
-		if (result.kind === "validation_error") {
-			if (isCurrent() && validationKey === submittedKey) applyValidationErrors(result.errors, true);
-			return;
-		}
-		// The operator may have left this form and edited a new draft while we waited.
-		if (submitted && store?.get(id) === submitted) store.delete(id);
-		if (!isCurrent()) return;
-		if (result.kind === "launch_started") {
-			activeLaunch = { id: result.launchRunId, input: launcherInput };
-			return;
-		}
-		if (result.kind === "success") {
-			finishLaunch(result.process.id, launcherInput, result.warning);
-			return;
-		}
-		rememberSuccessfulLauncherFieldValues(launcherInput);
-		showCommittedWarning(result.warning);
-		if (onScheduled) onScheduled(result.futureExecution);
-		else {
-			const nextRun = formatLocalDateTime24Hour(result.futureExecution.nextRunAt);
-			submitSuccess =
-				result.futureExecution.scheduleKind === "cron"
-					? `Saved cron schedule. Next run: ${nextRun}.`
-					: `Scheduled for ${nextRun}.`;
-		}
-	});
+	return submission.run(submitLaunch, true, validationKey);
+}
+
+async function submitLaunch(isCurrent: () => boolean) {
+	const id = launcher.id;
+	const store = drafts;
+	const submitted = store?.get(id);
+	const submittedKey = validationKey;
+	const { title, launcherInput, modelConfig, schedule, skillIds } = validationRequest;
+	const submit = editingFutureLaunch ? updateScheduledLaunch : launchLauncher;
+	const result = await submit(
+		editingFutureLaunch?.id ?? id,
+		title,
+		launcherInput,
+		modelConfig,
+		schedule,
+		skillIds,
+	);
+	if (result.kind === "failure") throw new Error(result.error);
+	if (result.kind === "validation_error") {
+		if (isCurrent() && validationKey === submittedKey) applyValidationErrors(result.errors, true);
+		return;
+	}
+	// The operator may have left this form and edited a new draft while we waited.
+	if (submitted && store?.get(id) === submitted) store.delete(id);
+	if (!isCurrent()) return;
+	if (result.kind === "launch_started") {
+		activeLaunch = { id: result.launchRunId, input: launcherInput };
+		return;
+	}
+	if (result.kind === "success") {
+		finishLaunch(result.process.id, launcherInput, result.warning);
+		return;
+	}
+	rememberSuccessfulLauncherFieldValues(launcherInput);
+	showCommittedWarning(result.warning);
+	if (onScheduled) onScheduled(result.futureExecution);
+	else {
+		const nextRun = formatLocalDateTime24Hour(result.futureExecution.nextRunAt);
+		submitSuccess =
+			result.futureExecution.scheduleKind === "cron"
+				? `Saved cron schedule. Next run: ${nextRun}.`
+				: `Scheduled for ${nextRun}.`;
+	}
 }
 </script>
 
@@ -1110,7 +1111,7 @@ async function handleSubmit(event: SubmitEvent) {
 			</div>
 		{/if}
 
-		{#if submission.error || formErrors.length > 0 || (revealAllErrors && fieldErrorCount > 0)}
+		{#if submissionError || formErrors.length > 0 || (revealAllErrors && fieldErrorCount > 0)}
 			<div
 				class="form-error-banner"
 				data-section="launcher-form-error-banner"
@@ -1124,8 +1125,8 @@ async function handleSubmit(event: SubmitEvent) {
 				{#if fieldErrorCount > 0}
 					<p>Review the highlighted details before continuing.</p>
 				{/if}
-				{#if submission.error}
-					<p>{submission.error}</p>
+				{#if submissionError}
+					<p>{submissionError}</p>
 				{/if}
 				{#if formErrors.length > 0}
 					<ul>

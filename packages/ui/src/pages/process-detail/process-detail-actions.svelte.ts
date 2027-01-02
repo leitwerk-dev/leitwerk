@@ -325,6 +325,8 @@ export function createProcessDetailActions(args: {
 			if (openActionModelPreviewLoading) {
 				if (previewKey === previous) return;
 				const requested = previewKey;
+				const submittedSelection = selection;
+				const draftIsCurrent = drafts.trackDraft();
 				await tick();
 				const work = previewWork;
 				if (!work || previewKey !== requested) return;
@@ -332,8 +334,8 @@ export function createProcessDetailActions(args: {
 				if (
 					work !== previewWork ||
 					requested !== previewKey ||
-					drafts.getActionModelOverrideValue(action.id) !== override ||
-					JSON.stringify(drafts.buildActionPayload(action)) !== JSON.stringify(previewInput)
+					selection !== submittedSelection ||
+					!draftIsCurrent()
 				)
 					return;
 			}

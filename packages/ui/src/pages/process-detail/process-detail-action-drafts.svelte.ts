@@ -27,8 +27,14 @@ export function createProcessDetailActionDrafts(args: {
 	get scheduledAction(): ScheduledActionDetail | null;
 	get editingScheduledActionId(): string | null;
 }) {
-	let drafts = $state<Record<string, ActionDraft>>({});
-	let primaryPrompt = $state<string | undefined>(undefined);
+	let drafts = $state.raw<{ byId: Record<string, ActionDraft>; primaryPrompt?: string }>({
+		byId: {},
+	});
+
+	function trackDraft() {
+		const submitted = drafts;
+		return () => drafts === submitted;
+	}
 
 	function scheduledActionDefault(actionId: string): ScheduledActionDetail | null {
 		const scheduledAction = args.scheduledAction;
@@ -43,19 +49,19 @@ export function createProcessDetailActionDrafts(args: {
 	}
 
 	function getDraft(actionId: string): ActionDraft {
-		return drafts[actionId] ?? {};
+		return drafts.byId[actionId] ?? {};
 	}
 
 	function discardActionDraft(actionId: string) {
-		const next = { ...drafts };
-		delete next[actionId];
-		drafts = next;
+		const byId = { ...drafts.byId };
+		delete byId[actionId];
+		drafts = { ...drafts, byId };
 	}
 
 	function setDraft(actionId: string, updater: (draft: ActionDraft) => ActionDraft) {
 		drafts = {
 			...drafts,
-			[actionId]: updater(getDraft(actionId)),
+			byId: { ...drafts.byId, [actionId]: updater(getDraft(actionId)) },
 		};
 	}
 
@@ -63,7 +69,7 @@ export function createProcessDetailActionDrafts(args: {
 		actionId: string,
 		field: ProcessActionFieldDefinition,
 	): string | number | boolean {
-		if (field.primaryPrompt && primaryPrompt !== undefined) return primaryPrompt;
+		if (field.primaryPrompt && drafts.primaryPrompt !== undefined) return drafts.primaryPrompt;
 		const draftValue = getDraft(actionId).fields?.[field.id];
 		if (draftValue !== undefined) return draftValue;
 		const scheduledValue = scheduledActionDefault(actionId)?.input[field.id];
@@ -77,7 +83,7 @@ export function createProcessDetailActionDrafts(args: {
 		value: string | number | boolean,
 	) {
 		if (field.primaryPrompt) {
-			primaryPrompt = String(value);
+			drafts = { ...drafts, primaryPrompt: String(value) };
 			return;
 		}
 		setDraft(actionId, (draft) => ({
@@ -95,8 +101,7 @@ export function createProcessDetailActionDrafts(args: {
 	}
 
 	function reset() {
-		drafts = {};
-		primaryPrompt = undefined;
+		drafts = { byId: {} };
 	}
 
 	function getActionModelOverrideValue(actionId: string): string {
@@ -132,6 +137,7 @@ export function createProcessDetailActionDrafts(args: {
 	}
 
 	return {
+		trackDraft,
 		discardActionDraft,
 		getActionFieldValue,
 		setActionFieldValue,

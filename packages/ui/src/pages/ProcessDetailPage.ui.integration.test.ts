@@ -4378,6 +4378,62 @@ describe("ProcessDetailPage", () => {
 		expect(target.querySelector('[data-section="action-schedule-once-picker"]')).toBeTruthy();
 	});
 
+	it.each([
+		"cancel",
+		"change the schedule",
+		"change the time",
+	])("stops a keyboard submission if I %s while the model preview is pending", async (edit) => {
+		const detail = createActionRequiredDetail();
+		const action = detail.actions[0];
+		if (!action) throw new Error("Missing action");
+		action.form = {
+			id: action.id,
+			title: action.label,
+			fields: [{ id: "message", label: "Notes", kind: "text" }],
+		};
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]')?.click();
+		await flushUi();
+		const form = target.querySelector<HTMLFormElement>('form[data-action-form-id="approve_patch"]');
+		const model = form?.querySelector<HTMLSelectElement>('select[id$="__next-turn-model-profile"]');
+		const prompt = form?.querySelector<HTMLInputElement>("#process-action-approve_patch-message");
+		const later = form?.querySelectorAll<HTMLInputElement>(
+			'input[name="schedule-approve_patch"]',
+		)[1];
+		if (!form || !model || !prompt || !later) throw new Error("Expected an action editor");
+		model.value = "gpt-5-mini";
+		model.dispatchEvent(new Event("change", { bubbles: true }));
+		if (edit === "change the time") later.click();
+		await flushUi();
+		const preview = Promise.withResolvers<ProcessActionModelPreview>();
+		mockFetchProcessActionModelPreview.mockReturnValueOnce(preview.promise);
+		prompt.focus();
+		prompt.value = "Send this after review";
+		prompt.dispatchEvent(new Event("input", { bubbles: true }));
+		form.requestSubmit();
+		await flushUi();
+		expect(mockFetchProcessActionModelPreview).toHaveBeenLastCalledWith("agt_1", "approve_patch", {
+			message: prompt.value,
+		});
+		if (edit === "cancel") {
+			target.querySelector<HTMLButtonElement>(".action-header-controls button")?.click();
+			await flushUi();
+			expect(form.isConnected).toBe(false);
+		} else if (edit === "change the schedule") {
+			later.click();
+			expect(later.checked).toBe(true);
+		} else {
+			const hour = form.querySelector<HTMLSelectElement>('select[id$="__schedule-run-at-hour"]');
+			if (!hour) throw new Error("Missing scheduled hour");
+			hour.value = hour.value === "12" ? "13" : "12";
+			hour.dispatchEvent(new Event("change", { bubbles: true }));
+		}
+		preview.resolve(createActionModelPreview());
+		await flushUi();
+		expect(mockPostProcessAction).not.toHaveBeenCalled();
+	});
+
 	it("waits for the edited prompt preview before sending the selected model", async () => {
 		const { target } = await mountSubject(createActionRequiredDetailWithPromptForms());
 		await flushUi();
