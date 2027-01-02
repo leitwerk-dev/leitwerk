@@ -10,10 +10,7 @@ import {
 	SYSTEM_ACTOR,
 	toErrorMessage,
 } from "@leitwerk-dev/domain";
-import {
-	resolveTurnContinuationLeafEntryId,
-	resolveTurnContinuationUserPrompt,
-} from "@leitwerk-dev/protocol";
+import { createTurnContinuationIndex } from "@leitwerk-dev/protocol";
 import type { ReadonlyPiSessionTree } from "../../pi-session-tree.js";
 import { isTurnAvailableForProcessGraph } from "../../process-graph.js";
 import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
@@ -76,12 +73,9 @@ export const ContinueFailedTurn: OperationSpec<ContinueFailedTurnInput> = {
 			);
 		}
 
-		const bounds = { endedAt: failedRun.endedAt };
-		const continueFromPiEntryId = resolveTurnContinuationLeafEntryId(
+		const { leafEntryId: continueFromPiEntryId, userPrompt } = createTurnContinuationIndex(
 			tree.entries,
-			failedRun,
-			bounds,
-		);
+		).resolve(failedRun, { endedAt: failedRun.endedAt });
 		if (!continueFromPiEntryId)
 			return reject(
 				"invalid_transition",
@@ -103,7 +97,7 @@ export const ContinueFailedTurn: OperationSpec<ContinueFailedTurnInput> = {
 
 		const continuePrompt =
 			normalizeContinuePrompt(input.options?.prompt) ??
-			normalizeContinuePrompt(resolveTurnContinuationUserPrompt(tree.entries, failedRun, bounds)) ??
+			normalizeContinuePrompt(userPrompt) ??
 			normalizeContinuePrompt(process.metadata?.[CONTINUE_PROMPT_METADATA_KEY]) ??
 			recovery.suggestedContinuePrompt;
 		const mutation = new Mutation(process);

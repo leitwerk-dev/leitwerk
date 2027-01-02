@@ -3,6 +3,7 @@ import { createReadonlyEntryTree } from "./session-entry-tree.js";
 import {
 	buildTurnContinuationSlice,
 	type ContinuationTreeEntry,
+	createTurnContinuationIndex,
 	extractFirstUserPromptOnBranch,
 	hasTurnContinuationProgress,
 	resolveTurnContinuationLeafEntryId,
@@ -47,6 +48,33 @@ function compactionEntry(
 }
 
 describe("turn continuation helpers", () => {
+	it("reads the prompt from the bounded leaf of each attempt in one retained session", () => {
+		const index = createTurnContinuationIndex([
+			messageEntry("root", null, "2026-04-26T10:00:00Z"),
+			messageEntry("user", "root", "2026-04-26T10:00:01Z", {
+				role: "user",
+				content: "  Try this  ",
+			}),
+			messageEntry("answer", "user", "2026-04-26T10:00:03Z", {
+				role: "assistant",
+				content: "Done",
+			}),
+			messageEntry("sibling", "root", "2026-04-26T10:00:04Z", {
+				role: "user",
+				content: "Other branch",
+			}),
+		]);
+		const failed = { forkPiEntryId: "root", resultPiEntryId: "user", status: "failed" };
+		expect(index.resolve(failed, { endedAt: "2026-04-26T10:00:02Z" })).toEqual({
+			leafEntryId: "user",
+			userPrompt: "Try this",
+		});
+		expect(index.resolve(failed)).toEqual({ leafEntryId: "answer", userPrompt: null });
+		expect(index.resolve({ forkPiEntryId: "missing" })).toEqual({
+			leafEntryId: null,
+			userPrompt: null,
+		});
+	});
 	it("keeps the explicit result branch despite newer sibling progress", () => {
 		const entries = [
 			messageEntry("root", null, "2026-04-26T10:00:00.000Z"),

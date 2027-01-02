@@ -114,6 +114,42 @@ export function createProcessTurnRecordRepo(db: LeitwerkDb) {
 			return row ? rowToProcessTurnRecord(row) : null;
 		},
 
+		/** @internal */
+		firstAcceptedForLease(instanceId: string, workerLeaseId: string): ProcessTurnRecord | null {
+			const row = db
+				.select()
+				.from(s.turnRecords)
+				.where(
+					and(
+						eq(s.turnRecords.instanceId, instanceId),
+						eq(s.turnRecords.acceptedWorkerLeaseId, workerLeaseId),
+					),
+				)
+				.orderBy(asc(s.turnRecords.startedAt))
+				.limit(1)
+				.get();
+			return row ? rowToProcessTurnRecord(row) : null;
+		},
+
+		/** @internal */
+		runningId(instanceId: string, turnId: TurnId): string | null {
+			return (
+				db
+					.select({ id: s.turnRecords.id })
+					.from(s.turnRecords)
+					.where(
+						and(
+							eq(s.turnRecords.instanceId, instanceId),
+							eq(s.turnRecords.turnId, turnId),
+							eq(s.turnRecords.status, "running"),
+						),
+					)
+					.orderBy(asc(s.turnRecords.startedAt))
+					.limit(1)
+					.get()?.id ?? null
+			);
+		},
+
 		/** @public */
 		listByInstance(instanceId: string): ProcessTurnRecord[] {
 			return db

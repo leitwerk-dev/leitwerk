@@ -40,6 +40,10 @@ export interface TurnContinuationIndex<TEntry extends ContinuationTreeEntry> {
 		turnRecord: ContinuationTurnRecordLike,
 		bounds?: ContinuationSliceBounds,
 	): string | null;
+	resolve(
+		turnRecord: ContinuationTurnRecordLike,
+		bounds?: ContinuationSliceBounds,
+	): { leafEntryId: string | null; userPrompt: string | null };
 	buildSlice(turnRecord: ContinuationTurnRecordLike, bounds?: ContinuationSliceBounds): TEntry[];
 }
 
@@ -193,7 +197,16 @@ export function createTurnContinuationIndex<TEntry extends ContinuationTreeEntry
 			);
 	};
 
-	return { resolveLeafEntryId, buildSlice };
+	function resolve(turnRecord: ContinuationTurnRecordLike, bounds?: ContinuationSliceBounds) {
+		const leafEntryId = resolveLeafEntryId(turnRecord, bounds);
+		const leaf = leafEntryId ? entriesById.get(leafEntryId) : undefined;
+		const userPrompt =
+			isPiSessionMessageEntryWithRecord(leaf) && leaf.message.role === "user"
+				? extractPiSessionMessageText(leaf.message.content).trim() || null
+				: null;
+		return { leafEntryId, userPrompt };
+	}
+	return { resolveLeafEntryId, resolve, buildSlice };
 }
 
 /** @internal */
@@ -261,21 +274,7 @@ export function resolveTurnContinuationUserPrompt(
 	turnRecord: ContinuationTurnRecordLike,
 	bounds: ContinuationSliceBounds = {},
 ): string | null {
-	const continuationLeafId = resolveTurnContinuationLeafEntryId(entries, turnRecord, bounds);
-	if (!continuationLeafId) {
-		return null;
-	}
-	const continuationLeaf = new Map(entries.map((entry) => [entry.id, entry])).get(
-		continuationLeafId,
-	);
-	if (
-		!isPiSessionMessageEntryWithRecord(continuationLeaf) ||
-		continuationLeaf.message.role !== "user"
-	) {
-		return null;
-	}
-	const promptText = extractPiSessionMessageText(continuationLeaf.message.content).trim();
-	return promptText !== "" ? promptText : null;
+	return createTurnContinuationIndex(entries).resolve(turnRecord, bounds).userPrompt;
 }
 
 /** @internal */

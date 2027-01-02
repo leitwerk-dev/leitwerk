@@ -61,6 +61,10 @@ On reconnect:
 | `primary_path.assistant_partial`, `primary_path.tool_call_started`, `primary_path.tool_call_completed`, `primary_path.usage_updated` | Full primary-path compatibility frames. |
 | `primary_path.turn_started`, `primary_path.assistant_committed`, `primary_path.turn_annotation_changed`, `primary_path.label_changed`, `primary_path.changed` | Durable lifecycle and primary-path updates; an open inspector keeps the same record across completion. |
 
+The server records prompt start and first nonempty text once for the first accepted turn on a physical worker lease. Timing failures leave event delivery intact. The next matching event can retry the observation. A replayed acceptance keeps the live text and usage accumulated for that turn.
+
+Continuation summaries use the saved branch and the attempt’s time bounds. The user prompt comes from the same leaf that establishes continuation progress. A later branch cannot replace that prompt.
+
 ## Execution inspection endpoints
 
 `GET /api/processes/:instanceId/turn-records/:turnRecordId/inspection?section=summary|trace|context|configuration` serves inspector evidence:
