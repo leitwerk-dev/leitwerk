@@ -1,27 +1,26 @@
+import { DEFAULT_CONTINUE_PROMPT, formatProcessIdentifier } from "@leitwerk-dev/domain";
 import {
-	DEFAULT_CONTINUE_PROMPT,
-	type ProcessEvent,
-	type ProcessInput,
-	type ProcessInstance,
-	type ProcessProject,
-	type ProcessTurnAnnotation,
-	type ProcessTurnRecord,
-	type WorkerLease,
-} from "@leitwerk-dev/domain";
-import {
+	buildActiveTimelineTurnSummary,
 	createDurableWsFrame,
-	type PiSessionEntry,
-	type PrimaryPathSnapshot,
+	type ExecutionInspectionSummary,
+	type ExecutionInspectionTrace,
+	type InspectionTraceMessage,
+	type PiSessionContentBlock,
+	type PrimaryPathUiSnapshot,
+	type ProcessTimelineTurnSummary,
+	type ProcessUsageEstimateSnapshot,
+	type TurnTracePreview,
+	type TurnTraceSnapshot,
+	type TurnTraceToolCallSnapshot,
+	type TurnUsageSnapshot,
 } from "@leitwerk-dev/protocol";
 import type { ProcessActionModelPreview } from "@leitwerk-dev/protocol/http-contracts";
-import {
-	createCompactProcessDetailFixtureFactory,
-	createTestQuestionRequest,
-} from "@leitwerk-dev/test-support/fixtures";
+import { createTestQuestionRequest } from "@leitwerk-dev/test-support/fixtures";
 import { mount, unmount } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessDetailData } from "../lib/api.js";
+import { makeActiveTurn, makeTracePreview, makeTurnRecord } from "../test-support/timeline.js";
 
 const {
 	mockDeleteFutureExecution,
@@ -74,7 +73,7 @@ const {
 vi.mock("../lib/api", () => ({
 	fetchProcessActionModelPreview: mockFetchProcessActionModelPreview,
 	fetchProcessDetail: async (...args: unknown[]) =>
-		compactTestDetail(await mockFetchProcessDetail(...args)),
+		serveSnapshot(await mockFetchProcessDetail(...args)),
 	fetchTicketCreationTools: mockFetchTicketCreationTools,
 	fetchExecutionInspection: async (
 		instanceId: string,
@@ -109,43 +108,6 @@ import ProcessDetailPage from "./ProcessDetailPage.svelte";
 
 const mountedApps: Array<ReturnType<typeof mount>> = [];
 let scheduledFrameCallbacks = new Map<number, FrameRequestCallback>();
-
-const ticketProcessGraph = {
-	id: "ticket_issue_process",
-	entryTurnIds: ["generate_plan"],
-	reachableTurnIds: [
-		"generate_plan",
-		"plan_review",
-		"implement",
-		"run_llm_review",
-		"address_review",
-		"verify_build",
-		"fix_build",
-		"commit_and_complete",
-		"implementation_review",
-	],
-	turnTransitions: {
-		generate_plan: [{ nextTurnId: "plan_review", outcome: "plan_saved" }],
-		plan_review: [
-			{ nextTurnId: "generate_plan", trigger: "revision_requested" },
-			{ nextTurnId: "implement", trigger: "plan_approved" },
-		],
-		implement: [{ nextTurnId: "run_llm_review", trigger: "handoff_review" }],
-		run_llm_review: [
-			{ nextTurnId: "address_review", outcome: "issues_found" },
-			{ nextTurnId: "implementation_review", outcome: "no_issues" },
-		],
-		address_review: [{ nextTurnId: "verify_build" }],
-		verify_build: [
-			{ nextTurnId: "fix_build", outcome: "build_failing" },
-			{ nextTurnId: "commit_and_complete", outcome: "build_passing" },
-		],
-		fix_build: [{ nextTurnId: "verify_build", outcome: "build_fixed" }],
-		commit_and_complete: [
-			{ nextTurnId: "implementation_review", trigger: "completion_policy_ready" },
-		],
-	},
-};
 
 const ticketProcessFlow = {
 	processId: "ticket_issue_process",
@@ -355,74 +317,35 @@ class FakeMutationObserver {
 	}
 }
 
-function createPrimaryPathSnapshot(): PrimaryPathSnapshot {
+const initialPrompt = "Ship the requested change";
+const planResult = "## Plan\n\n- Inspect the repo\n- Patch the bug";
+const implementationResult = "## Fix\n\n- Applied the patch";
+const liveThinking = "Keep this live reasoning intact.\nNothing should disappear after commit.";
+const timedOut = "Turn 'implement_fix' prompt failed: exceeded inactivity timeout after 300000ms";
+const rootEntry = { entryId: "root-user", turnRecordId: null };
+
+function primaryPath(
+	currentLeaf: PrimaryPathUiSnapshot["currentLeaf"],
+	entryCount: number,
+	plan: PrimaryPathUiSnapshot["currentLeaf"] = null,
+): PrimaryPathUiSnapshot {
 	return {
 		instanceId: "agt_1",
 		rebuiltAt: "2026-01-01T00:03:00Z",
-		primaryPathEntries: [
-			{
-				id: "root-user",
-				parentId: null,
-				type: "message",
-				timestamp: "2026-01-01T00:00:00Z",
-				message: {
-					role: "user",
-					content: "Ship the requested change",
-				},
-			},
-			{
-				id: "assistant-plan",
-				parentId: "root-user",
-				type: "message",
-				timestamp: "2026-01-01T00:02:00Z",
-				message: {
-					role: "assistant",
-					content: [{ type: "text", text: "## Plan\n\n- Inspect the repo\n- Patch the bug" }],
-				},
-			},
-		],
-		currentLeaf: { entryId: "assistant-plan", turnRecordId: "trn_1" },
-		semanticEntryRefs: {
-			rootEntry: { entryId: "root-user", turnRecordId: null },
-			currentPrimaryPathLeaf: { entryId: "assistant-plan", turnRecordId: "trn_1" },
-			plan: { entryId: "assistant-plan", turnRecordId: "trn_1" },
-			review: null,
-		},
-		labels: {},
-		turnAnnotations: [],
-		detailRail: {
-			keyPoints: [],
-			futureTurns: [],
-			currentPosition: null,
-		},
-		turnState: {
-			currentTurnRecordId: null,
-			workerState: "busy",
-			isStreaming: false,
-			activeTurn: null,
-		},
-	};
-}
-
-function createEmptyPrimaryPathSnapshot(): PrimaryPathSnapshot {
-	return {
-		instanceId: "agt_1",
-		rebuiltAt: "2026-01-01T00:00:00Z",
 		primaryPathEntries: [],
-		currentLeaf: null,
+		throughEventSequence: 0,
+		entryCount,
+		entriesOmitted: true,
+		currentLeaf,
 		semanticEntryRefs: {
-			rootEntry: null,
-			currentPrimaryPathLeaf: null,
-			plan: null,
+			rootEntry: currentLeaf ? rootEntry : null,
+			currentPrimaryPathLeaf: currentLeaf,
+			plan,
 			review: null,
 		},
 		labels: {},
 		turnAnnotations: [],
-		detailRail: {
-			keyPoints: [],
-			futureTurns: [],
-			currentPosition: null,
-		},
+		detailRail: { keyPoints: [], futureTurns: [], currentPosition: null },
 		turnState: {
 			currentTurnRecordId: null,
 			workerState: null,
@@ -432,176 +355,78 @@ function createEmptyPrimaryPathSnapshot(): PrimaryPathSnapshot {
 	};
 }
 
-function createBasePiSessionEntries() {
-	return [
-		{
-			type: "message",
-			id: "root-user",
-			parentId: null,
-			timestamp: "2026-01-01T00:00:00Z",
-			message: {
-				role: "user",
-				content: "Ship the requested change",
-			},
-		},
-		{
-			type: "message",
-			id: "assistant-plan",
-			parentId: "root-user",
-			timestamp: "2026-01-01T00:02:00Z",
-			message: {
-				role: "assistant",
-				content: [
-					{ type: "thinking", thinking: "Inspect the repo carefully.\n" },
-					{ type: "text", text: "## Plan\n\n- Inspect the repo\n- Patch the bug" },
-				],
-				usage: {
-					input: 640,
-					output: 180,
-					cacheRead: 0,
-					cacheWrite: 0,
-					totalTokens: 820,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				},
-			},
-		},
-	];
-}
-
-type LegacyProcessDetailTestData = Omit<ProcessDetailData, "primaryPath"> & {
-	primaryPath: import("@leitwerk-dev/protocol").PrimaryPathSnapshot;
-	process: ProcessInstance;
-	projects: ProcessProject[];
-	inputs: ProcessInput[];
-	events: ProcessEvent[];
-	turnRecords: ProcessTurnRecord[];
-	turnAnnotations: ProcessTurnAnnotation[];
-	workerLease: WorkerLease | null;
-	processGraph: typeof ticketProcessGraph;
-	piSessionEntries: PiSessionEntry[];
-};
-
-let inspectionSource: LegacyProcessDetailTestData;
-const compactFixtureFactory = createCompactProcessDetailFixtureFactory();
-
-function compactTestDetail(
-	input: ProcessDetailData | LegacyProcessDetailTestData,
-): ProcessDetailData {
-	if ("turnRecords" in input) inspectionSource = input;
-	const compacted = compactFixtureFactory.compact(input);
-	return {
-		...compacted,
-		questionRequests: input.questionRequests ?? compacted.questionRequests,
-		recovery: input.recovery ?? compacted.recovery,
-		startup: input.startup ?? compacted.startup,
-		startupRecovery: input.startupRecovery ?? compacted.startupRecovery,
-	};
-}
-
-function createFailedTurnRecovery(
-	turnRecordId: string,
-	overrides: Partial<
-		ProcessDetailData["recovery"] extends infer Recovery ? NonNullable<Recovery> : never
-	> = {},
+function completedTurn(
+	id: string,
+	turnId: string,
+	startedAt: string,
+	endedAt: string,
+	overrides: Partial<ProcessTimelineTurnSummary> = {},
 ) {
-	return {
-		turnRecordId,
-		title: "Implement Fix needs attention",
-		summary: "The turn failed and can be retried or continued.",
-		defaultContinuePrompt: DEFAULT_CONTINUE_PROMPT,
-		canContinue: true,
-		supportsModelOverride: true,
-		defaultModelProfileId: null,
-		providerOptions: {},
+	return makeTurnRecord({
+		id,
+		turnId,
+		startedAt,
+		endedAt,
+		createdAt: endedAt,
+		outcome: "succeeded",
+		summary: `${formatProcessIdentifier(turnId)} completed`,
+		output: "",
 		...overrides,
+	});
+}
+
+function usage(
+	input: number,
+	output: number,
+	total = 0,
+	cacheRead = 0,
+	cacheWrite = 0,
+): TurnUsageSnapshot {
+	return {
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens: input + output + cacheRead + cacheWrite,
+		cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total },
 	};
 }
 
-function buildMockInspectionSummary(instanceId: string, turnRecordId: string) {
-	const record = inspectionSource.turnRecords.find((record) => record.id === turnRecordId);
-	const active = inspectionSource.primaryPath.turnState.activeTurn;
-	const execution =
-		record ??
-		(active?.turnRecordId === turnRecordId
-			? {
-					id: turnRecordId,
-					turnId: active.turnId,
-					turnType: "llm",
-					status: "running",
-					attemptNumber: 1,
-					startedAt: "2026-01-01T00:03:00Z",
-					endedAt: null,
-				}
-			: null);
-	if (!execution) throw new Error("Execution not found");
-	const ids = inspectionSource.turnRecords.map((record) => record.id);
-	const index = ids.indexOf(turnRecordId);
+function estimate(
+	usage: TurnUsageSnapshot,
+	options: Partial<ProcessUsageEstimateSnapshot> = {},
+): ProcessUsageEstimateSnapshot {
 	return {
-		instanceId,
-		execution,
-		origin: {
-			summary: "Context origin not recorded",
-			authoredMode: { state: "not_recorded", reason: "Legacy fixture" },
-			startTarget: { state: "not_recorded", reason: "Legacy fixture" },
-			conversation: { state: "not_recorded", reason: "Legacy fixture" },
-			structuralPath: "primary",
-		},
-		startKind: { state: "not_recorded", reason: "Legacy fixture" },
-		model: { state: "not_recorded", reason: "Legacy fixture" },
-		usage: compactFixtureFactory.reasoningResponse(instanceId, turnRecordId).reasoning.usage,
-		previousTurnRecordId: ids[index - 1] ?? null,
-		nextTurnRecordId: ids[index + 1] ?? null,
-		modelInputCount: 0,
-	};
-}
-function buildMockReasoningResponse(requestInstanceId: string, turnRecordId: string) {
-	const response = compactFixtureFactory.reasoningResponse(requestInstanceId, turnRecordId);
-	const messages: import("@leitwerk-dev/protocol").InspectionTraceMessage[] = [];
-	const add = (
-		role: string,
-		id: string,
-		blocks: import("@leitwerk-dev/protocol").PiSessionContentBlock[],
-	) =>
-		messages.push({
-			id,
-			entryId: id,
-			aliases: [],
-			role,
-			timestamp: "2026-01-01T00:00:00Z",
-			blocks: blocks.map((content, index) => ({ id: id + ":" + index, content })),
-			toolCallId: null,
-			toolName: null,
-			isError: false,
-		});
-	if (response.reasoning.piInput)
-		add("user", turnRecordId + ":input", [
-			{ type: "text", text: response.reasoning.piInput.fullPrompt },
-		]);
-	const blocks: import("@leitwerk-dev/protocol").PiSessionContentBlock[] = [];
-	if (response.reasoning.assistant.thinking)
-		blocks.push({ type: "thinking", thinking: response.reasoning.assistant.thinking });
-	if (response.reasoning.assistant.text)
-		blocks.push({ type: "text", text: response.reasoning.assistant.text });
-	for (const tool of response.reasoning.toolCalls)
-		blocks.push({
-			type: "toolCall",
-			id: tool.toolCallId,
-			name: tool.toolName,
-			arguments: tool.arguments ?? {},
-		});
-	if (blocks.length) add("assistant", turnRecordId + ":assistant", blocks);
-	return {
-		...response,
-		messages,
-		events: [],
-		annotations: [],
-		output: null,
-		target: null,
-		inheritedBoundary: null,
+		usage,
+		includesLiveTurn: false,
+		totalLlmTurnCount: 2,
+		coveredTurnCount: 2,
+		missingUsageTurnCount: 0,
+		missingCostTurnCount: 0,
+		isPartial: false,
+		...options,
 	};
 }
 
-function createProcessDetail(): LegacyProcessDetailTestData {
+function preview(
+	turnRecordId: string,
+	thinkingPreview: string,
+	usage: TurnUsageSnapshot,
+	overrides: Partial<TurnTracePreview> = {},
+) {
+	return makeTracePreview({
+		turnRecordId,
+		thinkingPreview,
+		usage,
+		hasReasoningDetails: true,
+		traceItemCount: 1,
+		...overrides,
+	});
+}
+
+function createProcessDetail(): ProcessDetailData {
+	const plan = { entryId: "assistant-plan", turnRecordId: "trn_1" };
+	const planUsage = usage(640, 180);
 	return {
 		process: {
 			id: "agt_1",
@@ -613,42 +438,43 @@ function createProcessDetail(): LegacyProcessDetailTestData {
 			title: null,
 			externalId: "PROJ-1",
 			externalUrl: null,
-			metadata: null,
-			modelProfileId: null,
-			paramsJson: null,
-			stateJson: null,
+			initialDefaultModelProfileId: null,
 			createdAt: "2026-01-01T00:00:00Z",
 			updatedAt: "2026-01-01T00:10:00Z",
+			closedAt: null,
 		},
-		projects: [],
-		inputs: [],
-		events: [],
-		leafOutcomeSnapshots: [],
-		turnRecords: [
-			{
-				id: "trn_1",
-				instanceId: "agt_1",
-				turnId: "generate_plan",
-				turnType: "llm",
-				status: "succeeded",
-				attemptNumber: 1,
-				parentTurnRecordId: null,
-				pathType: "primary",
-				forkPiEntryId: null,
-				resultPiEntryId: "assistant-plan",
-				turnResultMarkdown: "## Plan\n\n- Inspect the repo\n- Patch the bug",
-				errorSummary: null,
-				errorClass: null,
-				startedAt: "2026-01-01T00:01:00Z",
-				endedAt: "2026-01-01T00:02:00Z",
+		timeline: {
+			prompt: { text: initialPrompt, createdAt: "2026-01-01T00:00:00Z" },
+			turns: [
+				completedTurn("trn_1", "generate_plan", "2026-01-01T00:01:00Z", "2026-01-01T00:02:00Z", {
+					turnResultMarkdown: planResult,
+				}),
+			],
+			inputs: [],
+			tracePreviewsByTurnRecordId: {
+				trn_1: preview("trn_1", "Inspect the repo carefully.\n", planUsage, {
+					assistantTextPreview: planResult,
+				}),
 			},
-		],
-		turnAnnotations: [],
-		workerLease: null,
+			externalTriggerSignals: [],
+		},
+		primaryPath: primaryPath(plan, 2, plan),
+		session: { signature: "plan" },
+		questionRequests: [],
+		toolApprovalRequests: [],
+		instanceTree: { currentLeafId: null, nodes: [], edges: [] },
+		recovery: null,
+		processError: null,
+		startup: { authoritativeAttemptId: null, attempts: [], recovery: null },
+		startupRecovery: null,
+		persistedModelSelectionWarning: null,
+		usageEstimate: estimate(planUsage, { totalLlmTurnCount: 1, coveredTurnCount: 1 }),
+		sessionTransfer: null,
+		selectedTurn: null,
+		scheduledAction: null,
+		leafOutcomeSnapshots: [],
 		processDisplayName: "PROJ-1",
-		processGraph: ticketProcessGraph,
 		processFlow: ticketProcessFlow,
-		piSessionEntries: createBasePiSessionEntries(),
 		definesLeafOutcome: false,
 		actions: [],
 		toolRenderers: [],
@@ -672,6 +498,9 @@ function createProcessDetail(): LegacyProcessDetailTestData {
 				{
 					turnId: "generate_plan",
 					description: "Generate plan",
+					pathType: "primary",
+					consumedProducts: [],
+					publishedProducts: [],
 					activePiToolNames: ["read", "bash"],
 					outcomeActions: [
 						{
@@ -691,13 +520,32 @@ function createProcessDetail(): LegacyProcessDetailTestData {
 				{
 					turnId: "implement_fix",
 					description: "Implement fix",
+					pathType: "primary",
+					consumedProducts: [],
+					publishedProducts: [],
 					activePiToolNames: ["read", "bash", "edit"],
 					outcomeActions: [],
 				},
 			],
 		},
 		launchConfiguration: emptyLaunchConfiguration(),
-		primaryPath: createPrimaryPathSnapshot(),
+	};
+}
+
+function createFailedTurnRecovery(
+	turnRecordId: string,
+	overrides: Partial<NonNullable<ProcessDetailData["recovery"]>> = {},
+) {
+	return {
+		turnRecordId,
+		title: "Implement Fix needs attention",
+		summary: "The turn failed and can be retried or continued.",
+		defaultContinuePrompt: DEFAULT_CONTINUE_PROMPT,
+		canContinue: true,
+		supportsModelOverride: true,
+		defaultModelProfileId: null,
+		providerOptions: {},
+		...overrides,
 	};
 }
 
@@ -718,285 +566,244 @@ const secondReasoningFullPrompt = [
 	"Patch the implementation and report the result.",
 ].join("\n");
 
+// Keep the mock API's latest response independent of changes made by the UI.
+let servedSnapshot: ProcessDetailData | null = null;
+
+function serveSnapshot(detail: ProcessDetailData) {
+	servedSnapshot = structuredClone(detail);
+	return detail;
+}
+
+function replaceSnapshot(detail: ProcessDetailData) {
+	detailState.set({
+		data: serveSnapshot(detail),
+		loading: false,
+		error: null,
+		loadedAtMs: Date.now(),
+	});
+}
+
+function inspectionDetail(instanceId: string) {
+	const detail = servedSnapshot;
+	if (!detail || detail.process.id !== instanceId) throw new Error("Process not found");
+	return detail;
+}
+
+function buildMockInspectionSummary(
+	instanceId: string,
+	turnRecordId: string,
+): ExecutionInspectionSummary {
+	const { timeline } = inspectionDetail(instanceId);
+	const index = timeline.turns.findIndex((turn) => turn.id === turnRecordId);
+	const turn = timeline.turns[index];
+	if (!turn) throw new Error("Execution not found");
+	const unknown = { state: "not_recorded", reason: "Unavailable in this example" } as const;
+	return {
+		instanceId,
+		execution: {
+			instanceId,
+			id: turn.id,
+			turnId: turn.turnId,
+			turnType: turn.turnType,
+			status:
+				turn.status === "in_progress"
+					? "running"
+					: turn.outcome === "failed"
+						? "failed"
+						: "succeeded",
+			pathType: turn.pathType,
+			attemptNumber: turn.attemptNumber,
+			startedAt: turn.startedAt,
+			endedAt: turn.endedAt,
+			modelProfileId: turn.modelProfileId,
+			parentTurnRecordId: turn.parentTurnRecordId,
+			forkPiEntryId: null,
+			resultPiEntryId: null,
+			errorClass: null,
+			errorSummary: turn.outcome === "failed" ? turn.summary : null,
+		},
+		origin: {
+			summary: "Context origin not recorded",
+			authoredMode: unknown,
+			startTarget: unknown,
+			conversation: unknown,
+			structuralPath: turn.pathType,
+		},
+		startKind: unknown,
+		model: unknown,
+		usage: timeline.tracePreviewsByTurnRecordId[turnRecordId]?.usage ?? null,
+		previousTurnRecordId: timeline.turns[index - 1]?.id ?? null,
+		nextTurnRecordId: timeline.turns[index + 1]?.id ?? null,
+		modelInputCount: 0,
+	};
+}
+
+function buildMockReasoningResponse(
+	instanceId: string,
+	turnRecordId: string,
+	options: { thinking?: string; text?: string; read?: TurnTraceToolCallSnapshot } = {},
+): ExecutionInspectionTrace {
+	const detail = inspectionDetail(instanceId);
+	const active = detail.primaryPath.turnState.activeTurn;
+	const live = active?.turnRecordId === turnRecordId;
+	const preview = detail.timeline.tracePreviewsByTurnRecordId[turnRecordId];
+	const thinking =
+		options.thinking ?? (live ? active.assistant.thinking : preview?.thinkingPreview) ?? "";
+	const text = options.text ?? (live ? active.assistant.text : preview?.assistantTextPreview) ?? "";
+	const fullPrompt =
+		turnRecordId === "trn_2" ? secondReasoningFullPrompt : detail.timeline.prompt.text;
+	const createdAt =
+		detail.timeline.turns.find((turn) => turn.id === turnRecordId)?.startedAt ??
+		detail.process.createdAt;
+	const messages: InspectionTraceMessage[] = [];
+	function message(role: string, blocks: PiSessionContentBlock[]) {
+		const id = `${turnRecordId}:${role}`;
+		messages.push({
+			id,
+			entryId: id,
+			aliases: [],
+			role,
+			timestamp: createdAt,
+			blocks: blocks.map((content, index) => ({ id: `${id}:${index}`, content })),
+			toolCallId: null,
+			toolName: null,
+			isError: false,
+		});
+	}
+	if (fullPrompt) message("user", [{ type: "text", text: fullPrompt }]);
+	const blocks: PiSessionContentBlock[] = [];
+	const traceItems: TurnTraceSnapshot["traceItems"] = [];
+	if (thinking) {
+		blocks.push({ type: "thinking", thinking });
+		traceItems.push({ kind: "thinking", text: thinking });
+	}
+	if (text) blocks.push({ type: "text", text });
+	if (options.read) {
+		const { toolCallId, toolName, arguments: args } = options.read;
+		blocks.push({ type: "toolCall", id: toolCallId, name: toolName, arguments: args ?? {} });
+		traceItems.push({ kind: "tool_call", toolCallId });
+	}
+	if (blocks.length) message("assistant", blocks);
+	return {
+		instanceId,
+		turnRecordId,
+		state: live ? "live" : "committed",
+		throughEventSequence: 0,
+		sessionSignature: detail.session.signature,
+		reasoning: {
+			assistant: { text, thinking, lastUpdatedAt: createdAt },
+			usage: live ? active.usage : (preview?.usage ?? null),
+			toolCalls: options.read ? [options.read] : [],
+			traceItems,
+			piInput: fullPrompt
+				? { fullPrompt, createdAt, parts: [{ role: "user", text: fullPrompt, createdAt }] }
+				: null,
+		},
+		messages,
+		events: [],
+		annotations: [],
+		output: null,
+		target: null,
+		inheritedBoundary: null,
+	};
+}
+
 function createInspectionDetail(): ProcessDetailData {
 	const detail = createProcessDetail();
-	detail.turnRecords = [
-		{
-			...detail.turnRecords[0],
-			resultPiEntryId: "tool-result-1",
-			modelProfileId: "claude-sonnet-4",
-		},
-		{
-			...detail.turnRecords[0],
-			id: "trn_2",
-			turnId: "implement_fix",
-			parentTurnRecordId: "trn_1",
-			forkPiEntryId: "tool-result-1",
-			resultPiEntryId: "assistant-fix",
+	detail.session.signature = "implementation";
+	detail.timeline.prompt = { text: firstReasoningFullPrompt, createdAt: "2026-01-01T00:01:00Z" };
+	detail.timeline.turns[0].modelProfileId = "claude-sonnet-4";
+	detail.timeline.turns.push(
+		completedTurn("trn_2", "implement_fix", "2026-01-01T00:03:00Z", "2026-01-01T00:04:00Z", {
 			modelProfileId: "gpt-5-mini",
-			turnResultMarkdown: "## Fix\n\n- Applied the patch",
-			errorSummary: null,
-			errorClass: null,
-			startedAt: "2026-01-01T00:03:00Z",
-			endedAt: "2026-01-01T00:04:00Z",
-		},
-	];
-	detail.inputs = [
+			parentTurnRecordId: "trn_1",
+			turnResultMarkdown: implementationResult,
+		}),
+	);
+	detail.timeline.inputs = [
 		{
 			id: "inp_1",
-			instanceId: "agt_1",
 			sequence: 1,
 			source: "app_steer",
 			kind: "instruction",
-			target: null,
 			bodyMarkdown: "First prompt input",
 			receivedAt: "2026-01-01T00:00:55Z",
 			consumedAt: "2026-01-01T00:00:58Z",
 		},
 		{
 			id: "inp_2",
-			instanceId: "agt_1",
 			sequence: 2,
 			source: "app_steer",
 			kind: "instruction",
-			target: null,
 			bodyMarkdown: "Second prompt input",
 			receivedAt: "2026-01-01T00:02:55Z",
 			consumedAt: "2026-01-01T00:02:58Z",
 		},
 	];
-	detail.events = [];
-	detail.piSessionEntries = [
-		{
-			type: "message",
-			id: "root-user",
-			parentId: null,
-			timestamp: "2026-01-01T00:01:00Z",
-			message: {
-				role: "user",
-				content: firstReasoningFullPrompt,
-			},
-		},
-		{
-			type: "message",
-			id: "assistant-plan",
-			parentId: "root-user",
-			timestamp: "2026-01-01T00:01:05Z",
-			message: {
-				role: "assistant",
-				content: [
-					{ type: "thinking", thinking: "Need to inspect the repo.\n" },
-					{ type: "toolCall", id: "tool_1", name: "read", arguments: { path: "README.md" } },
-				],
-				usage: {
-					input: 1200,
-					output: 340,
-					cacheRead: 12,
-					cacheWrite: 0,
-					totalTokens: 1552,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				},
-			},
-		},
-		{
-			type: "message",
-			id: "tool-result-1",
-			parentId: "assistant-plan",
-			timestamp: "2026-01-01T00:01:09Z",
-			message: {
-				role: "toolResult",
-				toolCallId: "tool_1",
-				toolName: "read",
-				content: [{ type: "text", text: "README contents" }],
-				details: { ok: true },
-				isError: false,
-			},
-		},
-		{
-			type: "message",
-			id: "user-fix-prompt",
-			parentId: "tool-result-1",
-			timestamp: "2026-01-01T00:03:00Z",
-			message: {
-				role: "user",
-				content: secondReasoningFullPrompt,
-			},
-		},
-		{
-			type: "message",
-			id: "assistant-fix",
-			parentId: "user-fix-prompt",
-			timestamp: "2026-01-01T00:03:05Z",
-			message: {
-				role: "assistant",
-				content: [{ type: "thinking", thinking: "Need to patch the implementation.\n" }],
-				usage: {
-					input: 980,
-					output: 210,
-					cacheRead: 0,
-					cacheWrite: 14,
-					totalTokens: 1204,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				},
-			},
-		},
-	];
-	detail.primaryPath.primaryPathEntries = [
-		detail.piSessionEntries[0] as PrimaryPathSnapshot["primaryPathEntries"][number],
-		detail.piSessionEntries[1] as PrimaryPathSnapshot["primaryPathEntries"][number],
-		detail.piSessionEntries[2] as PrimaryPathSnapshot["primaryPathEntries"][number],
-		detail.piSessionEntries[3] as PrimaryPathSnapshot["primaryPathEntries"][number],
-		detail.piSessionEntries[4] as PrimaryPathSnapshot["primaryPathEntries"][number],
-	];
-	detail.primaryPath.currentLeaf = { entryId: "assistant-fix", turnRecordId: "trn_2" };
-	detail.primaryPath.semanticEntryRefs.currentPrimaryPathLeaf = {
-		entryId: "assistant-fix",
-		turnRecordId: "trn_2",
+	detail.timeline.tracePreviewsByTurnRecordId = {
+		trn_1: preview("trn_1", "Need to inspect the repo.\n", usage(1200, 340, 0, 12), {
+			toolCallCount: 1,
+			traceItemCount: 2,
+		}),
+		trn_2: preview("trn_2", "Need to patch the implementation.\n", usage(980, 210, 0, 0, 14)),
 	};
-	detail.primaryPath.semanticEntryRefs.plan = {
+	detail.usageEstimate = estimate(usage(2180, 550, 0, 12, 14));
+	detail.primaryPath = primaryPath({ entryId: "assistant-fix", turnRecordId: "trn_2" }, 5, {
 		entryId: "tool-result-1",
 		turnRecordId: "trn_1",
-	};
+	});
 	return detail;
 }
 
 function createOperatorDecisionTraceIsolationDetail(): ProcessDetailData {
 	const detail = createProcessDetail();
-	detail.turnRecords = [
+	detail.timeline.turns = [
 		{
-			...detail.turnRecords[0],
+			...detail.timeline.turns[0],
 			id: "trn_plan",
 			modelProfileId: "claude-sonnet-4",
 			turnResultMarkdown: "## Plan\n\n- Draft the implementation",
 		},
-		{
-			...detail.turnRecords[0],
-			id: "trn_decision",
-			turnId: "implementation_decision",
-			turnType: "human",
-			resultPiEntryId: null,
-			modelProfileId: null,
-			turnResultMarkdown: null,
-			errorSummary: null,
-			errorClass: null,
-			startedAt: "2026-01-01T00:03:00Z",
-			endedAt: "2026-01-01T00:03:00Z",
-		},
-		{
-			...detail.turnRecords[0],
-			id: "trn_impl",
-			turnId: "implement_fix",
-			forkPiEntryId: "assistant-plan",
-			resultPiEntryId: "assistant-fix",
-			modelProfileId: "gpt-5-mini",
-			turnResultMarkdown: "## Fix\n\n- Applied the patch",
-			errorSummary: null,
-			errorClass: null,
-			startedAt: "2026-01-01T00:04:00Z",
-			endedAt: "2026-01-01T00:05:00Z",
-		},
-	];
-	detail.turnAnnotations = [
-		{
-			id: "tan_decision",
-			instanceId: "agt_1",
-			annotationType: "acceptance_state",
-			annotationKey: "acceptance_state:trn_decision",
-			references: [{ kind: "turn_record", turnRecordId: "trn_decision", role: "subject" }],
-			payload: {
-				actionId: "request_revision",
-				actionLabel: "Request revision",
-				acceptanceState: "requires_changes",
-				submittedFields: [
-					{
-						fieldId: "message",
-						label: "Revision notes",
-						value: "Tighten the implementation.",
-					},
-				],
+		completedTurn(
+			"trn_decision",
+			"implementation_decision",
+			"2026-01-01T00:03:00Z",
+			"2026-01-01T00:03:00Z",
+			{
+				turnType: "human",
+				displayTurn: "Request revision",
+				summary: "Request revision",
+				outcome: "Request revision",
+				output: "Revision notes:\nTighten the implementation.",
 			},
-			createdAt: "2026-01-01T00:03:00Z",
-			updatedAt: "2026-01-01T00:03:00Z",
-		},
+		),
+		completedTurn("trn_impl", "implement_fix", "2026-01-01T00:04:00Z", "2026-01-01T00:05:00Z", {
+			modelProfileId: "gpt-5-mini",
+			turnResultMarkdown: implementationResult,
+		}),
 	];
-	detail.inputs = [
+	detail.timeline.inputs = [
 		{
 			id: "inp_decision",
-			instanceId: "agt_1",
 			sequence: 1,
 			source: "action_prompt",
 			kind: "instruction",
-			target: { semanticRef: "currentPrimaryPathLeaf" },
 			bodyMarkdown: "Tighten the implementation.",
 			receivedAt: "2026-01-01T00:03:30Z",
 			consumedAt: "2026-01-01T00:03:55Z",
 		},
 	];
-	detail.piSessionEntries = [
-		{
-			type: "message",
-			id: "root-user",
-			parentId: null,
-			timestamp: "2026-01-01T00:00:00Z",
-			message: {
-				role: "user",
-				content: "Ship the requested change",
-			},
-		},
-		{
-			type: "message",
-			id: "assistant-plan",
-			parentId: "root-user",
-			timestamp: "2026-01-01T00:01:05Z",
-			message: {
-				role: "assistant",
-				content: [{ type: "thinking", thinking: "Plan the implementation.\n" }],
-				usage: {
-					input: 420,
-					output: 120,
-					cacheRead: 0,
-					cacheWrite: 0,
-					totalTokens: 540,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				},
-			},
-		},
-		{
-			type: "message",
-			id: "assistant-fix",
-			parentId: "assistant-plan",
-			timestamp: "2026-01-01T00:04:05Z",
-			message: {
-				role: "assistant",
-				content: [
-					{ type: "thinking", thinking: "Patch the code carefully.\n" },
-					{ type: "text", text: "Applied the patch" },
-				],
-				usage: {
-					input: 210,
-					output: 64,
-					cacheRead: 8,
-					cacheWrite: 0,
-					totalTokens: 282,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				},
-			},
-		},
-	];
-	detail.primaryPath.primaryPathEntries = [
-		detail.piSessionEntries[0] as PrimaryPathSnapshot["primaryPathEntries"][number],
-		detail.piSessionEntries[1] as PrimaryPathSnapshot["primaryPathEntries"][number],
-		detail.piSessionEntries[2] as PrimaryPathSnapshot["primaryPathEntries"][number],
-	];
-	detail.primaryPath.currentLeaf = { entryId: "assistant-fix", turnRecordId: "trn_impl" };
-	detail.primaryPath.semanticEntryRefs.currentPrimaryPathLeaf = {
-		entryId: "assistant-fix",
-		turnRecordId: "trn_impl",
+	detail.timeline.tracePreviewsByTurnRecordId = {
+		trn_plan: preview("trn_plan", "Plan the implementation.\n", usage(420, 120)),
+		trn_impl: preview("trn_impl", "Patch the code carefully.\n", usage(210, 64, 0, 8), {
+			assistantTextPreview: "Applied the patch",
+		}),
 	};
-	detail.primaryPath.semanticEntryRefs.plan = {
+	detail.usageEstimate = estimate(usage(630, 184, 0, 8));
+	detail.primaryPath = primaryPath({ entryId: "assistant-fix", turnRecordId: "trn_impl" }, 3, {
 		entryId: "assistant-plan",
 		turnRecordId: "trn_plan",
-	};
+	});
 	return detail;
 }
 
@@ -1007,6 +814,7 @@ function setSingleTextareaActionForm(
 ) {
 	action.form = {
 		id: options.formId ?? action.id,
+		title: action.label,
 		fields: [
 			{
 				id: "message",
@@ -1046,6 +854,7 @@ function createActionRequiredDetail(): ProcessDetailData {
 		externalTriggers: [],
 	};
 	detail.modelConfiguration = {
+		state: { kind: "ready" },
 		availableProfiles: [
 			{
 				id: "claude-sonnet-4",
@@ -1071,6 +880,7 @@ function createActionRequiredDetail(): ProcessDetailData {
 			{
 				turnId: "implement_fix",
 				description: "Implement the next revision",
+				pathType: "primary",
 				processConfigModelProfileId: null,
 				instanceModelProfileId: null,
 				effectiveConfiguredModelProfileId: null,
@@ -1249,27 +1059,23 @@ function createContinuableFailedDetail(): ProcessDetailData {
 	detail.process.lifecycleStatus = "error";
 	detail.process.currentExecution = { kind: "worker_start", id: "tsr_2" };
 	detail.recovery = createFailedTurnRecovery("trn_2");
-	detail.turnRecords[1] = {
-		...detail.turnRecords[1],
-		status: "failed",
-		resultPiEntryId: null,
-		errorSummary: "Turn 'implement_fix' prompt failed: exceeded inactivity timeout after 300000ms",
-		errorClass: "llm_error",
+	detail.timeline.turns[1] = {
+		...detail.timeline.turns[1],
+		outcome: "failed",
+		summary: timedOut,
+		createdAt: "2026-01-01T00:04:30Z",
 		endedAt: "2026-01-01T00:04:30Z",
 	};
-	detail.actions = [];
-	detail.selectedTurn = null;
 	return detail;
 }
 
 function createContinuableFailedDetailWithHistoricalLeafOutcome(): ProcessDetailData {
-	const detail = createInspectionDetail();
+	const detail = createActionRequiredDetailWithLeafOutcome();
 	detail.process.selectedTurnId = "implement_fix";
 	detail.process.lifecycleStatus = "error";
 	detail.process.currentExecution = { kind: "worker_start", id: "tsr_3" };
 	detail.recovery = createFailedTurnRecovery("trn_3");
 	detail.actions = [];
-	detail.definesLeafOutcome = true;
 	detail.selectedTurn = {
 		turnId: "implement_fix",
 		kind: "llm",
@@ -1277,58 +1083,20 @@ function createContinuableFailedDetailWithHistoricalLeafOutcome(): ProcessDetail
 		commentary: null,
 		externalTriggers: [],
 	};
-	detail.turnRecords = [
-		detail.turnRecords[0],
-		detail.turnRecords[1],
-		{
-			id: "trn_review",
-			instanceId: "agt_1",
-			turnId: "implementation_decision",
-			turnType: "human",
-			status: "succeeded",
-			attemptNumber: 1,
-			parentTurnRecordId: null,
-			pathType: "primary",
-			forkPiEntryId: null,
-			resultPiEntryId: null,
-			modelProfileId: null,
-			turnResultMarkdown: null,
-			errorSummary: null,
-			errorClass: null,
-			startedAt: "2026-01-01T00:04:35Z",
-			endedAt: "2026-01-01T00:04:35Z",
-		},
-		{
-			...detail.turnRecords[1],
-			id: "trn_3",
-			parentTurnRecordId: null,
-			attemptNumber: 1,
-			status: "failed",
-			resultPiEntryId: null,
-			errorSummary:
-				"Turn 'implement_fix' prompt failed: exceeded inactivity timeout after 300000ms",
-			errorClass: "llm_error",
-			startedAt: "2026-01-01T00:05:00Z",
-			endedAt: "2026-01-01T00:06:30Z",
-		},
-	];
-	detail.leafOutcomeSnapshots = [
-		{
-			id: "los_patch",
-			instanceId: detail.process.id,
-			leafEntryId: "assistant-fix",
-			turnRecordId: "trn_2",
-			rendererId: null,
-			schemaVersion: null,
-			props: {},
-			fallbackMarkdown: "## Patch summary\n\nReady for review.",
-			status: "ready",
-			warningCode: null,
-			warningMessage: null,
-			anchoredAt: "2026-01-01T00:04:30Z",
-			createdAt: "2026-01-01T00:04:31Z",
-		},
-	];
+	detail.timeline.turns.push(
+		completedTurn(
+			"trn_review",
+			"implementation_decision",
+			"2026-01-01T00:04:35Z",
+			"2026-01-01T00:04:35Z",
+			{ turnType: "human" },
+		),
+		completedTurn("trn_3", "implement_fix", "2026-01-01T00:05:00Z", "2026-01-01T00:06:30Z", {
+			modelProfileId: "gpt-5-mini",
+			outcome: "failed",
+			summary: timedOut,
+		}),
+	);
 	return detail;
 }
 
@@ -1336,8 +1104,6 @@ function createWorkerFailedDetail(): ProcessDetailData {
 	const detail = createInspectionDetail();
 	detail.process.selectedTurnId = "generate_plan";
 	detail.process.lifecycleStatus = "error";
-	detail.process.currentExecution = null;
-	detail.actions = [];
 	detail.selectedTurn = {
 		turnId: "generate_plan",
 		kind: "llm",
@@ -1345,20 +1111,13 @@ function createWorkerFailedDetail(): ProcessDetailData {
 		commentary: null,
 		externalTriggers: [],
 	};
-	detail.events = [
-		{
-			id: "evt_worker_failed",
-			instanceId: detail.process.id,
-			eventType: "worker_failed",
-			data: {
-				message: "Worker timed out during startup",
-				errorCode: "startup_timeout",
-				errorClass: "infrastructure",
-				selectedTurnId: "generate_plan",
-			},
-			createdAt: "2026-01-01T00:04:45Z",
-		},
-	];
+	detail.processError = {
+		title: "Generate plan",
+		summary: "An internal error occurred — worker timed out during startup",
+		guidance:
+			"This process stopped before it produced a recoverable failed turn. Inspect the latest state, then retry or restart it when you are ready.",
+		technicalDetail: "Worker timed out during startup",
+	};
 	return detail;
 }
 
@@ -1366,112 +1125,83 @@ function createPreStreamingActiveDetail(): ProcessDetailData {
 	const detail = createProcessDetail();
 	detail.process.lifecycleStatus = "active";
 	detail.process.selectedTurnId = "generate_plan";
-	detail.process.currentExecution = null;
-	detail.turnRecords = [];
-	detail.piSessionEntries = [
-		{
-			type: "message",
-			id: "root-user",
-			parentId: null,
-			timestamp: "2026-01-01T00:00:00Z",
-			message: {
-				role: "user",
-				content: "Ship the requested change",
-			},
-		},
+	detail.session.signature = "waiting";
+	detail.usageEstimate = null;
+	detail.primaryPath = primaryPath(rootEntry, 1);
+	detail.primaryPath.turnState.workerState = "busy";
+	detail.timeline.tracePreviewsByTurnRecordId = {};
+	detail.timeline.turns = [
+		makeTurnRecord({
+			id: "current:generate_plan",
+			turnId: "generate_plan",
+			status: "in_progress",
+			outcome: "in_progress",
+			summary: "Current step: Generate Plan",
+			output: "",
+			startedAt: detail.process.updatedAt,
+			createdAt: detail.process.updatedAt,
+			endedAt: null,
+		}),
 	];
-	detail.primaryPath.primaryPathEntries = [
-		detail.piSessionEntries[0] as PrimaryPathSnapshot["primaryPathEntries"][number],
-	];
-	detail.primaryPath.currentLeaf = { entryId: "root-user", turnRecordId: null };
-	detail.primaryPath.semanticEntryRefs.currentPrimaryPathLeaf = {
-		entryId: "root-user",
-		turnRecordId: null,
-	};
-	detail.primaryPath.turnState = {
-		currentTurnRecordId: null,
-		workerState: "busy",
-		isStreaming: false,
-		activeTurn: null,
-	};
 	return detail;
 }
 
 function createLiveReasoningTransitionDetail(): ProcessDetailData {
-	const detail = createProcessDetail();
-	detail.process.lifecycleStatus = "active";
+	const detail = createPreStreamingActiveDetail();
 	detail.process.currentExecution = { kind: "worker_start", id: "tsr_live" };
-	detail.turnRecords = [
-		{
-			...detail.turnRecords[0],
-			id: "trn_live",
-			status: "running",
-			forkPiEntryId: "root-user",
-			resultPiEntryId: null,
-			modelProfileId: "claude-sonnet-4",
-			turnResultMarkdown: null,
-			endedAt: null,
-		},
-	];
-	detail.piSessionEntries = [
-		{
-			type: "message",
-			id: "root-user",
-			parentId: null,
-			timestamp: "2026-01-01T00:00:00Z",
-			message: {
-				role: "user",
-				content: "Ship the requested change",
+	detail.session.signature = "live";
+	const activeTurn = makeActiveTurn({
+		turnId: "generate_plan",
+		startedAt: "2026-01-01T00:01:00Z",
+		assistant: { text: "", thinking: liveThinking, lastUpdatedAt: "2026-01-01T00:01:10Z" },
+		traceItemCount: 1,
+		usage: {
+			input: 220,
+			output: 80,
+			cacheRead: 400,
+			cacheWrite: 40,
+			totalTokens: 740,
+			cost: {
+				input: 0.0044,
+				output: 0.0048,
+				cacheRead: 0.004,
+				cacheWrite: 0.0016,
+				total: 0.0148,
 			},
 		},
-	];
-	detail.primaryPath.primaryPathEntries = [
-		detail.piSessionEntries[0] as PrimaryPathSnapshot["primaryPathEntries"][number],
-	];
-	detail.primaryPath.currentLeaf = { entryId: "root-user", turnRecordId: null };
-	detail.primaryPath.semanticEntryRefs.currentPrimaryPathLeaf = {
-		entryId: "root-user",
-		turnRecordId: null,
-	};
+	});
 	detail.primaryPath.turnState = {
-		currentTurnRecordId: "trn_live",
+		currentTurnRecordId: activeTurn.turnRecordId,
 		workerState: "busy",
 		isStreaming: true,
-		activeTurn: {
-			turnRecordId: "trn_live",
-			turnId: "generate_plan",
-			turnType: "llm",
-			pathType: "primary",
-			startedAt: "2026-01-01T00:01:00Z",
-			assistant: {
-				text: "",
-				thinking: "Keep this live reasoning intact.\nNothing should disappear after commit.",
-				lastUpdatedAt: "2026-01-01T00:01:10Z",
-			},
-			toolCalls: [],
-			traceItems: [
-				{
-					kind: "thinking",
-					text: "Keep this live reasoning intact.\nNothing should disappear after commit.",
-				},
-			],
-			usage: {
-				input: 220,
-				output: 80,
-				cacheRead: 400,
-				cacheWrite: 40,
-				totalTokens: 740,
-				cost: {
-					input: 0.0044,
-					output: 0.0048,
-					cacheRead: 0.004,
-					cacheWrite: 0.0016,
-					total: 0.0148,
-				},
-			},
-			eventWindowTruncated: false,
-		},
+		activeTurn,
 	};
+	detail.timeline.turns = [
+		{ ...buildActiveTimelineTurnSummary(activeTurn), modelProfileId: "claude-sonnet-4" },
+	];
+	return detail;
+}
+
+function createCommittedReasoningTransitionDetail(): ProcessDetailData {
+	const detail = createProcessDetail();
+	detail.session.signature = "committed";
+	const leaf = { entryId: "assistant-final", turnRecordId: "trn_live" };
+	const committedUsage = usage(400, 120);
+	detail.timeline.turns = [
+		{
+			...detail.timeline.turns[0],
+			id: "trn_live",
+			modelProfileId: "claude-sonnet-4",
+			turnResultMarkdown: "## Plan\n\nCommitted answer",
+		},
+	];
+	detail.timeline.tracePreviewsByTurnRecordId = {
+		trn_live: preview("trn_live", liveThinking, committedUsage, {
+			assistantTextPreview: "Committed answer",
+		}),
+	};
+	detail.usageEstimate = estimate(committedUsage, { totalLlmTurnCount: 1, coveredTurnCount: 1 });
+	detail.primaryPath = primaryPath(leaf, 2, leaf);
 	return detail;
 }
 
@@ -1501,76 +1231,6 @@ function createReplacementQuestionRequestDetail(): ProcessDetailData {
 			askedAt: "2026-01-01T00:01:45Z",
 		}),
 	];
-	return detail;
-}
-
-function createCommittedReasoningTransitionDetail(): ProcessDetailData {
-	const detail = createProcessDetail();
-	detail.turnRecords = [
-		{
-			...detail.turnRecords[0],
-			id: "trn_live",
-			forkPiEntryId: "root-user",
-			resultPiEntryId: "assistant-final",
-			modelProfileId: "claude-sonnet-4",
-			turnResultMarkdown: "## Plan\n\nCommitted answer",
-		},
-	];
-	detail.piSessionEntries = [
-		{
-			type: "message",
-			id: "root-user",
-			parentId: null,
-			timestamp: "2026-01-01T00:00:00Z",
-			message: {
-				role: "user",
-				content: "Ship the requested change",
-			},
-		},
-		{
-			type: "message",
-			id: "assistant-final",
-			parentId: "root-user",
-			timestamp: "2026-01-01T00:02:00Z",
-			message: {
-				role: "assistant",
-				content: [
-					{
-						type: "thinking",
-						thinking: "Keep this live reasoning intact.\nNothing should disappear after commit.",
-					},
-					{ type: "text", text: "Committed answer" },
-				],
-				usage: {
-					input: 400,
-					output: 120,
-					cacheRead: 0,
-					cacheWrite: 0,
-					totalTokens: 520,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				},
-			},
-		},
-	];
-	detail.primaryPath.primaryPathEntries = [
-		detail.piSessionEntries[0] as PrimaryPathSnapshot["primaryPathEntries"][number],
-		detail.piSessionEntries[1] as PrimaryPathSnapshot["primaryPathEntries"][number],
-	];
-	detail.primaryPath.currentLeaf = { entryId: "assistant-final", turnRecordId: "trn_live" };
-	detail.primaryPath.semanticEntryRefs.currentPrimaryPathLeaf = {
-		entryId: "assistant-final",
-		turnRecordId: "trn_live",
-	};
-	detail.primaryPath.semanticEntryRefs.plan = {
-		entryId: "assistant-final",
-		turnRecordId: "trn_live",
-	};
-	detail.primaryPath.turnState = {
-		currentTurnRecordId: null,
-		workerState: null,
-		isStreaming: false,
-		activeTurn: null,
-	};
 	return detail;
 }
 
@@ -1886,6 +1546,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	servedSnapshot = null;
 	for (const app of mountedApps.splice(0)) {
 		await unmount(app);
 	}
@@ -1956,16 +1617,17 @@ describe("ProcessDetailPage", () => {
 	it("keeps the overlay open when completion overtakes a delayed live recovery response", async () => {
 		const { target } = await mountSubject(createLiveReasoningTransitionDetail());
 		await flushUi();
-		const stale = buildMockReasoningResponse("agt_1", "trn_live");
+		const stale = buildMockReasoningResponse("agt_1", "trn_live", {
+			thinking: "Stale live response",
+		});
 		const pending = Promise.withResolvers<typeof stale>();
 		mockFetchInspectionTrace.mockImplementationOnce(() => pending.promise);
 		target.querySelector<HTMLButtonElement>('[data-action="open-reasoning-details"]')?.click();
 		await flushUi();
-		const committed = compactTestDetail(createCommittedReasoningTransitionDetail());
-		detailState.set({ data: committed, loading: false, error: null, loadedAtMs: Date.now() });
+		replaceSnapshot(createCommittedReasoningTransitionDetail());
 		await flushUi();
 		expect(mockFetchInspectionTrace).toHaveBeenCalledTimes(2);
-		stale.reasoning.assistant.thinking = "Stale live response";
+
 		pending.resolve(stale);
 		await flushUi();
 		expect(target.querySelector('[data-section="process-inspector"]')).toBeTruthy();
@@ -1982,7 +1644,7 @@ describe("ProcessDetailPage", () => {
 			title: "Worker startup failed",
 			summary: "Worker timed out while preparing the workspace",
 		};
-		const detail = compactTestDetail({
+		const detail: ProcessDetailData = {
 			...createProcessDetail(),
 			startup: {
 				authoritativeAttemptId: null,
@@ -2027,7 +1689,7 @@ describe("ProcessDetailPage", () => {
 				],
 			},
 			startupRecovery: recovery,
-		});
+		};
 
 		const detailWithProgress: ProcessDetailData = {
 			...detail,
@@ -2261,22 +1923,20 @@ describe("ProcessDetailPage", () => {
 		const detail = createProcessDetail();
 		detail.process.selectedTurnId = "deliver_change";
 		detail.process.lifecycleStatus = "waiting";
-		const deliver = {
-			...detail.turnRecords[0],
-			turnId: "deliver_change",
-			turnType: "automatic" as const,
-			resultPiEntryId: null,
-			turnResultMarkdown: null,
-		};
-		detail.turnRecords = [
-			{
-				...deliver,
-				id: "trn_previous_delivery",
-				startedAt: "2026-01-01T00:00:00Z",
-				endedAt: "2026-01-01T00:00:30Z",
-			},
-			deliver,
+		detail.timeline.turns = [
+			completedTurn(
+				"trn_previous_delivery",
+				"deliver_change",
+				"2026-01-01T00:00:00Z",
+				"2026-01-01T00:00:30Z",
+				{ turnType: "automatic" },
+			),
+			completedTurn("trn_1", "deliver_change", "2026-01-01T00:01:00Z", "2026-01-01T00:02:00Z", {
+				turnType: "automatic",
+			}),
 		];
+		detail.timeline.tracePreviewsByTurnRecordId = {};
+		detail.usageEstimate = null;
 		detail.selectedTurn = {
 			turnId: "deliver_change",
 			kind: "automatic",
@@ -2370,30 +2030,17 @@ describe("ProcessDetailPage", () => {
 		const detail = createProcessDetail();
 		detail.process.selectedTurnId = "observe";
 		detail.process.lifecycleStatus = "waiting";
-		const completed = {
-			...detail.turnRecords[0],
-			resultPiEntryId: null,
-			turnResultMarkdown: null,
-		};
-		detail.turnRecords = [
-			{
-				...completed,
-				id: "trn_observe",
-				turnId: "observe",
+		detail.timeline.turns = [
+			completedTurn("trn_observe", "observe", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", {
 				turnType: "external",
-				startedAt: "2026-01-01T00:00:00Z",
-				endedAt: "2026-01-01T00:00:00Z",
-			},
-			{
-				...completed,
-				id: "trn_assess",
-				turnId: "assess",
+			}),
+			completedTurn("trn_assess", "assess", "2026-01-01T00:01:00Z", "2026-01-01T00:01:10Z", {
 				turnType: "automatic",
-				startedAt: "2026-01-01T00:01:00Z",
-				endedAt: "2026-01-01T00:01:10Z",
 				turnResultMarkdown: "CI passed; watching for later failures or comments.",
-			},
+			}),
 		];
+		detail.timeline.tracePreviewsByTurnRecordId = {};
+		detail.usageEstimate = null;
 		detail.selectedTurn = {
 			turnId: "observe",
 			kind: "external",
@@ -2438,18 +2085,12 @@ describe("ProcessDetailPage", () => {
 		detail.process.processId = "single_prompt_external_complete_process";
 		detail.process.selectedTurnId = "await_external_prompt_completion";
 		detail.process.lifecycleStatus = "waiting";
-		detail.events = [
+		detail.timeline.externalTriggerSignals = [
 			{
-				id: "evt_armed_1",
-				instanceId: detail.process.id,
-				eventType: "external_source_armed",
-				data: {
-					armingId: "await_external_prompt_completion:example.file.presence:0",
-					kind: "example.file.presence",
-					path: "/tmp/complete-prompt",
-					pollInterval: "50ms",
-				},
-				createdAt: "2026-01-01T00:09:30Z",
+				triggerId: "await_external_prompt_completion:example.file.presence:0",
+				state: "armed",
+				occurredAt: "2026-01-01T00:09:30Z",
+				secondaryDetail: "Watching /tmp/complete-prompt · polling every 50ms.",
 			},
 		];
 		detail.selectedTurn = {
@@ -2530,7 +2171,6 @@ describe("ProcessDetailPage", () => {
 	it("shows launcher config repository settings in the process inspector", async () => {
 		const detail = createProcessDetail();
 		detail.process.processId = "local_repo_change_process";
-		detail.process.metadata = { launcherId: "local_repo_change_process.ui_launcher" };
 		detail.launchConfiguration = {
 			launcherId: "local_repo_change_process.ui_launcher",
 			launcherLabel: "Local Repo Change",
@@ -2627,51 +2267,13 @@ describe("ProcessDetailPage", () => {
 
 	it("keeps chronicle current-turn estimates hidden while showing overall process cost in Run info", async () => {
 		const detail = createLiveReasoningTransitionDetail();
-		detail.turnRecords = [
-			{
-				id: "trn_done",
-				instanceId: "agt_1",
-				turnId: "generate_plan",
-				turnType: "llm",
-				status: "succeeded",
-				attemptNumber: 1,
-				parentTurnRecordId: null,
-				pathType: "primary",
-				forkPiEntryId: null,
-				resultPiEntryId: "assistant-done",
-				modelProfileId: "claude-sonnet-4",
+		detail.timeline.turns.unshift(
+			completedTurn("trn_done", "generate_plan", "2026-01-01T00:00:30Z", "2026-01-01T00:00:50Z", {
 				turnResultMarkdown: "## Plan\n\nCommitted answer",
-				errorSummary: null,
-				errorClass: null,
-				startedAt: "2026-01-01T00:00:30Z",
-				endedAt: "2026-01-01T00:00:50Z",
-			},
-			...detail.turnRecords,
-		];
-		detail.events = [
-			{
-				id: "evt_usage_done",
-				instanceId: detail.process.id,
-				eventType: "pi.usage",
-				data: {
-					turnRecordId: "trn_done",
-					input: 500,
-					output: 120,
-					cacheRead: 100,
-					cacheWrite: 0,
-					totalTokens: 720,
-					cost: {
-						input: 0.005,
-						output: 0.0024,
-						cacheRead: 0.0008,
-						cacheWrite: 0,
-						total: 0.0082,
-					},
-				},
-				createdAt: "2026-01-01T00:00:50Z",
-			},
-		];
-
+				modelProfileId: "claude-sonnet-4",
+			}),
+		);
+		detail.usageEstimate = estimate(usage(720, 200, 0.023, 500, 40), { includesLiveTurn: true });
 		const { target } = await mountSubject(detail);
 		await flushUi();
 
@@ -2692,53 +2294,9 @@ describe("ProcessDetailPage", () => {
 		expect(usageLine?.textContent).toContain("2/");
 	});
 
-	it("builds the overall estimate from committed turn usage when raw diagnostics are sparse", async () => {
+	it("shows the server’s committed estimate with all completed turns covered", async () => {
 		const detail = createInspectionDetail();
-		const planUsage = detail.piSessionEntries.find((entry) => entry.id === "assistant-plan")
-			?.message?.usage;
-		const implementUsage = detail.piSessionEntries.find((entry) => entry.id === "assistant-fix")
-			?.message?.usage;
-		if (!planUsage || !implementUsage) {
-			throw new Error("Expected committed turn usage in the session tree fixture");
-		}
-		planUsage.cost = {
-			input: 0.5,
-			output: 0.25,
-			cacheRead: 0,
-			cacheWrite: 0,
-			total: 0.75,
-		};
-		implementUsage.cost = {
-			input: 0.2,
-			output: 0.1,
-			cacheRead: 0,
-			cacheWrite: 0,
-			total: 0.3,
-		};
-		detail.events = [
-			{
-				id: "evt_usage_sparse",
-				instanceId: detail.process.id,
-				eventType: "pi.usage",
-				data: {
-					turnRecordId: "trn_1",
-					input: 5,
-					output: 1,
-					cacheRead: 0,
-					cacheWrite: 0,
-					totalTokens: 6,
-					cost: {
-						input: 0.006,
-						output: 0.004,
-						cacheRead: 0,
-						cacheWrite: 0,
-						total: 0.01,
-					},
-				},
-				createdAt: "2026-01-01T00:01:05Z",
-			},
-		];
-
+		detail.usageEstimate = estimate(usage(2180, 550, 1.05, 12, 14));
 		const { target } = await mountSubject(detail);
 		await flushUi();
 
@@ -2757,76 +2315,30 @@ describe("ProcessDetailPage", () => {
 	});
 
 	it("marks the process total as partial when some llm turns are missing telemetry", async () => {
-		const detail = createLiveReasoningTransitionDetail();
-		detail.turnRecords = [
-			{
-				id: "trn_done",
-				instanceId: "agt_1",
-				turnId: "generate_plan",
-				turnType: "llm",
-				status: "succeeded",
-				attemptNumber: 1,
-				parentTurnRecordId: null,
-				pathType: "primary",
-				forkPiEntryId: null,
-				resultPiEntryId: "assistant-done",
-				modelProfileId: "claude-sonnet-4",
+		const detail = createProcessDetail();
+		detail.timeline.turns = [
+			completedTurn("trn_done", "generate_plan", "2026-01-01T00:00:30Z", "2026-01-01T00:00:50Z", {
 				turnResultMarkdown: "## Plan\n\nCommitted answer",
-				errorSummary: null,
-				errorClass: null,
-				startedAt: "2026-01-01T00:00:30Z",
-				endedAt: "2026-01-01T00:00:50Z",
-			},
-			{
-				id: "trn_missing",
-				instanceId: "agt_1",
-				turnId: "generate_plan",
-				turnType: "llm",
-				status: "failed",
-				attemptNumber: 2,
-				parentTurnRecordId: "trn_done",
-				pathType: "primary",
-				forkPiEntryId: "assistant-done",
-				resultPiEntryId: null,
-				modelProfileId: "claude-sonnet-4",
-				turnResultMarkdown: null,
-				errorSummary: "Missing usage",
-				errorClass: null,
-				startedAt: "2026-01-01T00:01:00Z",
-				endedAt: "2026-01-01T00:01:30Z",
-			},
-		];
-		detail.process.currentExecution = null;
-		detail.primaryPath.turnState = {
-			currentTurnRecordId: null,
-			workerState: null,
-			isStreaming: false,
-			activeTurn: null,
-		};
-		detail.events = [
-			{
-				id: "evt_usage_done",
-				instanceId: detail.process.id,
-				eventType: "pi.usage",
-				data: {
-					turnRecordId: "trn_done",
-					input: 500,
-					output: 120,
-					cacheRead: 100,
-					cacheWrite: 0,
-					totalTokens: 720,
-					cost: {
-						input: 0.005,
-						output: 0.0024,
-						cacheRead: 0.0008,
-						cacheWrite: 0,
-						total: 0.0082,
-					},
+			}),
+			completedTurn(
+				"trn_missing",
+				"generate_plan",
+				"2026-01-01T00:01:00Z",
+				"2026-01-01T00:01:30Z",
+				{
+					outcome: "failed",
+					summary: "Missing usage",
+					attemptNumber: 2,
+					parentTurnRecordId: "trn_done",
 				},
-				createdAt: "2026-01-01T00:00:50Z",
-			},
+			),
 		];
-
+		detail.timeline.tracePreviewsByTurnRecordId = {};
+		detail.usageEstimate = estimate(usage(500, 120, 0.0082, 100), {
+			coveredTurnCount: 1,
+			missingUsageTurnCount: 1,
+			isPartial: true,
+		});
 		const { target } = await mountSubject(detail);
 		await flushUi();
 
@@ -2843,43 +2355,18 @@ describe("ProcessDetailPage", () => {
 		expect(usageLine?.textContent).toContain("1 missing usage");
 	});
 
-	it("uses the committed session tree user message for the displayed prompt", async () => {
+	it("displays the timeline prompt even if stale primary-path entries are present", async () => {
 		const detail = createProcessDetail();
-		detail.primaryPath.primaryPathEntries[0] = {
-			...detail.primaryPath.primaryPathEntries[0],
-			message: {
-				role: "user",
-				content: "Wrong prompt from primary-path entries",
-			},
-		};
-		detail.piSessionEntries = [
+		detail.timeline.prompt.text = "Correct prompt from the committed session tree";
+		detail.primaryPath.primaryPathEntries = [
 			{
-				type: "message",
 				id: "root-user",
 				parentId: null,
 				timestamp: "2026-01-01T00:00:00Z",
-				message: {
-					role: "user",
-					content: "Correct prompt from the committed session tree",
-				},
-			},
-			{
 				type: "message",
-				id: "assistant-plan",
-				parentId: "root-user",
-				timestamp: "2026-01-01T00:02:00Z",
-				message: {
-					role: "assistant",
-					content: [{ type: "text", text: "Committed answer" }],
-				},
+				message: { role: "user", content: "Wrong prompt from primary-path entries" },
 			},
 		];
-		detail.primaryPath.currentLeaf = { entryId: "assistant-plan", turnRecordId: "trn_1" };
-		detail.primaryPath.semanticEntryRefs.currentPrimaryPathLeaf = {
-			entryId: "assistant-plan",
-			turnRecordId: "trn_1",
-		};
-
 		const { target } = await mountSubject(detail);
 		await flushUi();
 
@@ -2905,12 +2392,7 @@ describe("ProcessDetailPage", () => {
 		expect(target.textContent).toContain("Nothing should disappear after commit.");
 		expect(target.querySelector('[data-section="live-tail"]')).toBeTruthy();
 
-		detailState.set({
-			data: compactTestDetail(createCommittedReasoningTransitionDetail()),
-			loading: false,
-			error: null,
-			loadedAtMs: Date.now(),
-		});
+		replaceSnapshot(createCommittedReasoningTransitionDetail());
 		await flushUi();
 
 		expect(target.querySelector('[data-section="process-inspector"]')).toBeTruthy();
@@ -2977,8 +2459,11 @@ describe("ProcessDetailPage", () => {
 
 	it("keeps the empty chronicle state when no prompt or turns are present", async () => {
 		const detail = createProcessDetail();
-		detail.turnRecords = [];
-		detail.primaryPath = createEmptyPrimaryPathSnapshot();
+		detail.timeline.turns = [];
+		detail.timeline.prompt = { text: null, createdAt: null };
+		detail.timeline.tracePreviewsByTurnRecordId = {};
+		detail.usageEstimate = null;
+		detail.primaryPath = primaryPath(null, 0);
 
 		const { target } = await mountSubject(detail);
 		await flushUi();
@@ -2993,7 +2478,7 @@ describe("ProcessDetailPage", () => {
 		["Scheduled for", createScheduledActionRailDetail],
 		["Waiting for an event", createExternalTriggerRailDetail],
 	] as const)("shows the rail target for %s before the first turn", async (text, makeDetail) => {
-		const detail = compactTestDetail(makeDetail());
+		const detail = makeDetail();
 		detail.timeline = {
 			...detail.timeline,
 			turns: [],
@@ -3173,7 +2658,7 @@ describe("ProcessDetailPage", () => {
 
 	it("keeps five historical failures collapsed until selected and allows closing selected history", async () => {
 		const detail = createContinuableFailedDetail();
-		const failed = detail.turnRecords[1];
+		const failed = detail.timeline.turns[1];
 		const history = Array.from({ length: 5 }, (_, index) => ({
 			...failed,
 			id: `trn_retry_${index}`,
@@ -3182,8 +2667,8 @@ describe("ProcessDetailPage", () => {
 			startedAt: `2026-01-01T00:03:0${index}Z`,
 			endedAt: `2026-01-01T00:03:0${index}Z`,
 		}));
-		detail.turnRecords = [
-			detail.turnRecords[0],
+		detail.timeline.turns = [
+			detail.timeline.turns[0],
 			...history,
 			{
 				...failed,
@@ -3396,9 +2881,18 @@ describe("ProcessDetailPage", () => {
 			if (!activeTurn) throw new Error("Expected an active turn");
 			activeTurn.assistant.text = "";
 			activeTurn.assistant.thinking = "";
-			activeTurn.toolCalls = [];
-			activeTurn.traceItems = [];
-			activeTurn.eventWindowTruncated = true;
+			activeTurn.toolCallCount = 0;
+			activeTurn.traceItemCount = 0;
+			activeTurn.summaryPending = true;
+			mockFetchInspectionTrace.mockImplementationOnce(
+				(instanceId: string, turnRecordId: string) => {
+					const trace = buildMockReasoningResponse(instanceId, turnRecordId);
+					trace.messages = [];
+					trace.reasoning.piInput = null;
+					trace.target = { state: "unavailable", reason: "No trace activity recorded." };
+					return trace;
+				},
+			);
 		}
 		const { target } = await mountSubject(detail);
 		await flushUi();
@@ -3412,6 +2906,8 @@ describe("ProcessDetailPage", () => {
 
 		const overlay = target.querySelector<HTMLElement>('[data-section="process-inspector"]');
 		expect(overlay).toBeTruthy();
+		if (traceState === "unavailable")
+			expect(overlay?.textContent).toContain("No trace activity recorded.");
 		expect(overlay?.querySelector("[data-question-request-id='qst_1']")).toBeTruthy();
 		expect(overlay?.querySelector("form")).toBeNull();
 		expect(
@@ -4339,7 +3835,7 @@ describe("ProcessDetailPage", () => {
 
 	it.each([
 		undefined,
-		{ id: "complete", fields: [] },
+		{ id: "complete", title: "Complete process", fields: [] },
 	])("completes a fieldless action immediately, with form %j", async (form) => {
 		const detail = createActionRequiredDetail();
 		detail.actions = [
@@ -4702,15 +4198,13 @@ describe("ProcessDetailPage", () => {
 	});
 
 	it("hides a stale action-model preview while a different preview request is in flight", async () => {
-		let resolveSecondPreview: ((value: ProcessActionModelPreview) => void) | null = null;
+		const secondPreview = Promise.withResolvers<ProcessActionModelPreview>();
 		mockFetchProcessActionModelPreview.mockReset();
 		mockFetchProcessActionModelPreview.mockImplementation((_instanceId, actionId) => {
 			if (actionId === "approve_patch") {
 				return Promise.resolve(createActionModelPreview());
 			}
-			return new Promise<ProcessActionModelPreview>((resolve) => {
-				resolveSecondPreview = resolve;
-			});
+			return secondPreview.promise;
 		});
 
 		const { target } = await mountSubject(createActionRequiredDetailWithMultipleActions(), {
@@ -4737,7 +4231,7 @@ describe("ProcessDetailPage", () => {
 		expect(target.querySelector('[data-section="action-model-helper"]')).toBeNull();
 		expect(target.querySelector('[data-section="action-model-loading"]')).toBeTruthy();
 
-		resolveSecondPreview?.(
+		secondPreview.resolve(
 			createActionModelPreview({
 				turnId: "review_from_fallback",
 				description: "Review from fallback",
@@ -5178,12 +4672,7 @@ describe("ProcessDetailPage", () => {
 		expect(liveTurnButton).toBeTruthy();
 		expect(liveTurnButton?.dataset.active).toBe("true");
 
-		detailState.set({
-			data: compactTestDetail(createCommittedActionRequiredTransitionDetail()),
-			loading: false,
-			error: null,
-			loadedAtMs: Date.now(),
-		});
+		replaceSnapshot(createCommittedActionRequiredTransitionDetail());
 		await flushUi();
 
 		const committedTurnButton = target.querySelector<HTMLButtonElement>(
@@ -5336,7 +4825,7 @@ describe("ProcessDetailPage", () => {
 	});
 
 	it("replaces a synthetic in-progress turn when a live turn starts", async () => {
-		const detail = compactTestDetail(createProcessDetail());
+		const detail = createProcessDetail();
 		const priorTurn = detail.timeline.turns[0];
 		if (!priorTurn) {
 			throw new Error("Expected timeline turn fixture");
@@ -5426,47 +4915,32 @@ describe("ProcessDetailPage", () => {
 	it("does not apply a reasoning response from an older session signature", async () => {
 		const { target } = await mountSubject(createInspectionDetail());
 		await flushUi();
-		const staleResponse = buildMockReasoningResponse("agt_1", "trn_1");
-		staleResponse.reasoning = {
-			...staleResponse.reasoning,
-			assistant: {
-				...staleResponse.reasoning.assistant,
-				thinking: "Stale response must not win.",
-			},
-			traceItems: [{ kind: "thinking", text: "Stale response must not win." }],
-		};
+		const staleResponse = buildMockReasoningResponse("agt_1", "trn_1", {
+			thinking: "Stale response must not win.",
+		});
 		const pendingStaleResponse = Promise.withResolvers<typeof staleResponse>();
-		let reasoningCallCount = 0;
-		mockFetchInspectionTrace.mockReset();
-		mockFetchInspectionTrace.mockImplementation(
-			async (requestInstanceId: string, turnRecordId: string) => {
-				reasoningCallCount += 1;
-				return reasoningCallCount === 1
-					? await pendingStaleResponse.promise
-					: buildMockReasoningResponse(requestInstanceId, turnRecordId);
-			},
-		);
-
+		mockFetchInspectionTrace
+			.mockReturnValueOnce(pendingStaleResponse.promise)
+			.mockImplementationOnce((instanceId: string, turnRecordId: string) =>
+				buildMockReasoningResponse(instanceId, turnRecordId, {
+					thinking: "Fresh session reasoning wins.",
+					text: "Fresh answer",
+				}),
+			);
 		target.querySelector<HTMLButtonElement>('[data-action="open-reasoning-details"]')?.click();
 		await flushUi();
 
 		const freshDetail = createInspectionDetail();
-		const freshAssistant = freshDetail.piSessionEntries.find(
-			(entry) => entry.id === "assistant-plan",
-		);
-		if (!freshAssistant?.message) {
-			throw new Error("Expected assistant fixture");
-		}
-		freshAssistant.message.content = [
-			{ type: "thinking", thinking: "Fresh session reasoning wins." },
-			{ type: "text", text: "Fresh answer" },
-		];
-		detailState.set({
-			data: compactTestDetail(freshDetail),
-			loading: false,
-			error: null,
-			loadedAtMs: Date.now(),
+		freshDetail.session.signature = "revised";
+		freshDetail.timeline.tracePreviewsByTurnRecordId.trn_1 = makeTracePreview({
+			turnRecordId: "trn_1",
+			thinkingPreview: "…reasoning wins.",
+			thinkingPreviewTruncated: true,
+			assistantTextPreview: "Fresh answer",
+			traceItemCount: 1,
+			hasReasoningDetails: true,
 		});
+		replaceSnapshot(freshDetail);
 		await flushUi();
 
 		expect(mockFetchInspectionTrace).toHaveBeenCalledTimes(2);
@@ -5480,34 +4954,27 @@ describe("ProcessDetailPage", () => {
 	});
 
 	it("keeps compact tool-only and truncated reasoning previews inspectable", async () => {
-		const detail = compactTestDetail(createInspectionDetail());
+		const detail = createInspectionDetail();
 		detail.timeline.tracePreviewsByTurnRecordId = {
-			trn_1: {
+			trn_1: makeTracePreview({
 				turnRecordId: "trn_1",
-				assistantTextPreview: "",
-				assistantTextTruncated: false,
-				thinkingPreview: "",
-				thinkingPreviewTruncated: false,
 				toolCallCount: 2,
 				traceItemCount: 2,
 				hasReasoningDetails: true,
-				usage: null,
-				piInput: null,
-			},
-			trn_2: {
+			}),
+			trn_2: makeTracePreview({
 				turnRecordId: "trn_2",
-				assistantTextPreview: "",
-				assistantTextTruncated: false,
 				thinkingPreview: "… line 18\nline 19\nline 20",
 				thinkingPreviewTruncated: true,
-				toolCallCount: 0,
 				traceItemCount: 20,
 				hasReasoningDetails: true,
-				usage: null,
-				piInput: null,
-			},
+			}),
 		};
-
+		mockFetchInspectionTrace.mockImplementationOnce((instanceId: string, turnRecordId: string) =>
+			buildMockReasoningResponse(instanceId, turnRecordId, {
+				thinking: "Full recorded reasoning before line 18.\nline 18\nline 19\nline 20",
+			}),
+		);
 		const { target } = await mountSubject(detail);
 		await flushUi();
 
@@ -5522,6 +4989,9 @@ describe("ProcessDetailPage", () => {
 		}
 		detailButtons[1]?.click();
 		await flushUi();
+		expect(target.querySelector('[data-section="process-inspector"]')?.textContent).toContain(
+			"Full recorded reasoning before line 18.",
+		);
 		expect(mockFetchInspectionTrace).toHaveBeenCalledWith(
 			"agt_1",
 			"trn_2",
@@ -5533,19 +5003,21 @@ describe("ProcessDetailPage", () => {
 
 	it("expands built-in tool calls with session-tree details and highlights truncated results", async () => {
 		const detail = createInspectionDetail();
-		const toolResultEntry = detail.piSessionEntries.find((entry) => entry.id === "tool-result-1");
-		if (!toolResultEntry?.message) {
-			throw new Error("Expected tool result fixture entry");
-		}
-		toolResultEntry.message.content = [
-			{ type: "text", text: "README contents\n\n[output truncated after 50KB]" },
-		];
-		toolResultEntry.message.details = {
-			ok: true,
-			truncation: { reason: "response_too_large" },
-			fullOutputPath: "/tmp/leitwerk/read-output.txt",
-		};
-
+		mockFetchInspectionTrace.mockImplementationOnce((instanceId: string, turnRecordId: string) =>
+			buildMockReasoningResponse(instanceId, turnRecordId, {
+				read: {
+					toolCallId: "tool_1",
+					toolName: "read",
+					status: "completed",
+					startedAt: "2026-01-01T00:01:05Z",
+					completedAt: "2026-01-01T00:01:09Z",
+					arguments: { path: "README.md" },
+					isError: false,
+					resultText: "README contents\n\n[output truncated after 50KB]",
+					truncated: true,
+				},
+			}),
+		);
 		const { target } = await mountSubject(detail);
 		await flushUi();
 
@@ -5723,7 +5195,7 @@ describe("inspector return and direct routes", () => {
 describe("browser-local process summary", () => {
 	const preferenceKey = "leitwerk:process-summary:hidden:agt_1";
 	function summaryDetail() {
-		const detail = compactTestDetail(createInspectionDetail());
+		const detail = createInspectionDetail();
 		const turn = detail.timeline.turns[0];
 		detail.process.lifecycleStatus = "waiting";
 		detail.process.selectedTurnId = turn.turnId;

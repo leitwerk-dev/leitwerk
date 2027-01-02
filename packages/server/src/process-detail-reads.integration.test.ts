@@ -25,6 +25,8 @@ import {
 import { ProcessUiSnapshotAssembler } from "./process-ui-snapshot-presenter.js";
 import { ProcessDiagnosticsAssembler } from "./routes/process-diagnostics-assembler.js";
 import { ProcessPrimaryPathAssembler } from "./routes/process-primary-path-assembler.js";
+import { createProjectedSessionSnapshotStore } from "./session-summary-projection.js";
+import { createAcceptedWorkerTurn } from "./test-helpers/accepted-turn-start.js";
 import { createDefaultTestProcessGraphRegistry } from "./test-helpers/process-fixtures.js";
 import { createStructuralStateJson } from "./test-helpers/structural-process-fixtures.js";
 import { createTestDeps } from "./test-helpers/unit-deps.js";
@@ -178,6 +180,85 @@ it("retains server integration activity in repeated process snapshots and broadc
 		finish.resolve();
 		await pending;
 	}
+});
+
+it("reads the committed prompt and usage even when raw events cover only one turn", async () => {
+	const { deps, source } = fixture;
+	const process = createWaitingReviewProcess();
+	const common = { instanceId: process.id, turnType: "llm", status: "succeeded" } as const;
+	const plan = createAcceptedWorkerTurn(
+		{ deps },
+		{
+			...common,
+			id: "plan",
+			turnId: "generate_plan",
+			startedAt: "2026-01-01T00:01:00Z",
+			endedAt: "2026-01-01T00:02:00Z",
+			resultPiEntryId: "result-plan",
+		},
+	);
+	const fix = createAcceptedWorkerTurn(
+		{ deps },
+		{
+			...common,
+			id: "fix",
+			turnId: "implement",
+			startedAt: "2026-01-01T00:03:00Z",
+			endedAt: "2026-01-01T00:04:00Z",
+			forkPiEntryId: plan.resultPiEntryId,
+			resultPiEntryId: "result-fix",
+		},
+	);
+	deps.events.create({
+		instanceId: process.id,
+		eventType: "pi.usage",
+		data: { turnRecordId: plan.id, input: 5, output: 1, cost: { total: 0.01 } },
+	});
+	const entries = [
+		{ type: "session", version: 3, id: "saved", timestamp: plan.startedAt, cwd: "/tmp" },
+		{
+			type: "message",
+			id: "request",
+			parentId: null,
+			timestamp: plan.startedAt,
+			message: { role: "user", content: "Ship the requested change" },
+		},
+		{
+			type: "message",
+			id: plan.resultPiEntryId,
+			parentId: "request",
+			timestamp: plan.endedAt,
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "Plan" }],
+				usage: { input: 1200, output: 340, cost: { total: 0.75 } },
+			},
+		},
+		{
+			type: "message",
+			id: fix.resultPiEntryId,
+			parentId: plan.resultPiEntryId,
+			timestamp: fix.endedAt,
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "Patch" }],
+				usage: { input: 980, output: 210, cost: { total: 0.3 } },
+			},
+		},
+	];
+	await createProjectedSessionSnapshotStore(source, deps).writeSnapshot(
+		process.id,
+		`${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+	);
+	const result = await new ProcessUiSnapshotAssembler(deps).assemble(process.id);
+	expect(result?.primaryPath.primaryPathEntries).toEqual([]);
+	expect(result?.timeline.prompt.text).toBe("Ship the requested change");
+	expect(result?.usageEstimate).toMatchObject({
+		coveredTurnCount: 2,
+		totalLlmTurnCount: 2,
+		isPartial: false,
+		usage: { input: 2180, output: 550, cost: { total: 1.05 } },
+	});
 });
 
 it("captures diagnostics before a process mutation during session loading", async () => {

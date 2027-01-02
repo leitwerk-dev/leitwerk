@@ -51,6 +51,8 @@ Never edit `dist/` by hand. Run concurrent validations in separate checkouts or 
 
 Use synthetic processes for core tests, `FakeLlmProvider` for model boundaries, and extension-owned fakes for external providers. Test SQLite migrations against file-backed storage and reopen the database to verify durable data survives.
 
+Build compact browser fixtures from the current timeline and inspection responses. Test the choice of prompt, usage and retained activity at the server read interface. In worker IPC tests, reserve a start and send readiness and acceptance through the handler. Seed an accepted turn directly when testing existing history or replay.
+
 ### Harness lifecycle
 
 `createIntegrationHarness()` starts the full `AppContext` lifecycle when binding, assigning an ephemeral loopback address before reconciliation for unauthenticated fixtures (browser fixtures retain their configured UI origin):
