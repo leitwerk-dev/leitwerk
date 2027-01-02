@@ -36,6 +36,7 @@ export const detailState = writable({
 let detailInstanceId: string | null = null;
 let detailReload: ReturnType<typeof setTimeout> | undefined;
 let refreshAfterSnapshot = false;
+let retriedInitialSnapshot = false;
 const pendingPrimaryPathFrames: PrimaryPathWsFrame[] = [];
 let detailRequest: AbortController | null = null;
 let historyRequest: AbortController | null = null;
@@ -151,12 +152,22 @@ export async function refreshProcessDetail(instanceId: string) {
 }
 
 function scheduleLoadProcessDetail(instanceId: string) {
-	// A continuous stream must neither defer the first refresh indefinitely
-	// nor abort a slow snapshot before the operator can see it.
 	detailReload ??= setTimeout(() => {
 		detailReload = undefined;
-		if (detailRequest) refreshAfterSnapshot = true;
-		else void refreshProcessDetail(instanceId);
+		if (!detailRequest) {
+			void refreshProcessDetail(instanceId);
+			return;
+		}
+		refreshAfterSnapshot = true;
+		// Usually the pending read finishes and starts the queued refresh.
+		// If there is still nothing to show after a second, replace it once.
+		// Further updates must let that replacement finish.
+		if (!get(detailState).data && !retriedInitialSnapshot) {
+			detailReload = setTimeout(() => {
+				retriedInitialSnapshot = true;
+				void refreshProcessDetail(instanceId);
+			}, 1_000);
+		}
 	}, 120);
 }
 
@@ -173,6 +184,7 @@ export function clearDetail(instanceId?: string) {
 	clearTimeout(detailReload);
 	detailReload = undefined;
 	refreshAfterSnapshot = false;
+	retriedInitialSnapshot = false;
 	detailState.set({
 		data: null,
 		loading: false,

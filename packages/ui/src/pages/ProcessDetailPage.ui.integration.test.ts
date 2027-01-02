@@ -1976,6 +1976,8 @@ describe("ProcessDetailPage", () => {
 		const { target, app } = await mountRoute(page.promise);
 		const signal = mockFetchProcessDetail.mock.calls[0][2] as AbortSignal;
 		expect(signal.aborted).toBe(false);
+		handleWsEvent(liveExecutionUpdate());
+		await vi.advanceTimersByTimeAsync(150);
 		await unmount(app);
 		mountedApps.splice(mountedApps.indexOf(app), 1);
 		expect(signal.aborted).toBe(true);
@@ -1983,6 +1985,7 @@ describe("ProcessDetailPage", () => {
 		pending.resolve(createProcessDetail());
 		page.resolve({ default: ProcessDetailPage });
 		await refreshProcessDetail("agt_1");
+		await vi.advanceTimersByTimeAsync(2_000);
 		await flushUi();
 		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(1);
 		expect(get(detailState)).toMatchObject({ data: null, error: null, loading: false });
@@ -3024,6 +3027,17 @@ describe("ProcessDetailPage", () => {
 		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(2);
 	});
 
+	function liveExecutionUpdate() {
+		return createDurableWsFrame({
+			type: "process.updated",
+			instanceId: "agt_1",
+			payload: {
+				process: { currentExecution: { kind: "worker_start", id: "tsr_live" } },
+				changedFields: ["currentExecution"],
+			},
+		});
+	}
+
 	it("finishes a slow initial snapshot and coalesces live-turn updates into one refresh", async () => {
 		const pendingInitialDetail = Promise.withResolvers<ProcessDetailData>();
 		let fetchCallCount = 0;
@@ -3039,14 +3053,7 @@ describe("ProcessDetailPage", () => {
 		const { target } = await mountSubjectWithCurrentMocks();
 		await flushUi();
 
-		const update = createDurableWsFrame({
-			type: "process.updated",
-			instanceId: "agt_1",
-			payload: {
-				process: { currentExecution: { kind: "worker_start", id: "tsr_live" } },
-				changedFields: ["currentExecution"],
-			},
-		});
+		const update = liveExecutionUpdate();
 		for (let i = 0; i < 10; i++) {
 			handleWsEvent(update);
 			await vi.advanceTimersByTimeAsync(60);
@@ -3057,9 +3064,37 @@ describe("ProcessDetailPage", () => {
 
 		pendingInitialDetail.resolve(createPreStreamingActiveDetail());
 		await flushUi();
-		await flushUi();
+		await vi.advanceTimersByTimeAsync(2_000);
 
 		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(2);
+		expect(target.querySelector('[data-section="live-tail"]')).toBeTruthy();
+	});
+
+	it("retries a stalled initial load once without starving its replacement under live updates", async () => {
+		const initial = Promise.withResolvers<ProcessDetailData>();
+		const replacement = Promise.withResolvers<ProcessDetailData>();
+		mockFetchProcessDetail
+			.mockReset()
+			.mockReturnValueOnce(initial.promise)
+			.mockReturnValueOnce(replacement.promise)
+			.mockResolvedValue(createLiveReasoningTransitionDetail());
+		const { target } = await mountSubjectWithCurrentMocks();
+
+		for (let i = 0; i < 30; i++) {
+			handleWsEvent(liveExecutionUpdate());
+			await vi.advanceTimersByTimeAsync(150);
+		}
+		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(2);
+		expect(mockFetchProcessDetail.mock.calls[0][2].aborted).toBe(true);
+		expect(mockFetchProcessDetail.mock.calls[1][2].aborted).toBe(false);
+		initial.resolve(createPreStreamingActiveDetail());
+		await flushUi();
+		expect(get(detailState).data).toBeNull();
+
+		replacement.resolve(createLiveReasoningTransitionDetail());
+		await flushUi();
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(mockFetchProcessDetail).toHaveBeenCalledTimes(3);
 		expect(target.querySelector('[data-section="live-tail"]')).toBeTruthy();
 	});
 
