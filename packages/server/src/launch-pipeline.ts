@@ -315,11 +315,10 @@ export function createLaunchPipeline(deps: {
 
 	return {
 		open(input) {
-			const existing = input.idempotencyKey
-				? deps.launchRuns.getByIdempotencyKey(input.idempotencyKey)
-				: null;
+			const idempotencyKey = input.idempotencyKey || null;
+			const existing = idempotencyKey ? deps.launchRuns.getByIdempotencyKey(idempotencyKey) : null;
 			if (existing) return { launchRunId: existing.id, existing: true };
-			const run = deps.launchRuns.create({ ...input, steps: initialLaunchSteps() });
+			const run = deps.launchRuns.create({ ...input, idempotencyKey, steps: initialLaunchSteps() });
 			broadcast(run);
 			return { launchRunId: run.id, existing: false };
 		},

@@ -197,6 +197,97 @@ describe("fresh SQLite baseline", () => {
 	});
 });
 
+describe("launch idempotency migration", () => {
+	function legacyLaunchFile(source: "server" | "operator") {
+		const root = createTempRoot(path.join(tmpdir(), "leitwerk-launch-keys-"));
+		const sqlitePath = path.join(root, "state.sqlite");
+		const seed = createDatabase({ sqlitePath }).$client;
+		if (source === "operator") {
+			seed.exec("DROP TABLE launch_run_replays; DROP TABLE launch_runs");
+			const launchSql = readFileSync(
+				new URL("../../migrations/20260826_add_launch_runs.sql", import.meta.url),
+				"utf8",
+			);
+			seed.exec(launchSql.split("ALTER TABLE process_title_jobs")[0]);
+		} else {
+			seed.exec("DROP INDEX uq_launch_runs_idempotency_key");
+		}
+		insertProcess(seed, "process");
+		seed.exec(`
+			INSERT INTO launch_runs (id, idempotency_key, origin, instance_id, status, steps_json, created_at, updated_at)
+			VALUES ('first', 'same', 'ui', 'process', 'completed', '[]', '2026', '2026'),
+			       ('second', NULL, 'ui', NULL, 'preparing', '[]', '2026', '2026'),
+			       ('third', NULL, 'ui', NULL, 'preparing', '[]', '2026', '2026');
+			INSERT INTO launch_run_replays VALUES ('first', '{"intent":"retained"}');
+		`);
+		const backups = path.join(root, "backups");
+		function openBackup() {
+			const names = readdirSync(backups).filter((name) => name.endsWith(".bak"));
+			expect(names).toHaveLength(1);
+			return openOwnedSqlite(path.join(backups, names[0]), { readOnly: true });
+		}
+		return { sqlitePath, seed, openBackup };
+	}
+
+	function launchData(sqlite: DatabaseSync) {
+		return sqlite
+			.prepare(`SELECT launch_runs.rowid, launch_runs.*, payload_json FROM launch_runs
+			LEFT JOIN launch_run_replays ON launch_run_id = id ORDER BY launch_runs.rowid`)
+			.all();
+	}
+
+	it.each([
+		"server",
+		"operator",
+	] as const)("upgrades the %s schema once and preserves every launch and replay", (source) => {
+		const { seed, sqlitePath, openBackup } = legacyLaunchFile(source);
+		const original = launchData(seed);
+		seed.close();
+		closeDatabase(createDatabase({ sqlitePath }));
+		const upgraded = createDatabase({ sqlitePath }).$client;
+		expect(launchData(upgraded)).toEqual(original);
+		expect(upgraded.prepare("PRAGMA index_list(launch_runs)").all()).toContainEqual(
+			expect.objectContaining({ name: "uq_launch_runs_idempotency_key", unique: 1 }),
+		);
+		expect(() =>
+			upgraded.exec("UPDATE launch_runs SET idempotency_key = 'same' WHERE id = 'second'"),
+		).toThrow(/UNIQUE constraint/);
+		expect(upgraded.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+		const backup = openBackup();
+		expect(launchData(backup)).toEqual(original);
+		expect(backup.prepare("PRAGMA index_list(launch_runs)").all()).not.toContainEqual(
+			expect.objectContaining({ name: "uq_launch_runs_idempotency_key" }),
+		);
+	});
+
+	it("backs up duplicate keys and rolls back every pending migration for operator review", () => {
+		const { seed, sqlitePath, openBackup } = legacyLaunchFile("server");
+		seed.exec(
+			"DROP TABLE watcher_checks; UPDATE launch_runs SET idempotency_key = 'same' WHERE id = 'second'",
+		);
+		const original = launchData(seed);
+		seed.close();
+		expect(() => createDatabase({ sqlitePath })).toThrow(/Duplicate launch idempotency keys/);
+		for (const saved of [openOwnedSqlite(sqlitePath, { readOnly: true }), openBackup()]) {
+			expect(launchData(saved)).toEqual(original);
+			expect(tableNames(saved)).not.toContain("watcher_checks");
+		}
+	});
+
+	it("accepts the explicit operator migration against a server-created database", () => {
+		const sqlite = openBaseline();
+		sqlite.exec("DROP INDEX uq_launch_runs_idempotency_key");
+		expect(() => initializeSchema(sqlite)).toThrow(DatabaseSchemaMismatchError);
+		sqlite.exec(
+			readFileSync(
+				new URL("../../migrations/20270102_unique_launch_idempotency_key.sql", import.meta.url),
+				"utf8",
+			),
+		);
+		expect(() => initializeSchema(sqlite)).not.toThrow();
+	});
+});
+
 describe("SQL-backed skill migration", () => {
 	it("backs up a file-backed database and preserves existing process data", () => {
 		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-skill-migration-"));
@@ -830,16 +921,41 @@ describe("unknown schema rejection", () => {
 		unchanged.close();
 	});
 
-	it("rejects unknown tables in an otherwise current database", () => {
+	it.each([
+		"CREATE TABLE operator_unknown (id text PRIMARY KEY)",
+		"CREATE VIEW operator_view AS SELECT id FROM launch_runs",
+		"CREATE TRIGGER operator_trigger AFTER UPDATE ON process_instances BEGIN SELECT 1; END",
+		"DROP INDEX idx_turn_records_page; CREATE INDEX idx_turn_records_page ON turn_records(started_at,instance_id,id)",
+		"DROP INDEX uq_launch_runs_idempotency_key; CREATE INDEX uq_launch_runs_idempotency_key ON launch_runs(idempotency_key)",
+	])("rejects drift in an otherwise current database — %s", (drift) => {
 		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-unknown-schema-"));
 		const sqlitePath = path.join(tempRoot, "leitwerk.sqlite");
 		closeDatabase(createDatabase({ sqlitePath, enableWAL: false }));
 		const changed = openOwnedSqlite(sqlitePath);
-		changed.exec("CREATE TABLE operator_unknown (id text PRIMARY KEY)");
+		changed.exec(drift);
 		changed.close();
 		expect(() => createDatabase({ sqlitePath, enableWAL: false })).toThrow(
 			DatabaseSchemaMismatchError,
 		);
+	});
+
+	it.each([
+		"DERIVED",
+		"der ived",
+	])("preserves case and spaces when checking the quoted default '%s'", (literal) => {
+		const root = createTempRoot(path.join(tmpdir(), "leitwerk-default-drift-"));
+		const sqlitePath = path.join(root, "state.sqlite");
+		const seed = createDatabase({ sqlitePath }).$client;
+		const definitions = seed
+			.prepare(
+				"SELECT sql FROM sqlite_master WHERE tbl_name = 'process_relations' AND sql IS NOT NULL ORDER BY type DESC",
+			)
+			.all() as Array<{ sql: string }>;
+		seed.exec("DROP TABLE process_relations");
+		for (const { sql } of definitions)
+			seed.exec(sql.replace("DEFAULT 'derived'", `DEFAULT '${literal}'`));
+		seed.close();
+		expect(() => createDatabase({ sqlitePath })).toThrow(DatabaseSchemaMismatchError);
 	});
 });
 

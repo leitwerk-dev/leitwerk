@@ -171,6 +171,8 @@ Every launch attempt creates a durable `LaunchRun` for checklist projection with
 | Immediate launch | `POST /api/launchers/:launcherId/launch-runs` | `now` |
 | Save future launch | `POST /api/launchers/:launcherId/future-launches` | `once` or `cron` |
 
+An immediate launch with a nonempty `Idempotency-Key` reuses the run already stored under that key. SQLite enforces uniqueness across runs. Requests with an omitted or empty header start independent attempts.
+
 Validation uses optional `resolvePreviewConfig` (falling back to `resolveLaunchConfig`) without creating runs, processes, titles, or preparation checks. Revising a scheduled launch to `now` runs preparation checks and creates a `LaunchRun`.
 
 Immediate launches, **Run Now** and due occurrences share one executor. It checks runtime availability and repository credentials before the transaction that creates the process and consumes the occurrence. A credential failure leaves **Run Now** editable. A due failure blocks the schedule until an operator edits or runs it. Model updates cannot remove this block. Cron advances past missed occurrences.

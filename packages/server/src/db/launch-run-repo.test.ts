@@ -3,6 +3,22 @@ import { createOwnedInMemoryDatabase as createInMemoryDatabase } from "../test-h
 import { createAllRepos } from "./repositories.js";
 
 describe("launch run repository", () => {
+	it("reserves each supplied key until the previous attempt archives it", () => {
+		const { launchRuns } = createAllRepos(createInMemoryDatabase());
+		const input = { launcherId: "demo", origin: "ui", steps: [] } as const;
+		const keyed = { ...input, idempotencyKey: "launch" };
+		const first = launchRuns.create(keyed);
+		expect(() => launchRuns.create(keyed)).toThrow();
+		expect(launchRuns.getByIdempotencyKey("launch")?.id).toBe(first.id);
+		launchRuns.create(input);
+		launchRuns.create(input);
+		launchRuns.create({ ...input, idempotencyKey: "LAUNCH" });
+		launchRuns.archiveIdempotencyKey(first.id, "launch");
+		const second = launchRuns.create(keyed);
+		expect(launchRuns.getByIdempotencyKey("launch")?.id).toBe(second.id);
+		expect(launchRuns.getById(first.id)).toEqual(first);
+	});
+
 	it("persists checklist progress with compare-and-set revisions", () => {
 		const repos = createAllRepos(createInMemoryDatabase());
 		const created = repos.launchRuns.create({

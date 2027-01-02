@@ -42,9 +42,35 @@ On startup against an existing file-backed database, the server checks `KNOWN_MI
 
 Never delete or reset configured storage to bypass a migration or schema error.
 
+The server checks index column order and the exact text of quoted defaults.
+Unrecognized views and triggers also stop startup. Preserve the database and
+review the differences before applying an explicit migration.
+
 Upgrading from a release with a SQLite title queue removes `process_title_jobs`
 after backup. Pending title requests and retries expire. Existing titles,
 processes, and launch history survive the upgrade.
+
+### Duplicate launch keys
+
+The launch migration makes each non-null `launch_runs.idempotency_key` unique.
+Launches without a key remain valid. If two rows share a key, startup stops
+after backup and rolls back all pending migrations. No launch or replay is
+discarded.
+
+Keep the server stopped. On a read-only copy of the backup, identify the
+groups of conflicting launch IDs without printing the keys.
+
+```sql
+SELECT group_concat(id) AS launch_ids
+FROM launch_runs
+WHERE idempotency_key IS NOT NULL
+GROUP BY idempotency_key
+HAVING count(*) > 1;
+```
+
+Review the launches and their linked processes before deciding which attempt
+should retain each key. Test a data-preserving correction on a copy before
+applying it to the stopped server's database and retrying the upgrade.
 
 ### Upgrade checklist
 

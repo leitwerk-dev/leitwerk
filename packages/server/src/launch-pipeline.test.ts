@@ -37,6 +37,14 @@ function process(repos: ReturnType<typeof createAllRepos>) {
 }
 
 describe("LaunchPipeline", () => {
+	it("treats an empty optional idempotency header as an unkeyed launch", () => {
+		const { pipeline } = fixture();
+		const request = { launcherId: "demo", origin: "ui", idempotencyKey: "" } as const;
+		const first = pipeline.open(request);
+		const second = pipeline.open(request);
+		expect(second.launchRunId).not.toBe(first.launchRunId);
+	});
+
 	it("does not turn a missed progress notification into a failed creation", async () => {
 		const { repos, pipeline, execute, broadcaster } = fixture();
 		broadcaster.sendDurable.mockImplementation(() => {
