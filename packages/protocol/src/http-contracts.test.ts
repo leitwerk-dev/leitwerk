@@ -62,6 +62,15 @@ describe("future launch payload actor attribution", () => {
 		};
 	}
 
+	it("reports an invalid stored turn config without throwing from the reader", () => {
+		const payload = {
+			...launchPayloadObject(),
+			modelConfig: { turnConfigs: { step: null } },
+		};
+		expect(parseFutureLaunchPayloadJson(JSON.stringify(payload))).toMatchObject({ ok: false });
+		expect(() => serializeFutureLaunchPayload(payload)).toThrow();
+	});
+
 	it("round-trips a normalized actor", () => {
 		const parsed = parseFutureLaunchPayloadJson(
 			serializeFutureLaunchPayload(launchPayloadObject(ADMIN_ACTOR)),
