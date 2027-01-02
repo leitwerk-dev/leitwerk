@@ -40,7 +40,16 @@ function testConfigSnapshot(): ConfigSnapshot {
 }
 
 function testLlmTurn(
-	availableTools: readonly ("read" | "bash" | "edit" | "write" | "grep" | "find" | "ls")[],
+	availableTools: readonly (
+		| "read"
+		| "bash"
+		| "edit"
+		| "write"
+		| "grep"
+		| "find"
+		| "ls"
+		| "codemode"
+	)[],
 ) {
 	return llmTurn({
 		description: "Test turn",
@@ -184,6 +193,27 @@ describe("template-utils", () => {
 		});
 
 		expect(resolved.systemPrompt).toBe("APP global prompt");
+	});
+
+	it("collects codemode in canonical order and includes codemode guidance only when codemode is available", () => {
+		const withCodemode = resolveProcessPiConfig({
+			processId: "demo_process",
+			turns: [{ definition: testLlmTurn(["codemode", "read"]) }],
+			templateContext: createTemplateContext({}),
+		});
+
+		expect(withCodemode.availableToolNames).toEqual(["read", "codemode"]);
+		expect(withCodemode.systemPrompt).toContain(
+			"- codemode: Run JavaScript that calls other tools",
+		);
+		expect(withCodemode.systemPrompt).toContain("Use codemode when it is available");
+
+		const withoutCodemode = resolveProcessPiConfig({
+			processId: "demo_process",
+			turns: [{ definition: testLlmTurn(["read"]) }],
+			templateContext: createTemplateContext({}),
+		});
+		expect(withoutCodemode.systemPrompt).not.toContain("Use codemode");
 	});
 
 	it("prioritizes process-level template over config-level when both are set", () => {

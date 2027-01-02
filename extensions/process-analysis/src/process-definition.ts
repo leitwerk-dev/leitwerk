@@ -39,7 +39,7 @@ function analysisPrompt(ctx: {
 	const snapshot = ctx.prepared;
 	return [
 		"Analyze the referenced leitwerk process for the operator.",
-		"You are in read-only analysis mode. Use only read and bash inspection commands. Do not modify files.",
+		"You are in read-only analysis mode. Use only read-only inspection via read, bash, or codemode. Do not modify files.",
 		"Run from the server launch directory shown below. Code/repo inspection must happen only from that analysis directory. Limit process-specific evidence to the downloaded snapshot directory unless the operator asks for repository code inspection.",
 		`Original instruction:\n${ctx.params.instruction}`,
 		`Snapshot directory: ${snapshot.snapshotDir}\nAnalysis directory: ${ctx.params.analysisCwd}\nSource: ${snapshot.apiUrl}`,
@@ -55,7 +55,7 @@ const analyzeTurn = llmTurn<
 >({
 	description: "Analyze process",
 	integrationTools: [processAnalysisDownloadSnapshotTool],
-	availableTools: ["read", "bash"],
+	availableTools: ["read", "bash", "codemode"],
 	prepare: async (ctx) => {
 		ctx.reportProgress({
 			title: "Analysis preparation",

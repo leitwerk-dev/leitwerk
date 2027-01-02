@@ -310,6 +310,15 @@ function applyPiEventToLiveTurnProjection(
 			projection.assistant.lastUpdatedAt = timestamp;
 		}
 	} else if (input.eventType === "pi.tool.call" || input.eventType === "pi.tool.result") {
+		if (readWsEventNonEmptyString(input.data.parentToolCallId)) {
+			return {
+				canonicalData,
+				timestamp,
+				toolCallId,
+				toolName,
+				usage: cloneUsageSnapshot(projection.usage),
+			};
+		}
 		const isResult = input.eventType === "pi.tool.result";
 		toolName = readWsEventToolName(input.data);
 		toolCallId = canonicalizeToolCallId({

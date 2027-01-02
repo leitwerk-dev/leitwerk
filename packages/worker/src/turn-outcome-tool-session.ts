@@ -153,6 +153,7 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 				string,
 				unknown
 			>,
+			exposure: "model-only" as const,
 			executionMode: "sequential" as const,
 			execute: async (args: Record<string, unknown>) => {
 				if (abortReason) return { ok: false, status: "aborted", reason: abortReason };
@@ -259,6 +260,7 @@ export function createTurnOutcomeToolSession<TOutcome extends string>(input: {
 				required: ["reason"],
 				additionalProperties: false,
 			},
+			exposure: "model-only" as const,
 			executionMode: "sequential" as const,
 			execute: async (args: Record<string, unknown>) => {
 				if (selectedOutcome)

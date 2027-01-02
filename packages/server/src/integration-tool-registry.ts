@@ -269,6 +269,15 @@ export class IntegrationToolRegistry {
 		if (definition.description.trim() === "") {
 			throw new Error(`Integration tool '${name}' requires a description`);
 		}
+		if (
+			definition.executionMode !== undefined &&
+			definition.executionMode !== "sequential" &&
+			definition.executionMode !== "parallel"
+		) {
+			throw new Error(
+				`Integration tool '${name}' executionMode must be 'sequential' or 'parallel'`,
+			);
+		}
 		if (definition.capability) validateTicketCapability(name, definition.capability);
 		if (this.tools.has(name)) throw new Error(`Duplicate integration tool '${name}'`);
 		this.tools.set(name, definition as RegisteredIntegrationTool);
@@ -349,6 +358,7 @@ export class IntegrationToolRegistry {
 			return {
 				name: definition.name,
 				...(definition.modelVisible === false ? { modelVisible: false } : {}),
+				executionMode: definition.executionMode ?? "sequential",
 				description: definition.description,
 				parameters:
 					definition.capability?.kind === "ticket_creation" && definition.capability.destinations

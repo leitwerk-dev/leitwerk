@@ -124,4 +124,32 @@ describe("promptWithGuards", () => {
 		await expect(prompt).rejects.toMatchObject({ timeoutKind: "max_duration", timeoutMs: 100 });
 		expect(piHandle.abortCount).toBe(1);
 	});
+
+	it("refcounts overlapping suspensions so parallel calls resume budgets only when all complete", () => {
+		const states: boolean[] = [];
+		const suspension = new PromptGuardSuspension();
+		suspension.subscribe((paused) => states.push(paused));
+
+		const releaseFirst = suspension.suspend();
+		const releaseSecond = suspension.suspend();
+		expect(states).toEqual([true]);
+
+		releaseFirst();
+		releaseFirst();
+		expect(states).toEqual([true]);
+
+		releaseSecond();
+		expect(states).toEqual([true, false]);
+
+		// Subscribing while already suspended notifies immediately and stale unsubscribe does not clear a newer listener.
+		const releaseThird = suspension.suspend();
+		const lateStates: boolean[] = [];
+		const unsubscribeLate = suspension.subscribe((paused) => lateStates.push(paused));
+		const replacementStates: boolean[] = [];
+		suspension.subscribe((paused) => replacementStates.push(paused));
+		unsubscribeLate();
+		releaseThird();
+		expect(lateStates).toEqual([true]);
+		expect(replacementStates).toEqual([true, false]);
+	});
 });

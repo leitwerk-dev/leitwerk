@@ -10,6 +10,7 @@ const TOOL_TRUNCATION_BOOLEAN_KEYS = [
 const TOOL_TRUNCATION_TEXT_MARKERS = [
 	"output truncated",
 	"result truncated",
+	"warning: truncated output",
 	"response was too big",
 	"too large to display",
 	"truncated after",

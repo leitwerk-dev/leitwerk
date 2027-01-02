@@ -538,9 +538,30 @@ describe("GitLab boundary", () => {
 			.mockResolvedValueOnce(new Response("private response", { status: 503 }))
 			.mockResolvedValueOnce(new Response("0123456789"));
 		expect(await new GitLabClient(profile, { fetch: request, sleep }).getJobTrace(7, 1, 4)).toEqual(
-			{ text: "0123", truncated: true },
+			{ text: "6789", truncated: true },
 		);
 		expect(sleep).toHaveBeenCalledTimes(1);
+
+		// Exact limit reports truncated: false; multi-chunk UTF-8 split drops leading continuation bytes cleanly.
+		const exact = vi.fn(async () => new Response("1234"));
+		expect(await new GitLabClient(profile, { fetch: exact, sleep }).getJobTrace(7, 1, 4)).toEqual({
+			text: "1234",
+			truncated: false,
+		});
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(Buffer.from("ab😀", "utf8"));
+				controller.enqueue(Buffer.from("cd", "utf8"));
+				controller.close();
+			},
+		});
+		const multiChunk = vi.fn(async () => new Response(stream));
+		expect(
+			await new GitLabClient(profile, { fetch: multiChunk, sleep }).getJobTrace(7, 1, 4),
+		).toEqual({
+			text: "cd",
+			truncated: true,
+		});
 	});
 	it("never retries an uncertain write directly and redacts failed responses", async () => {
 		const request = vi.fn(

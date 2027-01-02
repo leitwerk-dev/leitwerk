@@ -6,10 +6,13 @@ export async function createRepositoryBashTool(
 	cwd: string,
 ): Promise<ReturnType<typeof createPiBashTool>> {
 	const { createBashToolDefinition } = await import("@earendil-works/pi-coding-agent");
-	return createBashToolDefinition(cwd, {
-		spawnHook: (context) => ({
-			...context,
-			env: sanitizeWorkerSubprocessEnv(context.env, { NODE_ENV: undefined }),
+	return {
+		...createBashToolDefinition(cwd, {
+			spawnHook: (context) => ({
+				...context,
+				env: sanitizeWorkerSubprocessEnv(context.env, { NODE_ENV: undefined }),
+			}),
 		}),
-	});
+		executionMode: "sequential",
+	};
 }

@@ -128,6 +128,7 @@ export function createUploadResultImagesTool(input: {
 		name: "upload_result_images",
 		description:
 			"Upload all intended repository-generated screenshots or visual goldens in one batch before the terminal outcome, then embed the Markdown snippets returned for successful entries. A partial upload failure must not block an otherwise valid result.",
+		exposure: "model-only",
 		parameters: {
 			images: {
 				type: "array",

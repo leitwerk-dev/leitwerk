@@ -1073,6 +1073,8 @@ export interface IntegrationToolExecutionContext {
 export interface IntegrationToolDefinition<TArgs = Record<string, unknown>> {
 	/** Omit from model tools while retaining runtime authorization; defaults to true. @public */
 	modelVisible?: boolean;
+	/** Concurrency mode for Pi tool batches; defaults to `"sequential"`. @public */
+	executionMode?: "sequential" | "parallel";
 	readonly name: string;
 	readonly description: string;
 	readonly parameters: Record<string, unknown>;

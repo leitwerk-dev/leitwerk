@@ -25,9 +25,9 @@ Plan format:
 - use three default sections: Findings and decisions, Changes, and Validation
 - for straightforward tickets, target 150–300 words; add detail when complexity requires it
 - Findings and decisions: state what investigation established beyond the ticket, including exact locations, the selected approach, compatibility requirements, and behavior already satisfying the requirements
-- Changes: describe concrete edits by affected component; label repository-specific work when planning across multiple repositories
+- Changes: describe concrete, ordered edits by affected component; label repository-specific work when planning across multiple repositories
 - Validation: group related checks that verify the decided changes
-- avoid repeating the ticket, duplicating acceptance criteria, or adding generic preservation and completion sections
+- avoid repeating the ticket or its acceptance criteria, or adding generic preservation and completion sections
 - include snippets only when they resolve a meaningful implementation ambiguity
 
 Inspection rules:

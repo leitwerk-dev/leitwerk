@@ -973,28 +973,47 @@ export class GitLabClient {
 		truncated: boolean;
 	}> {
 		const limit = Math.min(262_144, Math.max(1, Math.floor(maxBytes) || 65_536));
+		const maxStreamBytes = 16 * 1024 * 1024;
 		const response = await this.response(`${projectPath(id)}/jobs/${job}/trace`, signal);
 		const reader = response.body?.getReader();
 		if (!reader) return { text: "", truncated: false };
-		const chunks: Uint8Array[] = [];
-		let size = 0;
-		let truncated = false;
+		const ring = Buffer.allocUnsafe(limit);
+		let writePos = 0;
+		let totalBytes = 0;
 		try {
-			while (true) {
+			while (totalBytes < maxStreamBytes) {
 				const item = await reader.read();
 				if (item.done) break;
-				const take = Math.min(item.value.length, limit - size);
-				chunks.push(item.value.slice(0, take));
-				size += take;
-				if (size >= limit) {
-					truncated = true;
-					break;
+				const remaining = maxStreamBytes - totalBytes;
+				const raw = item.value;
+				const slice = raw.length > remaining ? raw.subarray(0, remaining) : raw;
+				const chunk = Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength);
+				totalBytes += chunk.length;
+				if (chunk.length >= limit) {
+					chunk.copy(ring, 0, chunk.length - limit);
+					writePos = 0;
+				} else {
+					const firstPart = Math.min(chunk.length, limit - writePos);
+					chunk.copy(ring, writePos, 0, firstPart);
+					if (firstPart < chunk.length) {
+						chunk.copy(ring, 0, firstPart);
+					}
+					writePos = (writePos + chunk.length) % limit;
 				}
 			}
 		} finally {
-			await reader.cancel();
+			await reader.cancel().catch(() => undefined);
 		}
-		return { text: Buffer.concat(chunks).toString("utf8"), truncated };
+		const truncated = totalBytes > limit;
+		let tail = truncated
+			? Buffer.concat([ring.subarray(writePos), ring.subarray(0, writePos)])
+			: ring.subarray(0, totalBytes);
+		if (truncated) {
+			let start = 0;
+			while (start < tail.length && (tail[start] & 0xc0) === 0x80) start += 1;
+			tail = tail.subarray(start);
+		}
+		return { text: tail.toString("utf8"), truncated };
 	}
 }
 /** @public */

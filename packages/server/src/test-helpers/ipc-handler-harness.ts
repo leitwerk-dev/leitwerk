@@ -58,11 +58,6 @@ const testProcessGraphs = createProcessGraphRegistry([
 						planRevision,
 						summary,
 						planMarkdown: event.turnResultMarkdown ?? String(event.params.planMarkdown),
-						acceptanceCriteria: Array.isArray(event.params.acceptanceCriteria)
-							? event.params.acceptanceCriteria.filter(
-									(value): value is string => typeof value === "string",
-								)
-							: [],
 					});
 				},
 				run_llm_review(event, ctx) {

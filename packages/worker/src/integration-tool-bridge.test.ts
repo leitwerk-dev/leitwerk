@@ -109,4 +109,53 @@ describe("WorkerIntegrationToolBridge", () => {
 		).rejects.toThrow(/turn stopped/);
 		expect(project).not.toHaveBeenCalled();
 	});
+
+	it("defaults omitted executionMode to sequential, preserves parallel opt-in, and exposes outputSchema for Code Mode", () => {
+		const bridge = new WorkerIntegrationToolBridge({ project: vi.fn() } as never);
+		const tools = bridge.createTools(
+			[
+				{ name: "default_tool", description: "Default sequential", parameters: {} },
+				{
+					name: "parallel_read",
+					description: "Explicit parallel",
+					executionMode: "parallel",
+					parameters: {},
+				},
+			],
+			"turn-1",
+		);
+
+		expect(tools).toMatchObject([
+			{ name: "default_tool", executionMode: "sequential", outputSchema: {} },
+			{ name: "parallel_read", executionMode: "parallel", outputSchema: {} },
+		]);
+	});
+
+	it("cleans up pending state when emitting a request throws synchronously", async () => {
+		let failOnce = true;
+		const project = vi.fn(() => {
+			if (failOnce) {
+				failOnce = false;
+				throw new Error("socket closed");
+			}
+		});
+		const bridge = new WorkerIntegrationToolBridge({ project } as never);
+		const [tool] = bridge.createTools(
+			[{ name: "provider_echo", description: "Echo", parameters: {} }],
+			"turn-1",
+		);
+		if (!tool) throw new Error("expected integration tool");
+
+		await expect(
+			tool.execute({}, { toolCallId: "call-1", signal: new AbortController().signal } as never),
+		).rejects.toThrow("socket closed");
+
+		// Retrying with the same toolCallId succeeds because the failed send did not leak in pending.
+		const pending = tool.execute({}, {
+			toolCallId: "call-1",
+			signal: new AbortController().signal,
+		} as never);
+		expect(bridge.handle(result())).toBe(true);
+		await expect(pending).resolves.toEqual({ value: 2 });
+	});
 });

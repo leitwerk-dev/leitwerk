@@ -47,8 +47,12 @@ import {
 import { installPiInspection } from "./pi-inspection.js";
 import { ProviderStartupFailure } from "./provider-startup-failure.js";
 import { createRepositoryBashTool } from "./repository-bash-tool.js";
-import { buildLeitwerkResourceLoaderOptions } from "./resource-loader-factory.js";
+import {
+	buildLeitwerkResourceLoaderOptions,
+	LEITWERK_CODEMODE_EXTENSION_PATH,
+} from "./resource-loader-factory.js";
 import { installStrictOutcomeSchemas } from "./strict-outcome-schema.js";
+import { formatBoundedToolOutput, stringifyToolResult } from "./tool-output-budget.js";
 
 const LEITWERK_TOOL_BOOTSTRAP_NAME = "__leitwerk_runtime_bootstrap__";
 
@@ -277,20 +281,6 @@ const LEITWERK_TOOL_BOOTSTRAP: ToolDefinition = {
 	}),
 };
 
-function stringifyToolResult(result: unknown): string {
-	if (typeof result === "string") {
-		return result;
-	}
-	if (result === undefined) {
-		return "ok";
-	}
-	try {
-		return JSON.stringify(result, null, 2);
-	} catch {
-		return String(result);
-	}
-}
-
 export const TERMINAL_ACKNOWLEDGEMENT_INSTRUCTION =
 	'Outcome accepted successfully. Do not call any more tools. Reply only with "done".';
 
@@ -305,7 +295,11 @@ function toToolDefinition(
 		description: tool.description,
 		promptSnippet: `${tool.name}: ${tool.description}`,
 		parameters: toToolSchema(tool.parameters) as ToolDefinition["parameters"],
-		...(tool.executionMode ? { executionMode: tool.executionMode } : {}),
+		...(tool.exposure ? { exposure: tool.exposure } : {}),
+		...(tool.outputSchema
+			? { outputSchema: tool.outputSchema as ToolDefinition["outputSchema"] }
+			: {}),
+		executionMode: tool.executionMode ?? "sequential",
 		execute: async (toolCallId, args, signal) => {
 			const acknowledgementState = terminalAcknowledgement?.state();
 			const result = await tool.execute(args as Record<string, unknown>, {
@@ -313,16 +307,22 @@ function toToolDefinition(
 				signal: signal ?? new AbortController().signal,
 				suspendPromptGuards,
 			});
+			const acknowledgementText = terminalAcknowledgement?.onToolExecuted(acknowledgementState);
+			if (acknowledgementText !== undefined) {
+				return {
+					content: [{ type: "text", text: acknowledgementText }],
+					details: result,
+				};
+			}
+			const bounded = await formatBoundedToolOutput(result, {
+				includeStructuredContent: tool.outputSchema !== undefined,
+			});
 			return {
-				content: [
-					{
-						type: "text",
-						text:
-							terminalAcknowledgement?.onToolExecuted(acknowledgementState) ??
-							stringifyToolResult(result),
-					},
-				],
-				details: result,
+				content: [{ type: "text", text: bounded.text }],
+				details: bounded.details,
+				...(bounded.structuredContent !== undefined
+					? { structuredContent: bounded.structuredContent }
+					: {}),
 			};
 		},
 	};
@@ -740,6 +740,33 @@ function omitType(value: Record<string, unknown>): Record<string, unknown> {
 	return rest;
 }
 
+function sanitizeToolResultForEvent(result: unknown): unknown {
+	if (!isObjectLike(result) || !("structuredContent" in result)) {
+		return result;
+	}
+	const { structuredContent: _structuredContent, ...rest } = result;
+	return rest;
+}
+
+function extractToolErrorText(result: unknown): string {
+	if (typeof result === "string") {
+		return result;
+	}
+	if (isObjectLike(result) && Array.isArray(result.content)) {
+		const texts = result.content
+			.filter(
+				(block): block is { type: "text"; text: string } =>
+					isObjectLike(block) && block.type === "text" && typeof block.text === "string",
+			)
+			.map((block) => block.text)
+			.filter((text) => text.length > 0);
+		if (texts.length > 0) {
+			return texts.join("\n");
+		}
+	}
+	return stringifyToolResult(sanitizeToolResultForEvent(result));
+}
+
 function normalizePiEventData(value: Record<string, unknown>): Record<string, unknown> {
 	const raw = omitType(value);
 	const normalized: Record<string, unknown> = {};
@@ -774,10 +801,10 @@ function normalizePiEventData(value: Record<string, unknown>): Record<string, un
 		normalized.delta = raw.delta;
 	}
 	if ("partialResult" in raw) {
-		normalized.partialResult = raw.partialResult;
+		normalized.partialResult = sanitizeToolResultForEvent(raw.partialResult);
 	}
 	if ("result" in raw) {
-		normalized.result = raw.result;
+		normalized.result = sanitizeToolResultForEvent(raw.result);
 	}
 	if ("isError" in raw) {
 		normalized.isError = raw.isError;
@@ -1114,7 +1141,26 @@ export function translateAgentSessionEventEnvelope(
 				timestamp: new Date().toISOString(),
 			});
 		}
-		case "tool_execution_start":
+		case "tool_execution_start": {
+			const parentToolCallId = readNonEmptyString(
+				(event as { parentToolCallId?: unknown }).parentToolCallId,
+			);
+			// Nested calls (e.g. inside Pi Code Mode) report progress via tool.update so they
+			// reset inactivity without overwriting top-level currentTool or session-trace matching.
+			if (parentToolCallId) {
+				return singlePiEvent({
+					type: "tool.update",
+					turnId: state.currentTurnId ?? `turn-tool-${parentToolCallId}`,
+					data: {
+						toolCallId: event.toolCallId,
+						parentToolCallId,
+						name: event.toolName,
+						arguments: event.args,
+						nestedPhase: "start",
+					},
+					timestamp: new Date().toISOString(),
+				});
+			}
 			return singlePiEvent({
 				type: "tool.call",
 				turnId: state.currentTurnId ?? `turn-tool-${event.toolCallId}`,
@@ -1125,6 +1171,7 @@ export function translateAgentSessionEventEnvelope(
 				},
 				timestamp: new Date().toISOString(),
 			});
+		}
 		case "tool_execution_update":
 			return singlePiEvent({
 				type: "tool.update",
@@ -1133,15 +1180,34 @@ export function translateAgentSessionEventEnvelope(
 				timestamp: readSessionEventTimestamp(event),
 			});
 		case "tool_execution_end": {
-			const turnId = state.currentTurnId ?? `turn-tool-${event.toolCallId}`;
+			const parentToolCallId = readNonEmptyString(
+				(event as { parentToolCallId?: unknown }).parentToolCallId,
+			);
+			const turnId = state.currentTurnId ?? `turn-tool-${parentToolCallId ?? event.toolCallId}`;
 			const timestamp = new Date().toISOString();
+			const sanitizedResult = sanitizeToolResultForEvent(event.result);
+			if (parentToolCallId) {
+				return singlePiEvent({
+					type: "tool.update",
+					turnId,
+					data: {
+						toolCallId: event.toolCallId,
+						parentToolCallId,
+						name: event.toolName,
+						result: sanitizedResult,
+						isError: event.isError,
+						nestedPhase: "end",
+					},
+					timestamp,
+				});
+			}
 			const toolResultEvent: PiEvent = {
 				type: "tool.result",
 				turnId,
 				data: {
 					toolCallId: event.toolCallId,
 					name: event.toolName,
-					result: event.result,
+					result: sanitizedResult,
 					isError: event.isError,
 				},
 				timestamp,
@@ -1149,6 +1215,7 @@ export function translateAgentSessionEventEnvelope(
 			if (!event.isError) {
 				return singlePiEvent(toolResultEvent);
 			}
+			const errorText = extractToolErrorText(sanitizedResult);
 			return {
 				piEvents: [
 					toolResultEvent,
@@ -1156,10 +1223,8 @@ export function translateAgentSessionEventEnvelope(
 						type: "error",
 						turnId,
 						data: {
-							message:
-								typeof event.result === "string" ? event.result : stringifyToolResult(event.result),
-							errorMessage:
-								typeof event.result === "string" ? event.result : stringifyToolResult(event.result),
+							message: errorText,
+							errorMessage: errorText,
 							toolName: event.toolName,
 							source: "tool",
 						},
@@ -1811,6 +1876,7 @@ function assertLoadedPathAllowed(input: {
 	workspaceRoot: string;
 	kind: string;
 }): void {
+	if (input.kind === "extension" && input.path === LEITWERK_CODEMODE_EXTENSION_PATH) return;
 	if (pathIsWithin(input.agentDir, input.path)) return;
 	const aggregatedAgentsPath = path.join(input.workspaceRoot, "AGENTS.md");
 	const aggregatedSkillsRoot = path.join(input.workspaceRoot, ".leitwerk", "skills");

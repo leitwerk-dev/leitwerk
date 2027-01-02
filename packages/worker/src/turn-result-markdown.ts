@@ -127,6 +127,8 @@ export function createMarkdownResultTool(stateRef: {
 		name: MARKDOWN_RESULT_TOOL_NAME,
 		description:
 			"Publish the operator-facing markdown result for this turn. Pass raw markdown only and do not wrap the entire markdown in triple backticks.",
+		exposure: "model-only",
+		executionMode: "sequential",
 		parameters: {
 			resultSummary: {
 				type: "string",

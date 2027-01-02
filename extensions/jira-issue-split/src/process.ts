@@ -100,7 +100,7 @@ export function createSplitProcess(
 	},
 ) {
 	const inspection = {
-		availableTools: ["read", "bash"],
+		availableTools: ["read", "bash", "codemode"],
 		integrationTools: inspectionTools,
 		turnResultMarkdown: requiredOutcomeMarkdown,
 		askQuestions: true,
@@ -436,7 +436,7 @@ export function createSplitProcess(
 			}),
 			revise_drafts: llmTurn<SplitParams, SplitState, string, PreparedBatch>({
 				description: "Revise the ticket batch",
-				availableTools: ["read", "bash"],
+				availableTools: ["read", "bash", "codemode"],
 				integrationTools: [...inspectionTools, "jira_split_prepare"],
 				prepare: async (ctx) =>
 					(await ctx.callIntegrationTool("jira_split_prepare", {})) as PreparedBatch,

@@ -16,6 +16,7 @@ export function createAskQuestionsTool(input: {
 		name: "ask_questions",
 		description:
 			"Pause this turn to ask the operator one or more focused questions. For every question, provide distinct prepared choices, clearly mark one choice as recommended in its label, and explain why in its details. The same turn resumes with one free-text answer per question.",
+		exposure: "model-only",
 		executionMode: "sequential",
 		parameters: {
 			questions: {

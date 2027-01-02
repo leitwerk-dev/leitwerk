@@ -174,7 +174,6 @@ esac
 							args: {
 								markdown: "# Coordinated plan\nUpdate both repositories",
 								summary: "Update both",
-								acceptanceCriteria: ["Both readmes changed"],
 							},
 						},
 					],

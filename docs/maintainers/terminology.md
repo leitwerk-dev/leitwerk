@@ -28,7 +28,7 @@ Use these names consistently in contracts, code, and documentation. Backticks id
 | Term | Definition |
 | --- | --- |
 | **Agent tool** | Capability exposed to an AI agent during a turn: workspace primitive, integration tool, interactive tool, or outcome tool. |
-| **Workspace primitives** | Core worker tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, plus `checkout_repository` when on-demand checkout is enabled). |
+| **Workspace primitives** | Core worker tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `codemode`, plus `checkout_repository` when on-demand checkout is enabled). |
 | **Integration tools** | Extension-provided tools executed on the server for interacting with external services. |
 | **Outcome tool** | Terminal tool declared on an LLM turn that validates typed parameters, publishes markdown, and selects the next route. |
 | **`ask_questions`** | Interactive tool pausing an active LLM turn for structured operator answers without resetting context. |

@@ -66,9 +66,6 @@ export function jiraGitLabScripts(
 								`${name}\n\nWrite request.txt, check the diff and open a local GitLab merge request.`,
 						),
 					].join("\n\n"),
-					acceptanceCriteria: [
-						"The submitted request appears in request.txt in the selected repository.",
-					],
 				});
 			}
 			if (turn === "generate_plan")
@@ -86,11 +83,6 @@ export function jiraGitLabScripts(
 							: []),
 						"### Validation\n\nCheck staged, unstaged and new files. Run whitespace checks in every checkout. Follow the selected approval and simplification settings, then publish a merge request for each changed repository.",
 					].join("\n\n"),
-					acceptanceCriteria: [
-						"API and checkout use the same delivery-window wording",
-						"Date and time-zone behavior stays unchanged",
-						"Each changed repository has a separate merge request",
-					],
 				});
 			if (note && turn === "simplify_implementation")
 				return markdown("Keep the request verbatim in request.txt. No simplifications needed.");

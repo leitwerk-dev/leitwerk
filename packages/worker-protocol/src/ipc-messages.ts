@@ -125,6 +125,8 @@ export interface DevelopmentToolsStartConfig {
 export interface IntegrationToolDeclaration {
 	/** Omit from model tools while retaining runtime authorization; defaults to true. @internal */
 	modelVisible?: boolean;
+	/** Concurrency mode for Pi tool batches; defaults to `"sequential"`. @internal */
+	executionMode?: "sequential" | "parallel";
 	name: string;
 	description: string;
 	parameters: Record<string, unknown>;

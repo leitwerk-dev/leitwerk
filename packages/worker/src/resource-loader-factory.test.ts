@@ -31,6 +31,13 @@ describe("buildLeitwerkResourceLoaderOptions", () => {
 			noPromptTemplates: true,
 			noThemes: true,
 			noContextFiles: true,
+			extensionFactories: [
+				expect.objectContaining({
+					name: "leitwerk-codemode",
+					hidden: true,
+					factory: expect.any(Function),
+				}),
+			],
 			additionalExtensionPaths: [],
 			additionalSkillPaths: [],
 			additionalPromptTemplatePaths: [],

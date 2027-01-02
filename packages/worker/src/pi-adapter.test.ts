@@ -1665,49 +1665,182 @@ describe("SdkPiTreeHandle", () => {
 		expect(JSON.stringify(registeredParameters)).not.toContain("requiredErrorCode");
 	});
 
-	it("preserves temporary tool executionMode", async () => {
+	it("defaults omitted temporary tool executionMode to sequential, preserves parallel opt-in, bounds outputs, and keeps failure metadata", async () => {
 		let harness!: ReturnType<typeof createFakeSdkHandle>;
-		let registeredTool:
+		let defaultTool:
 			| {
 					name: string;
 					executionMode?: string;
+					exposure?: string;
+					outputSchema?: Record<string, unknown>;
 					execute: (
 						toolCallId: string,
 						args: Record<string, unknown>,
-					) => Promise<Record<string, unknown>>;
+					) => Promise<{
+						content: Array<{ type: string; text?: string }>;
+						details?: unknown;
+						structuredContent?: unknown;
+					}>;
 			  }
 			| undefined;
+		let parallelTool: typeof defaultTool;
+		let outcomeResult:
+			| {
+					content: Array<{ type: string; text?: string }>;
+					details?: unknown;
+					structuredContent?: unknown;
+			  }
+			| undefined;
+		let parallelResult: typeof outcomeResult;
 		harness = createFakeSdkHandle({
 			activeToolNames: ["read"],
 			customTools: [{ name: "read" }],
 			promptImpl: async () => {
 				const mutableSession = harness.session as {
-					_customTools: Array<{
-						name: string;
-						executionMode?: string;
-						execute: (
-							toolCallId: string,
-							args: Record<string, unknown>,
-						) => Promise<Record<string, unknown>>;
-					}>;
+					_customTools: Array<NonNullable<typeof defaultTool>>;
 				};
-				registeredTool = mutableSession._customTools.find((tool) => tool.name === "plan_saved");
-				await registeredTool?.execute("call-1", {});
+				defaultTool = mutableSession._customTools.find((tool) => tool.name === "plan_saved");
+				parallelTool = mutableSession._customTools.find((tool) => tool.name === "fast_read");
+				outcomeResult = await defaultTool?.execute("call-1", {});
+				parallelResult = await parallelTool?.execute("call-2", {});
 				harness.setEntries([messageEntry("user-1", null), messageEntry("turn-1", "user-1")]);
 				harness.setLeafId("turn-1");
 			},
 		});
 
+		const oversizedRejection = {
+			ok: false,
+			status: "invalid",
+			errors: Array.from({ length: 500 }, (_, i) => `validation error ${i}: ${"x".repeat(120)}`),
+		};
+		const largeStructured = {
+			rows: Array.from({ length: 1_400 }, (_, i) => ({ id: i, value: "v".repeat(40) })),
+		};
+
 		await harness.handle.prompt("Plan this", {
 			tools: [
 				outcomeTool("plan_saved", {
-					executionMode: "sequential",
+					exposure: "model-only",
+					execute: async () => oversizedRejection,
 				}),
+				{
+					name: "fast_read",
+					description: "Read-only integration lookup",
+					parameters: { type: "object", properties: {} },
+					executionMode: "parallel",
+					outputSchema: {},
+					execute: async () => largeStructured,
+				},
 			],
 		});
 
-		expect(registeredTool?.executionMode).toBe("sequential");
+		expect(defaultTool?.executionMode).toBe("sequential");
+		expect(defaultTool?.exposure).toBe("model-only");
+		expect(parallelTool?.executionMode).toBe("parallel");
+		expect(parallelTool?.outputSchema).toEqual({});
+
+		// Oversized outcome rejection stays bounded in content while preserving details.ok/errors for recordToolResult.
+		expect(outcomeResult?.content[0]?.text).toContain("Full output:");
+		expect(outcomeResult?.structuredContent).toBeUndefined();
+		expect(outcomeResult?.details).toMatchObject({
+			ok: false,
+			status: "invalid",
+			errors: expect.arrayContaining([expect.stringContaining("validation error 0:")]),
+		});
+
+		// Oversized integration tool result truncates direct text while exposing full structuredContent.
+		expect(parallelResult?.content[0]?.text).toContain("Full output:");
+		expect(parallelResult?.structuredContent).toEqual(largeStructured);
+
+		for (const candidate of [outcomeResult, parallelResult]) {
+			const spillPath = (candidate?.details as { fullOutputPath?: string } | undefined)
+				?.fullOutputPath;
+			if (spillPath) rmSync(spillPath, { force: true });
+		}
 		expect(harness.session.agent.abort).not.toHaveBeenCalled();
+	});
+
+	it("routes nested tool events to tool.update without pi.error and strips structuredContent from tool results", () => {
+		const state = { currentTurnId: "pi-turn-1", turnSequence: 1 };
+		const nestedStarted = translateAgentSessionEventEnvelope(
+			{
+				type: "tool_execution_start",
+				toolCallId: "cm-1/1",
+				toolName: "read",
+				args: { path: "README.md" },
+				parentToolCallId: "cm-1",
+			} as never,
+			state,
+		);
+		expect(nestedStarted.piEvents).toEqual([
+			expect.objectContaining({
+				type: "tool.update",
+				data: expect.objectContaining({
+					toolCallId: "cm-1/1",
+					parentToolCallId: "cm-1",
+					name: "read",
+					nestedPhase: "start",
+				}),
+			}),
+		]);
+
+		const nestedFailed = translateAgentSessionEventEnvelope(
+			{
+				type: "tool_execution_end",
+				toolCallId: "cm-1/2",
+				toolName: "bash",
+				result: {
+					content: [{ type: "text", text: "exit 1" }],
+					structuredContent: { output: "huge", exit_code: 1 },
+				},
+				isError: true,
+				parentToolCallId: "cm-1",
+			} as never,
+			state,
+		);
+		expect(nestedFailed.piEvents).toEqual([
+			expect.objectContaining({
+				type: "tool.update",
+				data: expect.objectContaining({
+					toolCallId: "cm-1/2",
+					parentToolCallId: "cm-1",
+					name: "bash",
+					nestedPhase: "end",
+					isError: true,
+					result: { content: [{ type: "text", text: "exit 1" }] },
+				}),
+			}),
+		]);
+
+		const topLevelError = translateAgentSessionEventEnvelope(
+			{
+				type: "tool_execution_end",
+				toolCallId: "bash-1",
+				toolName: "bash",
+				result: {
+					content: [{ type: "text", text: "short bounded error" }],
+					structuredContent: { output: "MEGA_SECRET_UNBOUNDED_BLOB" },
+				},
+				isError: true,
+			} as never,
+			state,
+		);
+		expect(topLevelError.piEvents).toHaveLength(2);
+		expect(topLevelError.piEvents[0]).toMatchObject({
+			type: "tool.result",
+			data: {
+				toolCallId: "bash-1",
+				result: { content: [{ type: "text", text: "short bounded error" }] },
+			},
+		});
+		expect(topLevelError.piEvents[1]).toMatchObject({
+			type: "error",
+			data: {
+				message: "short bounded error",
+				errorMessage: "short bounded error",
+			},
+		});
+		expect(JSON.stringify(topLevelError.piEvents)).not.toContain("MEGA_SECRET_UNBOUNDED_BLOB");
 	});
 
 	it("skips later batched tool calls after a terminal outcome", async () => {

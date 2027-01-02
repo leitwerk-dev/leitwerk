@@ -12,9 +12,11 @@ Every LLM turn exposes its declared tools plus the framework's `abort_turn` tool
 
 ## Workspace primitives
 
-Set `availableTools` on each LLM turn. It defaults to `[]`. Grant only the tools the turn needs from `read`, `bash`, `edit`, `write`, `grep`, `find`, and `ls`. See the [build check](#outcome-tools) below.
+Set `availableTools` on each LLM turn. It defaults to `[]`. Grant only the tools the turn needs from `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, and `codemode`. See the [build check](#outcome-tools) below.
 
-`bash` runs arbitrary commands in the worker. Local workers have no container boundary. Tool subprocesses strip worker IPC credentials, managed Git auth, and `NODE_ENV`. See [Security](../admin/security.md).
+`bash` runs arbitrary commands sequentially in the worker to avoid concurrent checkout or build races. Local workers have no container boundary. Tool subprocesses strip worker IPC credentials, managed Git auth, and `NODE_ENV`. See [Security](../admin/security.md).
+
+`codemode` runs sandboxed JavaScript with access to active workspace and integration tools via `tools.*`. `models.*` is disabled. `ask_questions`, `abort_turn`, `markdown_result`, `upload_result_images`, and outcome tools are `model-only` and unreachable from scripts. Top-level `codemode` calls execute sequentially while scripts can still batch parallel-safe tool calls internally.
 
 Set `runtime: { repositoryCheckout: "on_demand" }` on the process to expose `checkout_repository({ projectKey, revision? })`. It clones a declared project and reports local `HEAD`. A full 40- or 64-character commit SHA requests a detached checkout, verifies `HEAD`, pins the revision for recovery, and rejects dirty workspaces.
 
@@ -38,6 +40,8 @@ api.tool<Record<string, unknown>>({
 - List authorized names in `integrationTools` on automatic and LLM turns. LLM turns can add names with `resolveIntegrationTools(params, state)` at startup.
 - Use globally unique lowercase `snake_case` names. Names must differ from [workspace primitives](#workspace-primitives), reserved tools (`abort_turn`, `ask_questions`, `markdown_result`, `upload_result_images`), and the turn’s outcome names.
 - Set `modelVisible: false` to hide the tool from the model. Authorized `prepare`, `validateOutcome`, and automatic `run` handlers can still call `ctx.callIntegrationTool(name, args)`.
+- `executionMode` defaults to `"sequential"`. Set `"parallel"` only on strictly read-only tools with no external, database, or filesystem side effects.
+- Direct tool text outputs are bounded to 50 KiB / 2,000 lines, spilling full truncated text to a private `0600` temp file with an offset/limit read hint. Integration tools (and `checkout_repository`) also expose structured JSON results to programmatic callers such as `codemode` up to 1 MiB, returning a structured `{ truncated: true, preview, total_bytes, full_output_path | full_output_error }` summary above 1 MiB.
 - Workers receive names, descriptions, and JSON schemas. Provider credentials stay on the server.
 - Before dispatch, the server verifies the active turn record, selected turn, project, and authorization. Reconnect replays keep the same `ctx.idempotencyKey`. Mutating tools must use [Typed external writes](external-writes-and-adapters.md#typed-external-writes).
 - Pass `ctx.signal` to cancellable I/O. Stopping a turn aborts pending calls. Committed writes remain in effect.
