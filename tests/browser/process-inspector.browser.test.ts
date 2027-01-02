@@ -265,7 +265,8 @@ for (const width of [1280, 390]) {
 			externalId: "tracker:demo/project#42",
 			externalUrl: "https://issues.example.test/demo/42",
 		});
-		const records = Array.from({ length: 80 }, (_, index) =>
+		// Fitting three history pages needs a smaller scale than manual zoom permits.
+		const records = Array.from({ length: 120 }, (_, index) =>
 			leitwerk.ctx.deps.turnRecords.create({
 				instanceId: process.id,
 				turnId: "delivery",
@@ -303,6 +304,9 @@ for (const width of [1280, 390]) {
 		const map = inspector.getByRole("region", { name: "Conversation map", exact: true });
 		await expect
 			.poll(() => map.evaluate((element) => element.scrollHeight - element.clientHeight))
+			.toBeLessThanOrEqual(2);
+		await expect
+			.poll(() => map.evaluate((element) => element.scrollWidth - element.clientWidth))
 			.toBeLessThanOrEqual(2);
 		await inspector.getByRole("button", { name: "Zoom in", exact: true }).click();
 		await inspector.getByRole("button", { name: "Show selected", exact: true }).click();
