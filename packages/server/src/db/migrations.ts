@@ -75,6 +75,21 @@ function hasIndex(sqlite: DatabaseSync, name: string): boolean {
 	);
 }
 
+// Some supported sources predate these indexes. A matching name alone does
+// not authorize dropping an index or replacing it during a table rebuild.
+function assertIndexIfPresent(
+	sqlite: DatabaseSync,
+	sqlitePath: string,
+	name: string,
+	expectedSql: string,
+): void {
+	const index = sqlite
+		.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+		.get(name) as { sql: string } | undefined;
+	if (index && normalizeSchemaSql(index.sql) !== normalizeSchemaSql(expectedSql))
+		throw new DatabaseSchemaMismatchError(sqlitePath, `index:${name}`);
+}
+
 /** @internal */
 export function hasExistingSchema(sqlite: DatabaseSync): boolean {
 	return Boolean(
@@ -524,6 +539,16 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 		matches: (sqlite) =>
 			normalizeSchemaSql(existingTableSql(sqlite, "process_question_requests") ?? "") ===
 			normalizeSchemaSql(PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL),
+		validateSource(sqlite, sqlitePath) {
+			for (const [name, sql] of definitionFor(schema.processQuestionRequests).indexes)
+				assertIndexIfPresent(sqlite, sqlitePath, name, sql);
+			assertIndexIfPresent(
+				sqlite,
+				sqlitePath,
+				"idx_question_requests_turn",
+				"CREATE INDEX idx_question_requests_turn ON process_question_requests(turn_record_id)",
+			);
+		},
 		apply(sqlite) {
 			sqlite.exec(
 				"ALTER TABLE process_question_requests RENAME TO process_question_requests_before_20260727",
@@ -750,8 +775,12 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 				[schema.processInstances, legacyProcessSql],
 				[schema.turnRecords, legacyTurnSql],
 			] as const) {
+				const indexes = new Map(definitionFor(table).indexes);
+				// The separate 20261005 history migration runs after this rebuild.
+				if (table === schema.turnRecords && !hasIndex(sqlite, "idx_turn_records_page"))
+					indexes.delete("idx_turn_records_page");
 				assertMigrationSource(sqlite, sqlitePath, getTableName(table), expectedSql, [
-					...definitionFor(table).indexes.values(),
+					...indexes.values(),
 				]);
 			}
 		},
@@ -861,6 +890,14 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 				hasExistingSchema(sqlite) &&
 				(hasIndex(sqlite, "idx_leaf_outcomes_anchored") ||
 					HISTORY_INDEXES.some((name) => !hasIndex(sqlite, name)))
+			);
+		},
+		validateSource(sqlite, sqlitePath) {
+			assertIndexIfPresent(
+				sqlite,
+				sqlitePath,
+				"idx_leaf_outcomes_anchored",
+				"CREATE INDEX idx_leaf_outcomes_anchored ON process_leaf_outcome_snapshots(instance_id, anchored_at)",
 			);
 		},
 		apply(sqlite) {

@@ -901,6 +901,33 @@ describe("process question request migration", () => {
 });
 
 describe("unknown schema rejection", () => {
+	it.each([
+		"CREATE INDEX idx_leaf_outcomes_anchored ON process_leaf_outcome_snapshots(anchored_at, instance_id)",
+		"CREATE UNIQUE INDEX idx_leaf_outcomes_anchored ON process_instances(title)",
+		"CREATE INDEX idx_question_requests_turn ON process_question_requests(tool_call_id)",
+		"CREATE INDEX idx_question_requests_instance_status ON process_question_requests(status, instance_id)",
+		"CREATE INDEX uq_question_requests_turn_tool ON process_question_requests(instance_id, turn_record_id, tool_call_id)",
+	])("preserves an unexpected index when migrating historical tables — %s", (index) => {
+		const root = createTempRoot(path.join(tmpdir(), "leitwerk-index-drift-"));
+		const sqlitePath = path.join(root, "state.sqlite");
+		const legacy = createDatabase({ sqlitePath }).$client;
+		insertProcess(legacy, "retained");
+		legacy.exec("DROP INDEX uq_launch_runs_idempotency_key");
+		if (index.includes("process_question_requests")) {
+			legacy.exec("DROP TABLE process_question_requests");
+			legacy.exec(PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL);
+		}
+		legacy.exec(index);
+		const objects = "SELECT type, name, sql FROM sqlite_master ORDER BY type, name";
+		const before = legacy.prepare(objects).all();
+		legacy.close();
+
+		expect(() => createDatabase({ sqlitePath })).toThrow(DatabaseSchemaMismatchError);
+		const unchanged = openOwnedSqlite(sqlitePath, { readOnly: true });
+		expect(unchanged.prepare(objects).all()).toEqual(before);
+		expect(unchanged.prepare("SELECT id FROM process_instances").get()).toEqual({ id: "retained" });
+	});
+
 	it("rejects an old schema without migrating, importing, backing up, or resetting it", () => {
 		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-old-epoch-"));
 		const sqlitePath = path.join(tempRoot, "leitwerk.sqlite");
@@ -1001,6 +1028,12 @@ describe("server-automatic removal migration", () => {
 		restoreLegacyExecutionSchema(legacy);
 		if (olderMigrations) {
 			legacy.exec(`
+				DROP INDEX uq_launch_runs_idempotency_key;
+				DROP INDEX idx_turn_records_page;
+				DROP INDEX idx_turn_annotations_created;
+				DROP INDEX idx_worker_leases_started;
+				DROP INDEX idx_worker_leases_exited;
+				CREATE INDEX idx_leaf_outcomes_anchored ON process_leaf_outcome_snapshots(instance_id, anchored_at);
 				ALTER TABLE process_instances DROP COLUMN selected_turn_model_kind;
 				ALTER TABLE process_instances DROP COLUMN launch_intent_json;
 				ALTER TABLE future_executions DROP COLUMN model_profile_id;
@@ -1029,6 +1062,11 @@ describe("server-automatic removal migration", () => {
 		closeDatabase(migrated);
 		const sqlite = openOwnedSqlite(sqlitePath);
 		expect(columnNames(sqlite, "process_instances")).not.toContain("current_server_turn_record_id");
+		expect(sqlite.prepare("PRAGMA index_info(idx_turn_records_page)").all()).toMatchObject([
+			{ name: "instance_id" },
+			{ name: "started_at" },
+			{ name: "id" },
+		]);
 		expect(
 			sqlite
 				.prepare("SELECT lifecycle_status, closed_at FROM process_instances WHERE id = ?")
@@ -1066,6 +1104,7 @@ describe("server-automatic removal migration", () => {
 		"ALTER TABLE turn_records ADD COLUMN operator_notes text DEFAULT 'preserve me'",
 		"ALTER TABLE process_instances ADD COLUMN operator_constraint text CHECK (operator_constraint IS NULL)",
 		"DROP INDEX idx_turn_records_status; CREATE INDEX idx_turn_records_status ON turn_records(turn_id)",
+		"DROP INDEX idx_turn_records_page; CREATE INDEX idx_turn_records_page ON turn_records(started_at, instance_id, id)",
 		"DROP INDEX idx_process_instances_process",
 		"CREATE TRIGGER operator_trigger AFTER UPDATE ON process_instances BEGIN SELECT 1; END",
 	])("rejects unknown source drift and preserves operator data: %s", (driftSql) => {
