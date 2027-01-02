@@ -4,7 +4,7 @@ import type {
 	ProcessToolApprovalRequest,
 	ToolApprovalStatus,
 } from "@leitwerk-dev/domain";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, not, type SQL } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
@@ -28,15 +28,17 @@ function map(row: typeof s.processToolApprovalRequests.$inferSelect): ProcessToo
 
 /** @internal */
 export function createProcessToolApprovalRequestRepo(db: LeitwerkDb) {
-	const list = (instanceId?: string, openOnly = false): ProcessToolApprovalRequest[] => {
-		const filters = [
-			...(instanceId ? [eq(s.processToolApprovalRequests.instanceId, instanceId)] : []),
-			...(openOnly ? [eq(s.processToolApprovalRequests.status, "open")] : []),
-		];
+	const open = eq(s.processToolApprovalRequests.status, "open");
+	const list = (instanceId?: string, filter?: SQL): ProcessToolApprovalRequest[] => {
 		return db
 			.select()
 			.from(s.processToolApprovalRequests)
-			.where(filters.length ? and(...filters) : undefined)
+			.where(
+				and(
+					instanceId ? eq(s.processToolApprovalRequests.instanceId, instanceId) : undefined,
+					filter,
+				),
+			)
 			.orderBy(asc(s.processToolApprovalRequests.requestedAt))
 			.all()
 			.map(map);
@@ -45,7 +47,21 @@ export function createProcessToolApprovalRequestRepo(db: LeitwerkDb) {
 		/** @internal */
 		listByInstance: (instanceId: string) => list(instanceId),
 		/** @internal */
-		listOpen: (instanceId?: string) => list(instanceId, true),
+		listOpen: (instanceId?: string) => list(instanceId, open),
+		/** A pending request stays actionable even if its turn precedes the page. @internal */
+		listForTimeline(instanceId: string, turnRecordIds: readonly string[]) {
+			if (!turnRecordIds.length) return list(instanceId, open);
+			const requests = s.processToolApprovalRequests;
+			const owner = eq(requests.instanceId, instanceId);
+			// Separate the status and turn lookups so each can use its own index.
+			const matching = (filter: SQL | undefined) =>
+				db.select().from(requests).where(and(owner, filter));
+			return matching(open)
+				.unionAll(matching(and(not(open), inArray(requests.turnRecordId, turnRecordIds))))
+				.orderBy(asc(requests.requestedAt))
+				.all()
+				.map(map);
+		},
 		/** @internal */
 		createIdempotent(input: {
 			/** @internal */

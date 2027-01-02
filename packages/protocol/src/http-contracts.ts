@@ -1069,7 +1069,9 @@ export interface ProcessTimelineSnapshot {
 		createdAt: string | null;
 	};
 	turns: ProcessTimelineTurnSummary[];
+	/** Previews belong to the requested turn page. @internal */
 	tracePreviewsByTurnRecordId: Record<string, TurnTracePreview>;
+	/** Pending inputs and consumed inputs received in this history window. @internal */
 	inputs: ProcessTimelineInputSummary[];
 	externalTriggerSignals: ProcessExternalTriggerSignal[];
 }
@@ -1203,9 +1205,9 @@ export interface ProcessDetailUiSnapshotResponseBody {
 				iteration?: ProcessTimelineIteration;
 		  })
 		| null;
-	/** Durable requests in Chronicle order; at most one is open for the current turn. @internal */
+	/** Page requests and all open questions, in Chronicle order. @internal */
 	questionRequests: ProcessQuestionRequest[];
-	/** @internal */
+	/** Page requests and all open approvals. @internal */
 	toolApprovalRequests: ProcessToolApprovalRequest[];
 	/** @internal */
 	leafOutcomeSnapshots: ProcessLeafOutcomeSnapshot[];
@@ -1229,7 +1231,7 @@ export interface ProcessDetailUiSnapshotResponseBody {
 	actions: ProcessActionSummary[];
 	/** @internal */
 	toolRenderers: ToolCallRendererDefinition[];
-	/** @internal */
+	/** Session metadata with annotations for this page. References may span pages. @internal */
 	primaryPath: PrimaryPathUiSnapshot;
 	/** @internal */
 	timeline: ProcessTimelineSnapshot;

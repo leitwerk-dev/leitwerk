@@ -4,7 +4,7 @@ import type {
 	WorkerLease,
 	WorkerState,
 } from "@leitwerk-dev/domain";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
@@ -100,6 +100,17 @@ export function createWorkerLeaseRepo(db: LeitwerkDb) {
 		getById(id: string): WorkerLease | null {
 			const row = db.select().from(s.workerLeases).where(eq(s.workerLeases.id, id)).get();
 			return row ? rowToWorkerLease(row) : null;
+		},
+
+		/** @internal */
+		listByIds(instanceId: string, ids: string[]): WorkerLease[] {
+			const leases = s.workerLeases;
+			return db
+				.select()
+				.from(leases)
+				.where(and(eq(leases.instanceId, instanceId), inArray(leases.id, ids)))
+				.all()
+				.map(rowToWorkerLease);
 		},
 
 		/** @internal */
@@ -200,6 +211,15 @@ export function createWorkerLeaseRepo(db: LeitwerkDb) {
 
 /** @internal */
 export function createStartupObservationRepo(db: LeitwerkDb) {
+	function listByLeases(workerLeaseIds: readonly string[]): StartupObservation[] {
+		if (workerLeaseIds.length === 0) return [];
+		return db
+			.select({ observationJson: s.startupObservations.observationJson })
+			.from(s.startupObservations)
+			.where(inArray(s.startupObservations.workerLeaseId, workerLeaseIds))
+			.all()
+			.map((row) => row.observationJson);
+	}
 	return {
 		/** @internal */
 		record(observation: StartupObservation): boolean {
@@ -228,12 +248,9 @@ export function createStartupObservationRepo(db: LeitwerkDb) {
 		},
 		/** @internal */
 		listByLease(workerLeaseId: string): StartupObservation[] {
-			return db
-				.select()
-				.from(s.startupObservations)
-				.where(eq(s.startupObservations.workerLeaseId, workerLeaseId))
-				.all()
-				.map((row) => row.observationJson);
+			return listByLeases([workerLeaseId]);
 		},
+		/** @internal */
+		listByLeases,
 	};
 }

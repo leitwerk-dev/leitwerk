@@ -1,7 +1,9 @@
+import { createTestQuestion } from "@leitwerk-dev/test-support/fixtures";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_PROCESS_TITLE_LENGTH } from "../process-launch-plan.js";
 import { closeDatabase, createInMemoryDatabase, type LeitwerkDb } from "./database.js";
 import {
+	createAllRepos,
 	createExternalWriteLogRepo,
 	createFutureExecutionRepo,
 	createProcessEventRepo,
@@ -398,7 +400,132 @@ describe("ProcessInputRepo", () => {
 	});
 });
 
+describe("Process history pages", () => {
+	it("returns one label per mapped item across retries and includes the upcoming item", () => {
+		const { processes, mappedRuns } = createAllRepos(db);
+		const target = processes.create({ processId: "test" }).id;
+		const other = processes.create({ processId: "test" }).id;
+		const createRun = (id: string, instanceId: string) =>
+			mappedRuns.create({
+				id,
+				instanceId,
+				turnId: "draft",
+				status: "active",
+				items: ["a", "b", "c"].map((itemKey, itemIndex) => ({
+					itemKey,
+					itemIndex,
+					label: `${id}-${itemKey}`,
+					itemJson: "{}",
+				})),
+			});
+		createRun("previous", target);
+		mappedRuns.abortActiveByInstance(target);
+		createRun("current", target);
+		createRun("foreign", other);
+
+		const retry = { runId: "previous", itemIndex: 2, itemKey: "c" };
+		const page = mappedRuns.listForNavigation(target, [
+			retry,
+			retry,
+			{ ...retry, runId: "foreign" },
+		]);
+		expect(page.runs.map((run) => run.id).sort()).toEqual(["current", "previous"]);
+		expect(page.items.map((item) => item.label).sort()).toEqual(["current-b", "previous-c"]);
+	});
+
+	it("orders recorded and open requests together without repeating an open request on the page", () => {
+		const { processes, turnRecords, questionRequests, toolApprovalRequests } = createAllRepos(db);
+		const target = processes.create({ processId: "test" }).id;
+		const other = processes.create({ processId: "test" }).id;
+		const turn = (instanceId: string) =>
+			turnRecords.create({ instanceId, turnId: "review", turnType: "human" });
+		const earlier = turn(target);
+		const visible = turn(target);
+		const foreign = turn(other);
+		function create(record: ReturnType<typeof turn>, toolCallId: string, minute: number) {
+			const request = { instanceId: record.instanceId, turnRecordId: record.id, toolCallId };
+			const at = new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
+			questionRequests.createIdempotent({
+				...request,
+				questions: [createTestQuestion()],
+				askedAt: at,
+			});
+			toolApprovalRequests.createIdempotent({
+				...request,
+				toolName: "publish",
+				arguments: {},
+				requestedAt: at,
+			});
+		}
+		create(visible, "recorded", 2);
+		create(foreign, "foreign", 3);
+		for (const repo of [questionRequests, toolApprovalRequests]) {
+			repo.cancelOpenByTurn(target, visible.id);
+			repo.cancelOpenByTurn(other, foreign.id);
+		}
+		create(foreign, "foreign-open", 3);
+		create(visible, "open", 4);
+		create(earlier, "off-page", 1);
+		for (const repo of [questionRequests, toolApprovalRequests]) {
+			expect(repo.listForTimeline(target, []).map((r) => r.toolCallId)).toEqual([
+				"off-page",
+				"open",
+			]);
+			expect(
+				repo.listForTimeline(target, [visible.id, foreign.id]).map((r) => r.toolCallId),
+			).toEqual(["off-page", "recorded", "open"]);
+		}
+	});
+});
+
 describe("ProcessEventRepo", () => {
+	it("batches the latest page-turn facts independently of the 40 newest lifecycle events", () => {
+		const processes = createProcessInstanceRepo(db);
+		const events = createProcessEventRepo(db);
+		const target = processes.create({ processId: "test" }).id;
+		const other = processes.create({ processId: "test" }).id;
+		const turnIds = Array.from({ length: 40 }, (_, index) => `trn_${index}`);
+		const insert = db.$client.prepare(`
+			insert into process_events
+				(id, instance_id, turn_record_id, event_type, event_sequence, created_at)
+			values (?, ?, ?, ?, ?, ?)
+		`);
+		let sequence = 0;
+		function record(id: string, type: string, turn: string | null = null, owner = target) {
+			// Timestamps deliberately tie. Selection follows sequence, presentation follows ID.
+			insert.run(id, owner, turn, type, ++sequence, "2026-04-20T12:00:00.000Z");
+		}
+		record("old-progress", "turn.progress", turnIds[0]);
+		record("old-outcome", "turn_outcome_recorded", turnIds[0]);
+		record("b-progress", "turn.progress", turnIds[0]);
+		record("a-outcome", "turn_outcome_recorded", turnIds[0]);
+		record("c-progress", "turn.progress", turnIds[39]);
+		record("unrelated", "turn.progress", "trn_earlier");
+		record("foreign", "turn.progress", turnIds[0], other);
+		for (let i = 0; i < 45; i++) record(`queued-${i}`, "worker_capacity_queued");
+		record("failure", "worker_failed");
+		record("external", "external_source_armed");
+		record("ignored", "pi.stream.delta", turnIds[39]);
+		record("other-failure", "worker_failed", null, other);
+
+		const recent = [
+			"external",
+			"failure",
+			...Array.from({ length: 38 }, (_, i) => `queued-${i + 7}`),
+		].sort();
+		expect(events.listUiSnapshotEvents(target, []).map((event) => event.id)).toEqual(recent);
+		const reads = vi.spyOn(db.$client, "prepare");
+		const page = events.listUiSnapshotEvents(target, turnIds);
+		expect(reads.mock.calls.length).toBeLessThanOrEqual(2);
+		reads.mockRestore();
+		expect(page.map((event) => event.id)).toEqual([
+			"a-outcome",
+			"b-progress",
+			"c-progress",
+			...recent,
+		]);
+	});
+
 	it("creates and lists events", () => {
 		const processes = createProcessInstanceRepo(db);
 		const events = createProcessEventRepo(db);

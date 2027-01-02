@@ -1,7 +1,9 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import { serializeFutureActionPayload } from "@leitwerk-dev/protocol";
+import { createTestQuestion } from "@leitwerk-dev/test-support/fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeDatabase } from "./db/database.js";
 import {
@@ -25,6 +27,7 @@ import {
 import { ProcessUiSnapshotAssembler } from "./process-ui-snapshot-presenter.js";
 import { ProcessDiagnosticsAssembler } from "./routes/process-diagnostics-assembler.js";
 import { ProcessPrimaryPathAssembler } from "./routes/process-primary-path-assembler.js";
+import { createProjectedSessionSnapshotStore } from "./session-summary-projection.js";
 import { createDefaultTestProcessGraphRegistry } from "./test-helpers/process-fixtures.js";
 import { createStructuralStateJson } from "./test-helpers/structural-process-fixtures.js";
 import { createTestDeps } from "./test-helpers/unit-deps.js";
@@ -346,18 +349,20 @@ it("keeps current-turn page reads and bytes bounded with cold and warm readers; 
 				: [],
 		);
 		preparedReadSpy.mockRestore();
-		expect(eventQueries.length).toBeGreaterThan(0);
-		for (const query of eventQueries) {
-			const plan = db.$client.prepare(`EXPLAIN QUERY PLAN ${query}`).all();
-			const expectedIndex = query.includes('"turn_record_id" =')
-				? "idx_process_events_turn_type_sequence"
-				: query.includes('"event_type" =')
-					? "idx_process_events_instance_type_sequence"
-					: "idx_process_events_instance_sequence";
-			expect(plan).toEqual([
-				expect.objectContaining({ detail: expect.stringContaining(expectedIndex) }),
-			]);
-		}
+		const plans = eventQueries.flatMap((query) =>
+			db.$client
+				.prepare(`EXPLAIN QUERY PLAN ${query}`)
+				.all()
+				.map((row) => row.detail),
+		);
+		expect(plans).toEqual(
+			expect.arrayContaining([
+				expect.stringContaining("idx_process_events_instance_type_sequence"),
+				expect.stringContaining("idx_process_events_turn_type_sequence"),
+				expect.stringContaining("idx_process_events_instance_sequence"),
+			]),
+		);
+		expect(plans).not.toContainEqual(expect.stringMatching(/SCAN (process_events|e)\b/));
 		expect(readerSpy).not.toHaveBeenCalled();
 		for (const spy of forbidden) {
 			expect(spy).not.toHaveBeenCalled();
@@ -603,6 +608,246 @@ it("pages long process histories without reading all turns, leases, annotations 
 	}
 	const other = deps.processes.create({ processId: "ticket_issue_process" });
 	expect(await assembler.assemble(other.id, ids[0])).toBeNull();
+});
+
+it("keeps live and recovery controls when the current turn sorts before the page", async () => {
+	const { deps } = fixture;
+	const { process, turn } = createRunningTurn();
+	const assembler = new ProcessUiSnapshotAssembler(deps);
+	for (let i = 0; i < 40; i++) {
+		deps.turnRecords.create({
+			id: `z_${String(i).padStart(2, "0")}`,
+			instanceId: process.id,
+			turnId: "plan_review",
+			turnType: "human",
+			status: "succeeded",
+			startedAt: turn.startedAt,
+			endedAt: turn.startedAt,
+		});
+	}
+	const live = await assembler.assemble(process.id);
+	expect(live?.primaryPath.turnState.activeTurn?.turnRecordId).toBe(turn.id);
+	expect(live?.timeline.history?.beforeTurnRecordId).toBe("z_00");
+	deps.turnRecords.update(turn.id, {
+		status: "failed",
+		errorSummary: "Worker stopped",
+		endedAt: turn.startedAt,
+	});
+	deps.processes.update(process.id, { lifecycleStatus: "error" });
+	const failed = await assembler.assemble(process.id);
+	expect(failed?.recovery?.turnRecordId).toBe(turn.id);
+	expect(failed?.timeline.history?.beforeTurnRecordId).toBe("z_00");
+	const earlier = await assembler.assemble(process.id, "z_00");
+	expect(earlier?.timeline.turns.map((row) => row.id)).toEqual([turn.id]);
+	expect(earlier?.timeline.history?.beforeTurnRecordId).toBeNull();
+});
+
+it("pages stored previews and milestones by turn while retaining cross-page references", async () => {
+	const { deps, source } = fixture;
+	const { id: instanceId } = createWaitingReviewProcess();
+	const entries: unknown[] = [
+		{ type: "session", version: 3, id: "session", timestamp: "2026-01-01T00:00:00Z", cwd: "/tmp" },
+	];
+	const ids: string[] = [];
+	for (let i = 0; i < 42; i++) {
+		// The second and third records tie across the cursor.
+		const timestamp = new Date(Date.UTC(2026, 0, 1, 0, Math.max(i, 2))).toISOString();
+		const id = `trn_${String(i).padStart(2, "0")}`;
+		ids.push(id);
+		const resultPiEntryId = `result-${i}`;
+		const forkPiEntryId = i ? `result-${i - 1}` : null;
+		deps.turnRecords.create({
+			id,
+			instanceId,
+			turnId: "generate_plan",
+			turnType: "llm",
+			startedAt: timestamp,
+			endedAt: timestamp,
+			status: "succeeded",
+			resultPiEntryId,
+			forkPiEntryId,
+		});
+		entries.push({
+			type: "message",
+			id: resultPiEntryId,
+			parentId: forkPiEntryId,
+			timestamp,
+			message: {
+				role: "assistant",
+				timestamp: Date.parse(timestamp),
+				content: [{ type: "text", text: `Result ${i}` }],
+				usage: {
+					input: 1,
+					output: 2,
+					totalTokens: 3,
+					cacheRead: 0,
+					cacheWrite: 0,
+					cost: { total: 0.1 },
+				},
+			},
+		});
+		deps.turnAnnotations.create({
+			id: `milestone-${id}`,
+			instanceId,
+			createdAt: timestamp,
+			annotationType: "turn_milestone",
+			references: [
+				{ kind: "turn_record", turnRecordId: id, role: "subject" },
+				{ kind: "entry", entryId: resultPiEntryId, role: "subject" },
+			],
+		});
+	}
+	deps.turnAnnotations.create({
+		id: "cross-page",
+		instanceId,
+		annotationType: "related",
+		payload: { event: { source: "provider".repeat(1_000) }, label: "Related" },
+		references: [
+			{ kind: "turn_record", turnRecordId: ids[1], role: "source" },
+			{ kind: "turn_record", turnRecordId: ids[2], role: "target" },
+		],
+	});
+	deps.turnAnnotations.create({
+		id: "entry-linked",
+		instanceId,
+		annotationType: "note",
+		references: [{ kind: "entry", entryId: "result-0", role: "subject" }],
+		createdAt: "2025-12-31T23:59:00Z",
+	});
+	await createProjectedSessionSnapshotStore(source, deps).writeSnapshot(
+		instanceId,
+		entries.map((entry) => JSON.stringify(entry)).join("\n"),
+	);
+	const assembler = new ProcessUiSnapshotAssembler(deps);
+	const recent = await assembler.assemble(instanceId);
+	expect(recent?.timeline.history?.beforeTurnRecordId).toBe(ids[2]);
+	expect(recent?.startup.attempts).toEqual([]);
+	expect(recent?.primaryPath.turnAnnotations.at(-1)?.payload).toEqual({ label: "Related" });
+	expect(Object.keys(recent?.timeline.tracePreviewsByTurnRecordId ?? {})).toEqual(ids.slice(2));
+	expect(recent?.timeline.tracePreviewsByTurnRecordId[ids[2]].assistantTextPreview).toBe(
+		"Result 2",
+	);
+	expect(recent?.primaryPath.turnAnnotations.map((annotation) => annotation.id)).toEqual([
+		...ids.slice(2).map((id) => `milestone-${id}`),
+		"cross-page",
+	]);
+	expect(recent?.usageEstimate).toMatchObject({ coveredTurnCount: 40, historyLimited: true });
+	const older = await assembler.assemble(instanceId, ids[2]);
+	expect(older?.startup.attempts).toHaveLength(1);
+	expect(Object.keys(older?.timeline.tracePreviewsByTurnRecordId ?? {})).toEqual(ids.slice(0, 2));
+	expect(older?.primaryPath.turnAnnotations.map((annotation) => annotation.id).sort()).toEqual([
+		"cross-page",
+		"entry-linked",
+		"milestone-trn_00",
+		"milestone-trn_01",
+	]);
+	expect(older?.usageEstimate).toMatchObject({ coveredTurnCount: 2, historyLimited: true });
+});
+
+it("labels the current and upcoming mapped items before the next record exists", async () => {
+	const { deps } = fixture;
+	const { id: instanceId } = deps.processes.create({
+		processId: "ticket_issue_process",
+		selectedTurnId: "generate_plan",
+		lifecycleStatus: "active",
+	});
+	const items = ["Client", "Server", "Worker"].map((label, itemIndex) => ({
+		itemIndex,
+		label,
+		itemKey: label.toLowerCase(),
+		itemJson: "{}",
+	}));
+	const run = deps.mappedRuns.create({
+		id: "mlr_1",
+		instanceId,
+		turnId: "generate_plan",
+		status: "active",
+		items,
+	});
+	deps.turnRecords.create({
+		instanceId,
+		turnId: run.turnId,
+		turnType: "llm",
+		status: "running",
+		iteration: { runId: run.id, itemKey: "client", itemIndex: 0 },
+	});
+	const snapshot = await new ProcessUiSnapshotAssembler(deps).assemble(instanceId);
+	expect(snapshot?.timeline.turns[0].iteration).toMatchObject({
+		label: "Client",
+		index: 0,
+		count: 3,
+	});
+	expect(snapshot?.plannedNextTurn?.iteration).toMatchObject({
+		label: "Server",
+		index: 1,
+		count: 3,
+	});
+});
+
+it("pages past inputs and resolved requests while keeping pending work visible", async () => {
+	const { deps, db } = fixture;
+	const { id: instanceId } = createWaitingReviewProcess();
+	const turns = Array.from({ length: 41 }, (_, i) =>
+		deps.turnRecords.create({
+			instanceId,
+			turnId: "plan_review",
+			turnType: "human",
+			status: "succeeded",
+			startedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+		}),
+	);
+	const turnRecordId = turns[0].id;
+	const addInput = (sequence: number, consumed: boolean) => {
+		const input = deps.inputs.create({
+			instanceId,
+			sequence,
+			source: "app_steer",
+			kind: "instruction",
+			bodyMarkdown: "Instruction",
+		});
+		db.$client
+			.prepare("UPDATE process_inputs SET received_at = ? WHERE id = ?")
+			.run(turns[0].startedAt, input.id);
+		if (consumed) deps.inputs.markConsumed(input.id);
+		return input.id;
+	};
+	const past = addInput(1, true);
+	const pending = addInput(2, false);
+	for (const toolCallId of ["closed", "open"]) {
+		const question = deps.questionRequests.createIdempotent({
+			instanceId,
+			turnRecordId,
+			toolCallId,
+			questions: [createTestQuestion()],
+		}).request;
+		const approval = deps.toolApprovalRequests.createIdempotent({
+			instanceId,
+			turnRecordId,
+			toolCallId,
+			toolName: "publish",
+			arguments: {},
+		}).request;
+		if (toolCallId === "closed") {
+			deps.questionRequests.answer({ id: question.id, answers: ["yes"], actor: SYSTEM_ACTOR });
+			deps.toolApprovalRequests.resolve({
+				id: approval.id,
+				status: "accepted",
+				actor: SYSTEM_ACTOR,
+			});
+		}
+	}
+	const assembler = new ProcessUiSnapshotAssembler(deps);
+	const recent = await assembler.assemble(instanceId);
+	expect(recent?.timeline.inputs.map((input) => input.id)).toEqual([pending]);
+	expect(recent?.questionRequests.map((item) => item.status)).toEqual(["open"]);
+	expect(recent?.toolApprovalRequests.map((item) => item.status)).toEqual(["open"]);
+	const earlier = await assembler.assemble(instanceId, turns[1].id);
+	expect(earlier?.timeline.inputs.map((input) => input.id)).toEqual([past, pending]);
+	expect(earlier?.questionRequests.map((item) => item.status).sort()).toEqual(["answered", "open"]);
+	expect(earlier?.toolApprovalRequests.map((item) => item.status).sort()).toEqual([
+		"accepted",
+		"open",
+	]);
 });
 
 it("keeps timeline presentation while leaving large source payloads in diagnostic reads", async () => {

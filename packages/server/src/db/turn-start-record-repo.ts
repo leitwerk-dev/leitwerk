@@ -4,7 +4,7 @@ import type {
 	TurnStartRecord,
 	TurnStartRecordState,
 } from "@leitwerk-dev/domain";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
 import { generateId, mappedItemRef, now } from "./repo-helpers.js";
@@ -62,6 +62,16 @@ export function createTurnStartRecordRepo(db: LeitwerkDb) {
 		getById(id: string): TurnStartRecord | null {
 			const value = db.select().from(s.turnStartRecords).where(eq(s.turnStartRecords.id, id)).get();
 			return value ? map(value) : null;
+		},
+		/** @internal */
+		listByIds(instanceId: string, ids: string[]): TurnStartRecord[] {
+			const starts = s.turnStartRecords;
+			return db
+				.select()
+				.from(starts)
+				.where(and(eq(starts.instanceId, instanceId), inArray(starts.id, ids)))
+				.all()
+				.map(map);
 		},
 		/** @internal */
 		listCurrentBootstrapFailures(processId: string) {

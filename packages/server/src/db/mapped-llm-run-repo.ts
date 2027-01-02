@@ -1,5 +1,11 @@
-import type { MappedItem, MappedRun, MappedRunStatus, TurnId } from "@leitwerk-dev/domain";
-import { and, asc, eq } from "drizzle-orm";
+import type {
+	MappedItem,
+	MappedRun,
+	MappedRunStatus,
+	MappedTurnItemRef,
+	TurnId,
+} from "@leitwerk-dev/domain";
+import { and, asc, eq, getTableColumns, sql } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { now } from "./repo-helpers.js";
 import * as s from "./schema.js";
@@ -95,6 +101,43 @@ export function createMappedLlmRunRepo(db: LeitwerkDb) {
 				.from(s.mappedLlmItems)
 				.where(eq(s.mappedLlmItems.instanceId, instanceId))
 				.all();
+		},
+		/** Only the visible iterations and the planned next item need labels. @internal */
+		listForNavigation(instanceId: string, iterations: readonly MappedTurnItemRef[]) {
+			const run = s.mappedLlmRuns;
+			// Drive the joins from the page so SQLite seeks by run and position
+			// instead of checking every item retained for the process.
+			const runIds = iterations.map((ref) => ref.runId);
+			const runs = db
+				.select(getTableColumns(run))
+				.from(sql`(
+					select id from ${run} where instance_id = ${instanceId} and status = 'active'
+					union select value from json_each(${JSON.stringify(runIds)})
+				) requested`)
+				.crossJoin(run)
+				.where(and(eq(run.id, sql`requested.id`), eq(run.instanceId, instanceId)))
+				.all();
+			const positions = iterations.map(({ runId, itemIndex }) => ({ runId, itemIndex }));
+			const active = runs.find((row) => row.status === "active");
+			if (active && active.nextIndex + 1 < active.itemCount) {
+				positions.push({ runId: active.id, itemIndex: active.nextIndex + 1 });
+			}
+			if (positions.length === 0) return { runs, items: [] };
+			const { runId, itemIndex, itemKey, label } = s.mappedLlmItems;
+			// Several attempts can refer to the same item.
+			const items = db
+				.selectDistinct({ runId, itemIndex, itemKey, label })
+				.from(sql`json_each(${JSON.stringify(positions)}) requested`)
+				.crossJoin(s.mappedLlmItems)
+				.where(
+					and(
+						eq(s.mappedLlmItems.instanceId, instanceId),
+						eq(runId, sql`json_extract(requested.value, '$.runId')`),
+						eq(itemIndex, sql`json_extract(requested.value, '$.itemIndex')`),
+					),
+				)
+				.all();
+			return { runs, items };
 		},
 		/** @internal */
 		getItem(runId: string, itemIndex: number): MappedItem | null {

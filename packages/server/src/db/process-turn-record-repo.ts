@@ -8,7 +8,7 @@ import type {
 	TurnId,
 	WorkerErrorClass,
 } from "@leitwerk-dev/domain";
-import { and, asc, desc, eq, getTableColumns, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, mappedItemRef, now } from "./repo-helpers.js";
@@ -114,6 +114,26 @@ export function createProcessTurnRecordRepo(db: LeitwerkDb) {
 			return row ? rowToProcessTurnRecord(row) : null;
 		},
 
+		/** Recover correlation before the first in-memory turn notification. @internal */
+		findRunningId(instanceId: string, turnId: string | null): string | null {
+			if (!turnId) return null;
+			return (
+				db
+					.select({ id: s.turnRecords.id })
+					.from(s.turnRecords)
+					.where(
+						and(
+							eq(s.turnRecords.instanceId, instanceId),
+							eq(s.turnRecords.turnId, turnId),
+							eq(s.turnRecords.status, "running"),
+						),
+					)
+					.orderBy(asc(s.turnRecords.startedAt))
+					.limit(1)
+					.get()?.id ?? null
+			);
+		},
+
 		/** @public */
 		listByInstance(instanceId: string): ProcessTurnRecord[] {
 			return db
@@ -135,6 +155,25 @@ export function createProcessTurnRecordRepo(db: LeitwerkDb) {
 				.all()
 				.map(rowToProcessTurnRecord);
 		},
+		/** Only the first accepted worker start belongs to process startup. @internal */
+		hasAcceptedBefore(instanceId: string, before: Pick<ProcessTurnRecord, "startedAt" | "id">) {
+			const turns = s.turnRecords;
+			return Boolean(
+				db
+					.select({ id: turns.id })
+					.from(turns)
+					.where(
+						and(
+							eq(turns.instanceId, instanceId),
+							isNotNull(turns.turnStartRecordId),
+							sql`(${turns.startedAt}, ${turns.id}) < (${before.startedAt}, ${before.id})`,
+						),
+					)
+					.limit(1)
+					.get(),
+			);
+		},
+
 		/** A stable page, even when new turns arrive or timestamps tie. @internal */
 		listPage(
 			instanceId: string,
