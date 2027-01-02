@@ -23,6 +23,7 @@ import ModalShell from "../../components/ModalShell.svelte";
 import ProcessActionsMenu from "../../components/ProcessActionsMenu.svelte";
 import type { ProcessDetailData } from "../../lib/api.js";
 import { shouldIgnorePlainShortcut } from "../../lib/keyboard.js";
+import { sameHistoryRevision } from "../../lib/process-history.js";
 import { historyState, loadEarlierProcessHistory } from "../../lib/processes.svelte.js";
 import type { ProcessDetailActions } from "./process-detail-actions.svelte.js";
 import { fitChronicleToViewport } from "./process-detail-chronicle-dom.js";
@@ -209,12 +210,36 @@ function revealRecord(recordId?: string) {
 		}
 	});
 }
-export function reveal(target: { turnRecordId?: string; turnId?: string }) {
+let revealGeneration = 0;
+$effect(() => {
+	if (hasBlockingDetailOverlay) revealGeneration++;
+});
+
+export async function reveal(target: { turnRecordId?: string; turnId?: string }) {
+	const owner = detail;
+	const generation = ++revealGeneration;
 	matchingStep = target.turnId ?? null;
 	matchIndex = 0;
-	revealRecord(
-		target.turnRecordId ?? detail?.timeline.turns.find((turn) => turn.turnId === target.turnId)?.id,
-	);
+	// An execution opened through a context link may precede the loaded Chronicle.
+	const seen = new Set<string>();
+	while (
+		owner &&
+		detail &&
+		generation === revealGeneration &&
+		!hasBlockingDetailOverlay &&
+		chronicleViewport?.isConnected &&
+		sameHistoryRevision(owner, detail)
+	) {
+		const turn = detail.timeline.turns.find((turn) =>
+			target.turnRecordId ? turn.id === target.turnRecordId : turn.turnId === target.turnId,
+		);
+		if (turn) return revealRecord(turn.id);
+		const cursor = detail.timeline.history?.beforeTurnRecordId;
+		if (!cursor || seen.has(cursor)) return;
+		seen.add(cursor);
+		await loadEarlierProcessHistory();
+		await tick();
+	}
 }
 function moveMatch(direction: number) {
 	matchIndex += direction;

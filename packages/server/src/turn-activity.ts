@@ -14,15 +14,21 @@ export function indexTurnActivity(
 			streams.set(fact.entryId, streamKey(workerLeaseId, fact.piTurnId));
 	}
 	const thinking: ProcessEvent[] = [];
+	const unlinkedThinking: ProcessEvent[] = [];
 	const byIdentity = Map.groupBy(events, (event) => {
 		const { eventType, data } = event;
-		if (eventType === "pi.stream.delta" && data.streamType === "thinking") thinking.push(event);
-		if (
-			eventType === "pi.stream.delta" &&
-			typeof data.workerLeaseId === "string" &&
-			typeof data.turnId === "string"
-		)
-			return streamKey(data.workerLeaseId, data.turnId);
+		if (eventType === "pi.stream.delta") {
+			const { workerLeaseId, turnId } = data;
+			if (data.streamType === "thinking") thinking.push(event);
+			if (
+				typeof workerLeaseId === "string" &&
+				workerLeaseId &&
+				typeof turnId === "string" &&
+				turnId
+			)
+				return streamKey(workerLeaseId, turnId);
+			if (data.streamType === "thinking") unlinkedThinking.push(event);
+		}
 		if (typeof data.toolCallId === "string") {
 			if (eventType === "pi.tool.call" || eventType === "pi.tool.started")
 				return `call:${data.toolCallId}`;
@@ -54,9 +60,9 @@ export function indexTurnActivity(
 			const aliases = stream ? claim(byIdentity.get(stream)) : [];
 			for (const block of blocks) {
 				if (block.type === "toolCall") aliases.push(...claim(byIdentity.get(`call:${block.id}`)));
-				// Without a Pi link, a thinking delta cannot safely fill a redacted block.
-				if (!stream && block.type === "thinking" && block.redacted)
-					aliases.push(...claim(thinking.splice(0)));
+				// Only deltas known to belong to a different stream can survive redaction.
+				if (block.type === "thinking" && block.redacted)
+					aliases.push(...claim((stream ? unlinkedThinking : thinking).splice(0)));
 			}
 			return aliases;
 		},

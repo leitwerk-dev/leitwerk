@@ -889,7 +889,7 @@ function readPage(deps: ProcessUiSnapshotDeps, instanceId: string, beforeTurnRec
 	const turnRecordIds = turnRecords.map((turn) => turn.id);
 	const window = {
 		since: hasMore ? turnRecords[0]?.startedAt : undefined,
-		until: before?.startedAt,
+		before: before?.startedAt,
 	};
 	const session = deps.turnSummaries.getSession(instanceId);
 	const summaries = deps.turnSummaries.listByInstance(instanceId, turnRecordIds);
@@ -944,16 +944,30 @@ function presentPage(
 		activeModelProfileId:
 			current?.metadata.modelConfiguration.effectiveSelectedTurn?.modelProfileId ?? null,
 	});
+	const graph = getProcessGraph(deps.processGraphs, process.processId);
+	const mappedIds = turnRecords.filter((turn) => turn.iteration).map((turn) => turn.id);
+	if (
+		current?.activeTurn &&
+		start?.iteration &&
+		!mappedIds.includes(current.activeTurn.turnRecordId)
+	)
+		mappedIds.push(current.activeTurn.turnRecordId);
+	const { selectedTurnId, lifecycleStatus } = process;
 	const navigation = presentProcessTurnNavigation({
-		graph: getProcessGraph(deps.processGraphs, process.processId),
+		graph,
 		turns,
-		turnRecords,
-		selectedTurnId: process.selectedTurnId,
-		lifecycleStatus: process.lifecycleStatus,
-		mapped: {
-			runs: deps.mappedRuns?.listByInstance(instanceId) ?? [],
-			items: deps.mappedRuns?.listItemsByInstance(instanceId) ?? [],
-		},
+		selectedTurnId,
+		lifecycleStatus,
+		iterations: mappedIds.length
+			? deps.mappedRuns?.listTimelineIterations(instanceId, mappedIds)
+			: undefined,
+		nextIteration:
+			current &&
+			lifecycleStatus === "active" &&
+			selectedTurnId &&
+			graph.turns.get(selectedTurnId)?.repetition
+				? deps.mappedRuns?.nextTimelineIteration(instanceId, selectedTurnId)
+				: null,
 	});
 	const requestIds = current?.currentTurnRecordId
 		? [...turnRecordIds, current.currentTurnRecordId]

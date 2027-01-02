@@ -98,41 +98,45 @@ const pendingPrimaryPathFramesByInstanceId = new Map<
 
 const sidebarSummaryGuard = createRequestGuard();
 const detailGuard = createRequestGuard();
-const historyGuard = createRequestGuard();
+let pendingHistory: Promise<void> | null = null;
 export const historyState = writable({ loading: false, error: null as string | null });
 
 function resetHistory() {
-	historyGuard.invalidate();
+	pendingHistory = null;
 	historyState.set({ loading: false, error: null });
 }
 
-export async function loadEarlierProcessHistory() {
+export function loadEarlierProcessHistory(): Promise<void> {
+	if (pendingHistory) return pendingHistory;
 	const current = get(detailState).data;
 	const before = current?.timeline.history?.beforeTurnRecordId;
-	if (!current || !before || get(historyState).loading) return;
-	const generation = historyGuard.next();
+	if (!current || !before || current.process.id !== detailInstanceId) return Promise.resolve();
 	historyState.set({ loading: true, error: null });
-	try {
-		const older = await fetchProcessHistory(current.process.id, before);
-		if (historyGuard.isStale(generation)) return;
-		if (!sameHistoryRevision(current, older)) {
+	// A reveal from the inspector can join a page already requested in the Chronicle.
+	const request: Promise<void> = fetchProcessHistory(current.process.id, before)
+		.then((older) => {
+			if (pendingHistory !== request) return;
+			if (!sameHistoryRevision(current, older)) {
+				resetHistory();
+				return loadProcessDetail(current.process.id);
+			}
+			detailState.update((state) =>
+				state.data?.timeline.history?.beforeTurnRecordId === before
+					? { ...state, data: mergeProcessHistory(state.data, older) }
+					: state,
+			);
 			resetHistory();
-			await loadProcessDetail(current.process.id);
-			return;
-		}
-		detailState.update((state) =>
-			state.data?.timeline.history?.beforeTurnRecordId === before
-				? { ...state, data: mergeProcessHistory(state.data, older) }
-				: state,
-		);
-		historyState.set({ loading: false, error: null });
-	} catch (error) {
-		if (historyGuard.isStale(generation)) return;
-		historyState.set({
-			loading: false,
-			error: error instanceof Error ? error.message : "Couldn't load earlier steps",
+		})
+		.catch((error) => {
+			if (pendingHistory !== request) return;
+			pendingHistory = null;
+			historyState.set({
+				loading: false,
+				error: error instanceof Error ? error.message : "Couldn't load earlier steps",
+			});
 		});
-	}
+	pendingHistory = request;
+	return request;
 }
 
 export function setProcessBrowseActive(active: boolean) {
@@ -258,10 +262,16 @@ export async function loadProcessDetail(instanceId: string) {
 		if (detailGuard.isStale(gen)) return;
 		const loadedAtMs = Date.now();
 		const previous = get(detailState).data;
-		if (previous && !sameHistoryRevision(previous, result)) resetHistory();
+		const cursor = result.timeline.history?.beforeTurnRecordId;
+		const contiguous =
+			previous &&
+			cursor &&
+			sameHistoryRevision(previous, result) &&
+			(previous.timeline.history?.beforeTurnRecordId === cursor ||
+				previous.timeline.turns.some((turn) => turn.id === cursor));
+		if (!contiguous) resetHistory();
 		const retained =
-			previous?.timeline.history &&
-			previous.timeline.turns.some((turn) => turn.id === result.timeline.turns[0]?.id)
+			contiguous && previous.timeline.history?.beforeTurnRecordId !== cursor
 				? mergeProcessHistory(result, previous)
 				: result;
 		const replayedPrimaryPath = replayPrimaryPathFramesAfterSnapshot(

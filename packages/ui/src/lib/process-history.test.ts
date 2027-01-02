@@ -90,6 +90,33 @@ it.each([
 	expect(get(historyState)).toEqual({ loading: false, error: null });
 });
 
+it("keeps overlapping history requests through a live refresh but discards requests across a gap", async () => {
+	const older = Promise.withResolvers<Response>();
+	const disconnected = Promise.withResolvers<Response>();
+	const fetch = vi
+		.fn()
+		.mockResolvedValueOnce(Response.json(snapshot("a", ["02", "03"], "02")))
+		.mockReturnValueOnce(older.promise)
+		.mockResolvedValueOnce(Response.json(snapshot("a", ["03", "04"], "03")))
+		.mockReturnValueOnce(disconnected.promise)
+		.mockResolvedValueOnce(Response.json(snapshot("a", ["06", "07"], "06")))
+		.mockResolvedValueOnce(Response.json(snapshot("a", ["04", "05"], "04")));
+	(globalThis as GlobalWithConfig)[CONFIG_KEY] = { fetchImpl: fetch };
+	await loadProcessDetail("a");
+	const pending = loadEarlierProcessHistory();
+	await loadProcessDetail("a");
+	older.resolve(Response.json(snapshot("a", ["01"], "01")));
+	await pending;
+	expect(get(detailState).data?.timeline.turns.map((t) => t.id)).toEqual(["01", "02", "03", "04"]);
+	const abandoned = loadEarlierProcessHistory();
+	await loadProcessDetail("a");
+	await loadEarlierProcessHistory();
+	disconnected.reject(new Error("lost page"));
+	await abandoned;
+	expect(get(historyState)).toEqual({ loading: false, error: null });
+	expect(get(detailState).data?.timeline.turns.map((t) => t.id)).toEqual(["04", "05", "06", "07"]);
+});
+
 it("discards a delayed history response after switching processes and permits retry after failure", async () => {
 	const pending = Promise.withResolvers<Response>();
 	const fetch = vi.fn(async (url: string) => {

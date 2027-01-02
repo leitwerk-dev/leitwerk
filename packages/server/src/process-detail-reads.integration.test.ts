@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { constants as sqlite } from "node:sqlite";
 import { serializeFutureActionPayload } from "@leitwerk-dev/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeDatabase } from "./db/database.js";
@@ -526,7 +527,7 @@ it("keeps current-turn page reads and bytes bounded with cold and warm readers; 
 
 it("keeps unmatched recorded tools alongside retained answers and redacted results", async () => {
 	const { deps, source } = fixture;
-	const { process, turn } = createRunningTurn();
+	const { process, turn, leaseId } = createRunningTurn();
 	const instanceId = process.id;
 	deps.turnRecords.update(turn.id, {
 		status: "succeeded",
@@ -621,6 +622,32 @@ it("keeps unmatched recorded tools alongside retained answers and redacted resul
 	expect(JSON.stringify([trace, reasoning])).not.toMatch(
 		/recorded kept|private details|unredacted delta/,
 	);
+
+	if (!turn.turnStartRecordId) throw new Error("Expected an accepted turn start");
+	deps.executionInspections.append({
+		version: 1,
+		id: "calls-link",
+		instanceId,
+		turnRecordId: turn.id,
+		startRecordId: turn.turnStartRecordId,
+		workerLeaseId: leaseId,
+		timestamp: turn.startedAt,
+		fact: { kind: "entry_link", entryId: "calls", piTurnId: "pi-calls", role: "assistant" },
+	});
+	deps.events.create({
+		instanceId,
+		eventType: "pi.stream.delta",
+		data: {
+			turnRecordId: turn.id,
+			workerLeaseId: leaseId,
+			turnId: "pi-other",
+			streamType: "thinking",
+			text: "separate stream",
+		},
+	});
+	const linked = await reader.trace(instanceId, turn.id);
+	expect(linked?.reasoning.assistant.thinking).toBe("separate stream");
+	expect(JSON.stringify(linked)).not.toContain("unredacted delta");
 });
 
 it("opens inspection summary without reading sessions or immutable content", async () => {
@@ -832,6 +859,60 @@ it("keeps startup and context links process-wide while paging retained evidence 
 	expect(JSON.stringify(map)).not.toContain("private plan");
 });
 
+it("reads frozen labels for mapped attempts only on their page, without reading frozen inputs and results", async () => {
+	const { deps, db } = fixture;
+	const { id: instanceId } = createWaitingReviewProcess();
+	const run = deps.mappedRuns.create({
+		id: "frozen",
+		instanceId,
+		turnId: "generate_plan",
+		status: "completed",
+		items: Array.from({ length: 200 }, (_, itemIndex) => ({
+			itemIndex,
+			itemKey: String(itemIndex),
+			label: `Plan ${itemIndex}`,
+			itemJson: '{"unneeded":true}',
+		})),
+	});
+	for (const status of ["failed", "succeeded"] as const) {
+		createAcceptedWorkerTurn(
+			{ deps },
+			{
+				instanceId,
+				status,
+				turnId: "generate_plan",
+				startedAt: "2026-01-01T00:00:00Z",
+				iteration: { runId: run.id, itemKey: "137", itemIndex: 137 },
+			},
+		);
+	}
+	for (let i = 0; i < 40; i++)
+		deps.turnRecords.create({
+			instanceId,
+			turnId: "plan_review",
+			turnType: "human",
+			status: "succeeded",
+			startedAt: "2026-02-01T00:00:00Z",
+		});
+	const assembler = new ProcessUiSnapshotAssembler(deps);
+	let allowLabels = false;
+	db.$client.setAuthorizer((action, table, column) => {
+		if (action !== sqlite.SQLITE_READ || !table?.startsWith("mapped_llm_")) return sqlite.SQLITE_OK;
+		return allowLabels && column !== "item_json" && column !== "result_json"
+			? sqlite.SQLITE_OK
+			: sqlite.SQLITE_DENY;
+	});
+	const recent = await assembler.assemble(instanceId);
+	const cursor = recent?.timeline.history?.beforeTurnRecordId;
+	if (!cursor) throw new Error("Expected an earlier page");
+	allowLabels = true;
+	const earlier = assembler.history(instanceId, cursor);
+	expect(earlier?.timeline.turns.map((turn) => turn.iteration)).toEqual([
+		{ runId: "frozen", itemKey: "137", index: 137, count: 200, label: "Plan 137" },
+		{ runId: "frozen", itemKey: "137", index: 137, count: 200, label: "Plan 137" },
+	]);
+});
+
 it("pages long process histories without reading all turns, leases, annotations or summaries", async () => {
 	const { deps, db } = fixture;
 	const process = createWaitingReviewProcess();
@@ -872,6 +953,28 @@ it("pages long process histories without reading all turns, leases, annotations 
 		});
 	}
 
+	const tiedAt = new Date(Date.UTC(2026, 0, 1, 0, 0, 13)).toISOString();
+	const note = deps.inputs.create({
+		instanceId: process.id,
+		sequence: 1,
+		source: "app_steer",
+		kind: "instruction",
+		bodyMarkdown: "At the page boundary",
+	});
+	db.$client.prepare("UPDATE process_inputs SET received_at = ? WHERE id = ?").run(tiedAt, note.id);
+	deps.leafOutcomeSnapshots.create({
+		instanceId: process.id,
+		leafEntryId: "unowned",
+		anchoredAt: tiedAt,
+		status: "ready",
+	});
+	deps.leafOutcomeSnapshots.create({
+		instanceId: process.id,
+		leafEntryId: "owned",
+		turnRecordId: ids[40],
+		anchoredAt: tiedAt,
+		status: "ready",
+	});
 	const allTurns = vi.spyOn(deps.turnRecords, "listByInstance");
 	const reads = vi.spyOn(db.$client, "prepare");
 	const assembler = new ProcessUiSnapshotAssembler(deps);
@@ -882,13 +985,23 @@ it("pages long process histories without reading all turns, leases, annotations 
 	expect(page?.startup.workerStarts?.some((start) => start.workerLeaseId === lease.id)).toBe(true);
 	const firstBytes = JSON.stringify(page).length;
 	const seen = new Set(page?.timeline.turns.map((turn) => turn.id));
+	const notes: string[] = [];
+	const leaves: string[] = [];
 	while (page?.timeline.history?.beforeTurnRecordId) {
 		page = await assembler.assemble(process.id, page.timeline.history.beforeTurnRecordId);
+		for (const input of page?.timeline.inputs ?? []) notes.push(input.id);
+		for (const leaf of page?.leafOutcomeSnapshots ?? []) {
+			leaves.push(leaf.leafEntryId);
+			if (leaf.turnRecordId)
+				expect(page?.timeline.turns.some((turn) => turn.id === leaf.turnRecordId)).toBe(true);
+		}
 		for (const turn of page?.timeline.turns ?? []) {
 			expect(seen.has(turn.id)).toBe(false);
 			seen.add(turn.id);
 		}
 	}
+	expect(notes).toEqual([note.id]);
+	expect(leaves).toEqual(["unowned", "owned"]);
 	expect(page?.startup.attempts[0]?.workerLeaseId).toEqual(expect.any(String));
 	expect([...seen].sort()).toEqual(ids);
 	expect(allTurns).not.toHaveBeenCalled();

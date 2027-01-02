@@ -26,6 +26,7 @@ const {
 	mockDeleteFutureExecution,
 	mockFetchProcessActionModelPreview,
 	mockFetchProcessContextMap,
+	mockFetchProcessHistory,
 	mockFetchProcessDetail,
 	mockFetchTicketCreationTools,
 	mockFetchInspectionTrace,
@@ -40,6 +41,7 @@ const {
 	mockDeleteFutureExecution: vi.fn(),
 	mockFetchProcessActionModelPreview: vi.fn(),
 	mockFetchProcessContextMap: vi.fn(),
+	mockFetchProcessHistory: vi.fn(),
 	mockFetchProcessDetail: vi.fn(),
 	mockFetchTicketCreationTools: vi.fn(),
 	mockFetchInspectionTrace: vi.fn(),
@@ -75,6 +77,7 @@ const {
 vi.mock("../lib/api", () => ({
 	fetchProcessActionModelPreview: mockFetchProcessActionModelPreview,
 	fetchProcessContextMap: mockFetchProcessContextMap,
+	fetchProcessHistory: mockFetchProcessHistory,
 	fetchProcessDetail: async (...args: unknown[]) =>
 		serveSnapshot(await mockFetchProcessDetail(...args)),
 	fetchTicketCreationTools: mockFetchTicketCreationTools,
@@ -1517,6 +1520,7 @@ beforeEach(() => {
 	mockLaunchTicketCreation.mockReset();
 	mockSubmitQuestionAnswers.mockReset();
 	mockFetchProcessContextMap.mockReset();
+	mockFetchProcessHistory.mockReset();
 	mockFetchInspectionTrace.mockReset();
 	mockFetchInspectionTrace.mockImplementation(
 		async (requestInstanceId: string, turnRecordId: string) =>
@@ -5326,6 +5330,45 @@ describe("inspector return and direct routes", () => {
 		expect(target.querySelector(".context-list")?.textContent).toContain(
 			"Supplied plan from Earlier plan",
 		);
+	});
+
+	it("reveals an inspected execution from an earlier page already in flight", async () => {
+		const full = createInspectionDetail();
+		const latest = structuredClone(full);
+		latest.timeline.turns = latest.timeline.turns.slice(1);
+		latest.timeline.history = { beforeTurnRecordId: "trn_2" };
+		const earlier = Promise.withResolvers<ProcessDetailData>();
+		mockFetchProcessHistory.mockReturnValueOnce(earlier.promise);
+		const { target } = await mountSubject(latest);
+		await flushUi();
+		target.querySelector<HTMLButtonElement>(".history-loader button")?.click();
+		expect(mockFetchProcessHistory).toHaveBeenCalledWith("agt_1", "trn_2");
+		expect(target.querySelector("#chronicle-turn-trn_1")).toBeNull();
+		// Inspection links can be opened from the full context map.
+		serveSnapshot(full);
+		window.history.replaceState(
+			null,
+			"",
+			"/processes/agt_1?inspect=execution&turnRecordId=trn_1&section=trace",
+		);
+		window.dispatchEvent(new PopStateEvent("popstate"));
+		await flushUi();
+		target
+			.querySelector<HTMLButtonElement>('.execution-details [data-action="show-in-chronicle"]')
+			?.click();
+		await flushUi();
+		expect(window.location.search).toBe("");
+		earlier.resolve({
+			...full,
+			timeline: {
+				...full.timeline,
+				turns: full.timeline.turns.slice(0, 1),
+				history: { beforeTurnRecordId: null },
+			},
+		});
+		await flushUi();
+		expect(mockFetchProcessHistory).toHaveBeenCalledTimes(1);
+		expect(document.activeElement?.id).toBe("chronicle-turn-trn_1");
 	});
 
 	it("reveals the explicitly selected execution even when inspection started there", async () => {
