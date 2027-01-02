@@ -6,10 +6,11 @@ import type {
 	ProcessSidebarInstance,
 	ProcessSidebarType,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { get, writable } from "svelte/store";
+import { derived, get, writable } from "svelte/store";
 import {
 	fetchProcessBrowse,
 	fetchProcessDetail,
+	fetchProcessHistory,
 	fetchProcessSidebar,
 	fetchProcessSidebarInstances,
 	type ProcessBrowseRequest,
@@ -18,7 +19,8 @@ import {
 } from "./api";
 import { applyPrimaryPathFrame, isFullPrimaryPathDetailFrame } from "./primary-path-detail.js";
 import { replayPrimaryPathFramesAfterSnapshot } from "./primary-path-replay.js";
-import { mergeProcessHistory, mergeUniqueBy } from "./process-history.js";
+import { mergeProcessHistory, sameHistoryRevision } from "./process-history.js";
+import { createProcessList } from "./process-list.js";
 import { createRequestGuard } from "./request-guard.js";
 import { classifyWsEvent, type WsAction } from "./ws-classifier.js";
 
@@ -28,21 +30,34 @@ export const sidebarSummary = writable({
 	error: null as string | null,
 });
 
-const emptySidebarPage = {
-	items: [] as ProcessSidebarInstance[],
-	nextOffset: null as number | null,
-	loading: false,
-	error: null as string | null,
-};
-export const sidebarInstances = writable(emptySidebarPage);
+export const sidebarInstances = createProcessList<ProcessSidebarQuery, ProcessSidebarInstance>(
+	(query, offset) => fetchProcessSidebarInstances(query, offset),
+	(item) => `${item.kind}:${item.id}`,
+	{},
+	"Couldn't load process instances",
+);
 
-export const browseItems = writable<ProcessBrowseItem[]>([]);
-export const browseState = writable({
-	loading: false,
-	error: null as string | null,
-	pagination: null as ProcessBrowsePagination | null,
-	facets: null as ProcessBrowseFacets | null,
-});
+const browser = createProcessList<
+	ProcessBrowseRequest,
+	ProcessBrowseItem,
+	{
+		pagination: ProcessBrowsePagination | null;
+		facets: ProcessBrowseFacets | null;
+	}
+>(
+	async (query, offset) => {
+		const page = await fetchProcessBrowse(
+			offset === (query.offset ?? 0) ? query : { ...query, offset },
+		);
+		return { ...page, nextOffset: page.pagination.hasMore ? offset + page.items.length : null };
+	},
+	(entry) =>
+		entry.kind === "process" ? `process:${entry.item.instanceId}` : `future:${entry.item.id}`,
+	{ pagination: null, facets: null },
+	"Couldn't browse processes",
+);
+export const browseItems = derived(browser, (page) => page.items);
+export const browseState = browser;
 
 export const detailState = writable({
 	data: null as ProcessDetailData | null,
@@ -71,11 +86,7 @@ function createReloadScheduler() {
 }
 
 let browseActive = false;
-let activeBrowseRequest: ProcessBrowseRequest | null = null;
 const sidebarReload = createReloadScheduler();
-let activeSidebarQuery: ProcessSidebarQuery | null = null;
-let failedSidebarRequest: { offset: number; windowEnd: number } | null = null;
-let refreshSidebarAfterPage = false;
 const browseReload = createReloadScheduler();
 const browseRefreshListeners = new Set<() => void>();
 let detailInstanceId: string | null = null;
@@ -86,41 +97,53 @@ const pendingPrimaryPathFramesByInstanceId = new Map<
 >();
 
 const sidebarSummaryGuard = createRequestGuard();
-const sidebarPageGuard = createRequestGuard();
-const browseGuard = createRequestGuard();
 const detailGuard = createRequestGuard();
-const historyGuard = createRequestGuard();
+let pendingHistory: Promise<void> | null = null;
 export const historyState = writable({ loading: false, error: null as string | null });
 
-export async function loadEarlierProcessHistory() {
+function resetHistory() {
+	pendingHistory = null;
+	historyState.set({ loading: false, error: null });
+}
+
+export function loadEarlierProcessHistory(): Promise<void> {
+	if (pendingHistory) return pendingHistory;
 	const current = get(detailState).data;
 	const before = current?.timeline.history?.beforeTurnRecordId;
-	if (!current || !before || get(historyState).loading) return;
-	const generation = historyGuard.next();
+	if (!current || !before || current.process.id !== detailInstanceId) return Promise.resolve();
 	historyState.set({ loading: true, error: null });
-	try {
-		const older = await fetchProcessDetail(current.process.id, before);
-		if (historyGuard.isStale(generation)) return;
-		detailState.update((state) =>
-			state.data?.process.id === current.process.id
-				? { ...state, data: mergeProcessHistory(state.data, older) }
-				: state,
-		);
-		historyState.set({ loading: false, error: null });
-	} catch (error) {
-		if (historyGuard.isStale(generation)) return;
-		historyState.set({
-			loading: false,
-			error: error instanceof Error ? error.message : "Couldn't load earlier steps",
+	// A reveal from the inspector can join a page already requested in the Chronicle.
+	const request: Promise<void> = fetchProcessHistory(current.process.id, before)
+		.then((older) => {
+			if (pendingHistory !== request) return;
+			if (!sameHistoryRevision(current, older)) {
+				resetHistory();
+				return loadProcessDetail(current.process.id);
+			}
+			detailState.update((state) =>
+				state.data?.timeline.history?.beforeTurnRecordId === before
+					? { ...state, data: mergeProcessHistory(state.data, older) }
+					: state,
+			);
+			resetHistory();
+		})
+		.catch((error) => {
+			if (pendingHistory !== request) return;
+			pendingHistory = null;
+			historyState.set({
+				loading: false,
+				error: error instanceof Error ? error.message : "Couldn't load earlier steps",
+			});
 		});
-	}
+	pendingHistory = request;
+	return request;
 }
 
 export function setProcessBrowseActive(active: boolean) {
 	browseActive = active;
 	if (!active) {
 		browseReload.clear();
-		activeBrowseRequest = null;
+		browser.select(null);
 	}
 }
 
@@ -158,6 +181,7 @@ export function setCurrentDetailInstanceId(instanceId: string | null) {
 		return;
 	}
 	if (detailInstanceId) {
+		resetHistory();
 		clearPendingPrimaryPathFrames(detailInstanceId);
 	}
 	detailInstanceId = instanceId;
@@ -188,77 +212,14 @@ export async function loadProcessSidebarSummary() {
 }
 
 export function setProcessSidebarQuery(query: ProcessSidebarQuery | null) {
-	activeSidebarQuery = query;
-	failedSidebarRequest = null;
-	refreshSidebarAfterPage = false;
-	sidebarPageGuard.invalidate();
-	sidebarInstances.set(query ? { ...emptySidebarPage, loading: true } : emptySidebarPage);
-	if (query) void loadSidebarPage(0);
+	void sidebarInstances.select(query);
 }
 
-const sidebarInstanceKey = (item: ProcessSidebarInstance) => `${item.kind}:${item.id}`;
-
-async function loadSidebarPage(offset: number, windowEnd = 0): Promise<boolean> {
-	const query = activeSidebarQuery;
-	if (!query) return false;
-	const gen = sidebarPageGuard.next();
-	sidebarInstances.update((state) => ({ ...state, loading: true }));
-	try {
-		let nextOffset: number | null = offset;
-		const incoming: ProcessSidebarInstance[] = [];
-		do {
-			const page = await fetchProcessSidebarInstances(query, nextOffset);
-			if (sidebarPageGuard.isStale(gen)) return false;
-			incoming.push(...page.items);
-			nextOffset = page.nextOffset;
-		} while (nextOffset !== null && nextOffset < windowEnd);
-		failedSidebarRequest = null;
-		sidebarInstances.update((state) => ({
-			items: mergeUniqueBy(offset > 0 ? state.items : [], incoming, sidebarInstanceKey),
-			nextOffset,
-			loading: false,
-			error: null,
-		}));
-		if (refreshSidebarAfterPage) {
-			refreshSidebarAfterPage = false;
-			void refreshSidebarInstances();
-		}
-		return true;
-	} catch (error) {
-		if (sidebarPageGuard.isStale(gen)) return false;
-		failedSidebarRequest = { offset, windowEnd };
-		sidebarInstances.update((state) => ({
-			...state,
-			loading: false,
-			error: error instanceof Error ? error.message : "Couldn't load process instances",
-		}));
-		return false;
-	}
-}
-
-export function loadMoreProcessSidebarInstances() {
-	const state = get(sidebarInstances);
-	if (state.loading) return;
-	if (failedSidebarRequest) {
-		const { offset, windowEnd } = failedSidebarRequest;
-		return loadSidebarPage(offset, windowEnd);
-	}
-	if (state.nextOffset !== null) return loadSidebarPage(state.nextOffset);
-}
-
-function refreshSidebarInstances() {
-	if (!activeSidebarQuery) return;
-	const state = get(sidebarInstances);
-	if (state.loading) {
-		refreshSidebarAfterPage = true;
-		return;
-	}
-	return loadSidebarPage(0, state.nextOffset ?? state.items.length);
-}
+export const loadMoreProcessSidebarInstances = sidebarInstances.more;
 
 export async function refreshProcessSidebar() {
 	sidebarReload.clear();
-	await Promise.all([loadProcessSidebarSummary(), refreshSidebarInstances()]);
+	await Promise.all([loadProcessSidebarSummary(), sidebarInstances.refresh()]);
 }
 
 export async function loadProcessBrowse(
@@ -267,41 +228,12 @@ export async function loadProcessBrowse(
 ) {
 	if (options.append) {
 		// During search debounce, the displayed page still belongs to the old request.
-		const { loading, error, pagination } = get(browseState);
-		if (request !== activeBrowseRequest || loading || error || !pagination?.hasMore) return;
-		request = { ...request, offset: get(browseItems).length };
-	} else {
-		browseReload.clear();
-		activeBrowseRequest = request;
+		if (request === browser.query && !get(browser).error) await browser.more();
+		return;
 	}
-	const gen = browseGuard.next();
-	browseState.update((state) => ({ ...state, loading: true, error: null }));
-	try {
-		const result = await fetchProcessBrowse(request);
-		if (browseGuard.isStale(gen)) return;
-		if (options.append) {
-			browseItems.update((items) =>
-				mergeUniqueBy(items, result.items, (entry) =>
-					entry.kind === "process" ? `process:${entry.item.instanceId}` : `future:${entry.item.id}`,
-				),
-			);
-		} else {
-			browseItems.set(result.items);
-		}
-		browseState.set({
-			loading: false,
-			error: null,
-			pagination: result.pagination,
-			facets: result.facets,
-		});
-	} catch (err) {
-		if (browseGuard.isStale(gen)) return;
-		browseState.update((state) => ({
-			...state,
-			loading: false,
-			error: err instanceof Error ? err.message : "Couldn't browse processes",
-		}));
-	}
+	browseReload.clear();
+	if (browser.query === request) await browser.refresh();
+	else await browser.select(request, request.offset, true);
 }
 
 /** Dashboard previews follow the same batched updates as the process browser. @internal */
@@ -313,10 +245,10 @@ export function onProcessBrowseRefresh(listener: () => void) {
 }
 
 function scheduleActiveProcessBrowseReload(delayMs = PROCESS_BROWSE_WS_REFRESH_DELAY_MS) {
-	if (browseRefreshListeners.size === 0 && (!browseActive || !activeBrowseRequest)) return;
+	if (browseRefreshListeners.size === 0 && (!browseActive || !browser.query)) return;
 	browseReload.schedule(() => {
 		for (const listener of browseRefreshListeners) listener();
-		if (browseActive && activeBrowseRequest) void loadProcessBrowse(activeBrowseRequest);
+		if (browseActive) void browser.refresh();
 	}, delayMs);
 }
 
@@ -330,10 +262,16 @@ export async function loadProcessDetail(instanceId: string) {
 		if (detailGuard.isStale(gen)) return;
 		const loadedAtMs = Date.now();
 		const previous = get(detailState).data;
+		const cursor = result.timeline.history?.beforeTurnRecordId;
+		const contiguous =
+			previous &&
+			cursor &&
+			sameHistoryRevision(previous, result) &&
+			(previous.timeline.history?.beforeTurnRecordId === cursor ||
+				previous.timeline.turns.some((turn) => turn.id === cursor));
+		if (!contiguous) resetHistory();
 		const retained =
-			previous?.process.id === instanceId &&
-			previous.timeline.history &&
-			previous.timeline.turns.some((turn) => turn.id === result.timeline.turns[0]?.id)
+			contiguous && previous.timeline.history?.beforeTurnRecordId !== cursor
 				? mergeProcessHistory(result, previous)
 				: result;
 		const replayedPrimaryPath = replayPrimaryPathFramesAfterSnapshot(
@@ -365,8 +303,6 @@ function scheduleLoadProcessDetail(instanceId: string, delayMs = 120) {
 }
 
 export function clearDetail() {
-	historyGuard.invalidate();
-	historyState.set({ loading: false, error: null });
 	setCurrentDetailInstanceId(null);
 	clearPendingPrimaryPathFrames();
 	detailReload.clear();

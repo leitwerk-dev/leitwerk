@@ -17,7 +17,14 @@ export function inspectionToolCall(
 	result?: InspectionTraceMessage,
 	recorded?: TurnTraceToolCallSnapshot,
 ) {
-	if (recorded) return recorded;
+	if (recorded && !result)
+		return {
+			...recorded,
+			toolName: call.name,
+			arguments: call.arguments,
+			// A lone result event has its completion timestamp in both fields.
+			startedAt: recorded.startedAt === recorded.completedAt ? timestamp : recorded.startedAt,
+		};
 	return {
 		toolCallId: call.id,
 		toolName: call.name,
@@ -30,7 +37,7 @@ export function inspectionToolCall(
 					.flatMap((block) => (block.content.type === "text" ? [block.content.text] : []))
 					.join("\n")
 			: null,
-		truncated: false,
+		truncated: result?.truncated ?? false,
 		isError: result?.isError ?? false,
 	};
 }

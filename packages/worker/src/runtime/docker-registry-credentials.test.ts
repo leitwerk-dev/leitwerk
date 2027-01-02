@@ -93,9 +93,10 @@ it("removes credential files when later bootstrap work fails", async () => {
 		resources.bootstrap(
 			{
 				bootstrap: { kind: "automatic" },
-				processSnapshot: { processId: "test", selectedTurnId: "run" },
+				processSnapshot: { id: "test", processId: "test", selectedTurnId: "run" },
 				turnStart: {
 					id: "start_1",
+					instanceId: "test",
 					turnId: "run",
 					proposedTurnRecordId: "record_1",
 					state: { kind: "starting", start: { kind: "automatic" } },

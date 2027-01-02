@@ -6,7 +6,7 @@ import ProgressChecklistRows from "./ProgressChecklistRows.svelte";
 
 interface Props {
 	launchRunId: string;
-	onInstanceAvailable?: (instanceId: string) => void;
+	onInstanceAvailable?: (instanceId: string, warning?: string) => void;
 	onTryAgain?: () => void;
 }
 
@@ -64,7 +64,11 @@ $effect(() => {
 			loadError = null;
 			if (next.instanceId && next.instanceId !== notifiedInstanceId) {
 				notifiedInstanceId = next.instanceId;
-				onInstanceAvailable?.(next.instanceId);
+				const creation = next.steps.find((step) => step.id === "create_process");
+				onInstanceAvailable?.(
+					next.instanceId,
+					creation?.status === "completed" ? creation.safeSummary : undefined,
+				);
 			}
 			if (["completed", "failed", "cancelled"].includes(next.status)) {
 				expanded = false;

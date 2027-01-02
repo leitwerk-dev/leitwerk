@@ -1,6 +1,7 @@
 import { type Actor, SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import type { AutomaticFailedTurnRetry } from "@leitwerk-dev/process-sdk";
 import { getProcessTurnGraph } from "../../process-graph.js";
+import { matchesAcceptedAttempt } from "../../turn-recovery.js";
 import { accept, modelOverrideMetadata, type OperationSpec, reject } from "../decision.js";
 import { Mutation } from "../mutation.js";
 import { reserveRecoveryStart } from "../transitions.js";
@@ -29,7 +30,9 @@ export const RetryFailedTurn: OperationSpec<RetryFailedTurnInput> = {
 			!currentStart ||
 			currentStart.state.kind !== "accepted" ||
 			!failedRun ||
-			failedRun.status !== "failed"
+			failedRun.status !== "failed" ||
+			currentStart.instanceId !== process.id ||
+			!matchesAcceptedAttempt(currentStart, failedRun)
 		) {
 			return reject("retry_target_missing", "No failed turn record is available for retry");
 		}
@@ -69,11 +72,7 @@ export const RetryFailedTurn: OperationSpec<RetryFailedTurnInput> = {
 			turnType: target.turnType,
 			continuation: null,
 		});
-		mutation.updateMetadata(["retry", "continuation"], (metadata) => {
-			if (failedRun.forkPiEntryId) {
-				metadata.retryForkPiEntryId = failedRun.forkPiEntryId;
-				metadata.retryFromTurnRecordId = failedRun.id;
-			}
+		mutation.resetTurnRecovery((metadata) => {
 			if (automatic) Object.assign(metadata, automatic.metadata);
 		});
 		mutation.event(

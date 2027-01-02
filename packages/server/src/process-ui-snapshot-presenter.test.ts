@@ -12,6 +12,7 @@ import {
 	presentProcessTimelineTurns,
 	projectProcessForUiSnapshot,
 } from "./process-ui-snapshot-presenter.js";
+import { createTestTurnStart } from "./test-helpers/process-model-fixtures.js";
 
 function processInstance(overrides: Partial<ProcessInstance> = {}): ProcessInstance {
 	return {
@@ -38,6 +39,8 @@ function processInstance(overrides: Partial<ProcessInstance> = {}): ProcessInsta
 }
 
 function turnStart(overrides: Partial<TurnStartRecord> = {}): TurnStartRecord {
+	const { state } = createTestTurnStart();
+	if (state.kind !== "starting") throw new Error("Missing resolved start");
 	return {
 		id: "str_presenter",
 		instanceId: "agt_presenter",
@@ -49,7 +52,7 @@ function turnStart(overrides: Partial<TurnStartRecord> = {}): TurnStartRecord {
 		continuation: null,
 		state: {
 			kind: "accepted",
-			start: {} as never,
+			start: state.start,
 			turnRecordId: "trn_presenter",
 			acceptedWorkerLeaseId: "wkr_1",
 		},

@@ -42,13 +42,45 @@ On startup against an existing file-backed database, the server checks `KNOWN_MI
 
 Never delete or reset configured storage to bypass a migration or schema error.
 
+The server checks index column order and the exact text of quoted defaults.
+Unrecognized views and triggers also stop startup. Preserve the database and
+review the differences before applying an explicit migration.
+
+On older databases, startup moves each saved launch intent into its process.
+If a process is missing or already holds a conflicting intent, the migration
+rolls back. Compare the rows in `process_launch_intents` with
+`process_instances.launch_intent_json` on a copy of the backup before
+reconciling them. Keep both versions until you can verify the original input.
+
 Upgrading from a release with a SQLite title queue removes `process_title_jobs`
 after backup. Pending title requests and retries expire. Existing titles,
 processes, and launch history survive the upgrade.
 
+### Duplicate launch keys
+
+The launch migration makes each non-null `launch_runs.idempotency_key` unique.
+Launches without a key remain valid. If two rows share a key, startup stops
+after backup and rolls back all pending migrations. No launch or replay is
+discarded.
+
+Keep the server stopped. On a read-only copy of the backup, identify the
+groups of conflicting launch IDs without printing the keys.
+
+```sql
+SELECT group_concat(id) AS launch_ids
+FROM launch_runs
+WHERE idempotency_key IS NOT NULL
+GROUP BY idempotency_key
+HAVING count(*) > 1;
+```
+
+Review the launches and their linked processes before deciding which attempt
+should retain each key. Test a data-preserving correction on a copy before
+applying it to the stopped server's database and retrying the upgrade.
+
 ### Upgrade checklist
 
-1. Review target release compatibility notes and keep server/worker versions compatible; keep previous image digests.
+1. Review target release compatibility notes. Upgrade the server and every worker image together, including custom images. Keep previous image digests. Worker API `2027-01-02` requires IPC v2 and cannot adopt running v1 workers. Let active turns finish before crossing this boundary.
 2. Take a consistent backup of server storage, config, and the encryption key (plus process volumes if needed).
 3. Validate candidate configuration and extensions; in Kubernetes, run the `pre-upgrade` [preflight Job](deploy-kubernetes.md#safe-singleton-upgrades).
 4. Replace the singleton server, then verify `/api/ready`, authentication, startup recovery, and one test process before reopening traffic.

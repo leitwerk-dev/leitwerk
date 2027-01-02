@@ -137,6 +137,8 @@ export interface EngineSuccess<T> {
 	ok: true;
 	process: ProcessInstance;
 	data: T;
+	/** First failed best-effort notification, after the operation committed. @internal */
+	warningCode?: string;
 	turnSelectionChange?: ProcessTurnSelectionChange;
 }
 
@@ -155,7 +157,7 @@ export interface EngineFailure<T> {
 export type EngineResult<T = undefined> = EngineSuccess<T> | EngineFailure<T>;
 
 /** @internal */
-export type ActionExecutionResult = ActionExecutionResultLike;
+export type ActionExecutionResult = ActionExecutionResultLike & { warningCode?: string };
 
 /** @internal */
 export interface ProcessEngine {
@@ -189,6 +191,7 @@ export interface ProcessEngine {
 		startTurnId: TurnId,
 		opts?: {
 			actor?: Actor;
+			onlyIfUnstarted?: boolean;
 			restart?: WaitingProcessRestart;
 		},
 	): Promise<EngineResult<void>>;

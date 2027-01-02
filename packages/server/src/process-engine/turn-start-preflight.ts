@@ -4,10 +4,11 @@ import type {
 	ResolvedTurnStart,
 	TurnStartPreparationFailureCode,
 } from "@leitwerk-dev/domain";
-import { resolveOutcomeContract } from "@leitwerk-dev/process-sdk";
-import { IPC_PROTOCOL_VERSION, WORKER_API_VERSION } from "@leitwerk-dev/worker-protocol";
+import { parseDurationMs, resolveOutcomeContract } from "@leitwerk-dev/process-sdk";
+import { PI_RESOURCE_API_VERSIONS } from "@leitwerk-dev/worker-protocol";
 import type { LeitwerkConfig } from "../config/config-types.js";
 import type { RepositoryBundle } from "../db/repositories.js";
+import { currentMappedIteration } from "../mapped-iteration.js";
 import { resolveRegisteredProviderOptions } from "../model-providers/provider-options.js";
 import type { ModelProviderRegistry } from "../model-providers/registry.js";
 import { assemblePiResourceSnapshot, type PiResourceBundleCache } from "../pi-resources/index.js";
@@ -23,7 +24,6 @@ import {
 	selectWorkerRuntimeProfile,
 } from "../worker-runtime-profile-selection.js";
 import { type RejectedDecision, reject } from "./decision.js";
-import { mappedIteration } from "./mapped-turns.js";
 import type { Mutation } from "./mutation.js";
 
 export interface TurnStartPreflightDeps {
@@ -98,17 +98,16 @@ function resolveProviderPiModels(
 }
 
 function buildPiSettings(config: LeitwerkConfig): Record<string, unknown> {
-	// Keep the immutable settings layer declarative. Runtime duration parsing and
-	// request retries are still applied by the worker's standard Pi services.
+	const { enabled, max_retries, base_delay, provider } = config.pi.retry;
 	return {
 		retry: {
-			enabled: config.pi.retry.enabled,
-			maxRetries: config.pi.retry.max_retries,
-			baseDelay: config.pi.retry.base_delay,
+			enabled,
+			maxRetries: max_retries,
+			baseDelayMs: parseDurationMs(base_delay, 2_000),
 			provider: {
-				timeout: config.pi.retry.provider.timeout,
-				maxRetries: config.pi.retry.provider.max_retries,
-				maxRetryDelay: config.pi.retry.provider.max_retry_delay,
+				...(provider.timeout ? { timeoutMs: parseDurationMs(provider.timeout, 0) } : {}),
+				...(provider.max_retries !== null ? { maxRetries: provider.max_retries } : {}),
+				maxRetryDelayMs: parseDurationMs(provider.max_retry_delay, 60_000),
 			},
 		},
 	};
@@ -124,6 +123,7 @@ async function assembleBundle(
 		providerWorkerConfig,
 		piSettings,
 	}: Pick<LlmStart, "model" | "providerOptions" | "providerWorkerConfig" | "piSettings">,
+	api: (typeof PI_RESOURCE_API_VERSIONS)[number] = PI_RESOURCE_API_VERSIONS[0],
 ) {
 	const resourceLayers = deps.processSkills.listResourceLayers(instanceId);
 	const { bundle } = await assemblePiResourceSnapshot({
@@ -141,11 +141,7 @@ async function assembleBundle(
 				? (provider.definition.worker.credentialFiles ?? [])
 				: []),
 		],
-		compatibility: {
-			workerApiVersion: WORKER_API_VERSION,
-			piVersion: PI_RUNTIME_VERSION,
-			protocolVersion: IPC_PROTOCOL_VERSION,
-		},
+		compatibility: { ...api, piVersion: PI_RUNTIME_VERSION },
 	});
 	return bundle;
 }
@@ -160,8 +156,13 @@ async function restorePreparedBundle(
 	if (deps.bundleCache.has(digest)) return;
 	try {
 		const provider = deps.registry.require(start.model.providerId);
-		const bundle = await assembleBundle(deps, instanceId, provider, start);
-		if (bundle.digest === digest) deps.bundleCache.put(bundle);
+		for (const api of PI_RESOURCE_API_VERSIONS) {
+			const bundle = await assembleBundle(deps, instanceId, provider, start, api);
+			if (bundle.digest === digest) {
+				deps.bundleCache.put(bundle);
+				return;
+			}
+		}
 	} catch {
 		// Workers can still verify and reuse a bundle on the process volume by digest.
 	}
@@ -225,12 +226,7 @@ export async function prepareCreatedTurnStarts(
 			if (!turn || turn.kind !== "llm") throw new Error("Selected LLM turn is unavailable");
 			const ref = start.iteration;
 
-			let iteration = mutation.mappedItem;
-			if (ref && !iteration) {
-				const item = deps.mappedRuns?.getItem(ref.runId, ref.itemIndex);
-				const run = deps.mappedRuns?.getById(ref.runId);
-				if (item && run) iteration = mappedIteration(run.id, run.itemCount, item);
-			}
+			const iteration = mutation.mappedItem ?? currentMappedIteration(start, deps.mappedRuns);
 			if (
 				ref &&
 				(!iteration ||

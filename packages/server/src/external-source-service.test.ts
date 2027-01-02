@@ -620,6 +620,65 @@ describe("ExternalSourceService", () => {
 		expect(deps.pendingExternalSourceFires.listByInstance(id)).toEqual([]);
 	});
 
+	it.each([
+		["file", " file ", true],
+		[undefined, "  ", true],
+		["file", " file ", false],
+		[undefined, "  ", false],
+	] as const)("consumes matching queued input when %j re-arms before %j arrives (fenced %s)", async (queuedKey, incomingKey, fenced) => {
+		const { deps, service } = createHarness();
+		const { id: instanceId } = createWaitingProcess(deps);
+		const target = { instanceId, armingId: "review:file_instruction" };
+		deps.processes.update(instanceId, { lifecycleStatus: "active" });
+		await service.fire({ ...target, mergeKey: queuedKey, input: { instruction: "First" } });
+		deps.processes.update(instanceId, { lifecycleStatus: "waiting" });
+		const generation = service.listArmed("example.file.instruction")[0].generation;
+		expect(generation).toBeTruthy();
+		const result = await service.fire({
+			...target,
+			generation: fenced ? generation : undefined,
+			mergeKey: incomingKey,
+			input: { instruction: "Second" },
+		});
+		expect(result.ok).toBe(true);
+		await service.drainQueued(instanceId);
+		expect(deps.turnRecords.listByInstance(instanceId)).toMatchObject([
+			{ turnResultMarkdown: "First\n\nSecond" },
+		]);
+		expect(
+			deps.events.listByInstanceEventTypes(instanceId, [
+				"external_source_consumed",
+				"external_source_dropped",
+			]),
+		).toMatchObject([{ eventType: "external_source_consumed", data: { queuedCount: 2 } }]);
+		expect(deps.pendingExternalSourceFires.listByInstance(instanceId)).toEqual([]);
+	});
+
+	it("leaves a queued group untouched when the incoming generation was superseded", async () => {
+		const { deps, service } = createHarness();
+		const { id: instanceId } = createWaitingProcess(deps);
+		const { generation, id: armingId } = service.listArmed("example.file.instruction")[0];
+		const target = { instanceId, armingId, mergeKey: "file" };
+		deps.processes.update(instanceId, { lifecycleStatus: "active" });
+		await service.fire({ ...target, input: { instruction: "First" } });
+		const pending = deps.pendingExternalSourceFires.listByInstance(instanceId);
+		expect(pending).toHaveLength(1);
+		deps.processes.update(instanceId, { lifecycleStatus: "waiting" });
+		deps.events.create({ instanceId, eventType: "turn_selected" });
+		expect(
+			await service.fire({ ...target, generation, input: { instruction: "Stale" } }),
+		).toMatchObject({
+			ok: false,
+			code: "external_source_superseded",
+		});
+		expect(deps.pendingExternalSourceFires.listByInstance(instanceId)).toEqual(pending);
+		expect(deps.turnRecords.listByInstance(instanceId)).toEqual([]);
+		await service.drainQueued(instanceId);
+		expect(deps.turnRecords.listByInstance(instanceId)).toMatchObject([
+			{ turnResultMarkdown: "First" },
+		]);
+	});
+
 	it("honors a new drain request at the retry limit", async () => {
 		const { deps, service } = createHarness();
 		const { id } = createWaitingProcess(deps);
@@ -974,4 +1033,77 @@ it("commits observation business state without selecting a turn and fences stale
 		}),
 	).toMatchObject({ ok: false });
 	expect(deps.processes.getById(process.id)?.stateJson).toBe('{"status":"CI green"}');
+});
+
+it.each([
+	"file",
+	undefined,
+])("recalculates the armed set under the lock after an observation for %s", async (mergeKey) => {
+	const { deps, service, engineDeps } = createHarness({
+		fileDoneWhen: ({ state }) => stateCodec.parse(state).ready === true,
+	});
+	const { id: instanceId } = createWaitingProcess(deps);
+	deps.processes.update(instanceId, { lifecycleStatus: "active" });
+	const pending = await service.fire({
+		instanceId,
+		armingId: "review:file_done",
+		mergeKey,
+		event: { path: "/tmp/queued" },
+	});
+	expect(pending).toMatchObject({ ok: true, data: { queued: true } });
+	deps.processes.update(instanceId, { lifecycleStatus: "waiting" });
+	await service.reconcileAllArmings();
+	expect(service.listArmed("example.file.presence")).toHaveLength(0);
+	const b = service.listArmed("example.file.instruction")[0];
+	Object.assign(engineDeps, {
+		afterRecord: (process: { id: string }) => service.invalidateArmings(process.id),
+	});
+	engineDeps.afterSuccessHooks.add(async (id) => {
+		await service.reconcileArmings(id);
+		await service.drainQueued(id);
+	});
+	if (!service.observe) throw new Error("observe missing");
+	const observation = service.observe({
+		instanceId,
+		armingId: b.id,
+		generation: b.generation ?? "",
+		observation: {
+			summary: "CI passed",
+			observedAt: "2026-10-06T10:00:00Z",
+			subject: "mr",
+			revision: "a",
+		},
+		state: { ready: true },
+	});
+	const [result] = await Promise.all([observation, service.drainQueued(instanceId)]);
+	expect(result.ok).toBe(true);
+	expect(deps.processes.getById(instanceId)?.lifecycleStatus).toBe("completed");
+	expect(deps.events.listByInstanceEventTypes(instanceId, ["external_source_armed"])).toHaveLength(
+		2,
+	);
+	expect(deps.pendingExternalSourceFires.listByInstance(instanceId)).toHaveLength(0);
+	expect(
+		deps.events.listByInstanceEventTypes(instanceId, ["external_source_dropped"]),
+	).toHaveLength(0);
+	expect(
+		deps.events.listByInstanceEventTypes(instanceId, ["external_source_consumed"]),
+	).toHaveLength(1);
+});
+
+it("keeps polling independent of SQL until an instance is invalidated", async () => {
+	const { deps, service } = createHarness();
+	const { id } = createWaitingProcess(deps);
+	createWaitingProcess(deps);
+	await service.reconcileAllArmings();
+	const baseline = service.listArmed("example.file.presence");
+	const lookups = vi.spyOn(deps.events, "listByInstanceEventTypes");
+	for (let i = 0; i < 20; i++) expect(service.listArmed("example.file.presence")).toEqual(baseline);
+	expect(lookups).not.toHaveBeenCalled();
+	deps.events.create({ instanceId: id, eventType: "turn_selected", data: {} });
+	service.invalidateArmings(id);
+	const after = service.listArmed("example.file.presence");
+	expect(lookups).toHaveBeenCalledTimes(1);
+	const selected = (list: typeof after) =>
+		list.find((arming) => arming.instanceId === id)?.generation;
+	expect(selected(after)).not.toBe(selected(baseline));
 });

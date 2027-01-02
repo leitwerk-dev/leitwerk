@@ -21,20 +21,20 @@ import type {
 	InstalledSkillCatalogDetail,
 	InstalledSkillCatalogDetailResponseBody,
 	LauncherDefaultsResponseBody,
+	LauncherDraftResponseBody,
 	LauncherModelConfigDefaults,
-	LauncherModelConfigPreview,
-	LauncherModelConfigPreviewResponseBody,
 	LauncherMutationResponseBody,
 	LauncherOptionsResponseBody,
 	LauncherRecentValuesResponseBody,
 	LaunchersResponseBody,
-	LauncherValidationResponseBody,
 	LaunchRunResponseBody,
 	ModelProviderOptionsResponseBody,
 	ProcessActionModelPreview,
 	ProcessActionModelPreviewResponseBody,
 	ProcessBrowseResponseBody,
 	ProcessDetailUiSnapshotResponseBody,
+	ProcessHistoryPage,
+	ProcessInstanceTreeResponseBody,
 	ProcessModelConfigPatch,
 	ProcessModelConfigResponseBody,
 	ProcessRetryConfig,
@@ -246,11 +246,13 @@ export type LauncherSubmitResult =
 	  }
 	| {
 			kind: "success";
+			warning?: string;
 			process: ProcessInstance;
 			projects: ProcessProject[];
 	  }
 	| {
 			kind: "scheduled";
+			warning?: string;
 			futureExecution: FutureLaunchSummary;
 	  }
 	| {
@@ -465,21 +467,7 @@ export async function fetchLauncherOptions(
 	return body.options;
 }
 
-export async function fetchLauncherModelConfigPreview(
-	launcherId: string,
-	launcherInput: Record<string, unknown>,
-	modelConfig: LauncherModelConfigDefaults = {},
-): Promise<LauncherModelConfigPreview> {
-	const body = await requestStatusJson<LauncherModelConfigPreviewResponseBody>(
-		`/api/launchers/${encodeURIComponent(launcherId)}/model-config-preview`,
-		"Couldn't refresh the model preview",
-		"Malformed launcher model preview response",
-		jsonRequestInit("POST", { launcherInput, modelConfig }),
-	);
-	return body.preview;
-}
-
-export async function validateLauncher(
+export async function evaluateLauncherDraft(
 	launcherId: string,
 	request: {
 		title: string | null;
@@ -490,25 +478,29 @@ export async function validateLauncher(
 		futureExecutionId?: string;
 	},
 	signal?: AbortSignal,
-): Promise<readonly LauncherValidationError[]> {
+): Promise<LauncherDraftResponseBody> {
 	const { futureExecutionId, ...launchRequest } = request;
 	const query = futureExecutionId
 		? `?futureExecutionId=${encodeURIComponent(futureExecutionId)}`
 		: "";
-	const body = await requestJson<LauncherValidationResponseBody>({
-		path: `/api/launchers/${encodeURIComponent(launcherId)}/validate${query}`,
+	const body = await requestJson<LauncherDraftResponseBody>({
+		path: `/api/launchers/${encodeURIComponent(launcherId)}/draft${query}`,
 		init: { ...jsonRequestInit("POST", launchRequest), signal },
-		malformed: "Malformed launcher validation response",
+		malformed: "Malformed launcher draft response",
 		onError: (response, body) => {
 			const errors = readLauncherValidationErrors(body);
-			if (response.status === 400 && errors.length > 0) return { errors };
+			if (response.status === 400 && errors.length > 0) return { errors, preview: null };
 			throw new Error(readErrorMessage(body) ?? "Couldn't validate the launch values. Try again.");
 		},
 	});
-	if (!Array.isArray(body.errors) || !body.errors.every(isLauncherValidationError)) {
-		throw new Error("Malformed launcher validation response");
+	if (
+		!Array.isArray(body.errors) ||
+		!body.errors.every(isLauncherValidationError) ||
+		(body.preview !== null && (!body.preview?.defaultModel || !Array.isArray(body.preview?.turns)))
+	) {
+		throw new Error("Malformed launcher draft response");
 	}
-	return body.errors;
+	return body;
 }
 
 type LauncherError = Extract<LauncherSubmitResult, { kind: "failure" | "validation_error" }>;
@@ -529,6 +521,11 @@ function parseLauncherErrorResponse(
 	};
 }
 
+// A successful mutation can include a warning about a failed follow-up step.
+function committedWarning(body: { error?: string | null }) {
+	return body.error ? { warning: body.error } : {};
+}
+
 async function submitLauncherMutation(
 	path: string,
 	method: "POST" | "PUT",
@@ -547,9 +544,15 @@ async function submitLauncherMutation(
 		onError: (response, error) => parseLauncherErrorResponse(response, fallback, error),
 	});
 	if (body.kind === "failure" || body.kind === "validation_error") return body;
-	if (body.futureExecution) return { kind: "scheduled", futureExecution: body.futureExecution };
+	if (body.futureExecution)
+		return { kind: "scheduled", futureExecution: body.futureExecution, ...committedWarning(body) };
 	if (update && body.process)
-		return { kind: "success", process: body.process, projects: body.projects ?? [] };
+		return {
+			kind: "success",
+			process: body.process,
+			projects: body.projects ?? [],
+			...committedWarning(body),
+		};
 	if (update && body.errors?.length)
 		return { kind: "validation_error", status, errors: body.errors };
 	return {
@@ -621,14 +624,32 @@ export async function launchLauncher(
 	);
 }
 
-export async function fetchProcessDetail(
-	instanceId: string,
-	beforeTurnRecordId?: string,
-): Promise<ProcessDetailData> {
+export async function fetchProcessDetail(instanceId: string): Promise<ProcessDetailData> {
 	return requestStatusJson(
-		`/api/processes/${encodeURIComponent(instanceId)}/ui-snapshot${beforeTurnRecordId ? `?beforeTurnRecordId=${encodeURIComponent(beforeTurnRecordId)}` : ""}`,
+		`/api/processes/${encodeURIComponent(instanceId)}/ui-snapshot`,
 		"Couldn't load this process",
 		"Malformed process UI snapshot response",
+	);
+}
+
+export function fetchProcessHistory(
+	instanceId: string,
+	beforeTurnRecordId: string,
+): Promise<ProcessHistoryPage> {
+	return requestStatusJson(
+		`/api/processes/${encodeURIComponent(instanceId)}/history?beforeTurnRecordId=${encodeURIComponent(beforeTurnRecordId)}`,
+		"Couldn't load earlier steps",
+		"Malformed process history response",
+	);
+}
+
+export function fetchProcessContextMap(
+	instanceId: string,
+): Promise<ProcessInstanceTreeResponseBody> {
+	return requestStatusJson(
+		`/api/processes/${encodeURIComponent(instanceId)}/context-map`,
+		"Couldn't load the context map",
+		"Malformed context map response",
 	);
 }
 
@@ -750,7 +771,17 @@ export async function fetchProcessRetryConfig(instanceId: string): Promise<Proce
 
 export type ProcessActionSubmitResult =
 	| { kind: "success"; warning?: string }
-	| { kind: "scheduled"; scheduledAction: ScheduledActionDetail | null };
+	| { kind: "scheduled"; scheduledAction: ScheduledActionDetail | null; warning?: string };
+
+function actionResult(body: ScheduledActionMutationResponseBody): ProcessActionSubmitResult {
+	if (body.kind === "scheduled" || body.scheduledAction)
+		return {
+			kind: "scheduled",
+			scheduledAction: body.scheduledAction ?? null,
+			...committedWarning(body),
+		};
+	return { kind: "success", ...committedWarning(body) };
+}
 
 export async function fetchProcessActionModelPreview(
 	instanceId: string,
@@ -785,10 +816,7 @@ export async function postProcessAction(
 		error: `Couldn't run "${formatDefinition(actionId)}"`,
 		malformed: "Malformed process action response",
 	});
-	if (body.kind === "scheduled" || body.scheduledAction) {
-		return { kind: "scheduled", scheduledAction: body.scheduledAction ?? null };
-	}
-	return { kind: "success", ...(body.error ? { warning: body.error } : {}) };
+	return actionResult(body);
 }
 
 export async function updateScheduledLaunch(
@@ -813,8 +841,8 @@ export async function updateScheduledAction(
 		nextTurnModelProfileId?: string | null;
 		schedule: ScheduleConfigInput;
 	},
-): Promise<void> {
-	await requestJson<ScheduledActionMutationResponseBody>({
+): Promise<ProcessActionSubmitResult> {
+	const body = await requestJson<ScheduledActionMutationResponseBody>({
 		path: `/api/future-executions/${encodeURIComponent(futureExecutionId)}/action`,
 		init: jsonRequestInit("PUT", {
 			input,
@@ -824,14 +852,19 @@ export async function updateScheduledAction(
 		error: "Couldn't update this scheduled action",
 		malformed: "Malformed scheduled action update response",
 	});
+	return actionResult(body);
 }
 
-export async function deleteFutureExecution(futureExecutionId: string): Promise<void> {
-	return requestMutation(
-		`/api/future-executions/${encodeURIComponent(futureExecutionId)}`,
-		"Couldn't cancel this scheduled item",
-		{ method: "DELETE" },
-	);
+export async function deleteFutureExecution(
+	futureExecutionId: string,
+): Promise<string | undefined> {
+	const body = await requestJson<{ ok: true; error?: string }>({
+		path: `/api/future-executions/${encodeURIComponent(futureExecutionId)}`,
+		error: "Couldn't cancel this scheduled item",
+		init: { method: "DELETE" },
+		malformed: "Malformed scheduled item cancellation response",
+	});
+	return body.error;
 }
 
 export async function previewCronExpression(expression: string): Promise<string> {

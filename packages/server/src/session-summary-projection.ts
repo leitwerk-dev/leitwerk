@@ -1,11 +1,10 @@
 import {
 	applyEventToCompactTurnSummary,
+	createTurnContinuationIndex,
 	emptyCompactTurnSummary,
 	extractFirstUserPromptOnBranch,
-	hasTurnContinuationProgress,
 	type PiSessionEntry,
 	type ReadonlyEntryTree,
-	resolveTurnContinuationUserPrompt,
 } from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "./db/repositories.js";
 import { projectPrimaryPathSummaryFromTree } from "./primary-path-snapshot.js";
@@ -31,7 +30,9 @@ export function createProjectedSessionSnapshotStore(
 			turnAnnotations: repos.turnAnnotations.listByInstance(instanceId),
 			tree: session.piTree,
 		});
-		const entries = session.piTree.entries as unknown as PiSessionEntry[];
+		const continuationIndex = createTurnContinuationIndex(
+			session.piTree.entries as unknown as PiSessionEntry[],
+		);
 		repos.turnSummaries.putSession(instanceId, {
 			signature: session.signature,
 			leafId: session.piTree.leafId,
@@ -52,15 +53,12 @@ export function createProjectedSessionSnapshotStore(
 			continuationByTurnRecordId: Object.fromEntries(
 				turnRecords
 					.filter((turn) => turn.turnType === "llm")
-					.map((turn) => [
-						turn.id,
-						{
-							hasProgress: hasTurnContinuationProgress(entries, turn, { endedAt: turn.endedAt }),
-							userPrompt: resolveTurnContinuationUserPrompt(entries, turn, {
-								endedAt: turn.endedAt,
-							}),
-						},
-					]),
+					.map((turn) => {
+						const { leafEntryId, userPrompt } = continuationIndex.resolve(turn, {
+							endedAt: turn.endedAt,
+						});
+						return [turn.id, { hasProgress: leafEntryId !== null, userPrompt }];
+					}),
 			),
 		});
 	}

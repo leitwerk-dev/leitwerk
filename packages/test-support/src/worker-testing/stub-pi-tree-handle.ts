@@ -896,7 +896,12 @@ export class StubPiTreeHandleFactory implements PiTreeHandleFactory {
 			),
 			loadedAgentsFiles: [],
 			loadedSkillFiles: [],
-			resolvedModel: { ...opts.expectedModel },
+			resolvedModel: {
+				providerId: opts.manifest.model.providerId,
+				modelId: opts.manifest.model.modelId,
+			},
+			open: () => this.createPrimaryTreeHandle(opts),
+			async dispose() {},
 			diagnostics: [],
 		};
 	}

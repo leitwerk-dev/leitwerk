@@ -194,7 +194,8 @@ nav a:focus-visible { outline-offset: -2px; }
   h1 { font-size: var(--type-title-sm); }
   .execution-facts { gap: var(--space-2xs) var(--space-sm); }
   .context-summary { padding: var(--space-xs) 10px; }
-  nav { padding-inline: var(--space-xs); gap: var(--space-sm); }
+  nav { padding-inline: var(--space-xs); gap: var(--space-xs); }
+  nav a { white-space: normal; text-align: center; }
   .inspector-scroll { padding: var(--space-sm) var(--space-xs); }
 }
 </style>

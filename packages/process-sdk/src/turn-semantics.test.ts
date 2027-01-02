@@ -9,7 +9,6 @@ import {
 	llmTurn,
 } from "./index.js";
 import {
-	assertValidLlmTurnDefinition,
 	isAutomaticTurnDefinition,
 	isExternalTurnDefinition,
 	isHumanTurnDefinition,
@@ -386,11 +385,5 @@ describe("turn semantics", () => {
 			expect.stringMatching(/'await_external_completion'.*transition 0.*non-empty kind/),
 			expect.stringMatching(/'await_external_completion'.*transition 0.*exactly one target/),
 		]);
-	});
-
-	it("assert helpers throw when validation fails", () => {
-		expect(() =>
-			assertValidLlmTurnDefinition("implement", makeLlmTurn({ turnEnd: { outcome: "done" } })),
-		).toThrow(/cannot declare both outcomes and turnEnd/);
 	});
 });

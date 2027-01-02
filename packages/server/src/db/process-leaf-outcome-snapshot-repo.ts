@@ -3,7 +3,7 @@ import {
 	type ProcessLeafOutcomeSnapshot,
 	type ProcessLeafOutcomeSnapshotStatus,
 } from "@leitwerk-dev/domain";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
 import { generateId, now } from "./repo-helpers.js";
@@ -71,14 +71,22 @@ export function createProcessLeafOutcomeSnapshotRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listByInstance(instanceId: string, window?: HistoryWindow): ProcessLeafOutcomeSnapshot[] {
+		listByInstance(
+			instanceId: string,
+			window?: HistoryWindow,
+			turnRecordIds?: string[],
+		): ProcessLeafOutcomeSnapshot[] {
+			const { turnRecordId, anchoredAt } = s.processLeafOutcomeSnapshots;
+			const time = historyWindow(anchoredAt, window);
 			return db
 				.select()
 				.from(s.processLeafOutcomeSnapshots)
 				.where(
 					and(
 						eq(s.processLeafOutcomeSnapshots.instanceId, instanceId),
-						historyWindow(s.processLeafOutcomeSnapshots.anchoredAt, window),
+						turnRecordIds
+							? or(inArray(turnRecordId, turnRecordIds), and(isNull(turnRecordId), time))
+							: time,
 					),
 				)
 				.orderBy(

@@ -33,10 +33,11 @@ import {
 	formatOperatorDecisionLabel,
 	getChronicleTurnPreview,
 } from "./chronicle-view-model.js";
+import { groupRetryChains } from "./retry-groups.js";
 
 export type ChronicleProjectedTurnRailItem = ChronicleTurnRailItem & {
 	anchorId: string;
-	retryLineageRootTurnRecordId?: string;
+	retry?: { index: number; total: number };
 };
 
 export interface ChronicleTerminalRailItem {
@@ -187,6 +188,7 @@ export interface ChronicleProjection {
 	turnRailItems: ChronicleProjectedTurnRailItem[];
 	terminalRailItem: ChronicleTerminalRailItem | null;
 	timelineItems: ChronicleTimelineItem[];
+	timelineGroups: ChronicleTimelineItem[][];
 	liveTail: ChronicleLiveTailItem | null;
 }
 
@@ -313,16 +315,10 @@ function isStandaloneChronicleOperatorInput(input: ChronicleInput): boolean {
 	return input.source === "app_steer" || input.source === "external_comment";
 }
 
-function hasRenderableLeafOutcomeForTurn(
-	turnRecordId: string,
-	leafOutcomeSnapshots: readonly ProcessLeafOutcomeSnapshot[],
-): boolean {
-	return leafOutcomeSnapshots.some(
-		(snapshot) =>
-			snapshot.turnRecordId === turnRecordId &&
-			snapshot.status === "ready" &&
-			((typeof snapshot.rendererId === "string" && snapshot.rendererId.trim() !== "") ||
-				hasDisplayableText(snapshot.fallbackMarkdown ?? "")),
+function hasRenderableLeafOutcome(snapshot: ProcessLeafOutcomeSnapshot) {
+	return (
+		snapshot.status === "ready" &&
+		(Boolean(snapshot.rendererId?.trim()) || hasDisplayableText(snapshot.fallbackMarkdown ?? ""))
 	);
 }
 
@@ -552,51 +548,25 @@ function buildLiveTail(input: {
 	};
 }
 
-function buildRetryLineageRootIndex(turnRecords: readonly TurnRecordView[]): Map<string, string> {
-	const durableById = new Map(turnRecords.map((turnRecord) => [turnRecord.id, turnRecord]));
-	const rootByTurnRecordId = new Map<string, string>();
-
-	const resolveRootTurnRecordId = (turnRecordId: string): string => {
-		const cached = rootByTurnRecordId.get(turnRecordId);
-		if (cached) {
-			return cached;
-		}
-		let currentTurnRecordId = turnRecordId;
-		const seenTurnRecordIds = new Set<string>();
-		while (!seenTurnRecordIds.has(currentTurnRecordId)) {
-			seenTurnRecordIds.add(currentTurnRecordId);
-			const currentTurnRecord = durableById.get(currentTurnRecordId);
-			const parentTurnRecordId = currentTurnRecord?.parentTurnRecordId ?? null;
-			if (!parentTurnRecordId) {
-				break;
-			}
-			currentTurnRecordId = parentTurnRecordId;
-		}
-		rootByTurnRecordId.set(turnRecordId, currentTurnRecordId);
-		return currentTurnRecordId;
-	};
-
-	for (const turnRecord of turnRecords) {
-		resolveRootTurnRecordId(turnRecord.id);
-	}
-
-	return rootByTurnRecordId;
-}
-
 function buildTurnRailItems(
 	turnRecords: readonly TurnRecordView[],
-	liveTail: ChronicleLiveTailItem | null,
+	groups: readonly ChronicleTimelineItem[][],
 ): ChronicleProjectedTurnRailItem[] {
-	const retryLineageRootByTurnRecordId = buildRetryLineageRootIndex(turnRecords);
-	return turnRecords.map((turnRecord) => ({
-		...buildChronicleTurnRailItem(turnRecord),
-		anchorId:
-			turnRecord.status === "in_progress" && liveTail
-				? liveTail.anchorId
-				: buildTurnAnchorId(turnRecord.id),
-		retryLineageRootTurnRecordId:
-			retryLineageRootByTurnRecordId.get(turnRecord.id) ?? turnRecord.id,
-	}));
+	const byId = new Map(turnRecords.map((turn) => [turn.id, turn]));
+	const items: ChronicleProjectedTurnRailItem[] = [];
+	for (const group of groups) {
+		for (const [index, item] of group.entries()) {
+			if (item.kind !== "turn_cluster" && item.kind !== "live_tail") continue;
+			const turn = byId.get(item.turnRecordId);
+			if (!turn) continue;
+			items.push({
+				...buildChronicleTurnRailItem(turn),
+				anchorId: item.anchorId,
+				...(group.length > 1 && { retry: { index: index + 1, total: group.length } }),
+			});
+		}
+	}
+	return items;
 }
 
 function buildTerminalRailItem(
@@ -661,14 +631,16 @@ export function buildChronicleProjection(
 	const completedTurnRecords = input.turnRecords.filter(
 		(turnRecord) => turnRecord.status === "completed",
 	);
+	const turnsWithResults = new Set(
+		input.leafOutcomeSnapshots
+			.filter(hasRenderableLeafOutcome)
+			.map((snapshot) => snapshot.turnRecordId),
+	);
 	const completedTurnClusters = completedTurnRecords.map((turnRecord) =>
 		buildTurnClusterItem({
 			turnRecord,
 			turnTracePreview: input.turnTracePreviewIndex?.[turnRecord.id],
-			hasRenderableLeafOutcome: hasRenderableLeafOutcomeForTurn(
-				turnRecord.id,
-				input.leafOutcomeSnapshots,
-			),
+			hasRenderableLeafOutcome: turnsWithResults.has(turnRecord.id),
 		}),
 	);
 	const operatorInputs = input.inputs
@@ -726,9 +698,22 @@ export function buildChronicleProjection(
 		});
 	}
 
+	// Group the complete chronology before removing notes and outcomes for the rail.
+	const timelineGroups = groupRetryChains(timelineItems, (item) =>
+		item.kind === "turn_cluster" || item.kind === "live_tail"
+			? {
+					id: item.turnRecordId,
+					turnId: item.turnId,
+					parentTurnRecordId: item.parentTurnRecordId,
+					failed: item.kind === "turn_cluster" && Boolean(item.failure),
+					iteration: item.iteration,
+				}
+			: null,
+	);
 	return {
 		promptItem,
-		turnRailItems: buildTurnRailItems(input.turnRecords, liveTail),
+		timelineGroups,
+		turnRailItems: buildTurnRailItems(input.turnRecords, timelineGroups),
 		terminalRailItem,
 		timelineItems,
 		liveTail,

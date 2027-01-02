@@ -13,6 +13,7 @@ import {
 	type ProcessLaunchPlan,
 	type ProcessModelSelectionServiceLike,
 } from "@leitwerk-dev/process-sdk";
+import type { LauncherModelConfigPreview } from "@leitwerk-dev/protocol";
 import type { ModelStatusCache } from "./model-providers/model-status-cache.js";
 import type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
 import { buildProcessActionNextTurnModelSummary } from "./process-action-next-turn-model.js";
@@ -80,8 +81,8 @@ export function createProcessModelSelection(
 				turnRecords: deps.turnRecords,
 				actionId,
 				actionInput,
-				allowHiddenTurnScopedAction: scheduledAction?.actionId === actionId,
-				requirePurePlan: true,
+				purpose: "preview",
+				actionSource: scheduledAction?.actionId === actionId ? "scheduled" : "ui",
 			});
 			if (!planned.ok) {
 				return {
@@ -93,7 +94,7 @@ export function createProcessModelSelection(
 				};
 			}
 
-			const turnId = planned.candidateSelectedTurnId;
+			const turnId = planned.candidateProcess.selectedTurnId;
 			if (!turnId) return { kind: "not_applicable", turnId: null, description: null };
 
 			const candidateTurnDef = deps.processActionRegistry.getTurnDefinition(
@@ -171,20 +172,18 @@ export function buildLauncherModelConfigSchemaForLauncher(
 	});
 }
 
-function projectLauncherPreview(
-	input: LauncherModelConfigDeps,
-	processId: string,
-	modelConfig: LaunchModelConfigInput,
-	plan?: ProcessLaunchPlan,
-) {
-	const preview = input.processModelPolicy.project({
-		kind: "launcher_preview",
-		plan,
-		processId,
-		modelConfig,
-		availability: input.modelStatusCache.snapshot(),
-	});
-	const context = plan ? input.scopedSettingsService?.forLaunch(plan) : undefined;
+/** A partial draft has model choices but no resolved repository context. @internal */
+export interface LauncherModelProjection {
+	preview: LauncherModelConfigPreview;
+	plan?: ProcessLaunchPlan;
+}
+
+/** @internal */
+export function presentLauncherModelPreview(
+	{ preview, plan }: LauncherModelProjection,
+	settings?: ScopedSettingsService,
+): LauncherModelConfigPreview {
+	const context = plan ? settings?.forLaunch(plan) : undefined;
 	return {
 		...preview,
 		...(context
@@ -201,7 +200,7 @@ export type LauncherModelConfigPreviewResult =
 	| {
 			readonly ok: true;
 			readonly launcher: NonNullable<ReturnType<typeof findUiLauncherById>>;
-			readonly preview: ReturnType<typeof projectLauncherPreview>;
+			readonly preview: LauncherModelConfigPreview;
 	  }
 	| {
 			readonly ok: false;
@@ -245,15 +244,18 @@ export async function buildLauncherModelConfigPreviewForLauncher(
 			modelConfig = prepared.modelConfig;
 		}
 	}
+	const plan = resolved?.ok ? resolved.launcher.launchPlan : undefined;
+	const preview = input.processModelPolicy.project({
+		kind: "launcher_preview",
+		plan,
+		processId: launcher.processId,
+		modelConfig,
+		availability: input.modelStatusCache.snapshot(),
+	});
 	return {
 		ok: true,
 		launcher,
-		preview: projectLauncherPreview(
-			input,
-			launcher.processId,
-			modelConfig,
-			resolved?.ok ? resolved.launcher.launchPlan : undefined,
-		),
+		preview: presentLauncherModelPreview({ preview, plan }, input.scopedSettingsService),
 	};
 }
 

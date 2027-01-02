@@ -32,6 +32,10 @@ Add `{ id, label, description, visibility: "ui", ui }` to the `launchers` array 
 
 `ui.readiness(input)` must be synchronous, read-only, and local: no network I/O, side effects, or credentials. Empty input requests an installation overview (`partial` means some selections work); concrete selections return `ready` or `blocked`. The gallery, launcher form, and server launch admission share this check; only `ready` launches proceed. Unexpected errors surface generic safe remediation with a correlation ID.
 
+### Number fields
+
+Declare `kind: "number"` to receive a finite number in the launcher resolver. Numeric strings are converted. An empty or whitespace-only field counts as omitted, so a required field rejects it. Zero is a supplied value. Both required and optional fields reject `null`.
+
 ### Boolean choices
 
 The `checkbox` and `turnsWhenChecked` fields are internal APIs. Their behavior can change between releases.

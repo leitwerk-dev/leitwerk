@@ -1,6 +1,5 @@
 import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import type { WorkerStartPayload } from "@leitwerk-dev/worker-protocol";
-import { isLlmWorkerStartPayload } from "../worker-start-payload.js";
 import type { WorkerRuntimeConfig } from "./adapters.js";
 
 const DEFAULT_HEARTBEAT_MS = 30_000;
@@ -24,9 +23,7 @@ export function resolveWorkerRuntimeSettings(
 	config: WorkerRuntimeConfig,
 	payload: WorkerStartPayload,
 ): WorkerRuntimeSettings {
-	const workers =
-		payload.workerRuntimeSettings ??
-		(isLlmWorkerStartPayload(payload) ? payload.configSnapshot.workers : null);
+	const workers = payload.workerRuntimeSettings;
 	return {
 		heartbeatIntervalMs:
 			config.heartbeatIntervalMs ?? duration(workers?.heartbeat_interval, DEFAULT_HEARTBEAT_MS),

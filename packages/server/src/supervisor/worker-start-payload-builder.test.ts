@@ -4,62 +4,7 @@ import { getDefaultConfig } from "../config/config-loader.js";
 import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
 import { createDefaultTestProcessGraphRegistry } from "../test-helpers/process-fixtures.js";
 import { createSelectedTurnStart } from "../test-helpers/unit-deps.js";
-import {
-	buildWorkerConfigSnapshot,
-	createWorkerStartPayloadBuilder,
-} from "./worker-start-payload-builder.js";
-
-describe("buildWorkerConfigSnapshot", () => {
-	it("sends only worker-used config sections", () => {
-		const config = getDefaultConfig();
-		config.default_skills = ["shared-guidance"];
-		config.auth = {
-			enabled: true,
-			session: { cookie_name: "orch", ttl: "1h" },
-			providers: [
-				{
-					id: "identity",
-					kind: "oidc",
-					issuer: "https://identity.example.test",
-					client_id: "client",
-					client_secret: "secret",
-				},
-			],
-			allowlist: ["alice"],
-		};
-		config.workers.runner = "kubernetes";
-		config.worker_runtime_profiles = {
-			generic: { image: "worker:latest" },
-		};
-		config.process_configs = {
-			with_pi: {
-				default_skills: ["review-guidance"],
-				default_model_profile: "generic",
-				worker_runtime_profile: "generic",
-				storage_size: "128Mi",
-				turn_configs: { implement: { model_profile: "generic" } },
-				pi: { append_system_prompt_template: "Extra" },
-			},
-			without_pi: { turn_configs: {}, worker_runtime_profile: "generic" },
-		};
-
-		const snapshot = buildWorkerConfigSnapshot(config);
-
-		expect(snapshot).toStrictEqual({
-			workers: {
-				heartbeat_interval: config.workers.heartbeat_interval,
-				turn_max_duration: config.workers.turn_max_duration,
-				turn_inactivity_timeout: config.workers.turn_inactivity_timeout,
-				turn_abort_grace_period: config.workers.turn_abort_grace_period,
-			},
-			pi: config.pi,
-			process_configs: {
-				with_pi: { pi: { append_system_prompt_template: "Extra" } },
-				without_pi: {},
-			},
-		});
-	});
-});
+import { createWorkerStartPayloadBuilder } from "./worker-start-payload-builder.js";
 
 describe("worker.start runtime settings", () => {
 	it("sends the configured settings to automatic workers", () => {
@@ -87,7 +32,7 @@ describe("worker.start runtime settings", () => {
 			workerId: "wkr_automatic_settings",
 			state: "bootstrapping",
 		});
-		const processGraphs = createDefaultTestProcessGraphRegistry();
+		const processGraphs = new Map(createDefaultTestProcessGraphRegistry());
 		const graph = processGraphs.get(process.processId);
 		if (!graph) throw new Error("Missing fixture graph");
 		processGraphs.set(process.processId, { ...graph, runtime: { docker: true } });
@@ -214,8 +159,55 @@ describe("worker.start Pi resource-bundle delivery", () => {
 				resolveResourceBundle,
 			});
 		}
-		return { bundle, deps, process, makeBuilder };
+		return { bundle, config, deps, process, makeBuilder };
 	}
+
+	it("keeps the prepared model and settings while projecting only current worker inputs", () => {
+		const { config, process, makeBuilder } = setup();
+		const builder = makeBuilder();
+		config.workers.runner = "local";
+		config.pi.agent_dir = "/managed/agent";
+		config.pi.system_prompt_template = "Global";
+		config.workers.turn_max_duration = "8h";
+		config.pi.retry.max_retries = 7;
+		Object.assign(config.pi.model_profiles[0], {
+			thinking_level: "high",
+			extra: "private-profile",
+		});
+		Object.assign(config.pi, { extra: "private-pi" });
+		config.process_configs = {
+			[process.processId]: {
+				turn_configs: {},
+				pi: Object.assign(
+					{ system_prompt_template: "Selected", append_system_prompt_template: "Append" },
+					{ extra: "private-process" },
+				),
+			},
+			other: { turn_configs: {}, pi: { system_prompt_template: "private-other" } },
+		};
+		const payload = builder.buildStartMessage(process.id, "wkr_bundle")?.payload;
+		expect(payload).toMatchObject({
+			workerPiConfig: {
+				agentDir: "/managed/agent",
+				defaultSystemPromptTemplate: "Global",
+				systemPromptTemplate: "Selected",
+				appendSystemPromptTemplate: "Append",
+			},
+			turnStart: { state: { start: { model: { thinkingLevel: "off" }, piSettings: {} } } },
+			workerRuntimeSettings: { turn_max_duration: "8h" },
+		});
+		expect(JSON.stringify(payload)).not.toMatch(
+			/private-|model_profiles|max_retries|configSnapshot/,
+		);
+	});
+
+	it("rejects a profile that was repointed before dispatch", () => {
+		const { config, process, makeBuilder } = setup();
+		config.pi.model_profiles[0].model_id = "different";
+		expect(() => makeBuilder().buildStartMessage(process.id, "wkr_bundle")).toThrow(
+			"configured provider and model",
+		);
+	});
 
 	it("delivers the canonical archive only through the authenticated worker.start payload", () => {
 		const { bundle, deps, process, makeBuilder } = setup();

@@ -1,10 +1,6 @@
 import {
 	asUnknownRecord as asRecord,
-	CONTINUE_PROMPT_METADATA_KEY,
-	DEFAULT_CONTINUE_PROMPT,
 	formatProcessIdentifier as formatDefinition,
-	inferTerminalRecordingFailedTurnRecoveryContext,
-	normalizeContinuePrompt,
 	type ProcessEvent,
 	type ProcessInput,
 	type ProcessInstance,
@@ -12,22 +8,17 @@ import {
 	type ProcessTurnAnnotation,
 	type ProcessTurnRecord,
 	parseProcessStateJsonLenient,
-	readFailedTurnRecoveryContext,
 	trimString as stringValue,
 	trimToNull as stringValueOrNull,
 	type TurnStartRecord,
-	type WorkerLease,
 } from "@leitwerk-dev/domain";
 import { parseStructuralProcessState } from "@leitwerk-dev/process-sdk";
 import {
 	buildActiveTimelineTurnSummary,
-	buildUsageSnapshotsByTurnRecordId,
 	type CompactActiveTurnSnapshot,
-	type CompactTurnSummary,
 	type CurrentProcessErrorSummary,
 	type CurrentTurnRecoverySummary,
 	emptyCompactTurnSummary,
-	extractFirstUserPromptOnBranch,
 	extractInitialPromptFromParamsJson,
 	hasTurnContinuationProgress,
 	mergeUsageSnapshots,
@@ -36,34 +27,26 @@ import {
 	type ProcessDetailUiSnapshotResponseBody,
 	type ProcessExternalTriggerSignal,
 	type ProcessExternalTriggerSummary,
-	type ProcessSelectedTurnSummary,
 	type ProcessTimelineInputSummary,
-	type ProcessTimelineSnapshot,
 	type ProcessTimelineTurnSummary,
 	type ProcessUiSnapshotProcess,
 	type ProcessUsageEstimateSnapshot,
-	type ReadonlyEntryTree,
 	resolveTurnContinuationUserPrompt,
 	type TurnTracePreview,
 	type TurnTraceSnapshot,
 	timelinePresentationForTurnType,
 } from "@leitwerk-dev/protocol";
-import type { SessionSummary } from "./db/turn-summary-repo.js";
+import type { ProcessHistoryPage } from "@leitwerk-dev/protocol/http-contracts";
 import { normalizeExternalObservation } from "./external-source-reporting.js";
 import { getScheduledActionDetailForProcess } from "./future-execution-presenter.js";
 import { physicalWorkerStarts } from "./physical-worker-starts.js";
-import type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
 import { listVisibleActionsForProcess } from "./process-action-presenter.js";
 import { pendingTurnWait } from "./process-engine/turn-wait-state.js";
-import { resolveCurrentExecutionTurnRecordId } from "./process-execution.js";
 import { buildProcessFlowViewForProcess, getProcessGraph } from "./process-graph.js";
 import { presentProcessInstanceTree } from "./process-instance-tree-presenter.js";
 import { getProcessDisplayName } from "./process-operator-attention.js";
 import { presentProcessTurnNavigation } from "./process-turn-navigation.js";
-import {
-	buildTurnTracePreviewFromCompactSummary,
-	buildTurnTracePreviewsFromSession,
-} from "./process-turn-trace.js";
+import { buildTurnTracePreviewFromCompactSummary } from "./process-turn-trace.js";
 import {
 	buildProcessLaunchConfigurationView,
 	buildProcessRunDetailsView,
@@ -74,6 +57,7 @@ import {
 import { presentSessionTransferOperation } from "./session-transfer-service.js";
 import { buildStartupEvidence, presentProcessStartupSummary } from "./startup-evidence.js";
 import { normalizeTurnProgressLinks, normalizeTurnProgressReport } from "./turn-progress.js";
+import { failedTurnRecovery, matchesAcceptedAttempt } from "./turn-recovery.js";
 
 export function projectProcessForUiSnapshot(process: ProcessInstance): ProcessUiSnapshotProcess {
 	return {
@@ -282,6 +266,10 @@ export function presentProcessTimelineTurns(input: {
 	/** @internal */
 	currentExecutionTurnRecordId?: string | null;
 	/** @internal */
+	historyOnly?: boolean;
+	/** @internal */
+	pendingRetryTurnRecordId?: string | null;
+	/** @internal */
 	turnRecords: readonly ProcessTurnRecord[];
 	/** @internal */
 	turnAnnotations: readonly ProcessTurnAnnotation[];
@@ -320,9 +308,8 @@ export function presentProcessTimelineTurns(input: {
 		!input.activeTurn &&
 		!hasRunningTurn &&
 		input.process.lifecycleStatus === "active" &&
-		input.currentExecutionTurnRecordId == null &&
-		typeof input.process.metadata?.retryFromTurnRecordId === "string"
-			? input.process.metadata.retryFromTurnRecordId
+		input.currentExecutionTurnRecordId == null
+			? input.pendingRetryTurnRecordId
 			: null;
 
 	for (const durableTurnRecord of sortedTurnRecords) {
@@ -348,6 +335,7 @@ export function presentProcessTimelineTurns(input: {
 			...progressByTurnRecordId.get(turnRecord.id),
 		};
 		if (turnRecord.status === "running") {
+			if (input.historyOnly) continue;
 			turns.push({
 				...common,
 				turnId: turnRecord.turnId,
@@ -437,6 +425,7 @@ export function presentProcessTimelineTurns(input: {
 		});
 	}
 
+	if (input.historyOnly) return turns;
 	if (
 		input.activeTurn &&
 		!turns.some((turnRecord) => turnRecord.id === input.activeTurn?.turnRecordId)
@@ -660,7 +649,7 @@ export function buildCurrentTurnRecovery(input: {
 	/** @internal */
 	turnStarts: {
 		/** @internal */
-		getById(id: string): import("@leitwerk-dev/domain").TurnStartRecord | null;
+		getById(id: string): TurnStartRecord | null;
 	};
 	/** @internal */
 	turnRecords: readonly ProcessTurnRecord[];
@@ -679,51 +668,41 @@ export function buildCurrentTurnRecovery(input: {
 	if (input.process.lifecycleStatus !== "error") {
 		return null;
 	}
-	const failedTurnRecordId = resolveCurrentExecutionTurnRecordId(input.process, input.turnStarts);
-	if (!failedTurnRecordId) {
-		return null;
-	}
+	const acceptedStart =
+		input.process.currentExecution && input.turnStarts.getById(input.process.currentExecution.id);
+	if (acceptedStart?.state.kind !== "accepted") return null;
+	const failedTurnRecordId = acceptedStart.state.turnRecordId;
 	const failedTurnRecord = input.turnRecords.find(
 		(turnRecord) => turnRecord.id === failedTurnRecordId,
 	);
 	if (
 		!failedTurnRecord ||
 		failedTurnRecord.status !== "failed" ||
-		failedTurnRecord.turnId !== input.process.selectedTurnId
+		failedTurnRecord.turnId !== input.process.selectedTurnId ||
+		!matchesAcceptedAttempt(acceptedStart, failedTurnRecord)
 	) {
 		return null;
 	}
-	const recoveryContext =
-		readFailedTurnRecoveryContext(input.process.metadata, failedTurnRecord.id) ??
-		inferTerminalRecordingFailedTurnRecoveryContext(failedTurnRecord);
+	const recovery = failedTurnRecovery(input.process.metadata, failedTurnRecord);
 	const continuationBounds = { endedAt: failedTurnRecord.endedAt };
 	const canContinue =
-		failedTurnRecord.turnType === "llm" &&
-		recoveryContext !== null &&
+		recovery.eligible &&
 		(input.continuation?.hasProgress ??
 			hasTurnContinuationProgress(input.piEntries, failedTurnRecord, continuationBounds));
 	const rawErrorSummary = stringValueOrNull(failedTurnRecord.errorSummary);
 	const presentation = formatProcessErrorPresentation(rawErrorSummary, failedTurnRecord.errorClass);
-	const acceptedStart =
-		input.process.currentExecution?.kind === "worker_start"
-			? input.turnStarts.getById(input.process.currentExecution.id)
-			: null;
 	const acceptedLlmStart =
-		acceptedStart?.state.kind === "accepted" && acceptedStart.state.start.kind === "llm"
-			? acceptedStart.state.start
-			: null;
+		acceptedStart.state.start.kind === "llm" ? acceptedStart.state.start : null;
 	return {
 		turnRecordId: failedTurnRecord.id,
 		title: input.selectedTurnDescription ?? formatDefinition(failedTurnRecord.turnId),
 		summary: presentation.summary,
 		guidance: presentation.guidance,
 		technicalDetail: presentation.technicalDetail,
-		defaultContinuePrompt:
+		defaultContinuePrompt: recovery.defaultPrompt(
 			input.continuation?.userPrompt ??
-			resolveTurnContinuationUserPrompt(input.piEntries, failedTurnRecord, continuationBounds) ??
-			normalizeContinuePrompt(input.process.metadata?.[CONTINUE_PROMPT_METADATA_KEY]) ??
-			recoveryContext?.suggestedContinuePrompt ??
-			DEFAULT_CONTINUE_PROMPT,
+				resolveTurnContinuationUserPrompt(input.piEntries, failedTurnRecord, continuationBounds),
+		),
 		canContinue,
 		supportsModelOverride: failedTurnRecord.turnType === "llm",
 		defaultModelProfileId: acceptedLlmStart?.model.profileId ?? failedTurnRecord.modelProfileId,
@@ -837,165 +816,6 @@ export function buildUsageEstimate(input: {
 }
 
 /** @internal */
-export function buildProcessUiSnapshotProjections(input: {
-	/** @internal */
-	process: ProcessInstance;
-	/** @internal */
-	turnStarts?: {
-		/** @internal */
-		getById(id: string): TurnStartRecord | null;
-	};
-	/** @internal */
-	startupTurnStarts?: readonly TurnStartRecord[];
-	/** @internal */
-	workerLeases?: readonly WorkerLease[];
-	/** @internal */
-	startupObservations?: readonly import("@leitwerk-dev/domain").StartupObservation[];
-	/** @internal */
-	turnRecords: readonly ProcessTurnRecord[];
-	/** @internal */
-	turnAnnotations: readonly ProcessTurnAnnotation[];
-	/** @internal */
-	events: readonly ProcessEvent[];
-	/** @internal */
-	inputs: readonly ProcessInput[];
-	/** @internal */
-	selectedTurn: ProcessSelectedTurnSummary | null;
-	/** @internal */
-	primaryPathSnapshot: PrimaryPathUiSnapshot;
-	/** @internal */
-	sessionTree?: ReadonlyPiSessionTree;
-	/** @internal */
-	sessionSummary?: SessionSummary | null;
-	/** @internal */
-	eventSummariesByTurnRecordId?: Record<string, CompactTurnSummary>;
-	/** @internal */
-	eventUsageByTurnRecordId?: Record<string, TurnTraceSnapshot["usage"]>;
-	/** @internal */
-	activeModelProfileId?: string | null;
-}) {
-	const tracePreviewsByTurnRecordId = {
-		...(input.sessionSummary?.tracePreviewsByTurnRecordId ??
-			(input.sessionTree
-				? buildTurnTracePreviewsFromSession({
-						tree: input.sessionTree,
-						turnRecords: input.turnRecords,
-						events: input.events,
-					})
-				: {})),
-	};
-	for (const turn of input.turnRecords) {
-		const turnRecordId = turn.id;
-		const summary = input.eventSummariesByTurnRecordId?.[turnRecordId];
-		if (turn.status === "running" || !summary || tracePreviewsByTurnRecordId[turnRecordId])
-			continue;
-		tracePreviewsByTurnRecordId[turnRecordId] = buildTurnTracePreviewFromCompactSummary(
-			turnRecordId,
-			summary,
-		);
-	}
-	const currentLeafEntryId =
-		input.primaryPathSnapshot.currentLeaf?.entryId ??
-		input.primaryPathSnapshot.semanticEntryRefs.currentPrimaryPathLeaf?.entryId ??
-		null;
-	const prompt = {
-		...(input.sessionSummary?.prompt ??
-			(input.sessionTree
-				? extractFirstUserPromptOnBranch(
-						input.sessionTree as unknown as ReadonlyEntryTree<PiSessionEntry>,
-						currentLeafEntryId,
-					)
-				: { text: null, createdAt: null })),
-	};
-	prompt.text ??= extractInitialPromptFromParamsJson(input.process.paramsJson);
-	const activeTurn = input.primaryPathSnapshot.turnState.activeTurn;
-	const currentExecutionTurnRecordId = resolveCurrentExecutionTurnRecordId(
-		input.process,
-		input.turnStarts ?? { getById: () => null },
-	);
-	const recovery = buildCurrentTurnRecovery({
-		process: input.process,
-		turnRecords: input.turnRecords,
-		selectedTurnDescription: input.selectedTurn?.description ?? null,
-		piEntries: (input.sessionTree?.entries ?? []) as unknown as PiSessionEntry[],
-		continuation:
-			input.sessionSummary?.continuationByTurnRecordId[currentExecutionTurnRecordId ?? ""],
-		turnStarts: input.turnStarts ?? { getById: () => null },
-	});
-	const startup = presentProcessStartupSummary(
-		buildStartupEvidence({
-			events: input.events,
-			process: input.process,
-			turnStarts: input.startupTurnStarts ?? [],
-			leases: input.workerLeases ?? [],
-			turnRecords: input.turnRecords,
-		}),
-	);
-	startup.workerStarts = physicalWorkerStarts({
-		leases: input.workerLeases ?? [],
-		turnStarts: input.startupTurnStarts ?? [],
-		turnRecords: input.turnRecords,
-		observations: input.startupObservations ?? [],
-	});
-	return {
-		/** @internal */
-		process: projectProcessForUiSnapshot(input.process),
-		/** @internal */
-		primaryPath: input.primaryPathSnapshot,
-		/** @internal */
-		timeline: {
-			/** @internal */
-			prompt,
-			/** @internal */
-			turns: presentProcessTimelineTurns({
-				process: input.process,
-				turnRecords: input.turnRecords,
-				turnAnnotations: input.turnAnnotations,
-				events: input.events,
-				activeTurn,
-				currentExecutionTurnRecordId,
-				selectedTurnType: input.selectedTurn?.kind ?? null,
-				activeModelProfileId: input.activeModelProfileId,
-			}),
-			/** @internal */
-			tracePreviewsByTurnRecordId,
-			/** @internal */
-			inputs: input.inputs.map(buildTimelineInputSummary),
-			/** @internal */
-			externalTriggerSignals: buildExternalTriggerSignals({
-				externalTriggers: input.selectedTurn?.externalTriggers ?? [],
-				events: input.events,
-				isWaitingForSelectedTurn:
-					input.process.lifecycleStatus === "waiting" &&
-					(input.selectedTurn?.turnId ?? null) === (input.process.selectedTurnId ?? null),
-			}),
-		} satisfies ProcessTimelineSnapshot,
-		/** @internal */
-		recovery,
-		/** @internal */
-		startup,
-		/** @internal */
-		startupRecovery: startup.recovery,
-		/** @internal */
-		processError: buildCurrentProcessError({
-			process: input.process,
-			events: input.events,
-			selectedTurnDescription: input.selectedTurn?.description ?? null,
-			currentTurnRecovery: recovery,
-		}),
-		/** @internal */
-		usageEstimate: buildUsageEstimate({
-			turnRecords: input.turnRecords,
-			activeTurn,
-			currentTurnRecordId: activeTurn?.turnRecordId ?? currentExecutionTurnRecordId,
-			usageByTurnRecordId:
-				input.eventUsageByTurnRecordId ?? buildUsageSnapshotsByTurnRecordId(input.events),
-			tracePreviewsByTurnRecordId,
-		}),
-	};
-}
-
-/** @internal */
 export type ProcessDetailMetadataDeps = Pick<
 	RouteDeps,
 	| "processes"
@@ -1056,80 +876,218 @@ type ProcessUiSnapshotDeps = ProcessDetailMetadataDeps &
 		| "externalSourceService"
 	>;
 
-function includeRecord<T extends { id: string }>(
-	records: T[],
-	id: string | null | undefined,
-	repo: { getById(id: string): T | null },
-): void {
-	if (!id || records.some((record) => record.id === id)) return;
-	const record = repo.getById(id);
-	if (record) records.push(record);
+const PAGE_SIZE = 40;
+
+function readPage(deps: ProcessUiSnapshotDeps, instanceId: string, beforeTurnRecordId?: string) {
+	const process = deps.processes.getById(instanceId);
+	if (!process) return null;
+	const before = beforeTurnRecordId ? deps.turnRecords.getById(beforeTurnRecordId) : null;
+	if (beforeTurnRecordId && before?.instanceId !== instanceId) return null;
+	const rows = deps.turnRecords.listPage(instanceId, before ?? undefined, PAGE_SIZE + 1);
+	const hasMore = rows.length > PAGE_SIZE;
+	const turnRecords = hasMore ? rows.slice(1) : rows;
+	const turnRecordIds = turnRecords.map((turn) => turn.id);
+	const window = {
+		since: hasMore ? turnRecords[0]?.startedAt : undefined,
+		before: before?.startedAt,
+	};
+	const session = deps.turnSummaries.getSession(instanceId);
+	const summaries = deps.turnSummaries.listByInstance(instanceId, turnRecordIds);
+	const tracePreviewsByTurnRecordId: Record<string, TurnTracePreview> = {};
+	for (const { id, status } of turnRecords) {
+		const preview = session?.tracePreviewsByTurnRecordId[id];
+		if (preview) tracePreviewsByTurnRecordId[id] = preview;
+		else if (status !== "running" && summaries[id]) {
+			tracePreviewsByTurnRecordId[id] = buildTurnTracePreviewFromCompactSummary(id, summaries[id]);
+		}
+	}
+	return {
+		process,
+		window,
+		session,
+		summaries,
+		turnRecords,
+		turnRecordIds,
+		events: deps.events.listUiSnapshotEvents(instanceId, turnRecordIds),
+		turnAnnotations: deps.turnAnnotations.listForTimeline(instanceId, turnRecordIds),
+		history: { beforeTurnRecordId: hasMore ? turnRecords[0].id : null },
+		tracePreviewsByTurnRecordId,
+	};
+}
+
+type SnapshotPage = NonNullable<ReturnType<typeof readPage>>;
+
+function presentPage(
+	deps: ProcessUiSnapshotDeps,
+	data: SnapshotPage,
+	current?: {
+		activeTurn: CompactActiveTurnSnapshot | null;
+		currentStart: TurnStartRecord | null;
+		currentTurnRecordId: string | null;
+		metadata: ReturnType<typeof buildProcessDetailMetadataFields>;
+	},
+) {
+	const { process, turnRecords, turnRecordIds, turnAnnotations, events, window } = data;
+	const instanceId = process.id;
+	const start = current?.currentStart;
+	const turns = presentProcessTimelineTurns({
+		process,
+		turnRecords,
+		turnAnnotations,
+		events,
+		historyOnly: !current,
+		activeTurn: current?.activeTurn ?? null,
+		currentExecutionTurnRecordId: current?.currentTurnRecordId,
+		pendingRetryTurnRecordId:
+			start?.state.kind === "starting" && !start.continuation ? start.recoveryTurnRecordId : null,
+		selectedTurnType: current?.metadata.selectedTurn?.kind ?? null,
+		activeModelProfileId:
+			current?.metadata.modelConfiguration.effectiveSelectedTurn?.modelProfileId ?? null,
+	});
+	const graph = getProcessGraph(deps.processGraphs, process.processId);
+	const mappedIds = turnRecords.filter((turn) => turn.iteration).map((turn) => turn.id);
+	if (
+		current?.activeTurn &&
+		start?.iteration &&
+		!mappedIds.includes(current.activeTurn.turnRecordId)
+	)
+		mappedIds.push(current.activeTurn.turnRecordId);
+	const { selectedTurnId, lifecycleStatus } = process;
+	const navigation = presentProcessTurnNavigation({
+		graph,
+		turns,
+		selectedTurnId,
+		lifecycleStatus,
+		iterations: mappedIds.length
+			? deps.mappedRuns?.listTimelineIterations(instanceId, mappedIds)
+			: undefined,
+		nextIteration:
+			current &&
+			lifecycleStatus === "active" &&
+			selectedTurnId &&
+			graph.turns.get(selectedTurnId)?.repetition
+				? deps.mappedRuns?.nextTimelineIteration(instanceId, selectedTurnId)
+				: null,
+	});
+	const requestIds = current?.currentTurnRecordId
+		? [...turnRecordIds, current.currentTurnRecordId]
+		: turnRecordIds;
+	const page: ProcessHistoryPage = {
+		process: { id: instanceId, planRevision: process.planRevision },
+		session: { signature: data.session?.signature ?? null },
+		primaryPath: { throughEventSequence: deps.events.latestSequence(instanceId) },
+		timeline: {
+			turns: navigation.turns,
+			history: data.history,
+			tracePreviewsByTurnRecordId: data.tracePreviewsByTurnRecordId,
+			inputs: deps.inputs.listByInstance(instanceId, window).map(buildTimelineInputSummary),
+		},
+		leafOutcomeSnapshots: deps.leafOutcomeSnapshots.listByInstance(
+			instanceId,
+			window,
+			turnRecordIds,
+		),
+		questionRequests: deps.questionRequests.listByInstance(instanceId, requestIds),
+		toolApprovalRequests: deps.toolApprovalRequests.listByInstance(instanceId, requestIds),
+	};
+	return { page, plannedNextTurn: navigation.plannedNextTurn };
+}
+
+function readStartup(deps: ProcessUiSnapshotDeps, data: SnapshotPage) {
+	const { process, turnRecords, events, window } = data;
+	const instanceId = process.id;
+	function include<T extends { id: string; instanceId: string }>(
+		records: T[],
+		id: string | null | undefined,
+		repo: { getById(id: string): T | null },
+	) {
+		if (!id) return null;
+		const present = records.find((record) => record.id === id);
+		if (present) return present;
+		const record = repo.getById(id);
+		if (record?.instanceId !== instanceId) return null;
+		records.push(record);
+		return record;
+	}
+	// The initial attempts end at first acceptance, independent of which turns are visible.
+	const turnStarts = deps.turnStarts.listStartup(instanceId);
+	const currentStart = include(turnStarts, process.currentExecution?.id, deps.turnStarts);
+	const leases = deps.leases.listByInstance(
+		instanceId,
+		window,
+		turnStarts.map((start) => start.id),
+	);
+	const workerLease = deps.leases.getByInstance(instanceId);
+	if (workerLease && !leases.some((lease) => lease.id === workerLease.id)) leases.push(workerLease);
+	for (const { state } of turnStarts) {
+		if (state.kind === "accepted") include(leases, state.acceptedWorkerLeaseId, deps.leases);
+		if (state.kind === "bootstrap_failed") include(leases, state.failedWorkerLeaseId, deps.leases);
+	}
+	for (const turn of turnRecords) include(leases, turn.acceptedWorkerLeaseId, deps.leases);
+	leases.sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
+	for (const lease of leases) include(turnStarts, lease.turnStartRecordId, deps.turnStarts);
+	const evidenceTurns = [...turnRecords];
+	for (const { state } of turnStarts) {
+		if (state.kind === "accepted") include(evidenceTurns, state.turnRecordId, deps.turnRecords);
+	}
+	const evidence = { turnStarts, leases, turnRecords: evidenceTurns };
+	const startup = presentProcessStartupSummary(
+		buildStartupEvidence({ ...evidence, events, process }),
+	);
+	startup.workerStarts = physicalWorkerStarts({
+		...evidence,
+		observations: leases.flatMap((lease) => deps.startupObservations?.listByLease(lease.id) ?? []),
+	});
+	return { startup, workerLease, leases, currentStart, evidenceTurns };
 }
 
 export class ProcessUiSnapshotAssembler {
 	constructor(private readonly deps: ProcessUiSnapshotDeps) {}
 
+	history(instanceId: string, beforeTurnRecordId: string): ProcessHistoryPage | null {
+		const data = readPage(this.deps, instanceId, beforeTurnRecordId);
+		return data ? presentPage(this.deps, data).page : null;
+	}
+
 	async assemble(
 		instanceId: string,
 		beforeTurnRecordId?: string,
 	): Promise<ProcessDetailUiSnapshotResponseBody | null> {
-		const process = this.deps.processes.getById(instanceId);
-		if (!process) {
-			return null;
-		}
-		// Capture every synchronous durable read before yielding so one response cannot
-		// combine process/turn state from opposite sides of a concurrent mutation.
+		// Read all durable state before yielding, including the page's event watermark.
+		const data = readPage(this.deps, instanceId, beforeTurnRecordId);
+		if (!data) return null;
+		const { process, turnRecords, turnRecordIds, events, session, summaries } = data;
 		const projects = this.deps.projects.listByInstance(instanceId);
-		const before = beforeTurnRecordId ? this.deps.turnRecords.getById(beforeTurnRecordId) : null;
-		if (beforeTurnRecordId && before?.instanceId !== instanceId) return null;
-		const page = this.deps.turnRecords.listPage(instanceId, before ?? undefined, 41);
-		const hasMore = page.length > 40;
-		const turnRecords = hasMore ? page.slice(1) : page;
-		const turnRecordIds = turnRecords.map((turn) => turn.id);
-		const window = {
-			since: hasMore ? turnRecords[0]?.startedAt : undefined,
-			until: before?.startedAt,
-		};
-		const mapped = {
-			runs: this.deps.mappedRuns?.listByInstance(instanceId) ?? [],
-			items: this.deps.mappedRuns?.listItemsByInstance(instanceId) ?? [],
-		};
-		const events = this.deps.events.listUiSnapshotEvents(instanceId, turnRecordIds);
-		const turnAnnotations = this.deps.turnAnnotations.listForTimeline(instanceId, window);
-		const inputs = this.deps.inputs.listByInstance(instanceId);
-		const leafOutcomeSnapshots = this.deps.leafOutcomeSnapshots.listByInstance(instanceId, window);
-		const questionRequests = this.deps.questionRequests.listByInstance(instanceId);
-		const toolApprovalRequests = this.deps.toolApprovalRequests.listByInstance(instanceId);
-		const workerLeases = this.deps.leases.listByInstance(instanceId, window);
-		const workerLease = this.deps.leases.getByInstance(instanceId);
-		if (workerLease && !workerLeases.some((lease) => lease.id === workerLease.id)) {
-			workerLeases.push(workerLease);
-		}
-		const startupTurnStarts = this.deps.turnStarts.listByInstance(instanceId, window);
-		// A worker starts before its accepted turn. Keep boundary records even when
-		// their timestamps precede the oldest turn on this page.
-		for (const turn of turnRecords) {
-			includeRecord(startupTurnStarts, turn.turnStartRecordId, this.deps.turnStarts);
-			includeRecord(workerLeases, turn.acceptedWorkerLeaseId, this.deps.leases);
-		}
 		const metadata = buildProcessDetailMetadataFields(this.deps, process, projects);
-		const session = this.deps.turnSummaries.getSession(instanceId);
-		const summaries = this.deps.turnSummaries.listByInstance(instanceId, turnRecordIds);
-		const currentTurnRecordId = resolveCurrentExecutionTurnRecordId(process, this.deps.turnStarts);
-		const activeRecord = turnRecords.find(
+		const { startup, workerLease, leases, currentStart, evidenceTurns } = readStartup(
+			this.deps,
+			data,
+		);
+		const currentTurnRecordId =
+			currentStart?.state.kind === "accepted" ? currentStart.state.turnRecordId : null;
+		const activeRecord = evidenceTurns.find(
 			(turn) => turn.id === currentTurnRecordId && turn.status === "running",
 		);
+		const activeSummary = activeRecord
+			? (summaries[activeRecord.id] ?? this.deps.turnSummaries.get(activeRecord.id))
+			: null;
 		const activeTurn = activeRecord
 			? {
-					...(summaries[activeRecord.id] ?? emptyCompactTurnSummary()),
+					...(activeSummary ?? emptyCompactTurnSummary()),
 					turnRecordId: activeRecord.id,
 					turnId: activeRecord.turnId,
 					turnType: activeRecord.turnType,
 					pathType: activeRecord.pathType,
 					startedAt: activeRecord.startedAt,
-					summaryPending: !summaries[activeRecord.id],
+					summaryPending: !activeSummary,
 				}
 			: null;
+		const { page, plannedNextTurn } = presentPage(this.deps, data, {
+			activeTurn,
+			currentStart,
+			currentTurnRecordId,
+			metadata,
+		});
 		const structural = parseStructuralProcessState(parseProcessStateJsonLenient(process.stateJson));
 		const semanticEntryRefs = {
 			...session?.primaryPath.semanticEntryRefs,
@@ -1140,14 +1098,14 @@ export class ProcessUiSnapshotAssembler {
 		const primaryPath: PrimaryPathUiSnapshot = {
 			instanceId,
 			rebuiltAt: new Date().toISOString(),
-			throughEventSequence: this.deps.events.latestSequence(instanceId),
+			throughEventSequence: page.primaryPath.throughEventSequence,
 			primaryPathEntries: [],
 			labels: {},
 			entryCount: session?.primaryPath.entryCount ?? 0,
 			entriesOmitted: true,
 			currentLeaf: semanticEntryRefs.currentPrimaryPathLeaf,
 			semanticEntryRefs,
-			turnAnnotations: session?.primaryPath.turnAnnotations ?? [],
+			turnAnnotations: [],
 			detailRail: { keyPoints: [], futureTurns: [], currentPosition: null },
 			turnState: {
 				currentTurnRecordId,
@@ -1156,78 +1114,82 @@ export class ProcessUiSnapshotAssembler {
 				activeTurn,
 			},
 		};
-		const projections = buildProcessUiSnapshotProjections({
+
+		const selectedTurnDescription = metadata.selectedTurn?.description ?? null;
+		const recovery = buildCurrentTurnRecovery({
 			process,
+			turnRecords: evidenceTurns,
+			selectedTurnDescription,
+			piEntries: [],
+			continuation: session?.continuationByTurnRecordId[currentTurnRecordId ?? ""],
 			turnStarts: this.deps.turnStarts,
-			startupTurnStarts,
-			workerLeases,
-			startupObservations: workerLeases.flatMap(
-				(lease) => this.deps.startupObservations?.listByLease(lease.id) ?? [],
-			),
-			turnRecords,
-			turnAnnotations,
+		});
+		const externalTriggerSignals = buildExternalTriggerSignals({
+			externalTriggers: metadata.selectedTurn?.externalTriggers ?? [],
 			events,
-			inputs,
-			selectedTurn: metadata.selectedTurn,
-			primaryPathSnapshot: primaryPath,
-			sessionSummary: session,
-			eventSummariesByTurnRecordId: summaries,
-			eventUsageByTurnRecordId: Object.fromEntries(
-				Object.entries(summaries).map(([id, summary]) => [id, summary.usage]),
-			),
-			activeModelProfileId:
-				metadata.modelConfiguration.effectiveSelectedTurn?.modelProfileId ?? null,
+			isWaitingForSelectedTurn:
+				process.lifecycleStatus === "waiting" &&
+				(metadata.selectedTurn?.turnId ?? null) === (process.selectedTurnId ?? null),
 		});
 		for (const current of this.deps.externalSourceService?.currentGenerations(instanceId) ?? []) {
-			const signal = projections.timeline.externalTriggerSignals.find(
-				(signal) => signal.triggerId === current.id,
+			const signal = externalTriggerSignals.find((signal) => signal.triggerId === current.id);
+			if (!signal) continue;
+			const annotation = this.deps.turnAnnotations.findByKey(
+				instanceId,
+				`external_observation:${current.id}:${current.generation}`,
 			);
-			const annotation = turnAnnotations.find(
-				(annotation) =>
-					annotation.annotationKey === `external_observation:${current.id}:${current.generation}`,
-			);
-			if (signal && annotation)
+			if (annotation)
 				Object.assign(signal, {
 					observation: normalizeExternalObservation(annotation.payload.observation) ?? undefined,
 					refreshError: annotation.payload.refreshError,
 					refreshedAt: annotation.payload.refreshedAt,
 				});
 		}
-		if (hasMore && projections.usageEstimate) {
-			projections.usageEstimate.isPartial = true;
-			projections.usageEstimate.historyLimited = true;
-		}
-		const navigation = presentProcessTurnNavigation({
-			graph: getProcessGraph(this.deps.processGraphs, process.processId),
-			turns: projections.timeline.turns,
-			selectedTurnId: process.selectedTurnId,
-			lifecycleStatus: process.lifecycleStatus,
+		const usageEstimate = buildUsageEstimate({
 			turnRecords,
-			mapped,
+			activeTurn,
+			currentTurnRecordId,
+			usageByTurnRecordId: Object.fromEntries(
+				Object.entries(summaries).map(([id, summary]) => [id, summary.usage]),
+			),
+			tracePreviewsByTurnRecordId: page.timeline.tracePreviewsByTurnRecordId,
 		});
-
+		const partial = Boolean(data.history.beforeTurnRecordId || beforeTurnRecordId);
+		if (partial && usageEstimate) {
+			usageEstimate.isPartial = true;
+			usageEstimate.historyLimited = true;
+		}
+		const prompt = { ...(session?.prompt ?? { text: null, createdAt: null }) };
+		prompt.text ??= extractInitialPromptFromParamsJson(process.paramsJson);
 		return {
-			...projections,
-			timeline: {
-				...projections.timeline,
-				turns: navigation.turns,
-				history: { beforeTurnRecordId: hasMore ? turnRecords[0].id : null },
-			},
-			plannedNextTurn: navigation.plannedNextTurn,
-			instanceTree: presentProcessInstanceTree({
-				process,
-				turnRecords,
-				leases: workerLeases,
-				observations: this.deps.executionInspections.listContextFacts(instanceId, turnRecordIds),
-				turnDetails: metadata.runDetails.turns,
-				currentPiEntryId: session?.leafId ?? null,
-			}),
-			leafOutcomeSnapshots,
-			questionRequests,
-			toolApprovalRequests,
+			...page,
 			...metadata,
+			process: projectProcessForUiSnapshot(process),
+			primaryPath,
+			timeline: { ...page.timeline, prompt, externalTriggerSignals },
+			plannedNextTurn,
+			instanceTree: {
+				...presentProcessInstanceTree({
+					process,
+					turnRecords,
+					leases,
+					observations: this.deps.executionInspections.listContextFacts(instanceId, turnRecordIds),
+					turnDetails: metadata.runDetails.turns,
+					currentPiEntryId: session?.leafId ?? null,
+				}),
+				...(partial ? { partial: true } : {}),
+			},
+			recovery,
+			startup,
+			startupRecovery: startup.recovery,
+			processError: buildCurrentProcessError({
+				process,
+				events,
+				selectedTurnDescription,
+				currentTurnRecovery: recovery,
+			}),
+			usageEstimate,
 			persistedModelSelectionWarning: readPersistedModelSelectionWarning(process),
-			session: { signature: session?.signature ?? null },
 			sessionTransfer: presentSessionTransferOperation(
 				this.deps.sessionTransferService?.activeForProcess(process.id) ?? null,
 			),

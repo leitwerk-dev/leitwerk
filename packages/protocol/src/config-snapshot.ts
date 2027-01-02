@@ -204,6 +204,14 @@ export interface WorkerProcessConfigSnapshot {
 	pi?: ProcessPiConfigSnapshot;
 }
 
+/** Only the directory and prompt templates used by one physical LLM worker. @internal */
+export interface WorkerPiConfig {
+	agentDir: string;
+	defaultSystemPromptTemplate?: string;
+	systemPromptTemplate?: string;
+	appendSystemPromptTemplate?: string;
+}
+
 /** @internal */
 export interface NotificationChannelConfigSnapshot {
 	enabled: boolean;
@@ -237,12 +245,7 @@ export interface SandboxConfigSnapshot {
 	profile: string;
 }
 
-/**
- * Worker-safe config object snapshot sent from server to worker at bootstrap
- * time. Server-only wiring and unused operator/server config are intentionally
- * excluded.
- */
-/** @public */
+/** Common configuration shape. Worker starts carry a narrower, process-specific projection. @public */
 export interface ConfigSnapshot {
 	/** @internal */
 	workers: WorkerRuntimeConfigSnapshot;

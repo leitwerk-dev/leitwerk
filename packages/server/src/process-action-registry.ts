@@ -7,10 +7,10 @@ import type {
 import type { ExtensionCatalog } from "@leitwerk-dev/extension-runtime";
 import type {
 	CompiledProcess,
+	CompiledTurnAction,
 	ProcessActionDefinition,
 	ProcessActionExecutionSource,
 	ProcessActionPreviewDefinition,
-	ProcessActionSchedulingDefinition,
 	ProcessTurnBinding,
 	TurnAcceptanceState,
 	TurnDefinition,
@@ -32,49 +32,19 @@ export interface ProcessContextData {
 }
 
 /** @internal */
-export interface ResolvedUiHumanTurnAction {
-	kind: "ui_human_action";
+export interface ResolvedTurnScopedAction {
 	turnId: string;
-	turnType: "human";
 	semanticEntryRefKey: ProcessSemanticEntryRefKey | null;
 	acceptanceState: TurnAcceptanceState;
+	externalTrigger?: CompiledTurnAction["externalTrigger"];
 }
 
 /** @internal */
-export interface ResolvedExternalHumanTriggerAction {
-	kind: "external_human_trigger";
-	turnId: string;
-	turnType: "external";
-	semanticEntryRefKey: ProcessSemanticEntryRefKey | null;
-	acceptanceState: TurnAcceptanceState;
-	externalTrigger: {
-		/** @internal */
-		id: string;
-		/** @internal */
-		actionId: string;
-		/** @internal */
-		label: string;
-		/** @internal */
-		description: string;
-	};
-}
-
-/** @internal */
-export type ResolvedTurnScopedAction =
-	| ResolvedUiHumanTurnAction
-	| ResolvedExternalHumanTriggerAction;
-
-/** @internal */
-interface ResolvedAction<Definition> {
-	definition: Definition;
+interface ResolvedActionPreview {
+	definition: ProcessActionPreviewDefinition;
 	candidateSelectedTurnId: string | null;
 	lifecycleStatus: ProcessTurnTerminalLifecycleStatus | null;
 }
-
-/** @internal */
-export type ResolvedActionPreview = ResolvedAction<ProcessActionPreviewDefinition>;
-/** @internal */
-export type ResolvedActionScheduling = ResolvedAction<ProcessActionSchedulingDefinition>;
 
 /** @internal */
 export interface VisibleProcessActionSummary {
@@ -84,6 +54,16 @@ export interface VisibleProcessActionSummary {
 	form?: ProcessActionDefinition["form"];
 	destructive?: boolean;
 	preview: ResolvedActionPreview | null;
+	hasPurePlan: boolean;
+	supportsScheduling: boolean;
+}
+
+/** @internal */
+interface ResolvedAction {
+	action: ProcessActionDefinition;
+	visible: boolean;
+	summary: VisibleProcessActionSummary;
+	resolvedTurnAction: ResolvedTurnScopedAction | null;
 }
 
 /** A turn with a visible, non-passive operator choice. @internal */
@@ -93,8 +73,11 @@ export type DecisionTurn = readonly [processId: string, turnId: string];
 export interface ProcessActionRegistry {
 	/** @internal */
 	readonly decisionTurns: readonly DecisionTurn[];
-	getAction(processId: string, actionId: string): ProcessActionDefinition | undefined;
-	isTurnScopedAction(processId: string, actionId: string): boolean;
+	resolveAction(
+		process: ProcessInstance,
+		actionId: string,
+		source?: ProcessActionExecutionSource,
+	): ResolvedAction | undefined;
 	listVisibleActions(processId: string, process: ProcessInstance): VisibleProcessActionSummary[];
 	getSelectedTurnSummary(
 		processId: string,
@@ -110,31 +93,6 @@ export interface ProcessActionRegistry {
 		processId: string,
 		process: Pick<ProcessInstance, "paramsJson" | "stateJson">,
 	): ProcessContextData;
-	resolveTurnScopedAction(
-		processId: string,
-		process: Pick<
-			ProcessInstance,
-			"selectedTurnId" | "paramsJson" | "stateJson" | "lifecycleStatus"
-		>,
-		actionId: string,
-		source: ProcessActionExecutionSource,
-	): ResolvedTurnScopedAction | null;
-	resolveActionPreview(
-		processId: string,
-		process: Pick<
-			ProcessInstance,
-			"selectedTurnId" | "paramsJson" | "stateJson" | "lifecycleStatus"
-		>,
-		actionId: string,
-	): ResolvedActionPreview | null;
-	resolveActionScheduling(
-		processId: string,
-		process: Pick<
-			ProcessInstance,
-			"selectedTurnId" | "paramsJson" | "stateJson" | "lifecycleStatus"
-		>,
-		actionId: string,
-	): ResolvedActionScheduling | null;
 }
 
 export function resolveTurnIntegrationToolNames(
@@ -177,23 +135,17 @@ function selectedTurn(processDef: CompiledProcess | undefined, turnId: string | 
 	return turnId ? processDef?.turns.get(turnId) : undefined;
 }
 
-function isLlmErrorState(
-	turn: ProcessTurnBinding | undefined,
-	lifecycleStatus: ProcessInstance["lifecycleStatus"],
-) {
-	return lifecycleStatus === "error" && turn?.definition.kind === "llm";
-}
-
 function activeTurnActions(
 	turn: ProcessTurnBinding | undefined,
-	lifecycleStatus: ProcessInstance["lifecycleStatus"],
+	status: ProcessInstance["lifecycleStatus"],
 ) {
-	return isLlmErrorState(turn, lifecycleStatus) ? turn?.errorActions : turn?.humanView?.actions;
+	if (turn?.definition.kind === "human" || (turn?.definition.kind === "llm" && status === "error"))
+		return turn.actions;
 }
 
 function listExternalTriggers(
 	turnId: string,
-	{ definition: turnDef, humanView }: ProcessTurnBinding,
+	{ definition: turnDef, actions }: ProcessTurnBinding,
 	ctx: {
 		process: ProcessInstance;
 		projects: readonly ProcessProject[];
@@ -210,13 +162,13 @@ function listExternalTriggers(
 		}));
 	}
 	if (turnDef.kind !== "human" && ctx.process.lifecycleStatus !== "waiting") return [];
-	const triggers =
-		humanView?.externalTriggers.map(({ id, label, description }) => ({
-			id,
-			kind: "human_action_external_trigger",
-			label,
-			description,
-		})) ?? [];
+	const triggers: ProcessExternalSourceSummary[] = [];
+	for (const { externalTrigger } of actions?.values() ?? []) {
+		if (externalTrigger) {
+			const { id, label, description } = externalTrigger;
+			triggers.push({ id, kind: "human_action_external_trigger", label, description });
+		}
+	}
 	return [
 		...triggers,
 		...Object.entries(turnDef.externalActions ?? {})
@@ -230,21 +182,6 @@ function listExternalTriggers(
 				description: action.description ?? action.source.description ?? null,
 			})),
 	];
-}
-
-function actionPreview(
-	visible:
-		| { preview?: ProcessActionPreviewDefinition; scheduling?: ProcessActionSchedulingDefinition }
-		| undefined,
-	action: ProcessActionDefinition | undefined,
-) {
-	return (
-		visible?.preview ??
-		visible?.scheduling?.preview ??
-		action?.preview ??
-		action?.scheduling?.preview ??
-		null
-	);
 }
 
 function buildSelectedTurnSummaryForProcess(
@@ -279,30 +216,62 @@ function buildSelectedTurnSummaryForProcess(
 	};
 }
 
-function resolveActionTarget<
-	Definition extends ProcessActionPreviewDefinition | ProcessActionSchedulingDefinition,
->(
-	definition: Definition | null,
+function previewTarget(
+	definition: ProcessActionPreviewDefinition | undefined,
 	turn: ProcessTurnBinding | undefined,
-): ResolvedAction<Definition> | null {
+	target?: CompiledTurnAction["previewTarget"],
+): ResolvedActionPreview | null {
 	if (!definition) return null;
-	const metadata: ProcessActionPreviewDefinition | ProcessActionSchedulingDefinition = definition;
-	const preview = "preview" in metadata ? metadata.preview : metadata;
-	if (preview.kind === "fixed_turn") {
-		return { definition, candidateSelectedTurnId: preview.turnId, lifecycleStatus: null };
+	if (definition.kind === "fixed_turn")
+		return { definition, candidateSelectedTurnId: definition.turnId, lifecycleStatus: null };
+	if (definition.kind === "terminal")
+		return {
+			definition,
+			candidateSelectedTurnId: null,
+			lifecycleStatus: definition.lifecycleStatus,
+		};
+	// Standalone server actions can refer to a trigger on any selected turn.
+	if (!target) {
+		const matches = turn?.transitions.filter(
+			(transition) => transition.trigger === definition.trigger,
+		);
+		if (matches?.length !== 1) return null;
+		target = matches[0];
 	}
-	if (preview.kind === "terminal") {
-		return { definition, candidateSelectedTurnId: null, lifecycleStatus: preview.lifecycleStatus };
-	}
-	const matchingTransitions = turn?.transitions.filter(
-		(transition) => transition.trigger === preview.trigger,
-	);
-	if (matchingTransitions?.length !== 1) return null;
-	const [transition] = matchingTransitions;
 	return {
 		definition,
-		candidateSelectedTurnId: transition.nextTurnId ?? null,
-		lifecycleStatus: transition.lifecycleStatus ?? null,
+		candidateSelectedTurnId: target.nextTurnId ?? null,
+		lifecycleStatus: target.lifecycleStatus ?? null,
+	};
+}
+
+function describeAction(
+	action: ProcessActionDefinition | CompiledTurnAction,
+	turn: ProcessTurnBinding | undefined,
+	status: ProcessInstance["lifecycleStatus"],
+): VisibleProcessActionSummary {
+	const { id, label, form, scheduling } = action;
+	const binding = "turnId" in action ? action : undefined;
+	const hasPurePlan = !!action.plan;
+	const preview = previewTarget(
+		action.preview ?? scheduling?.preview,
+		turn,
+		binding?.previewTarget,
+	);
+	return {
+		id,
+		label,
+		form,
+		description: binding?.description ?? null,
+		destructive: binding?.destructive,
+		hasPurePlan,
+		preview,
+		supportsScheduling:
+			hasPurePlan &&
+			action.executionMode !== "side_effect" &&
+			!(turn?.definition.kind === "llm" && status === "error") &&
+			!!scheduling &&
+			(scheduling.preview === preview?.definition || !!previewTarget(scheduling.preview, turn)),
 	};
 }
 
@@ -317,49 +286,53 @@ export function buildProcessActionRegistry({
 		for (const [id, turn] of process.turns) {
 			if (turn.definition.kind !== "human" || turn.definition.operatorAttention === "passive")
 				continue;
-			if (turn.humanView?.actions.some(({ actionId }) => process.server.actions.has(actionId))) {
+			if (turn.actions?.size) {
 				decisionTurns.push([process.id, id]);
 			}
 		}
 	}
 	return {
 		decisionTurns,
-		getAction(processId, actionId) {
-			return processes.get(processId)?.server.actions.get(actionId);
-		},
-
-		isTurnScopedAction(processId, actionId) {
-			for (const turn of processes.get(processId)?.turns.values() ?? []) {
-				if (
-					turn.humanView?.actions.some((action) => action.actionId === actionId) ||
-					turn.errorActions?.some((action) => action.actionId === actionId)
-				)
-					return true;
-			}
-			return false;
-		},
-
-		listVisibleActions(processId, process) {
-			const definition = processes.get(processId);
+		resolveAction(process, actionId, source = "ui") {
+			const definition = processes.get(process.processId);
 			const turn = selectedTurn(definition, process.selectedTurnId);
-			const turnActions = activeTurnActions(turn, process.lifecycleStatus);
-			if (!definition || !turn || !turnActions?.length) return [];
-			const visible: VisibleProcessActionSummary[] = [];
-			for (const turnAction of turnActions) {
-				const action = definition.server.actions.get(turnAction.actionId);
-				if (!action) continue;
-				visible.push({
-					id: action.id,
-					label: turnAction.label ?? action.label,
-					description: turnAction.description ?? null,
-					form: action.form,
-					destructive: turnAction.destructive,
-					preview: resolveActionTarget(actionPreview(turnAction, action), turn),
-				});
-			}
-			return visible;
+			const binding = activeTurnActions(turn, process.lifecycleStatus)?.get(actionId);
+			const action = binding ?? definition?.server.actions.get(actionId);
+			if (!action) return;
+			const summary = describeAction(action, turn, process.lifecycleStatus);
+			// A persisted ID may now refer to an operator-only action on another turn.
+			if (source === "scheduled" && !summary.supportsScheduling)
+				return { action, summary, visible: false, resolvedTurnAction: null };
+			const trigger =
+				source === "external" && turn?.definition.kind === "human"
+					? binding?.externalTrigger
+					: undefined;
+			const resolvedTurnAction =
+				binding && (source !== "external" || trigger)
+					? {
+							turnId: binding.turnId,
+							acceptanceState: binding.acceptanceState,
+							semanticEntryRefKey:
+								turn?.definition.kind === "human"
+									? (turn.definition.reviewSemanticRef ?? null)
+									: null,
+							externalTrigger: trigger,
+						}
+					: null;
+			return {
+				action,
+				summary,
+				resolvedTurnAction,
+				visible: binding ? !!resolvedTurnAction : !("firstTurnId" in action),
+			};
 		},
-
+		listVisibleActions(processId, process) {
+			const turn = selectedTurn(processes.get(processId), process.selectedTurnId);
+			const actions = activeTurnActions(turn, process.lifecycleStatus);
+			return Array.from(actions?.values() ?? [], (binding) =>
+				describeAction(binding, turn, process.lifecycleStatus),
+			);
+		},
 		getSelectedTurnSummary(processId, process, projects) {
 			return buildSelectedTurnSummaryForProcess(processes.get(processId), process, projects);
 		},
@@ -371,68 +344,6 @@ export function buildProcessActionRegistry({
 		},
 		resolveContextData(processId, process) {
 			return resolveProcessContextData(processes.get(processId), process);
-		},
-		resolveTurnScopedAction(processId, process, actionId, source) {
-			const turnId = process.selectedTurnId;
-			const turn = selectedTurn(processes.get(processId), turnId);
-			if (!turnId || !turn) return null;
-			if (isLlmErrorState(turn, process.lifecycleStatus)) {
-				if (source === "external") return null;
-				const errorAction = activeTurnActions(turn, process.lifecycleStatus)?.find(
-					(candidate) => candidate.actionId === actionId,
-				);
-				if (!errorAction) return null;
-				return {
-					turnId,
-					semanticEntryRefKey: null,
-					acceptanceState: errorAction.acceptanceState,
-					kind: "ui_human_action",
-					turnType: "human",
-				};
-			}
-			if (turn.definition.kind !== "human" || !turn.humanView) return null;
-			const action = activeTurnActions(turn, process.lifecycleStatus)?.find(
-				(candidate) => candidate.actionId === actionId,
-			);
-			if (!action) return null;
-			const common = {
-				turnId,
-				semanticEntryRefKey: turn.definition.reviewSemanticRef ?? null,
-				acceptanceState: action.acceptanceState,
-			};
-			if (source !== "external") {
-				return { ...common, kind: "ui_human_action", turnType: "human" };
-			}
-			const trigger = turn.humanView.externalTriggers.find(
-				(candidate) => candidate.actionId === actionId,
-			);
-			if (!trigger) return null;
-			return {
-				...common,
-				kind: "external_human_trigger",
-				turnType: "external",
-				externalTrigger: { ...trigger },
-			};
-		},
-		resolveActionPreview(processId, process, actionId) {
-			const definition = processes.get(processId);
-			const turn = selectedTurn(definition, process.selectedTurnId);
-			const visible = activeTurnActions(turn, process.lifecycleStatus)?.find(
-				(candidate) => candidate.actionId === actionId,
-			);
-			return resolveActionTarget(
-				actionPreview(visible, definition?.server.actions.get(actionId)),
-				turn,
-			);
-		},
-		resolveActionScheduling(processId, process, actionId) {
-			const definition = processes.get(processId);
-			const turn = selectedTurn(definition, process.selectedTurnId);
-			if (isLlmErrorState(turn, process.lifecycleStatus)) return null;
-			const action = definition?.server.actions.get(actionId);
-			if (action?.executionMode === "side_effect") return null;
-			const visible = turn?.humanView?.actions.find((candidate) => candidate.actionId === actionId);
-			return resolveActionTarget(visible?.scheduling ?? action?.scheduling ?? null, turn);
 		},
 	};
 }

@@ -8,20 +8,18 @@ import type {
 	TurnStartRecord,
 } from "@leitwerk-dev/domain";
 import { parseDurationMs } from "@leitwerk-dev/process-sdk";
-import type { ConfigSnapshot } from "@leitwerk-dev/protocol";
 import {
 	createIpcMessage,
 	type InputDelivery,
 	type PiResourceBundle,
 	type ServerToWorkerMessage,
 	verifyCanonicalPiResourceBundle,
-	type WorkerMappedItem,
-	type WorkerRuntimeSettingsSnapshot,
 	type WorkerStartPayload,
 } from "@leitwerk-dev/worker-protocol";
 import type { LeitwerkConfig } from "../config/config-types.js";
 import type { RepositoryBundle } from "../db/repositories.js";
 import { resolveDockerRegistryCredentials } from "../docker-registry-credentials.js";
+import { currentMappedIteration } from "../mapped-iteration.js";
 import type { ResolvedProviderCredential } from "../model-providers/credentials.js";
 import {
 	type ProcessActionRegistry,
@@ -29,7 +27,10 @@ import {
 } from "../process-action-registry.js";
 import { getProcessTurnGraph, type ProcessGraphRegistry } from "../process-graph.js";
 import { toInputDelivery } from "../process-input-dispatch.js";
+import { resolveTurnPreparation } from "../turn-preparation.js";
+import { matchesAcceptedAttempt, resolveStartRecovery } from "../turn-recovery.js";
 import { createTurnMarkdownReader } from "../turn-result-markdown.js";
+import { buildWorkerPiConfig, buildWorkerRuntimeSettingsSnapshot } from "../worker-config.js";
 import { createWorkerStorageLayout, type WorkerStorageLayout } from "./worker-storage-layout.js";
 
 /** @internal */
@@ -73,37 +74,7 @@ export interface WorkerStartPayloadBuilderDeps
 	};
 }
 
-export function buildWorkerRuntimeSettingsSnapshot(
-	config: LeitwerkConfig,
-): WorkerRuntimeSettingsSnapshot {
-	return {
-		heartbeat_interval: config.workers.heartbeat_interval,
-		turn_max_duration: config.workers.turn_max_duration,
-		turn_inactivity_timeout: config.workers.turn_inactivity_timeout,
-		turn_abort_grace_period: config.workers.turn_abort_grace_period,
-	};
-}
-
 const TRANSITION_SCOPED_PRODUCT_NAMES = new Set(["input", "message"]);
-
-export function buildWorkerConfigSnapshot(config: LeitwerkConfig): ConfigSnapshot {
-	const processConfigs = Object.fromEntries(
-		Object.entries(config.process_configs ?? {}).map(([processId, processConfig]) => [
-			processId,
-			processConfig.pi ? { pi: processConfig.pi } : {},
-		]),
-	);
-	return {
-		workers: buildWorkerRuntimeSettingsSnapshot(config),
-		pi: {
-			...config.pi,
-			model_profiles: config.pi.model_profiles.map(
-				({ labels: _labels, default: _default, ...profile }) => profile,
-			),
-		},
-		...(Object.keys(processConfigs).length > 0 ? { process_configs: processConfigs } : {}),
-	};
-}
 
 function collectMarkdown<Key extends string>(
 	requiredKeys: readonly Key[] = [],
@@ -176,47 +147,6 @@ function buildTurnInputs(process: ProcessInstance, deps: WorkerStartPayloadBuild
 	};
 }
 
-function resolveMappedItem(
-	start: TurnStartRecord,
-	deps: Pick<WorkerStartPayloadBuilderDeps, "mappedRuns">,
-): WorkerMappedItem | undefined {
-	if (!start.iteration) return undefined;
-	const run = deps.mappedRuns?.getById(start.iteration.runId);
-	const item = deps.mappedRuns?.getItem(start.iteration.runId, start.iteration.itemIndex);
-	if (!run || !item || item.itemKey !== start.iteration.itemKey) {
-		throw new Error(`Mapped item for worker start '${start.id}' is unavailable`);
-	}
-	return {
-		runId: run.id,
-		itemKey: item.itemKey,
-		itemLabel: item.label,
-		itemIndex: item.itemIndex,
-		itemCount: run.itemCount,
-		item: JSON.parse(item.itemJson) as unknown,
-	};
-}
-
-function resolveLlmPreparation(
-	start: TurnStartRecord,
-	deps: Pick<WorkerStartPayloadBuilderDeps, "events">,
-): WorkerStartPayload["llmPreparation"] {
-	const sourceTurnRecordId =
-		start.state.kind === "accepted"
-			? start.state.turnRecordId
-			: start.startKind === "continue"
-				? start.recoveryTurnRecordId
-				: null;
-	if (!sourceTurnRecordId) return undefined;
-	const events = deps.events.listByInstanceTurnRecordEventTypes(
-		start.instanceId,
-		sourceTurnRecordId,
-		["turn.prepared"],
-	);
-	const event = events.at(-1);
-	if (!event || !("data" in event.data)) return undefined;
-	return { sourceTurnRecordId, data: event.data.data };
-}
-
 type WorkerStartMessage = Extract<ServerToWorkerMessage, { type: "worker.start" }>;
 
 export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderDeps) {
@@ -262,8 +192,16 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 		};
 	}
 
-	function buildPendingInputsSnapshot(instanceId: string): InputDelivery[] {
-		return deps.inputs.listUnconsumed(instanceId).map(toInputDelivery);
+	function acknowledgedTargetedInputs(start: TurnStartRecord): InputDelivery[] {
+		if (start.state.kind !== "accepted" || !start.state.targetedInputIds?.length) return [];
+		const ids = start.state.targetedInputIds;
+		const batch = deps.inputs.listByIds(start.instanceId, ids);
+		if (batch.length !== ids.length || batch.some((row, i) => row.id !== ids[i] || !row.target))
+			throw new Error("Missing or invalid targeted input for accepted turn");
+		const acknowledged = batch.filter((row) => row.consumedAt !== null);
+		if (acknowledged.some((row, i) => row.id !== ids[i]))
+			throw new Error("Targeted inputs were acknowledged out of order");
+		return acknowledged.map(toInputDelivery);
 	}
 
 	return {
@@ -279,29 +217,45 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 			if (!lease || lease.workerId !== workerId || !start || start.instanceId !== instanceId) {
 				return null;
 			}
-			const acceptedRunningTurn =
-				start.state.kind === "accepted" &&
-				deps.turnRecords.getById(start.state.turnRecordId)?.status === "running";
-			if (start.state.kind !== "starting" && !acceptedRunningTurn) return null;
-			const acceptedLease =
-				start.state.kind === "accepted"
-					? deps.leases.getById(start.state.acceptedWorkerLeaseId)
-					: null;
-			const acceptedPreparedStart =
-				acceptedLease?.bootstrapReceipt?.kind === "llm"
-					? acceptedLease.bootstrapReceipt.preparedStart
-					: null;
+			if (start.turnId !== process.selectedTurnId) return null;
+			let acceptedPreparedStart = null;
+			let retryForkPiEntryId: string | null | undefined;
+			if (start.state.kind === "accepted") {
+				const record = deps.turnRecords.getById(start.state.turnRecordId);
+				if (record?.status !== "running" || !matchesAcceptedAttempt(start, record)) return null;
+				if (start.turnType === "llm") {
+					const accepted = deps.leases.getById(start.state.acceptedWorkerLeaseId);
+					const receipt = accepted?.bootstrapReceipt;
+					if (
+						accepted?.instanceId !== instanceId ||
+						receipt?.kind !== "llm" ||
+						receipt.startRecordId !== start.id ||
+						receipt.workerLeaseId !== accepted.id ||
+						receipt.preparedStart?.pathType !== record.pathType ||
+						receipt.preparedStart.forkPiEntryId !== record.forkPiEntryId
+					)
+						throw new Error("Missing or invalid accepted tree plan");
+					acceptedPreparedStart = receipt.preparedStart;
+				}
+			} else if (start.state.kind !== "starting") return null;
+			else if (!start.continuation) {
+				const recovery = resolveStartRecovery(start, deps);
+				if (!recovery) throw new Error("Invalid Retry history");
+				if (start.turnType === "llm") retryForkPiEntryId = recovery.fork;
+			}
 			const treePaths = storageLayout(instanceId);
-			const pendingInputs = buildPendingInputsSnapshot(instanceId);
-			const llmPreparation =
-				start.turnType === "llm" ? resolveLlmPreparation(start, deps) : undefined;
+			const pendingInputs = deps.inputs.listUnconsumed(instanceId).map(toInputDelivery);
+			const acknowledged = acknowledgedTargetedInputs(start);
+			const llmPreparation = resolveTurnPreparation(start, deps);
 			const resumeLeafEntryId = treePaths.resume
 				? (deps.turnRecords.getLatestSucceededPrimaryByInstance(instanceId)?.resultPiEntryId ??
 					null)
 				: null;
 			const projects = deps.projects.listByInstance(instanceId);
 			const contextSnapshot = buildWorkerRuntimeContextSnapshot(process, start, projects);
-			const iteration = resolveMappedItem(start, deps);
+			const iteration = currentMappedIteration(start, deps.mappedRuns);
+			if (start.iteration && !iteration)
+				throw new Error(`Mapped item for worker start '${start.id}' is unavailable`);
 			const repositoryCredentials =
 				deps.resolveRepositoryCredentials?.({
 					process,
@@ -331,7 +285,9 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 				...contextSnapshot,
 				workerLeaseId: lease.id,
 				turnStart: start,
+				...(retryForkPiEntryId !== undefined ? { retryForkPiEntryId } : {}),
 				...(start.state.kind === "accepted" ? { acceptedPreparedStart } : {}),
+				...(acknowledged.length ? { acknowledgedTargetedInputs: acknowledged } : {}),
 				pendingInputs,
 				treePaths: {
 					primaryTreeFile: treePaths.primaryTreeFile,
@@ -368,7 +324,7 @@ export function createWorkerStartPayloadBuilder(deps: WorkerStartPayloadBuilderD
 					? {
 							...payloadBase,
 							bootstrap,
-							configSnapshot: buildWorkerConfigSnapshot(deps.config),
+							workerPiConfig: buildWorkerPiConfig(deps.config, process.processId),
 						}
 					: { ...payloadBase, bootstrap };
 
@@ -393,6 +349,11 @@ function resolveBootstrap(
 		start.state.start.kind !== "llm"
 	) {
 		throw new Error(`LLM start '${start.id}' has no resolved LLM inputs`);
+	}
+	const { model } = start.state.start;
+	const profile = deps.config.pi.model_profiles.find((item) => item.id === model.profileId);
+	if (profile?.provider !== model.providerId || profile.model_id !== model.modelId) {
+		throw new Error("Prepared model no longer matches the configured provider and model");
 	}
 	const bundle = deps.resolveResourceBundle?.(start.state.start.piResourceSnapshotDigest) ?? null;
 	if (bundle && bundle.digest !== start.state.start.piResourceSnapshotDigest) {

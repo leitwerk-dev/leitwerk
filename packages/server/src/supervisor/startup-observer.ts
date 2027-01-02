@@ -54,7 +54,9 @@ export function createStartupObserver(
 		},
 	};
 }
-export function recordInitialTurnObservation(
+
+/** A confirmed observation or a later turn on the same lease needs no more work. @internal */
+export function settleInitialTurnObservation(
 	deps: Deps & Pick<RepositoryBundle, "turnRecords">,
 	input: {
 		instanceId: string;
@@ -63,36 +65,36 @@ export function recordInitialTurnObservation(
 		milestone: StartupMilestone;
 		observedAt: string;
 	},
-): void {
-	const lease = deps.leases.getByInstance(input.instanceId);
-	if (!lease || lease.workerId !== input.workerId || !deps.startupObservations) return;
-	const turn = deps.turnRecords.getById(input.turnRecordId);
-	const first = deps.turnRecords
-		.listByInstance(input.instanceId)
-		.filter((t) => t.acceptedWorkerLeaseId === lease.id)
-		.sort((a, b) => a.startedAt.localeCompare(b.startedAt))[0];
-	if (
-		!turn ||
-		first?.id !== turn.id ||
-		turn.status !== "running" ||
-		turn.instanceId !== input.instanceId ||
-		turn.acceptedWorkerLeaseId !== lease.id ||
-		turn.turnStartRecordId !== lease.turnStartRecordId
-	)
-		return;
+): boolean {
 	try {
-		deps.startupObservations.record({
-			workerLeaseId: lease.id,
-			milestone: input.milestone,
-			observedAt: input.observedAt,
-			sourceAt: null,
-			sourceKind: "server",
-			objectUid: null,
-			turnRecordId: turn.id,
-			notBefore: null,
-			metadata: { precision: "milliseconds" },
-		});
+		const lease = deps.leases.getByInstance(input.instanceId);
+		if (!lease || lease.workerId !== input.workerId || !deps.startupObservations) return false;
+		const turn = deps.turnRecords.firstAcceptedForLease(input.instanceId, lease.id);
+		if (!turn) return false;
+		if (
+			turn.id !== input.turnRecordId ||
+			turn.turnStartRecordId !== lease.turnStartRecordId ||
+			turn.status !== "running"
+		)
+			return true;
+		return (
+			deps.startupObservations.record({
+				workerLeaseId: lease.id,
+				milestone: input.milestone,
+				observedAt: input.observedAt,
+				sourceAt: null,
+				sourceKind: "server",
+				objectUid: null,
+				turnRecordId: turn.id,
+				notBefore: null,
+				metadata: { precision: "milliseconds" },
+			}) ||
+			deps.startupObservations
+				.listByLease(lease.id)
+				.some((item) => item.turnRecordId === turn.id && item.milestone === input.milestone)
+		);
 	} catch {
 		/* Diagnostics are independent of turn delivery. */
+		return false;
 	}
 }

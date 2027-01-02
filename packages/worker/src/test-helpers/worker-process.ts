@@ -3,19 +3,15 @@ import {
 	type ResolvedWorkerProcess,
 } from "@leitwerk-dev/extension-runtime";
 import {
+	type AutomaticTurnDefinition,
 	automaticTurn,
 	compileProcess,
 	emptyParamsCodec,
 	type TurnDefinition,
-	type WorkerTurnHandler,
 } from "@leitwerk-dev/process-sdk";
 
 /** @internal */
-export function workerProcess(
-	entry: string,
-	turn: TurnDefinition,
-	handler?: WorkerTurnHandler,
-): ResolvedWorkerProcess {
+export function workerProcess(entry: string, turn: TurnDefinition): ResolvedWorkerProcess {
 	const process = compileProcess({
 		id: "test_process",
 		displayName: "Test",
@@ -24,20 +20,18 @@ export function workerProcess(
 		stateCodec: emptyParamsCodec,
 		initialState: () => ({}),
 		turns: { [entry]: turn },
-		...(handler ? { worker: { turns: { [entry]: handler } } } : {}),
 	});
 	return buildWorkerRuntimeDefinition(process);
 }
 
 /** @internal */
-export function automaticProcess(handler: WorkerTurnHandler): ResolvedWorkerProcess {
+export function automaticProcess(run: AutomaticTurnDefinition["run"]): ResolvedWorkerProcess {
 	return workerProcess(
 		"run",
 		automaticTurn({
 			description: "Run automatically",
-			run: () => ({ outcome: "done" }),
+			run,
 			turnEnd: { outcome: "done", complete: true },
 		}),
-		handler,
 	);
 }

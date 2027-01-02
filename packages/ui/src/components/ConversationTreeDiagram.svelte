@@ -28,6 +28,7 @@ const branchPoints = $derived(
 );
 let viewport = $state<HTMLDivElement>();
 let zoom = $state(1);
+const minManualZoom = 0.05;
 const selectedNode = $derived(layout?.nodes.find((node) => node.id === selectedTurnRecordId));
 
 function showSelected() {
@@ -55,15 +56,19 @@ async function setZoom(next: number) {
 	if (!viewport) return;
 	const x = (viewport.scrollLeft + viewport.clientWidth / 2) / zoom;
 	const y = (viewport.scrollTop + viewport.clientHeight / 2) / zoom;
-	zoom = Math.max(0.05, Math.min(2, next));
+	zoom = next < zoom ? Math.max(minManualZoom, next) : Math.min(2, next);
 	await tick();
-	viewport.scrollTo({left: x * zoom - viewport.clientWidth / 2, top: y * zoom - viewport.clientHeight / 2});
+	viewport?.scrollTo({left: x * zoom - viewport.clientWidth / 2, top: y * zoom - viewport.clientHeight / 2});
 }
 
 async function fitMap() {
 	if (!viewport || !layout) return;
-	await setZoom(Math.min(1, (viewport.clientWidth - 16) / layout.width, (viewport.clientHeight - 16) / layout.height));
-	viewport.scrollTo({left:0, top:0});
+	// Fit the whole history, even when it extends below the manual zoom range.
+	const width = Math.max(1, viewport.clientWidth - 16);
+	const height = Math.max(1, viewport.clientHeight - 16);
+	zoom = Math.min(1, width / layout.width, height / layout.height);
+	await tick();
+	viewport?.scrollTo({ left: 0, top: 0 });
 }
 
 async function revealSelected() {
@@ -138,8 +143,8 @@ const accessibleDescription = $derived.by(() => {
 		{branchPoints === 1 ? "point" : "points"}
 	</p>
 	<div class="tree-controls" role="group" aria-label="Map navigation">
-		<button class="ui-button" aria-label="Zoom out" disabled={zoom <= 0.05} onclick={() => setZoom(zoom / 1.5)}>−</button>
-		<output aria-label="Map zoom">{Math.round(zoom * 100)}%</output>
+		<button class="ui-button" aria-label="Zoom out" disabled={zoom <= minManualZoom} onclick={() => setZoom(zoom / 1.5)}>−</button>
+		<output aria-label="Map zoom">{zoom < 0.01 ? "<1" : Math.round(zoom * 100)}%</output>
 		<button class="ui-button" aria-label="Zoom in" disabled={zoom >= 2} onclick={() => setZoom(zoom * 1.5)}>+</button>
 		<button class="ui-button" onclick={fitMap}>Fit map</button>
 		{#if selectedNode}<button class="ui-button" onclick={revealSelected}>Show selected</button>{/if}

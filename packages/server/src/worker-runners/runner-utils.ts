@@ -1,52 +1,34 @@
 import type { WorkerExitInfo, WorkerUnit, WorkerUnitRef } from "./types.js";
-
-/**
- * Shared exit-notification machinery used by every {@link WorkerRunner}.
- *
- * Each runner implementation tracks physical unit exits and maps them to
- * `WorkerUnit.onExit` callbacks. This utility captures the identical map +
- * fire/wrap logic and leaves only the unit-keying to each runner.
- */
-/** @internal */
-export class UnitExitNotifier {
-	private readonly listeners = new Map<string, Array<(info: WorkerExitInfo) => void>>();
-	private readonly exited = new Map<string, WorkerExitInfo>();
-
-	/** @internal */
-	onExit(key: string, listener: (info: WorkerExitInfo) => void): void {
-		const exit = this.exited.get(key);
-		if (exit) {
-			queueMicrotask(() => listener(exit));
-			return;
-		}
-		const list = this.listeners.get(key) ?? [];
-		list.push(listener);
-		this.listeners.set(key, list);
-	}
-
-	/** @internal */
-	fireExit(key: string, info: WorkerExitInfo): void {
-		if (this.exited.has(key)) return;
-		this.exited.set(key, info);
-		const list = this.listeners.get(key);
-		if (!list) return;
-		this.listeners.delete(key);
-		for (const listener of list.splice(0)) listener(info);
-	}
-
-	/** @internal */
-	wrapUnit<T extends WorkerUnitRef>(
-		ref: T,
-		key: string,
-		options?: {
-			/** @internal */
-			replacementHandoff?: WorkerUnit["replacementHandoff"];
-		},
-	): WorkerUnit {
-		return {
+/** A physical unit is shared by start and adopt while live. Its handle owns exit replay. @internal */
+export function createWorkerUnitTracker() {
+	const live = new Map<string, WorkerUnit>();
+	return function track(
+		ref: WorkerUnitRef,
+		observe: (complete: (info: WorkerExitInfo) => void) => undefined | (() => void),
+		replacementHandoff?: WorkerUnit["replacementHandoff"],
+	) {
+		const key = JSON.stringify([ref.namespace, ref.unitId, ref.workerId]);
+		const current = live.get(key);
+		if (current) return current;
+		const exit = Promise.withResolvers<WorkerExitInfo>();
+		const unit: WorkerUnit = {
 			...ref,
-			...(options?.replacementHandoff ? { replacementHandoff: options.replacementHandoff } : {}),
-			onExit: (listener) => this.onExit(key, listener),
+			...(replacementHandoff ? { replacementHandoff } : {}),
+			onExit(listener) {
+				void exit.promise.then(listener);
+			},
 		};
-	}
+		live.set(key, unit);
+		try {
+			const unsubscribe = observe(exit.resolve);
+			void exit.promise.then(() => {
+				live.delete(key);
+				unsubscribe?.();
+			});
+		} catch (error) {
+			live.delete(key);
+			throw error;
+		}
+		return unit;
+	};
 }

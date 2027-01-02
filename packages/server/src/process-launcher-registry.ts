@@ -12,12 +12,14 @@ import type {
 	UiLauncherSummary,
 } from "@leitwerk-dev/process-sdk";
 import { SafeLaunchPreparationError } from "@leitwerk-dev/process-sdk";
+import { normalizeFormNumbers } from "@leitwerk-dev/protocol/form-contract";
 import type { CommitMessageConfig } from "./config/config-types.js";
 import { buildProcessLaunchPlan, validateLaunchPreparationChecks } from "./process-launch-plan.js";
 
 interface RegisteredProcessLauncher {
 	processDef: CompiledProcess;
 	definition: ProcessLauncherDefinition;
+	summary: UiLauncherSummary;
 }
 
 interface ProcessLauncherRegistryOptions {
@@ -59,7 +61,19 @@ export function buildProcessLauncherRegistry(
 			if (launchers.has(launcherId)) {
 				throw new Error(`Launcher '${launcherId}' is already registered`);
 			}
-			launchers.set(launcherId, { processDef, definition });
+			launchers.set(launcherId, {
+				processDef,
+				definition,
+				summary: {
+					id: definition.id,
+					processId: processDef.id,
+					displayName: processDef.displayName,
+					label: definition.label,
+					description: definition.description,
+					card: definition.ui.card,
+					launchConfigSchema: definition.ui.launchConfigSchema,
+				},
+			});
 		}
 	}
 
@@ -67,6 +81,11 @@ export function buildProcessLauncherRegistry(
 		const launcher = launchers.get(launcherId);
 		if (!launcher) throw new Error(`Unknown launcher '${launcherId}'`);
 		return { launcher, ui: launcher.definition.ui };
+	}
+
+	function readLauncherInput(launcherId: string, input: Record<string, unknown>) {
+		const { launcher, ui } = requireUiLauncher(launcherId);
+		return { launcher, ui, ...normalizeFormNumbers(ui.launchConfigSchema.fields, input) };
 	}
 
 	const createLauncherContext = (
@@ -87,13 +106,14 @@ export function buildProcessLauncherRegistry(
 		ctx: LauncherContext,
 		preview: boolean,
 	) {
-		const { launcher, ui } = requireUiLauncher(launcherId);
+		const { launcher, ui, input: values, errors } = readLauncherInput(launcherId, input);
+		if (errors.length) return { ok: false as const, errors };
 		const resolve = preview
 			? (ui.resolvePreviewConfig ?? ui.resolveLaunchConfig)
 			: ui.resolveLaunchConfig;
 		const resolved = await resolve.call(
 			ui,
-			input,
+			values,
 			createLauncherContext(launcher.processDef.id, ctx),
 		);
 		if (!resolved.ok) return resolved;
@@ -113,9 +133,9 @@ export function buildProcessLauncherRegistry(
 		launcherId: string,
 		input: Record<string, unknown>,
 	): LauncherReadiness {
-		const { ui } = requireUiLauncher(launcherId);
+		const { ui, input: values } = readLauncherInput(launcherId, input);
 		try {
-			return ui.readiness?.(input) ?? { status: "ready", issues: [] };
+			return ui.readiness?.(values) ?? { status: "ready", issues: [] };
 		} catch {
 			const correlationId = randomUUID();
 			// Do not log exception messages: integration errors may contain credentials.
@@ -133,26 +153,21 @@ export function buildProcessLauncherRegistry(
 		}
 	}
 
-	const uiLaunchers = [...launchers.values()]
-		.map(
-			(launcher): UiLauncherSummary => ({
-				id: launcher.definition.id,
-				processId: launcher.processDef.id,
-				displayName: launcher.processDef.displayName,
-				label: launcher.definition.label,
-				description: launcher.definition.description,
-				card: launcher.definition.ui.card,
-				launchConfigSchema: launcher.definition.ui.launchConfigSchema,
-			}),
-		)
-		.sort((a, b) => a.label.localeCompare(b.label));
+	const uiLaunchers = [...launchers.values()].sort((a, b) =>
+		a.summary.label.localeCompare(b.summary.label),
+	);
 
 	return {
-		listUiLaunchers() {
-			return uiLaunchers.map((launcher) => ({
-				...launcher,
-				...(requireUiLauncher(launcher.id).ui.readiness
-					? { readiness: resolveUiReadiness(launcher.id, {}) }
+		getUiLauncherMetadata(launcherId) {
+			const launcher = launchers.get(launcherId);
+			return launcher ? { ...launcher.summary } : null;
+		},
+
+		listUiLaunchers({ readiness = true } = {}) {
+			return uiLaunchers.map(({ summary, definition }) => ({
+				...summary,
+				...(readiness && definition.ui.readiness
+					? { readiness: resolveUiReadiness(summary.id, {}) }
 					: {}),
 			}));
 		},
@@ -165,9 +180,10 @@ export function buildProcessLauncherRegistry(
 		},
 
 		async resolveUiOptions(launcherId, input, ctx = {}) {
-			const { launcher, ui } = requireUiLauncher(launcherId);
+			const { launcher, ui, input: values } = readLauncherInput(launcherId, input);
 			return (
-				(await ui.resolveOptions?.(input, createLauncherContext(launcher.processDef.id, ctx))) ?? {}
+				(await ui.resolveOptions?.(values, createLauncherContext(launcher.processDef.id, ctx))) ??
+				{}
 			);
 		},
 
@@ -181,8 +197,8 @@ export function buildProcessLauncherRegistry(
 		},
 
 		resolvePreparationChecks(launcherId, input, launchConfig) {
-			const { ui } = requireUiLauncher(launcherId);
-			const checks = [...(ui.preparationChecks?.(input, launchConfig) ?? [])];
+			const { ui, input: values } = readLauncherInput(launcherId, input);
+			const checks = [...(ui.preparationChecks?.(values, launchConfig) ?? [])];
 			if (ui.readiness) {
 				checks.unshift({
 					id: "launcher-readiness",

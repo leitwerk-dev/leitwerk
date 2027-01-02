@@ -44,9 +44,11 @@ During an LLM turn, automatic handler, or LLM preparation, `worker.integration_t
 
 The process and its reserved start share one model decision per availability revision. A readiness failure keeps the selected profile and provenance on both records. After a restart, the status cache continues from the highest revision on current preparation failures so a later restoration can wake a waiting start.
 
-Automatic startup recovery checks the captured profile under the process lock. If a prepared start encounters a readiness failure during recovery, the next automatic retry reuses the original inputs, including the settings snapshot and resource digest. An operator retry starts a new recovery episode and can refresh inherited choices. Accepted work keeps its capture.
+Automatic startup recovery checks the captured profile under the process lock. Even after a readiness failure, the next automatic retry reuses the captured provider, model, thinking level, retry policy, scoped settings and resource digest. The server checks that the profile still names the same provider and model before dispatch. An operator retry starts a new recovery episode and can refresh inherited choices. Accepted work keeps its capture.
 
-Classification labels and automatic-candidate flags only affect server selection. They do not enter worker configuration or adoption fingerprints.
+The worker prepares Pi services for one start without opening its tree. Only acceptance matching both the start and the reserved turn record can open that session. Duplicate acknowledgements have no effect. If the worker stops before acceptance it releases the services without creating or uploading a tree.
+
+The adoption fingerprint covers the worker API, start identity and prepared inputs, including any mapped iteration, plus worker timeouts. LLM starts also include the managed agent directory, prompt templates and selected profile's provider and model. Changes to other profiles, server-only logging, classification labels, availability revision or defaults already captured in the start leave the fingerprint unchanged.
 
 ### Execution inspection and session snapshots
 
@@ -60,7 +62,9 @@ LLM workers upload the JSONL tree via `PUT /internal/workers/:instanceId/session
 - Mandatory (correlated to `turnRecordId`) before `worker.turn_outcome` or `worker.turn_failed`.
 - Mandatory before `worker.cleanup_completed` when Pi is initialized.
 
-Mandatory upload failures become infrastructure failures. Automatic turns do not upload snapshots. If restoring the saved leaf fails during activation, the worker closes the provisional Pi handle before reporting the failure. Shutdown waits only for work still in progress.
+Mandatory upload failures become infrastructure failures. Automatic turns do not upload snapshots. If restoring the saved leaf fails during activation, the worker closes the provisional Pi handle before reporting the failure.
+
+Graceful shutdown waits for active work and terminal acknowledgements. On fatal transport loss the worker stops publishing, requests cancellation of active work and removes temporary Git and Docker credentials. It allows up to one second for Pi and the transport to close before exiting with an error.
 
 ## AppContext lifecycle
 
@@ -118,13 +122,15 @@ Terminal worker observations trigger idempotent physical unit removal before per
 
 ## Worker IPC
 
-Worker messages use WebSocket (`/internal/workers/connect`) and `@leitwerk-dev/worker-protocol`. Server and worker artifacts must match the protocol API version (`2026-09-16`).
+Worker messages use WebSocket (`/internal/workers/connect`) and `@leitwerk-dev/worker-protocol`. Both peers require worker API `2027-01-02` and envelope `leitwerk/worker-ipc/v2`.
+
+Workers can also read immutable resource bundles produced by API `2026-09-16` with envelope version `leitwerk/worker-ipc/v1`. The Pi runtime version and recorded digest must still match. When a bundle is missing the server may rebuild it only at that digest. The worker converts legacy retry durations in memory and leaves the verified files unchanged. Live v1 messages are rejected.
 
 The IPC handler sends acknowledgements and integration tool results to the connection identified by the incoming process and worker IDs. A replacement worker never receives replies intended for its predecessor. The supervisor handles worker startup and replays accepted starts on reconnect.
 
 ### Server to worker
 
-- **`worker.start`**: process state, prepared turn start, non-secret runtime settings, authorized integration-tool schemas, and LLM resource snapshot or model-provider credentials (numbered durable revisions or null-revision generated bootstrap material).
+- **`worker.start`** carries the process state, prepared turn start, worker timeouts and authorized integration-tool schemas. LLM starts add the managed agent directory, prompt templates for this process, resource bundle reference or bytes, and current provider credentials when required. The model catalog stays on the server.
 - **`worker.turn_start_accepted`**: acknowledges worker acceptance and authorizes execution.
 - **`worker.turn_terminal_recorded`**: confirms durable recording of a correlated turn outcome or failure.
 - **`worker.turn_terminal_rejected`** stops replay for a mismatched terminal report. The recipient checks the pending `turnRecordId` before shutting down.
@@ -163,11 +169,30 @@ Every launch attempt creates a durable `LaunchRun` for checklist projection with
 
 | Operation | Route | Accepted schedule mode |
 | --- | --- | --- |
+| Check a draft and preview models | `POST /api/launchers/:launcherId/draft` | `now`, `once`, `cron` |
 | Validate form/model/skills/schedule | `POST /api/launchers/:launcherId/validate` | `now`, `once`, `cron` |
 | Immediate launch | `POST /api/launchers/:launcherId/launch-runs` | `now` |
 | Save future launch | `POST /api/launchers/:launcherId/future-launches` | `once` or `cron` |
 
+An immediate launch with a nonempty `Idempotency-Key` reuses the run already stored under that key. SQLite enforces uniqueness across runs. Requests with an omitted or empty header start independent attempts.
+
+A due occurrence reuses its own committed launch, including one whose worker failed to start. An active attempt stays in progress. For scheduled and watcher launches, the server can retry a failed or cancelled attempt that never created a process. It archives the old key and opens the new checklist in one transaction. If an unrelated launch already owns a scheduled key, the scheduler uses a separate key and preserves the original replay.
+
+The launcher gallery requests current readiness. Browse results, saved schedules and process details use static labels. The selected launcher runs its own readiness check against the current input.
+
+The draft endpoint resolves the form once for both field errors and a model preview. An incomplete draft can still have a preview. If model resolution fails, the response can contain `preview: null`. For a schedule edit, `?futureExecutionId=` applies the draft to the saved launch and preserves unchanged skill pins. Older clients can still request validation and model previews separately.
+
 Validation uses optional `resolvePreviewConfig` (falling back to `resolveLaunchConfig`) without creating runs, processes, titles, or preparation checks. Revising a scheduled launch to `now` runs preparation checks and creates a `LaunchRun`.
+
+Immediate launches, **Run Now** and due occurrences share one executor. It checks runtime availability and repository credentials before the transaction that creates the process and consumes the occurrence. A credential failure leaves **Run Now** editable. A due failure blocks the schedule until an operator edits or runs it. Model updates cannot remove this block. Cron advances past missed occurrences.
+
+A launch can yield to a second handoff or an extension while delivering `process_created`. The initial start and restart recovery both check under the process lock that the new process still needs its first turn. Another caller can reserve that turn only once. If the process ends before startup, the checklist is cancelled. A completed startup remains visible after the process ends.
+
+A completed mutation can still have a failed follow-up step. For launches, actions and schedule changes, HTTP 200 preserves the committed result and can include a safe warning in `error` with its `code`. Clients must treat the change as committed. For an asynchronous launch the completed `create_process` step carries the warning in `safeSummary`. A startup failure still marks the startup step as failed.
+
+An operator startup retry adds its checklist in the same transaction as the new start reservation. A stale or rejected request creates no checklist. The server publishes the update after commit and retains the original attempt count until acceptance. Each retry checklist follows its own reservation. Aborting before acceptance cancels that checklist. Historical retries without a reservation link retain the original startup view.
+
+The server rechecks the selected turn and its scheduling permission before previewing or executing a saved action. If an ID now names an operator-only action, the scheduler never invokes its hooks. An explicit next-turn model also requires the planned destination to be an LLM turn. If either condition stops holding, **Run Now** returns a conflict and leaves the schedule available for review. A due sweep removes the invalid schedule without applying its plan or retrying it.
 
 The scheduler identifies each occurrence by execution ID, kind, and next run time.
 The database checks all three when consuming, advancing, retrying, or blocking it.
@@ -190,7 +215,7 @@ Repository credentials (`git_ssh`, `git_https`) and Docker registry credentials 
 
 `workers.max_parallel_processes` bounds allocated workers and in-flight allocations; excess requests queue FIFO without starting `startup_timeout` until admitted. Stopping a process cancels its queued request; restart with `resume_on_boot` rebuilds queued starts from persisted active starts.
 
-Each newly prepared LLM start captures its required [scoped settings](../extensions/scoped-settings.md) and override revisions; operator retries capture current overrides, whereas recovery of a prepared/accepted start retains its captured snapshot.
+Each newly prepared LLM start captures its required [scoped settings](../extensions/scoped-settings.md) and override revisions. Operator retries capture current overrides. Every physical launch resolves current credentials, timeouts and prompt templates.
 
 Transient unaccepted startup failures allow three starts in total, with minimum delays of 30 and 60 seconds. A [temporary provider failure](../extensions/model-providers.md#temporary-worker-startup-failures) can extend either delay through the optional `worker.failed.retryAt` timestamp. The server retains that timestamp in the failed start's JSON. Configuration, credential, OOM and unknown failures require operator recovery. The retry budget is shared with model-availability waits and survives restarts and availability changes.
 

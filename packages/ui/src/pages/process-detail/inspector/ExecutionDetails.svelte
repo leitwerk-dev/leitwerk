@@ -162,7 +162,7 @@ function eventLabel(event: ProcessEvent) {
     {/each}
     {#if trace.unassignedMessages?.length}<details data-disclosure-key="unassigned-session" bind:open={unassignedOpen}><summary>Unassigned session history · ownership not recorded</summary><p class="note">These messages are retained on this session branch. Their execution ownership is unknown; they are not evidence of this execution’s input or inherited context.</p>{#if unassignedOpen}{@const unassignedResults = indexToolResults(trace.unassignedMessages)}{#each trace.unassignedMessages as message (message.id)}<InspectionMessage {message} toolResultsById={unassignedResults} />{/each}{/if}</details>{/if}
     {#each trace.annotations as annotation (annotation.id)}<InspectionEvidence label={annotation.annotationType.replaceAll("_", " ")} evidence={{state:"recorded", value:annotation.payload}} id={annotation.id} />{/each}
-    {#each questions as request (request.id)}<ChronicleQuestionRequest {request} mode="trace" />{#if request.status === "open"}<button class="ui-button" onclick={onChronicle}>Answer in chronicle</button>{/if}{/each}
+    {#each questions.length ? questions : trace.questionRequests ?? [] as request (request.id)}<ChronicleQuestionRequest {request} mode="trace" />{#if request.status === "open"}<button class="ui-button" onclick={onChronicle}>Answer in chronicle</button>{/if}{/each}
     {#if trace.output}<section class="section" data-inspection-item="output"><h2>Execution output</h2><ChronicleMarkdown markdown={trace.output} /></section>{/if}
   {:else if target.section === "context" && context}
     <section class="section"><h2>Inherited conversation</h2><p>{context.origin.summary}</p>

@@ -195,10 +195,12 @@ See [Kubernetes deployment](deploy-kubernetes.md) for Helm coordination, preflig
 | `pi.system_prompt_template` | Built-in prompt | Global Mustache system-prompt template. |
 | `pi.process_title_generation.model_profile` | `null` | Optional configured profile ID for server-side process titles. |
 | `pi.process_title_generation.retry` | `max_attempts: 6`, `base_delay: 5s`, `max_delay: 5m` | Retry policy for title generation (`max_attempts >= 1`). The server holds up to 128 requests in memory, including retries. At capacity, it drops the oldest request that is not running. Pending work expires on restart. Operators can rename a process manually. |
-| `pi.retry` | `enabled: true`, `max_retries: 3`, `base_delay: 2s` | Pi session retry settings for new sessions. |
+| `pi.retry` | `enabled: true`, `max_retries: 3`, `base_delay: 2s` | Pi session retry settings captured when preparing an LLM turn. |
 | `pi.retry.provider` | `timeout: null`, `max_retries: null`, `max_retry_delay: 60s` | `null` defers to provider SDK defaults. |
 | `extension_loading.sources` | `[]` | Extension paths (relative to config file) or package specifiers. |
 | `extensions.<extensionId>` | `{}` | Owner-parsed extension configuration; see each extension's README. |
+
+Each LLM start captures its selected model, thinking level (default `off`) and both retry policies. Automatic startup recovery and replacement workers keep those values. An operator retry of an unaccepted start applies current settings. Changing a profile's provider or model can block automatic recovery until you retry manually.
 
 ### Per-process overrides (`process_configs.<processId>`)
 

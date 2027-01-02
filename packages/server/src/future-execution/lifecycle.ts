@@ -16,10 +16,10 @@ import {
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { LauncherRecentValuesService } from "../launcher-recent-values-service.js";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
+import { preflightScheduledActionRequest } from "../process-action-planner.js";
 import { isInternalEngineFailureCode } from "../process-engine/internal-failures.js";
 import type { ProcessEngine } from "../process-engine/types.js";
 import { presentProcessModelPolicyFailure } from "../process-model-policy/index.js";
-import { preflightScheduledActionRequest } from "../scheduled-action-preflight.js";
 import {
 	createFutureExecutionExecutor,
 	type FutureExecutionExecutorDeps,
@@ -53,7 +53,6 @@ export interface FutureExecutionLifecycleDeps extends FutureExecutionExecutorDep
 	turnRecords: RepositoryBundle["turnRecords"];
 	launcherService?: ProcessLauncherService;
 	launcherRecentValues?: LauncherRecentValuesService;
-	assertRuntimeAvailable?: (processId: string) => Promise<void>;
 }
 
 /** @internal */
@@ -80,6 +79,8 @@ export type ActionMutationOutcome =
 			process: ProcessInstance;
 			/** @internal */
 			data?: Record<string, unknown>;
+			/** @internal */
+			warningCode?: string;
 	  }
 	| {
 			/** @internal */
@@ -196,7 +197,7 @@ async function validateScheduledActionRequest(
 	input: Record<string, unknown>,
 	nextTurnModelProfileId?: string | null,
 ): Promise<
-	| { ok: true; actionLabel: string; candidateSelectedTurnId: string | null }
+	| { ok: true; actionLabel: string; candidateProcess: ProcessInstance }
 	| { ok: false; outcome: LifecycleFailure }
 > {
 	const registry = deps.processActionRegistry;
@@ -237,10 +238,10 @@ async function validateScheduledActionRequest(
 						},
 		};
 	}
-	if (typeof nextTurnModelProfileId === "string" && validation.candidateSelectedTurnId) {
+	if (typeof nextTurnModelProfileId === "string" && validation.candidateProcess.selectedTurnId) {
 		const result = deps.processModelPolicy.evaluate({
 			kind: "runtime_selection",
-			target: { kind: "turn", turnId: validation.candidateSelectedTurnId },
+			target: { kind: "turn", turnId: validation.candidateProcess.selectedTurnId },
 			availability: deps.modelStatusCache.snapshot(),
 			processId: process.processId,
 			selection: {
@@ -263,11 +264,7 @@ async function validateScheduledActionRequest(
 			};
 		}
 	}
-	return {
-		ok: true,
-		actionLabel: validation.actionLabel,
-		candidateSelectedTurnId: validation.candidateSelectedTurnId,
-	};
+	return validation;
 }
 
 function actionFailureOutcome(
@@ -328,6 +325,7 @@ async function executeActionMutation(
 				kind: "executed",
 				process: result.process ?? process,
 				...(result.data ? { data: result.data } : {}),
+				...(result.warningCode ? { warningCode: result.warningCode } : {}),
 			}
 		: actionFailureOutcome(result);
 }
@@ -361,8 +359,7 @@ export function createFutureExecutionLifecycle(
 		);
 		if (!validation.ok) return validation.outcome;
 		const modelState = evaluateFutureModelSelection({
-			process: input.process,
-			turnId: validation.candidateSelectedTurnId,
+			candidateProcess: validation.candidateProcess,
 			overrideProvided: input.overrideProvided,
 			overrideModelProfileId: input.nextTurnModelProfileId,
 			policy: deps.processModelPolicy,

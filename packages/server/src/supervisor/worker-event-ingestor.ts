@@ -1,4 +1,4 @@
-import type { ExecutionInspectionCapture } from "@leitwerk-dev/domain";
+import type { ExecutionInspectionCapture, StartupMilestone } from "@leitwerk-dev/domain";
 import {
 	asWsEventPayloadRecord,
 	createDurableWsFrame,
@@ -19,7 +19,7 @@ import type { RepositoryBundle } from "../db/repositories.js";
 import { recordTurnPreparation } from "../turn-preparation.js";
 import { recordTurnProgress } from "../turn-progress.js";
 import type { Broadcaster } from "../ws/broadcast.js";
-import { recordInitialTurnObservation } from "./startup-observer.js";
+import { settleInitialTurnObservation } from "./startup-observer.js";
 
 /** Accepted execution ownership is checked before retaining any expanded evidence. @internal */
 export function ingestExecutionInspection(
@@ -126,29 +126,17 @@ function hydrateLiveTurnProjection(
 
 export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
 	const liveTurnRecordIds = new Map<string, string>();
-	const liveTurnProjections = new Map<
-		string,
-		{ turnRecordId: string | null; projection: LiveTurnProjection }
-	>();
-
-	function getLiveTurnProjection(
-		instanceId: string,
-		turnRecordId: string | null,
-	): LiveTurnProjection {
-		const existing = liveTurnProjections.get(instanceId);
-		if (existing && existing.turnRecordId === turnRecordId) {
-			return existing.projection;
-		}
-		const projection = hydrateLiveTurnProjection(deps, instanceId, turnRecordId);
-		liveTurnProjections.set(instanceId, { turnRecordId, projection });
-		return projection;
+	function liveTurn(turnRecordId: string | null, projection: LiveTurnProjection) {
+		return { turnRecordId, projection, settled: new Map<StartupMilestone, string>() };
 	}
+	const projections = new Map<string, ReturnType<typeof liveTurn>>();
 
-	function setLiveTurnProjection(instanceId: string, turnRecordId: string | null) {
-		liveTurnProjections.set(instanceId, {
-			turnRecordId,
-			projection: createLiveTurnProjection(),
-		});
+	function getLiveTurn(instanceId: string, turnRecordId: string | null) {
+		const existing = projections.get(instanceId);
+		if (existing?.turnRecordId === turnRecordId) return existing;
+		const live = liveTurn(turnRecordId, hydrateLiveTurnProjection(deps, instanceId, turnRecordId));
+		projections.set(instanceId, live);
+		return live;
 	}
 
 	return {
@@ -157,11 +145,12 @@ export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
 		},
 		noteTurnStarted(instanceId: string, turnRecordId: string): void {
 			liveTurnRecordIds.set(instanceId, turnRecordId);
-			setLiveTurnProjection(instanceId, turnRecordId);
+			if (projections.get(instanceId)?.turnRecordId !== turnRecordId)
+				projections.set(instanceId, liveTurn(turnRecordId, createLiveTurnProjection()));
 		},
 		clearLiveTurnState(instanceId: string): void {
 			liveTurnRecordIds.delete(instanceId);
-			liveTurnProjections.delete(instanceId);
+			projections.delete(instanceId);
 		},
 		ingestWorkerEvent(input: {
 			instanceId: string;
@@ -175,44 +164,11 @@ export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
 			}
 			const currentTurnRecordId =
 				liveTurnRecordIds.get(instanceId) ??
-				deps.turnRecords
-					.listByInstance(instanceId)
-					.find((record) => record.status === "running" && record.turnId === process.selectedTurnId)
-					?.id ??
-				null;
+				(process.selectedTurnId
+					? deps.turnRecords.runningId(instanceId, process.selectedTurnId)
+					: null);
 			const data = asWsEventPayloadRecord(payload.data);
 			const suppliedTurnRecordId = readWsEventNonEmptyString(data.turnRecordId);
-			const milestone =
-				payload.eventType === "worker.trace" && data.code === "turn.prompt_started"
-					? "prompt_started"
-					: payload.eventType === "pi.stream.delta" &&
-							data.streamType === "text" &&
-							(readWsEventStreamText(data)?.length ?? 0) > 0
-						? "first_text"
-						: null;
-			// Pi deltas carry a Pi turn id. The server binds them to the accepted
-			// process turn, just as it does for the durable event projection below.
-			const observationTurnRecordId =
-				suppliedTurnRecordId ?? (milestone === "first_text" ? currentTurnRecordId : null);
-			if (
-				milestone &&
-				observationTurnRecordId &&
-				observationTurnRecordId === currentTurnRecordId &&
-				deps.leases &&
-				(!payload.selectedTurnId || payload.selectedTurnId === process.selectedTurnId)
-			) {
-				recordInitialTurnObservation(
-					{ ...deps, leases: deps.leases },
-					{
-						instanceId,
-						workerId,
-						turnRecordId: observationTurnRecordId,
-						milestone,
-						observedAt: new Date().toISOString(),
-					},
-				);
-			}
-
 			if (suppliedTurnRecordId && suppliedTurnRecordId !== currentTurnRecordId) return;
 			if (payload.eventType === "execution.inspection") {
 				if (suppliedTurnRecordId && deps.executionInspections && deps.leases)
@@ -246,8 +202,41 @@ export function createWorkerEventIngestor(deps: WorkerEventIngestorDeps) {
 				});
 				return;
 			}
-			const projection = getLiveTurnProjection(instanceId, currentTurnRecordId);
-			const appliedProjectionEvent = projection.apply({
+			const live = getLiveTurn(instanceId, currentTurnRecordId);
+			const milestone =
+				payload.eventType === "worker.trace" && data.code === "turn.prompt_started"
+					? "prompt_started"
+					: payload.eventType === "pi.stream.delta" &&
+							data.streamType === "text" &&
+							(readWsEventStreamText(data)?.length ?? 0) > 0
+						? "first_text"
+						: null;
+			// Pi deltas carry a Pi turn id. The server binds them to the accepted
+			// process turn, just as it does for the durable event projection below.
+			const observationTurnRecordId =
+				suppliedTurnRecordId ?? (milestone === "first_text" ? currentTurnRecordId : null);
+			if (
+				milestone &&
+				observationTurnRecordId &&
+				deps.leases &&
+				(!payload.selectedTurnId || payload.selectedTurnId === process.selectedTurnId)
+			) {
+				if (
+					live.settled.get(milestone) !== workerId &&
+					settleInitialTurnObservation(
+						{ ...deps, leases: deps.leases },
+						{
+							instanceId,
+							workerId,
+							turnRecordId: observationTurnRecordId,
+							milestone,
+							observedAt: new Date().toISOString(),
+						},
+					)
+				)
+					live.settled.set(milestone, workerId);
+			}
+			const appliedProjectionEvent = live.projection.apply({
 				eventType: payload.eventType,
 				data,
 				fallbackTimestamp: new Date().toISOString(),

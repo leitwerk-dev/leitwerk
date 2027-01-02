@@ -1,12 +1,12 @@
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { ResolvedTurnStart } from "@leitwerk-dev/domain";
+import { asUnknownRecord, type ResolvedTurnStart } from "@leitwerk-dev/domain";
+import { parseDurationMs } from "@leitwerk-dev/process-sdk";
 import {
 	canonicalJsonEqual,
-	IPC_PROTOCOL_VERSION,
+	PI_RESOURCE_API_VERSIONS,
 	type PiResourceManifest,
 	parsePiResourceManifest,
-	WORKER_API_VERSION,
 	type WorkerCredentialMaterial,
 } from "@leitwerk-dev/worker-protocol";
 import type { DeclaredCredentialFile } from "./managed-pi-agent-dir.js";
@@ -50,24 +50,18 @@ function assertModelMatchesStart(
 
 async function assertCompatibility(manifest: ManagedPiResourceManifest): Promise<void> {
 	const { VERSION: PI_VERSION } = await import("@earendil-works/pi-coding-agent");
-	if (manifest.compatibility.workerApiVersion !== WORKER_API_VERSION) {
-		fail(
-			`server snapshot worker API version '${manifest.compatibility.workerApiVersion}' does not match local worker API version '${WORKER_API_VERSION}'`,
-		);
-	}
+	const { workerApiVersion, protocolVersion } = manifest.compatibility;
+	const producer = PI_RESOURCE_API_VERSIONS.find(
+		(item) => item.workerApiVersion === workerApiVersion,
+	);
+	if (!producer) fail(`incompatible server snapshot worker API version '${workerApiVersion}'`);
 	if (manifest.compatibility.piVersion !== PI_VERSION) {
 		fail(
 			`server snapshot Pi version '${manifest.compatibility.piVersion}' does not match local worker Pi version '${PI_VERSION}'`,
 		);
 	}
-	if (
-		manifest.compatibility.protocolVersion !== undefined &&
-		manifest.compatibility.protocolVersion !== IPC_PROTOCOL_VERSION
-	) {
-		fail(
-			`server snapshot protocol version '${manifest.compatibility.protocolVersion}' does not match local worker protocol version '${IPC_PROTOCOL_VERSION}'`,
-		);
-	}
+	if (protocolVersion !== undefined && protocolVersion !== producer.protocolVersion)
+		fail(`incompatible server snapshot protocol version '${protocolVersion}'`);
 }
 
 export async function readAndValidateManagedPiResourceManifest(input: {
@@ -110,6 +104,42 @@ export async function readAndValidateManagedPiResourceManifest(input: {
 		"settings.json",
 	);
 	return manifest;
+}
+
+/** Read the verified settings file with project discovery disabled. @internal */
+export async function loadManagedPiSettings(sessionCwd: string, agentDir: string) {
+	const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
+	const options = { projectTrusted: false };
+	const settings = SettingsManager.create(sessionCwd, agentDir, options);
+	const captured = settings.getGlobalSettings();
+	const retry = asUnknownRecord(captured.retry);
+	if (typeof retry?.baseDelay !== "string") return settings;
+
+	// Old snapshots used durations and nullable SDK defaults. Pi ignores
+	// undefined overrides, so replace the legacy values in memory only.
+	const provider = asUnknownRecord(retry.provider);
+	return SettingsManager.inMemory(
+		{
+			...captured,
+			retry: {
+				enabled: captured.retry?.enabled,
+				maxRetries: captured.retry?.maxRetries,
+				baseDelayMs: parseDurationMs(retry.baseDelay, 2_000),
+				provider: {
+					timeoutMs:
+						typeof provider?.timeout === "string"
+							? parseDurationMs(provider.timeout, 0)
+							: undefined,
+					maxRetries: typeof provider?.maxRetries === "number" ? provider.maxRetries : undefined,
+					maxRetryDelayMs:
+						typeof provider?.maxRetryDelay === "string"
+							? parseDurationMs(provider.maxRetryDelay, 60_000)
+							: undefined,
+				},
+			},
+		},
+		options,
+	);
 }
 
 export function buildManagedPiCredentialFiles(input: {

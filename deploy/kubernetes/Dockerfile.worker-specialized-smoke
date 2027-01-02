@@ -12,5 +12,4 @@ RUN printf '%s\n' '#!/usr/bin/env sh' 'echo specialized-smoke-tool-ok' > /usr/lo
 
 LABEL org.opencontainers.image.title="leitwerk-worker-specialized-smoke" \
 	org.opencontainers.image.description="specialized leitwerk Kubernetes smoke-test worker" \
-	leitwerk.dev/worker-api-version="2026-06-23" \
 	leitwerk.dev/runtime-profile="specialized-smoke"

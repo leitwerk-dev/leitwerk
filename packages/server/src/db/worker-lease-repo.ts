@@ -4,7 +4,7 @@ import type {
 	WorkerLease,
 	WorkerState,
 } from "@leitwerk-dev/domain";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
@@ -103,14 +103,21 @@ export function createWorkerLeaseRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listByInstance(instanceId: string, window?: HistoryWindow): WorkerLease[] {
+		listByInstance(
+			instanceId: string,
+			window?: HistoryWindow,
+			includeStarts?: string[],
+		): WorkerLease[] {
+			const time = historyWindow(s.workerLeases.startedAt, window);
 			return db
 				.select()
 				.from(s.workerLeases)
 				.where(
 					and(
 						eq(s.workerLeases.instanceId, instanceId),
-						historyWindow(s.workerLeases.startedAt, window),
+						time && includeStarts?.length
+							? or(time, inArray(s.workerLeases.turnStartRecordId, includeStarts))
+							: time,
 					),
 				)
 				.orderBy(asc(s.workerLeases.startedAt), asc(s.workerLeases.id))

@@ -164,7 +164,11 @@ const review = humanTurn({
 });
 ```
 
+The selected turn determines an action’s label, route and effect. Two turns can reuse an action ID if their form definitions match. Scheduling and preview evaluate the plan on a copy of the process, including any change to its default model. At execution the server checks the action again against the current process under the process lock.
+
 The form fields `primaryPrompt` and `publish` in this example are internal APIs. Their behavior can change between releases.
+
+For `kind: "number"`, the server passes finite numbers to action hooks. It converts numeric strings and accepts zero. An omitted, empty, or whitespace-only optional field leaves its state path unchanged. A required number rejects those inputs. Both kinds reject `null`, booleans, and nonnumeric values.
 
 Leitwerk supplies Retry and Continue. A server extension can request a retry through `deps.commands.retryProcess(instanceId)` under the process lock.
 
@@ -259,6 +263,8 @@ const decide = llmTurn<Params, State>({
 ```
 
 ### Automatic turns
+
+Declare worker behavior on the turn itself. The compiler rejects the retired internal `worker.turns` override. Use `run` for an automatic turn and `prompt` for an LLM turn. The worker resolves the selected definition at startup and executes it after the server acknowledges the start.
 
 An automatic turn's `run` returns `{ outcome, params?, markdown?, resultSummary? }`. Declare every possible outcome. Use `ctx.repo.get(key)` for a required project, `ctx.repo.optional(key)` for an optional one, and `ctx.repo.all()` to list projects. Each lookup supplies `fsPath`, `baseBranch`, and `workBranch`.
 

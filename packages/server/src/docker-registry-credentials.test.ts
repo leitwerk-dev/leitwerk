@@ -5,7 +5,7 @@ import {
 	validateConfig,
 } from "./config/config-loader.js";
 import { resolveDockerRegistryCredentials } from "./docker-registry-credentials.js";
-import { buildWorkerConfigSnapshot } from "./supervisor/worker-start-payload-builder.js";
+import { buildWorkerPiConfig } from "./worker-config.js";
 
 const credential = {
 	registry: "registry.example",
@@ -50,7 +50,7 @@ describe("server-owned Docker credentials", () => {
 	it("keeps credentials out of config snapshots and startup diagnostics", () => {
 		const source = config();
 		expect(validateConfig(source)).toEqual([]);
-		expect(JSON.stringify(buildWorkerConfigSnapshot(source))).not.toContain("docker_registries");
+		expect(JSON.stringify(buildWorkerPiConfig(source, "fixer"))).not.toContain("docker_registries");
 		expect(JSON.stringify(sanitizeConfigForLogging(source))).not.toContain(credential.password);
 		expect(JSON.stringify(sanitizeConfigForLogging(source))).not.toContain("other-secret");
 		source.docker_registries.profiles.approved.registry = "https://registry.example/repository";

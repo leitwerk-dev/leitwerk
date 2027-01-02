@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { FutureExecutionLifecycle } from "../future-execution/index.js";
 import { loadProviderOptionChoices } from "../model-providers/provider-options.js";
 import { listVisibleActionsForProcess } from "../process-action-presenter.js";
+import { RetryStartup } from "../process-engine/ops/retry-startup.js";
 import { savedProviderOptions } from "../startup-retry-policy.js";
 import { sendEngineFailure } from "./process-engine-http.js";
 import {
@@ -173,21 +174,16 @@ export function registerProcessActionRoutes(
 	}>("/api/processes/:instanceId/turn-starts/:startRecordId/retry", async (req, reply) => {
 		const normalized = normalizeRecoveryModelRequest(req.body);
 		if (!normalized.ok) return reply.code(400).send({ error: normalized.error });
-		const options = normalized.request;
-		const { launchRunId } = await deps.launchCoordinator.retryStartup(
-			req.params.instanceId,
-			resolveActor(req),
-		);
-		const result = await deps.processEngine.retryStartup(
-			req.params.instanceId,
-			req.params.startRecordId,
-			{ ...options, actor: resolveActor(req) },
-		);
-		deps.launchCoordinator.refresh(req.params.instanceId);
-		if (!result.ok) {
-			return sendEngineFailure(reply, result, "retry");
-		}
-		return { process: result.process, startRecordId: result.data.startRecordId, launchRunId };
+		const result = await deps.processEngine.run(RetryStartup, {
+			...req.params,
+			...normalized.request,
+			actor: resolveActor(req),
+			checklist: true,
+		});
+		if (result.ok || result.stage === "post_commit")
+			deps.launchCoordinator.refresh(req.params.instanceId);
+		if (!result.ok) return sendEngineFailure(reply, result, "retry");
+		return { process: result.process, ...result.data };
 	});
 
 	app.post<{ Params: { instanceId: string; turnRecordId: string } }>(

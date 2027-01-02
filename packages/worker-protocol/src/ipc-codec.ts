@@ -2,7 +2,7 @@ import { parseSchema } from "@leitwerk-dev/protocol";
 import * as v from "valibot";
 
 /** @internal */
-export const IPC_PROTOCOL_VERSION = "leitwerk/worker-ipc/v1" as const;
+export const IPC_PROTOCOL_VERSION = "leitwerk/worker-ipc/v2" as const;
 
 /** @internal */
 export const IPC_ENVELOPE_SCHEMA = v.object({

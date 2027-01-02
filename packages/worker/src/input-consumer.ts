@@ -10,7 +10,10 @@ export interface DeliveredInput {
 }
 
 /** @internal */
-export interface InputItem extends Omit<InputDelivery, "receivedAt"> {}
+export interface InputItem extends Omit<InputDelivery, "receivedAt"> {
+	/** Verify this member of a retained targeted batch without acknowledging it again. @internal */
+	acknowledged?: true;
+}
 
 export type TargetedInputItem = InputItem & { target: NonNullable<InputItem["target"]> };
 

@@ -9,8 +9,10 @@ import type {
 } from "@leitwerk-dev/domain";
 import { isUnknownRecord } from "@leitwerk-dev/domain";
 import { assertValidModelRequirements } from "@leitwerk-dev/protocol";
+import { normalizeFormNumbers } from "@leitwerk-dev/protocol/form-contract";
 import type {
 	CompiledProcess,
+	CompiledTurnAction,
 	ExtensionProcessDefinition,
 	ExternalActionSource,
 	ExternalSourceEffect,
@@ -26,7 +28,6 @@ import type {
 	ServerTurnOutcomeHandler,
 	WorkerCompleteInput,
 	WorkerProcessContext,
-	WorkerTurnHandler,
 } from "./extension-api.js";
 import { validateProcessLeafOutcomeDefinition } from "./leaf-outcomes.js";
 import { type MappedLlmTurnSpec, mappedCollectTrigger } from "./mapped-turn.js";
@@ -44,8 +45,6 @@ import {
 } from "./turn-semantics.js";
 import type { TurnWaitPredicate } from "./turn-wait.js";
 import type {
-	HumanTurnActionView,
-	HumanTurnExternalTrigger,
 	HumanTurnNotesField,
 	OutcomeToolParameterSpec,
 	OutcomeToolSpec,
@@ -476,14 +475,6 @@ type CompiledActionRouting<TParams, TState> =
 			choose: ProcessActionBranchSelector<TParams, TState>;
 	  };
 
-type CompiledActionUse<TParams, TState> = {
-	turnId: TurnId;
-	label?: string;
-	form?: FormDefinition;
-	effect?: ProcessActionEffect<TParams, TState>;
-	routing: CompiledActionRouting<TParams, TState>;
-};
-
 interface CompiledOutcomeHandlers<TParams, TState> {
 	effects: ReadonlyMap<string, ProcessOutcomeEffect<TParams, TState>>;
 	routings: ReadonlyMap<string, CompiledOutcomeRouting<TParams, TState>>;
@@ -670,18 +661,17 @@ function previewMatchesTransition(
 	return transition.nextTurnId === preview.turnId;
 }
 
-function validateActionPreviewMatchesTransitions(input: {
+function matchActionPreview(input: {
 	turnId: TurnId;
 	actionId: string;
 	preview: ProcessActionPreviewDefinition;
 	transitions: readonly NormalizedActionRoute[];
-	context: "preview" | "scheduling";
-}): void {
+}): NormalizedActionRoute {
 	const matches = input.transitions.filter((transition) =>
 		previewMatchesTransition(input.preview, transition),
 	);
 	if (matches.length === 1) {
-		return;
+		return matches[0];
 	}
 	const previewLabel =
 		input.preview.kind === "trigger"
@@ -690,7 +680,7 @@ function validateActionPreviewMatchesTransitions(input: {
 				? `terminal '${input.preview.lifecycleStatus}'`
 				: `fixed turn '${String(input.preview.turnId)}'`;
 	throw new Error(
-		`Action '${input.actionId}' on turn '${input.turnId}' ${input.context} does not match a compiled transition for ${previewLabel}`,
+		`Action '${input.actionId}' on turn '${input.turnId}' preview does not match a compiled transition for ${previewLabel}`,
 	);
 }
 
@@ -701,34 +691,27 @@ function buildActionPreviewAndScheduling(
 	transitions: readonly NormalizedActionRoute[],
 ): {
 	preview?: ProcessActionPreviewDefinition;
+	previewTarget?: ProcessTurnTransition;
 	scheduling?: ProcessActionSchedulingDefinition;
 } {
-	let preview = spec.preview;
-	const [transition] = transitions;
-	if (!preview && transitions.length === 1 && transition) {
-		preview =
-			transition.lifecycleStatus !== undefined
-				? { kind: "terminal", lifecycleStatus: transition.lifecycleStatus }
-				: { kind: "trigger", trigger: transition.trigger };
+	const previewTarget = spec.preview
+		? matchActionPreview({ turnId, actionId, preview: spec.preview, transitions })
+		: transitions.length === 1
+			? transitions[0]
+			: undefined;
+	if (!previewTarget) {
+		if (spec.schedulable)
+			throw new Error(
+				`Action '${actionId}' is schedulable but does not resolve to a unique preview transition`,
+			);
+		return {};
 	}
-	if (preview && (spec.preview || spec.schedulable)) {
-		validateActionPreviewMatchesTransitions({
-			turnId,
-			actionId,
-			preview,
-			transitions,
-			context: spec.preview ? "preview" : "scheduling",
-		});
-	}
-	if (spec.schedulable && !preview) {
-		throw new Error(
-			`Action '${actionId}' is schedulable but does not resolve to a unique preview transition`,
-		);
-	}
-	return {
-		...(preview ? { preview } : {}),
-		...(spec.schedulable && preview ? { scheduling: { preview } } : {}),
-	};
+	const preview: ProcessActionPreviewDefinition =
+		spec.preview ??
+		(previewTarget.lifecycleStatus
+			? { kind: "terminal", lifecycleStatus: previewTarget.lifecycleStatus }
+			: { kind: "trigger", trigger: previewTarget.trigger });
+	return { preview, previewTarget, ...(spec.schedulable ? { scheduling: { preview } } : {}) };
 }
 
 function areFormsEquivalent(
@@ -746,17 +729,6 @@ function cloneStateForFormPatch<TState>(state: TState): TState {
 		throw new Error("Declarative form state fields require object process state");
 	}
 	return structuredClone(state);
-}
-
-function normalizeFormStateValue(field: FormDefinition["fields"][number], value: unknown): unknown {
-	if (field.kind === "number") {
-		const parsed = typeof value === "number" ? value : Number(String(value).trim());
-		if (!Number.isFinite(parsed)) {
-			throw new Error(`Field '${field.id}' must be a number`);
-		}
-		return parsed;
-	}
-	return value;
 }
 
 function applyFormStateFields<TState>(input: {
@@ -790,7 +762,7 @@ function applyFormStateFields<TState>(input: {
 			}
 			target = target[segment] as Record<string, unknown>;
 		}
-		target[segments[segments.length - 1] as string] = normalizeFormStateValue(field, rawValue);
+		target[segments[segments.length - 1] as string] = rawValue;
 	}
 	return nextState as TState;
 }
@@ -942,20 +914,22 @@ function compileDeclaredTurnActions<TParams, TState>(input: {
 	turnId: TurnId;
 	actions: Record<string, ProcessHumanTurnActionSpec<TParams, TState>>;
 	knownTurnIds: ReadonlySet<TurnId>;
-	actionUses: Map<string, CompiledActionUse<TParams, TState>[]>;
 	actionIdByTrigger?: Map<string, string>;
-	turnKindLabel?: string;
+	kind: "human" | "llm";
 }): {
-	actions: HumanTurnActionView[];
-	externalTriggers: HumanTurnExternalTrigger[];
+	actions: Map<string, CompiledTurnAction<TParams, TState>>;
 	transitions: ProcessTurnTransition[];
 } {
-	const actions: HumanTurnActionView[] = [];
-	const externalTriggers: HumanTurnExternalTrigger[] = [];
+	const actions = new Map<string, CompiledTurnAction<TParams, TState>>();
 	const transitions: ProcessTurnTransition[] = [];
 	const actionIdByTrigger = input.actionIdByTrigger ?? new Map<string, string>();
 	compileDeclarations(Object.entries(input.actions), ([actionId, actionSpec]) => {
-		validateActionPrimaryPrompt(input.turnId, actionId, actionSpec, input.turnKindLabel);
+		validateActionPrimaryPrompt(
+			input.turnId,
+			actionId,
+			actionSpec,
+			input.kind === "human" ? "Human" : "LLM",
+		);
 		const resolved = resolveActionRouting({
 			turnId: input.turnId,
 			actionId,
@@ -978,30 +952,24 @@ function compileDeclaredTurnActions<TParams, TState>(input: {
 			actionSpec,
 			resolved.transitions,
 		);
-		actions.push({
-			actionId,
+		// The human turn validator permits at most one trigger per action.
+		const trigger = input.kind === "human" ? actionSpec.externalTriggers?.[0] : undefined;
+		actions.set(actionId, {
+			id: actionId,
+			turnId: input.turnId,
 			label: actionSpec.label,
 			description: actionSpec.description,
+			form: actionSpec.form,
 			acceptanceState: actionSpec.acceptanceState,
+			...(trigger ? { externalTrigger: { ...trigger, actionId } } : {}),
 			...(resolved.transitions.some((transition) => transition.lifecycleStatus === "aborted")
 				? { destructive: true }
 				: {}),
 			...previewAndScheduling,
+			plan: actionPlanner(input.turnId, actionId, actionSpec, resolved.routing),
 		});
-		for (const trigger of actionSpec.externalTriggers ?? []) {
-			externalTriggers.push({ ...trigger, actionId });
-		}
-		const uses = input.actionUses.get(actionId) ?? [];
-		uses.push({
-			turnId: input.turnId,
-			label: actionSpec.label,
-			form: actionSpec.form,
-			effect: actionSpec.effect,
-			routing: resolved.routing,
-		});
-		input.actionUses.set(actionId, uses);
 	});
-	return { actions, externalTriggers, transitions };
+	return { actions, transitions };
 }
 
 function compileHumanTurn<TParams, TState>(input: {
@@ -1009,18 +977,17 @@ function compileHumanTurn<TParams, TState>(input: {
 	spec: HumanTurnDefinition<TParams, TState>;
 	knownTurnIds: ReadonlySet<TurnId>;
 	turnDefinitionsById: TurnDefinitionRecord<TParams, TState>;
-	actionUses: Map<string, CompiledActionUse<TParams, TState>[]>;
 }): ProcessTurnBinding<HumanTurnDefinition<TParams, TState>> {
 	const actionIdByTrigger = new Map<string, string>();
-	const { actions, externalTriggers, transitions } = compileDeclaredTurnActions({
+	const { actions, transitions } = compileDeclaredTurnActions({
 		turnId: input.turnId,
+		kind: "human",
 		actions: input.spec.actions,
 		knownTurnIds: input.knownTurnIds,
-		actionUses: input.actionUses,
 		actionIdByTrigger,
 	});
 	transitions.push(...compileExternalActionTransitions(input, actionIdByTrigger));
-	return { definition: input.spec, transitions, humanView: { actions, externalTriggers } };
+	return { definition: input.spec, transitions, actions };
 }
 
 function compileExternalActionTransitions<TParams, TState>(
@@ -1157,8 +1124,8 @@ function indexDefinitions<T extends { id: string }>(
 	kind: string,
 	definitions: readonly T[],
 	validate: (definition: T) => void,
+	byId = new Map<string, T>(),
 ): Map<string, T> {
-	const byId = new Map<string, T>();
 	for (const definition of definitions) {
 		if (byId.has(definition.id))
 			throw new Error(`${kind} '${definition.id}' is already registered`);
@@ -1172,13 +1139,17 @@ function indexDefinitions<T extends { id: string }>(
 export function compileProcess<TParams = unknown, TState = unknown>(
 	input: ExtensionProcessDefinition<TParams, TState>,
 ): CompiledProcess<TParams, TState> {
-	const { entry, alternateEntries = [], turns: turnDefinitionsById, server, worker } = input;
+	const { entry, alternateEntries = [], turns: turnDefinitionsById, server } = input;
 	const diagnostics = new DefinitionDiagnostics(input.id);
 	if (!input.id?.trim()) diagnostics.add("must declare a non-empty id");
 	if (!input.displayName?.trim()) diagnostics.add("must declare a display name");
 	if (!input.paramsCodec || !input.stateCodec || typeof input.initialState !== "function")
 		diagnostics.add("must declare paramsCodec, stateCodec, and initialState");
-	for (const key of ["server", "worker", "ui", "launchers", "watchers"] as const) {
+	if ("worker" in input && input.worker !== undefined)
+		diagnostics.add(
+			"Turns must be declarative data. Replace worker overrides with run or prompt on the selected turn",
+		);
+	for (const key of ["server", "ui", "launchers", "watchers"] as const) {
 		const value = input[key];
 		if (value === undefined) continue;
 		const list = key === "launchers" || key === "watchers";
@@ -1230,10 +1201,6 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 	const turns = new Map<TurnId, ProcessTurnBinding<TurnDefinition<TParams, TState>>>(
 		turnEntries.map(([turnId, definition]) => [turnId, { definition, transitions: [] }]),
 	);
-	const actionUses = new Map<string, CompiledActionUse<TParams, TState>[]>();
-	const workerTurns = new Map<TurnId, WorkerTurnHandler<TParams, TState>>(
-		Object.entries(worker?.turns ?? {}),
-	);
 	const turnOutcomeHandlers = new Map<string, ServerTurnOutcomeHandler<TParams, TState>[]>();
 	let validTurns = true;
 
@@ -1274,7 +1241,6 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 						spec: turnSpec,
 						knownTurnIds,
 						turnDefinitionsById,
-						actionUses,
 					}),
 				);
 				continue;
@@ -1320,11 +1286,10 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 				turnSpec.kind === "llm" && turnSpec.errorActions
 					? compileDeclaredTurnActions({
 							turnId,
+							kind: "llm",
 							actions: turnSpec.errorActions,
 							knownTurnIds,
-							actionUses,
 							actionIdByTrigger,
-							turnKindLabel: "LLM",
 						})
 					: null;
 			turns.set(turnId, {
@@ -1334,29 +1299,34 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 					...externalTransitions,
 					...(compiledErrorActions?.transitions ?? []),
 				],
-				...(compiledErrorActions?.actions.length
-					? { errorActions: compiledErrorActions.actions }
-					: {}),
+				actions: compiledErrorActions?.actions,
 			});
-			if (!workerTurns.has(turnId)) {
-				workerTurns.set(turnId, async (run) => {
-					if (turnSpec.kind === "llm") await run.turn(turnSpec);
-					else await run.complete(await turnSpec.run(run.ctx));
-				});
-			}
 		} catch (error) {
 			validTurns = false;
 			diagnostics.record(error, turnId);
 		}
 	}
 
-	for (const [actionId, uses] of actionUses) {
-		const [firstUse] = uses;
-		for (const use of uses.slice(1)) {
-			if (!areFormsEquivalent(firstUse.form, use.form)) {
+	// Keep the first label and shared form for stale schedule details. Only a selected
+	// turn can supply an executable action.
+	const actions = new Map<
+		string,
+		ProcessActionDefinition<TParams, TState> & { firstTurnId?: TurnId }
+	>();
+	for (const turn of turns.values()) {
+		for (const [actionId, action] of turn.actions ?? []) {
+			const first = actions.get(actionId);
+			if (!first)
+				actions.set(actionId, {
+					id: action.id,
+					label: action.label,
+					form: action.form,
+					firstTurnId: action.turnId,
+				});
+			else if (!areFormsEquivalent(first.form, action.form)) {
 				diagnostics.add(
-					`Action '${actionId}' must use the same form on every turn that references it (first declared on '${firstUse.turnId}')`,
-					use.turnId,
+					`Action '${actionId}' must use the same form on every turn that references it (first declared on '${first.firstTurnId}')`,
+					action.turnId,
 				);
 			}
 		}
@@ -1387,10 +1357,11 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 		const list = turnOutcomeHandlers.get(turnId) ?? [];
 		turnOutcomeHandlers.set(turnId, list.concat(handlers));
 	}
-	const actions = indexDefinitions(
+	indexDefinitions(
 		"Process action",
-		[...Array.from(actionUses, ([id, uses]) => humanAction(id, uses)), ...(server?.actions ?? [])],
+		server?.actions ?? [],
 		validateProcessActionDefinition,
+		actions,
 	);
 	return {
 		...graphSource,
@@ -1406,7 +1377,6 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 		piConfig: input.piConfig,
 		ui: input.ui,
 		graph,
-		workerTurns,
 		server: { actions, turnOutcomeHandlers, cleanupHandlers: [...(server?.cleanupHandlers ?? [])] },
 		launchers: indexDefinitions("Launcher", input.launchers ?? [], validateLauncherDefinition),
 		watchers: indexDefinitions("Process watcher", input.watchers ?? [], validateWatcherDefinition),
@@ -1493,53 +1463,44 @@ function validateWatcherDefinition<TParams>(
 	}
 }
 
-function humanAction<TParams, TState>(
+function actionPlanner<TParams, TState>(
+	turnId: TurnId,
 	actionId: string,
-	uses: readonly CompiledActionUse<TParams, TState>[],
-): ProcessActionDefinition<TParams, TState> {
-	const [firstUse] = uses;
-	const form = firstUse.form;
-	return {
-		id: actionId,
-		label: firstUse?.label ?? actionId,
-		...(form ? { form } : {}),
-		async plan(inputValue, ctx) {
-			const turnId = ctx.process.selectedTurnId;
-			const use = uses.find((candidate) => candidate.turnId === turnId);
-			if (!use || !turnId) {
+	spec: ProcessHumanTurnActionSpec<TParams, TState>,
+	routing: CompiledActionRouting<TParams, TState>,
+): NonNullable<ProcessActionDefinition<TParams, TState>["plan"]> {
+	const { effect, form } = spec;
+	return async (inputValue, ctx) => {
+		const { input, errors } = normalizeFormNumbers(form?.fields ?? [], inputValue);
+		if (errors.length) throw new Error(errors[0].message);
+		const execution = {
+			ctx: makeProcessServerRuntimeContext(ctx),
+			input,
+			turnId,
+			actionId,
+		};
+
+		let selectedBranchId: string | undefined;
+		let route: NormalizedActionRoute;
+		if (routing.kind === "branches") {
+			selectedBranchId = await routing.choose(execution);
+			if (!Object.hasOwn(routing.routes, selectedBranchId))
 				throw new Error(
-					`Action '${actionId}' is not available for selected turn '${String(turnId)}'`,
+					`Action '${actionId}' on turn '${turnId}' selected unknown branch '${selectedBranchId}'`,
 				);
-			}
-			const execution = {
-				ctx: makeProcessServerRuntimeContext(ctx),
-				input: inputValue,
-				turnId,
-				actionId,
-			};
-			const { routing } = use;
-			let selectedBranchId: string | undefined;
-			let route: NormalizedActionRoute;
-			if (routing.kind === "branches") {
-				selectedBranchId = await routing.choose(execution);
-				if (!Object.hasOwn(routing.routes, selectedBranchId))
-					throw new Error(
-						`Action '${actionId}' on turn '${turnId}' selected unknown branch '${selectedBranchId}'`,
-					);
-				route = routing.routes[selectedBranchId];
-			} else {
-				route = routing.route;
-			}
-			const result = await use.effect?.(
-				selectedBranchId === undefined ? execution : { ...execution, selectedBranchId },
-			);
-			const state = applyFormStateFields({
-				form: use.form,
-				inputValue,
-				state: result?.state ?? ctx.state,
-			});
-			await applyProcessEffectPlan(ctx, state === undefined ? result : { ...result, state }, route);
-		},
+			route = routing.routes[selectedBranchId];
+		} else {
+			route = routing.route;
+		}
+		const result = await effect?.(
+			selectedBranchId === undefined ? execution : { ...execution, selectedBranchId },
+		);
+		const state = applyFormStateFields({
+			form,
+			inputValue: input,
+			state: result?.state ?? ctx.state,
+		});
+		await applyProcessEffectPlan(ctx, state === undefined ? result : { ...result, state }, route);
 	};
 }
 

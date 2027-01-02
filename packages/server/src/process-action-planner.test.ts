@@ -25,7 +25,7 @@ function fixture(action: Partial<ProcessActionDefinition>, selectedTurnId = "pla
 	const graph = withActionOverrides(ticket, [{ id: actionId, label: "Approve", ...action }]);
 	const processGraphs = new Map([[ticket.id, graph]]);
 	const processActionRegistry = buildProcessActionRegistry({ processes: processGraphs });
-	function plan(requirePurePlan = false) {
+	function plan(requirePurePlan = false, nextTurnModelProfileId?: string | null) {
 		return planProcessAction({
 			processGraphs,
 			processActionRegistry,
@@ -34,7 +34,8 @@ function fixture(action: Partial<ProcessActionDefinition>, selectedTurnId = "pla
 			turnRecords: deps.turnRecords,
 			actionId,
 			actionInput: {},
-			requirePurePlan,
+			purpose: requirePurePlan ? "preview" : "execute",
+			nextTurnModelProfileId,
 			actor: ADMIN_ACTOR,
 		});
 	}
@@ -59,7 +60,6 @@ describe("planProcessAction", () => {
 		});
 		expect(await plan(pure)).toMatchObject({
 			ok: true,
-			candidateSelectedTurnId: "implement",
 			candidateProcess: { selectedTurnId: "implement", planRevision: 2, stateJson: "{}" },
 		});
 		expect(execute).not.toHaveBeenCalled();
@@ -82,7 +82,7 @@ describe("planProcessAction", () => {
 			},
 		});
 		const review = "## Review\n\nTighten the rollout steps.";
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_review",
 			instanceId: process.id,
 			turnId: "review_plan",
@@ -103,7 +103,10 @@ describe("planProcessAction", () => {
 			getSupervisor: () => undefined,
 			extensionHost,
 		});
-		expect(await plan(true)).toMatchObject({ ok: true, candidateSelectedTurnId: "plan_review" });
+		expect(await plan(true)).toMatchObject({
+			ok: true,
+			candidateProcess: { selectedTurnId: "plan_review" },
+		});
 		expect(deps.inputs.listByInstance(process.id)).toEqual([]);
 		expect(
 			await engine.executeProcessAction(process.id, actionId, {}, { actor: ADMIN_ACTOR }),
@@ -151,6 +154,8 @@ describe("planProcessAction", () => {
 			code: "action_failed",
 			error: expect.stringContaining("pure plan"),
 		});
+		for (const override of ["profile", null])
+			expect(await plan(false, override)).toMatchObject({ ok: false, code: "action_failed" });
 		expect(execute).not.toHaveBeenCalled();
 		expect(await plan()).toMatchObject({ ok: true });
 		expect(execute).toHaveBeenCalledOnce();

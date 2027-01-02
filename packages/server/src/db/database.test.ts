@@ -197,6 +197,97 @@ describe("fresh SQLite baseline", () => {
 	});
 });
 
+describe("launch idempotency migration", () => {
+	function legacyLaunchFile(source: "server" | "operator") {
+		const root = createTempRoot(path.join(tmpdir(), "leitwerk-launch-keys-"));
+		const sqlitePath = path.join(root, "state.sqlite");
+		const seed = createDatabase({ sqlitePath }).$client;
+		if (source === "operator") {
+			seed.exec("DROP TABLE launch_run_replays; DROP TABLE launch_runs");
+			const launchSql = readFileSync(
+				new URL("../../migrations/20260826_add_launch_runs.sql", import.meta.url),
+				"utf8",
+			);
+			seed.exec(launchSql.split("ALTER TABLE process_title_jobs")[0]);
+		} else {
+			seed.exec("DROP INDEX uq_launch_runs_idempotency_key");
+		}
+		insertProcess(seed, "process");
+		seed.exec(`
+			INSERT INTO launch_runs (id, idempotency_key, origin, instance_id, status, steps_json, created_at, updated_at)
+			VALUES ('first', 'same', 'ui', 'process', 'completed', '[]', '2026', '2026'),
+			       ('second', NULL, 'ui', NULL, 'preparing', '[]', '2026', '2026'),
+			       ('third', NULL, 'ui', NULL, 'preparing', '[]', '2026', '2026');
+			INSERT INTO launch_run_replays VALUES ('first', '{"intent":"retained"}');
+		`);
+		const backups = path.join(root, "backups");
+		function openBackup() {
+			const names = readdirSync(backups).filter((name) => name.endsWith(".bak"));
+			expect(names).toHaveLength(1);
+			return openOwnedSqlite(path.join(backups, names[0]), { readOnly: true });
+		}
+		return { sqlitePath, seed, openBackup };
+	}
+
+	function launchData(sqlite: DatabaseSync) {
+		return sqlite
+			.prepare(`SELECT launch_runs.rowid, launch_runs.*, payload_json FROM launch_runs
+			LEFT JOIN launch_run_replays ON launch_run_id = id ORDER BY launch_runs.rowid`)
+			.all();
+	}
+
+	it.each([
+		"server",
+		"operator",
+	] as const)("upgrades the %s schema once and preserves every launch and replay", (source) => {
+		const { seed, sqlitePath, openBackup } = legacyLaunchFile(source);
+		const original = launchData(seed);
+		seed.close();
+		closeDatabase(createDatabase({ sqlitePath }));
+		const upgraded = createDatabase({ sqlitePath }).$client;
+		expect(launchData(upgraded)).toEqual(original);
+		expect(upgraded.prepare("PRAGMA index_list(launch_runs)").all()).toContainEqual(
+			expect.objectContaining({ name: "uq_launch_runs_idempotency_key", unique: 1 }),
+		);
+		expect(() =>
+			upgraded.exec("UPDATE launch_runs SET idempotency_key = 'same' WHERE id = 'second'"),
+		).toThrow(/UNIQUE constraint/);
+		expect(upgraded.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+		const backup = openBackup();
+		expect(launchData(backup)).toEqual(original);
+		expect(backup.prepare("PRAGMA index_list(launch_runs)").all()).not.toContainEqual(
+			expect.objectContaining({ name: "uq_launch_runs_idempotency_key" }),
+		);
+	});
+
+	it("backs up duplicate keys and rolls back every pending migration for operator review", () => {
+		const { seed, sqlitePath, openBackup } = legacyLaunchFile("server");
+		seed.exec(
+			"DROP TABLE watcher_checks; UPDATE launch_runs SET idempotency_key = 'same' WHERE id = 'second'",
+		);
+		const original = launchData(seed);
+		seed.close();
+		expect(() => createDatabase({ sqlitePath })).toThrow(/Duplicate launch idempotency keys/);
+		for (const saved of [openOwnedSqlite(sqlitePath, { readOnly: true }), openBackup()]) {
+			expect(launchData(saved)).toEqual(original);
+			expect(tableNames(saved)).not.toContain("watcher_checks");
+		}
+	});
+
+	it("accepts the explicit operator migration against a server-created database", () => {
+		const sqlite = openBaseline();
+		sqlite.exec("DROP INDEX uq_launch_runs_idempotency_key");
+		expect(() => initializeSchema(sqlite)).toThrow(DatabaseSchemaMismatchError);
+		sqlite.exec(
+			readFileSync(
+				new URL("../../migrations/20270102_unique_launch_idempotency_key.sql", import.meta.url),
+				"utf8",
+			),
+		);
+		expect(() => initializeSchema(sqlite)).not.toThrow();
+	});
+});
+
 describe("SQL-backed skill migration", () => {
 	it("backs up a file-backed database and preserves existing process data", () => {
 		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-skill-migration-"));
@@ -243,6 +334,27 @@ describe("SQL-backed skill migration", () => {
 		);
 		backup.close();
 		closeDatabase(db);
+	});
+
+	it("preserves an unrecognized skill_markdown column instead of discarding it", () => {
+		const root = createTempRoot(path.join(tmpdir(), "leitwerk-catalog-drift-"));
+		const sqlitePath = path.join(root, "state.sqlite");
+		const seed = createDatabase({ sqlitePath }).$client;
+		seed.exec(`
+			ALTER TABLE skill_catalog_entries ADD COLUMN skill_markdown blob;
+			INSERT INTO skill_catalog_entries
+				(repository_id, skill_id, label, source_path, source_revision, bundle_digest,
+				 bundle_bytes, discovered_at, skill_markdown)
+			VALUES ('shared', 'review', 'Review', 'skills/review', 'abc', 'digest',
+				 X'00', '2026-07-29', X'010203');
+		`);
+		seed.close();
+
+		expect(() => createDatabase({ sqlitePath })).toThrow(DatabaseSchemaMismatchError);
+		const unchanged = openOwnedSqlite(sqlitePath, { readOnly: true });
+		expect(
+			unchanged.prepare("SELECT hex(skill_markdown) AS bytes FROM skill_catalog_entries").get(),
+		).toEqual({ bytes: "010203" });
 	});
 
 	it("normalizes an already-created development catalog without losing entries", () => {
@@ -328,7 +440,7 @@ describe("extension skill provenance migration", () => {
 });
 
 describe("process launch intent migration", () => {
-	it("backs up a file-backed database and preserves existing processes", () => {
+	function seedLegacyIntent() {
 		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-launch-intent-migration-"));
 		const sqlitePath = path.join(tempRoot, "leitwerk.sqlite");
 		const seed = openOwnedSqlite(sqlitePath);
@@ -348,6 +460,49 @@ describe("process launch intent migration", () => {
 				(instance_id, launcher_id, launcher_input_json, selected_skill_ids_json)
 			VALUES ('preserved-launch', 'test-launcher', '{"repository":"org/repo"}', '["review"]');
 		`);
+		return { tempRoot, sqlitePath, seed };
+	}
+
+	it.each([
+		"ALTER TABLE process_launch_intents ADD COLUMN operator_notes text DEFAULT 'keep me'",
+		"ALTER TABLE process_instances ADD COLUMN launch_intent_json text; UPDATE process_instances SET launch_intent_json = '{}'",
+		"DELETE FROM process_instances",
+	])("keeps the original intent when it cannot migrate safely — %s", (drift) => {
+		const { sqlitePath, seed } = seedLegacyIntent();
+		seed.exec(drift);
+		const intents = seed.prepare("SELECT * FROM process_launch_intents").all();
+		const processes = seed.prepare("SELECT * FROM process_instances").all();
+		seed.close();
+
+		expect(() => createDatabase({ sqlitePath })).toThrow(/launch.intent/i);
+		const unchanged = openOwnedSqlite(sqlitePath, { readOnly: true });
+		expect(unchanged.prepare("SELECT * FROM process_launch_intents").all()).toEqual(intents);
+		expect(unchanged.prepare("SELECT * FROM process_instances").all()).toEqual(processes);
+	});
+
+	it("accepts a legacy launch intent already copied into its own process", () => {
+		const { sqlitePath, seed } = seedLegacyIntent();
+		seed.exec(`
+			ALTER TABLE process_instances ADD COLUMN launch_intent_json text;
+			UPDATE process_instances SET launch_intent_json =
+				'{"launcherId":"test-launcher", "launcherInput":{"repository":"org/repo"}, "selectedSkillIds":["review"]}';
+		`);
+		seed.close();
+
+		const db = createDatabase({ sqlitePath });
+		expect(tableNames(db.$client)).not.toContain("process_launch_intents");
+		expect(
+			db.$client
+				.prepare(
+					"SELECT json_extract(launch_intent_json, '$.launcherInput.repository') AS repository FROM process_instances",
+				)
+				.get(),
+		).toEqual({ repository: "org/repo" });
+		closeDatabase(db);
+	});
+
+	it("backs up a file-backed database and preserves existing processes", () => {
+		const { tempRoot, sqlitePath, seed } = seedLegacyIntent();
 		seed.close();
 
 		const db = createDatabase({ sqlitePath, enableWAL: false });
@@ -810,6 +965,37 @@ describe("process question request migration", () => {
 });
 
 describe("unknown schema rejection", () => {
+	it.each([
+		"CREATE INDEX idx_leaf_outcomes_anchored ON process_leaf_outcome_snapshots(anchored_at, instance_id)",
+		"CREATE UNIQUE INDEX idx_leaf_outcomes_anchored ON process_instances(title)",
+		"CREATE INDEX idx_leaf_outcomes_anchored ON process_question_requests(id)",
+		"CREATE INDEX idx_leaf_outcomes_anchored ON provider_credentials(provider_id)",
+		"CREATE INDEX idx_question_requests_turn ON process_question_requests(tool_call_id)",
+		"CREATE INDEX idx_question_requests_instance_status ON process_question_requests(status, instance_id)",
+		"CREATE INDEX uq_question_requests_turn_tool ON process_question_requests(instance_id, turn_record_id, tool_call_id)",
+	])("preserves an unexpected index when migrating historical tables — %s", (index) => {
+		const root = createTempRoot(path.join(tmpdir(), "leitwerk-index-drift-"));
+		const sqlitePath = path.join(root, "state.sqlite");
+		const legacy = createDatabase({ sqlitePath }).$client;
+		insertProcess(legacy, "retained");
+		legacy.exec("DROP INDEX uq_launch_runs_idempotency_key");
+		if (index.includes("process_question_requests")) {
+			legacy.exec("DROP TABLE process_question_requests");
+			legacy.exec(PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL);
+		}
+		if (index.includes("provider_credentials"))
+			replaceProviderCredentialsWithPreviousSchema(legacy);
+		legacy.exec(index);
+		const objects = "SELECT type, name, sql FROM sqlite_master ORDER BY type, name";
+		const before = legacy.prepare(objects).all();
+		legacy.close();
+
+		expect(() => createDatabase({ sqlitePath })).toThrow(DatabaseSchemaMismatchError);
+		const unchanged = openOwnedSqlite(sqlitePath, { readOnly: true });
+		expect(unchanged.prepare(objects).all()).toEqual(before);
+		expect(unchanged.prepare("SELECT id FROM process_instances").get()).toEqual({ id: "retained" });
+	});
+
 	it("rejects an old schema without migrating, importing, backing up, or resetting it", () => {
 		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-old-epoch-"));
 		const sqlitePath = path.join(tempRoot, "leitwerk.sqlite");
@@ -830,16 +1016,41 @@ describe("unknown schema rejection", () => {
 		unchanged.close();
 	});
 
-	it("rejects unknown tables in an otherwise current database", () => {
+	it.each([
+		"CREATE TABLE operator_unknown (id text PRIMARY KEY)",
+		"CREATE VIEW operator_view AS SELECT id FROM launch_runs",
+		"CREATE TRIGGER operator_trigger AFTER UPDATE ON process_instances BEGIN SELECT 1; END",
+		"DROP INDEX idx_turn_records_page; CREATE INDEX idx_turn_records_page ON turn_records(started_at,instance_id,id)",
+		"DROP INDEX uq_launch_runs_idempotency_key; CREATE INDEX uq_launch_runs_idempotency_key ON launch_runs(idempotency_key)",
+	])("rejects drift in an otherwise current database — %s", (drift) => {
 		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-unknown-schema-"));
 		const sqlitePath = path.join(tempRoot, "leitwerk.sqlite");
 		closeDatabase(createDatabase({ sqlitePath, enableWAL: false }));
 		const changed = openOwnedSqlite(sqlitePath);
-		changed.exec("CREATE TABLE operator_unknown (id text PRIMARY KEY)");
+		changed.exec(drift);
 		changed.close();
 		expect(() => createDatabase({ sqlitePath, enableWAL: false })).toThrow(
 			DatabaseSchemaMismatchError,
 		);
+	});
+
+	it.each([
+		"DERIVED",
+		"der ived",
+	])("preserves case and spaces when checking the quoted default '%s'", (literal) => {
+		const root = createTempRoot(path.join(tmpdir(), "leitwerk-default-drift-"));
+		const sqlitePath = path.join(root, "state.sqlite");
+		const seed = createDatabase({ sqlitePath }).$client;
+		const definitions = seed
+			.prepare(
+				"SELECT sql FROM sqlite_master WHERE tbl_name = 'process_relations' AND sql IS NOT NULL ORDER BY type DESC",
+			)
+			.all() as Array<{ sql: string }>;
+		seed.exec("DROP TABLE process_relations");
+		for (const { sql } of definitions)
+			seed.exec(sql.replace("DEFAULT 'derived'", `DEFAULT '${literal}'`));
+		seed.close();
+		expect(() => createDatabase({ sqlitePath })).toThrow(DatabaseSchemaMismatchError);
 	});
 });
 
@@ -885,6 +1096,12 @@ describe("server-automatic removal migration", () => {
 		restoreLegacyExecutionSchema(legacy);
 		if (olderMigrations) {
 			legacy.exec(`
+				DROP INDEX uq_launch_runs_idempotency_key;
+				DROP INDEX idx_turn_records_page;
+				DROP INDEX idx_turn_annotations_created;
+				DROP INDEX idx_worker_leases_started;
+				DROP INDEX idx_worker_leases_exited;
+				CREATE INDEX idx_leaf_outcomes_anchored ON process_leaf_outcome_snapshots(instance_id, anchored_at);
 				ALTER TABLE process_instances DROP COLUMN selected_turn_model_kind;
 				ALTER TABLE process_instances DROP COLUMN launch_intent_json;
 				ALTER TABLE future_executions DROP COLUMN model_profile_id;
@@ -897,7 +1114,26 @@ describe("server-automatic removal migration", () => {
 		}
 		insertProcess(legacy, "active-server-process");
 		insertProcess(legacy, "unrelated-process");
+		insertLease(legacy, "mapped-lease", "unrelated-process");
 		legacy.exec(`
+			INSERT INTO mapped_llm_runs
+				(id, instance_id, turn_id, status, item_count, next_index, created_at, updated_at)
+			VALUES ('run', 'unrelated-process', 'plan', 'completed', 1, 1, '2026-09-25', '2026-09-25');
+			INSERT INTO mapped_llm_items
+				(run_id, instance_id, item_index, item_key, label, item_json, status, result_json, turn_record_id)
+			VALUES ('run', 'unrelated-process', 0, 'item', 'Review', '{}', 'completed', '{}', 'mapped-turn');
+			INSERT INTO turn_start_records
+				(id, instance_id, turn_id, turn_type, proposed_turn_record_id, start_kind, state_json,
+				 created_at, updated_at, mapped_run_id, mapped_item_key, mapped_item_index)
+			VALUES ('mapped-start', 'unrelated-process', 'plan', 'llm', 'mapped-turn', 'selected_turn',
+				'{"kind":"accepted","turnRecordId":"mapped-turn","acceptedWorkerLeaseId":"mapped-lease"}',
+				'2026-09-25', '2026-09-25', 'run', 'item', 0);
+			INSERT INTO turn_records
+				(id, instance_id, turn_id, turn_type, status, started_at, turn_start_record_id,
+				 accepted_worker_lease_id, mapped_run_id, mapped_item_key, mapped_item_index)
+			VALUES ('mapped-turn', 'unrelated-process', 'plan', 'llm', 'succeeded', '2026-09-25',
+				'mapped-start', 'mapped-lease', 'run', 'item', 0);
+
 			INSERT INTO turn_records
 				(id, instance_id, turn_id, turn_type, status, started_at)
 			VALUES
@@ -913,6 +1149,18 @@ describe("server-automatic removal migration", () => {
 		closeDatabase(migrated);
 		const sqlite = openOwnedSqlite(sqlitePath);
 		expect(columnNames(sqlite, "process_instances")).not.toContain("current_server_turn_record_id");
+		expect(
+			sqlite
+				.prepare(
+					"SELECT mapped_run_id, mapped_item_key, mapped_item_index FROM turn_records WHERE id = 'mapped-turn'",
+				)
+				.get(),
+		).toEqual({ mapped_run_id: "run", mapped_item_key: "item", mapped_item_index: 0 });
+		expect(sqlite.prepare("PRAGMA index_info(idx_turn_records_page)").all()).toMatchObject([
+			{ name: "instance_id" },
+			{ name: "started_at" },
+			{ name: "id" },
+		]);
 		expect(
 			sqlite
 				.prepare("SELECT lifecycle_status, closed_at FROM process_instances WHERE id = ?")
@@ -950,6 +1198,7 @@ describe("server-automatic removal migration", () => {
 		"ALTER TABLE turn_records ADD COLUMN operator_notes text DEFAULT 'preserve me'",
 		"ALTER TABLE process_instances ADD COLUMN operator_constraint text CHECK (operator_constraint IS NULL)",
 		"DROP INDEX idx_turn_records_status; CREATE INDEX idx_turn_records_status ON turn_records(turn_id)",
+		"DROP INDEX idx_turn_records_page; CREATE INDEX idx_turn_records_page ON turn_records(started_at, instance_id, id)",
 		"DROP INDEX idx_process_instances_process",
 		"CREATE TRIGGER operator_trigger AFTER UPDATE ON process_instances BEGIN SELECT 1; END",
 	])("rejects unknown source drift and preserves operator data: %s", (driftSql) => {

@@ -6,8 +6,9 @@ import type {
 	ProcessInputTarget,
 } from "@leitwerk-dev/domain";
 import { parseActorOrSystem, SYSTEM_ACTOR, serializeActor } from "@leitwerk-dev/domain";
-import { and, asc, eq, isNull, max } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, max, type SQL } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
+import { type HistoryWindow, historyWindow } from "./history-window.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
 
@@ -51,16 +52,11 @@ function rowToProcessInput(row: typeof s.processInputs.$inferSelect): ProcessInp
 
 /** @internal */
 export function createProcessInputRepo(db: LeitwerkDb) {
-	const list = (instanceId: string, unconsumed = false): ProcessInput[] =>
+	const list = (instanceId: string, predicate?: SQL): ProcessInput[] =>
 		db
 			.select()
 			.from(s.processInputs)
-			.where(
-				and(
-					eq(s.processInputs.instanceId, instanceId),
-					unconsumed ? isNull(s.processInputs.consumedAt) : undefined,
-				),
-			)
+			.where(and(eq(s.processInputs.instanceId, instanceId), predicate))
 			.orderBy(asc(s.processInputs.sequence))
 			.all()
 			.map(rowToProcessInput);
@@ -87,16 +83,27 @@ export function createProcessInputRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		listByInstance: (instanceId: string) => list(instanceId),
+		listByInstance: (instanceId: string, window?: HistoryWindow) =>
+			list(instanceId, historyWindow(s.processInputs.receivedAt, window)),
 		/** @internal */
-		listUnconsumed: (instanceId: string) => list(instanceId, true),
+		listUnconsumed: (instanceId: string) => list(instanceId, isNull(s.processInputs.consumedAt)),
+		/** @internal */
+		listByIds: (instanceId: string, ids: readonly string[]) =>
+			list(instanceId, inArray(s.processInputs.id, [...ids])),
 
 		/** @internal */
-		markConsumed(id: string): boolean {
+		markConsumed(instanceId: string, id: string, sequence: number): boolean {
 			const result = db
 				.update(s.processInputs)
 				.set({ consumedAt: now() })
-				.where(eq(s.processInputs.id, id))
+				.where(
+					and(
+						eq(s.processInputs.instanceId, instanceId),
+						eq(s.processInputs.id, id),
+						eq(s.processInputs.sequence, sequence),
+						isNull(s.processInputs.consumedAt),
+					),
+				)
 				.run();
 			return result.changes > 0;
 		},

@@ -63,8 +63,9 @@ export function createDatabase(opts: DatabaseOptions) {
 				console.info(
 					`[database] Applied SQLite migration(s): ${applied.migrationIds.join(", ")}. Backup: ${applied.backupPath}`,
 				);
+			} else {
+				assertBaselineSchema(sqlite, opts.sqlitePath);
 			}
-			assertBaselineSchema(sqlite, opts.sqlitePath);
 		} else {
 			initializeSchema(sqlite, { sqlitePath: opts.sqlitePath });
 		}

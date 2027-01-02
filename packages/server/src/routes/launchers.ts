@@ -1,6 +1,8 @@
 import type { LaunchModelConfigInput } from "@leitwerk-dev/domain";
+import { findUiLauncherById } from "@leitwerk-dev/process-sdk";
 import type {
 	LauncherDefaultsResponseBody,
+	LauncherDraftResponseBody,
 	LauncherModelConfigPreviewResponseBody,
 	LauncherOptionsResponseBody,
 	LauncherReadinessResponseBody,
@@ -19,7 +21,10 @@ import type {
 } from "../future-execution/index.js";
 import { buildProcessFlowViewForProcess } from "../process-graph.js";
 import { presentLaunchPlanPreparationIssues } from "../process-model-policy/index.js";
-import { buildLauncherModelConfigPreviewForLauncher } from "../process-model-selection.js";
+import {
+	buildLauncherModelConfigPreviewForLauncher,
+	presentLauncherModelPreview,
+} from "../process-model-selection.js";
 import {
 	buildLauncherModelConfigSchema,
 	normalizeLauncherRequest,
@@ -57,32 +62,25 @@ export function registerLauncherRoutes(
 		async (req, reply) => {
 			try {
 				const defaults = await deps.launcherService.resolveUiDefaults(req.params.launcherId);
-				const launcher = deps.launcherService
-					.listUiLaunchers()
-					.find((candidate) => candidate.id === req.params.launcherId);
 				let title: string | null = null;
-				let modelConfig: LaunchModelConfigInput = launcher
-					? { defaultModelProfileId: null, turnConfigs: {} }
-					: {};
+				let modelConfig: LaunchModelConfigInput = { defaultModelProfileId: null, turnConfigs: {} };
 				const warnings: Array<{ code: string; message: string; fieldId?: string }> = [];
-				if (launcher) {
-					const resolved = await deps.launcherService.resolveUiLauncherPreview(
-						req.params.launcherId,
-						defaults,
+				const resolved = await deps.launcherService.resolveUiLauncherPreview(
+					req.params.launcherId,
+					defaults,
+				);
+				if (resolved.ok) {
+					title = resolved.launcher.launchPlan.processInput.title ?? null;
+					const preparedLaunchPlan = deps.processModelPolicy.prepareLaunchPlan(
+						resolved.launcher.launchPlan,
+						{ invalidModelConfig: "retain" },
 					);
-					if (resolved.ok) {
-						title = resolved.launcher.launchPlan.processInput.title ?? null;
-						const preparedLaunchPlan = deps.processModelPolicy.prepareLaunchPlan(
-							resolved.launcher.launchPlan,
-							{ invalidModelConfig: "retain" },
-						);
-						if (!preparedLaunchPlan.ok) {
-							warnings.push(...presentLaunchPlanPreparationIssues(preparedLaunchPlan.errors));
-							modelConfig = {};
-						} else {
-							warnings.push(...presentLaunchPlanPreparationIssues(preparedLaunchPlan.warnings));
-							modelConfig = preparedLaunchPlan.modelConfig;
-						}
+					if (!preparedLaunchPlan.ok) {
+						warnings.push(...presentLaunchPlanPreparationIssues(preparedLaunchPlan.errors));
+						modelConfig = {};
+					} else {
+						warnings.push(...presentLaunchPlanPreparationIssues(preparedLaunchPlan.warnings));
+						modelConfig = preparedLaunchPlan.modelConfig;
 					}
 				}
 				const body = {
@@ -104,9 +102,7 @@ export function registerLauncherRoutes(
 	app.get<{ Params: { launcherId: string } }>(
 		"/api/launchers/:launcherId/recent-values",
 		async (req, reply) => {
-			const launcher = deps.launcherService
-				.listUiLaunchers()
-				.find((candidate) => candidate.id === req.params.launcherId);
+			const launcher = findUiLauncherById(deps.launcherService, req.params.launcherId);
 			if (!launcher) {
 				return reply.code(404).send({ error: "Launcher not found" });
 			}
@@ -144,31 +140,37 @@ export function registerLauncherRoutes(
 		});
 	}
 
-	postLauncherInput(
-		"validate",
-		async (input, req, reply) => {
-			const resolved = await deps.launcherService.resolveUiLauncherPreview(
-				req.params.launcherId,
-				input.launcherInput,
-			);
-			if (!resolved.ok) return { errors: resolved.errors } satisfies LauncherValidationResponseBody;
-			// Submission resolves the executable configuration again.
-			const result = await futureExecutionLifecycle.prepareLaunch(req.params.launcherId, input, {
-				resolvedLauncher: resolved.launcher,
-				futureExecutionId: req.query.futureExecutionId,
-			});
-			if (result.ok) return { errors: [] } satisfies LauncherValidationResponseBody;
-			if (result.outcome.kind === "invalid")
-				return { errors: result.outcome.issues } satisfies LauncherValidationResponseBody;
-			return sendLauncherMutationResponse(reply, deps, result.outcome);
-		},
-		{
-			querystring: {
-				type: "object",
-				properties: { futureExecutionId: { type: "string", minLength: 1, pattern: "\\S" } },
+	for (const path of ["validate", "draft"]) {
+		postLauncherInput(
+			path,
+			async (input, req, reply) => {
+				// Final admission always resolves a separate executable configuration.
+				const result = await futureExecutionLifecycle.prepareLaunch(req.params.launcherId, input, {
+					preview: true,
+					futureExecutionId: req.query.futureExecutionId,
+				});
+				let errors: LauncherValidationResponseBody["errors"] = [];
+				if (!result.ok) {
+					if (result.outcome.kind !== "invalid")
+						return sendLauncherMutationResponse(reply, deps, result.outcome);
+					errors = result.outcome.issues;
+				}
+				if (path === "validate") return { errors } satisfies LauncherValidationResponseBody;
+				return {
+					errors,
+					preview: result.projection
+						? presentLauncherModelPreview(result.projection, deps.scopedSettingsService)
+						: null,
+				} satisfies LauncherDraftResponseBody;
 			},
-		},
-	);
+			{
+				querystring: {
+					type: "object",
+					properties: { futureExecutionId: { type: "string", minLength: 1, pattern: "\\S" } },
+				},
+			},
+		);
+	}
 
 	postLauncherInput("model-config-preview", async (input, req, reply) => {
 		const result = await buildLauncherModelConfigPreviewForLauncher({

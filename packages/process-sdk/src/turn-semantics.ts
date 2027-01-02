@@ -172,12 +172,6 @@ function validateOutcomeToolParameters<TParams = unknown, TState = unknown>(
 	return errors;
 }
 
-function assertNoValidationErrors(errors: readonly string[]): void {
-	if (errors.length > 0) {
-		throw new Error(errors.join("; "));
-	}
-}
-
 function validateTurnStartSelection(
 	turnId: string,
 	startFrom: ProcessTurnStartSelection,
@@ -495,13 +489,4 @@ export function validateTurnDefinition<TParams = unknown, TState = unknown>(
 		default:
 			return [`Unknown turn kind '${kind}'`];
 	}
-}
-
-/** @internal */
-export function assertValidLlmTurnDefinition<
-	TOutcome extends string = string,
-	TParams = unknown,
-	TState = unknown,
->(turnId: string, turnDef: LlmTurnDefinition<TOutcome, TParams, TState>): void {
-	assertNoValidationErrors(validateLlmTurnDefinition(turnId, turnDef));
 }

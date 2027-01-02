@@ -3,11 +3,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { WS_PRIMARY_PATH_TYPES, type WsFrame } from "@leitwerk-dev/protocol";
 import { createTestQuestion } from "@leitwerk-dev/test-support/fixtures";
-import { IPC_PROTOCOL_VERSION, type IpcEnvelope } from "@leitwerk-dev/worker-protocol";
+import {
+	IPC_PROTOCOL_VERSION,
+	type IpcEnvelope,
+	type WorkerReadyPayload,
+} from "@leitwerk-dev/worker-protocol";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestIpcHandler } from "../test-helpers/ipc-handler-harness.js";
 import { createOwnedTestDeps as createTestDeps } from "../test-helpers/owned-test-deps.js";
-import type { TestDeps } from "../test-helpers/unit-deps.js";
+import { createSelectedTurnStart, type TestDeps } from "../test-helpers/unit-deps.js";
 import { createDiagnosticTraceWriter } from "./ipc-handler.js";
 
 let t: TestDeps;
@@ -22,48 +26,28 @@ function flushAsyncWork() {
 	return new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-function setupAcceptedTurn(input: {
-	instanceId: string;
-	workerId: string;
-	turnRecordId: string;
-	turnId: string;
-	pathType?: "primary" | "root_branch";
-}) {
-	const lease = t.leases.create({
-		instanceId: input.instanceId,
-		workerId: input.workerId,
-		state: "bootstrapping",
+type TestTurn = "generate_plan" | "implement" | "run_llm_review";
+
+function reserveWorkerTurn(
+	turnRecordId: string,
+	turnId: TestTurn = "generate_plan",
+	stateJson?: string,
+) {
+	const process = t.processes.create({
+		processId: "ticket_issue_process",
+		selectedTurnId: turnId,
+		lifecycleStatus: "active",
+		stateJson,
 	});
-	const startRecordId = `tsr_${input.turnRecordId}`;
-	t.leases.compareAndSetBootstrapReceipt(lease.id, {
-		kind: "llm",
-		startRecordId,
-		workerLeaseId: lease.id,
-		receiptEpoch: "fixture-epoch",
-		verifiedResourceSnapshotDigest: "fixture-resource-snapshot",
-		credentialRevision: 1,
-		loadedResourceIds: [],
-		resolvedModel: { providerId: "fixture-provider", modelId: "fixture-model" },
-		preparedStart: {
-			pathType: input.pathType ?? "primary",
-			contextMode: "full",
-			startTarget: { kind: "current_leaf" },
-			forkPiEntryId: null,
-		},
-		readyAt: "2026-01-01T00:00:00.000Z",
-	});
-	t.leases.update(lease.id, { state: "busy" });
-	const start = t.turnStarts.create({
-		id: startRecordId,
-		instanceId: input.instanceId,
-		turnId: input.turnId,
+	const workerId = `wkr_${turnRecordId}`;
+	const start = createSelectedTurnStart(t, {
+		id: `tsr_${turnRecordId}`,
+		instanceId: process.id,
+		turnId,
 		turnType: "llm",
-		proposedTurnRecordId: input.turnRecordId,
-		startKind: "selected_turn",
-		recoveryTurnRecordId: null,
-		continuation: null,
+		proposedTurnRecordId: turnRecordId,
 		state: {
-			kind: "accepted",
+			kind: "starting",
 			start: {
 				kind: "llm",
 				model: {
@@ -78,41 +62,99 @@ function setupAcceptedTurn(input: {
 				workerRuntimeProfileId: "local",
 				piSettings: {},
 			},
-			turnRecordId: input.turnRecordId,
-			acceptedWorkerLeaseId: lease.id,
 		},
 	});
-	t.turnRecords.create({
-		id: input.turnRecordId,
-		instanceId: input.instanceId,
-		turnId: input.turnId,
-		turnType: "llm",
-		pathType: input.pathType ?? "primary",
-		status: "running",
+	const lease = t.leases.create({
+		instanceId: process.id,
+		workerId,
+		state: "bootstrapping",
 		turnStartRecordId: start.id,
-		acceptedWorkerLeaseId: lease.id,
 	});
-	t.processes.update(input.instanceId, {
-		currentExecution: { kind: "worker_start", id: start.id },
-	});
-	return { lease, start };
+	const review = turnId === "run_llm_review";
+	const ready: WorkerReadyPayload = {
+		receipt: {
+			kind: "llm",
+			startRecordId: start.id,
+			workerLeaseId: lease.id,
+			receiptEpoch: "fixture-epoch",
+			verifiedResourceSnapshotDigest: "fixture-resource-snapshot",
+			credentialRevision: 1,
+			loadedResourceIds: [],
+			resolvedModel: { providerId: "fixture-provider", modelId: "fixture-model" },
+			preparedStart: {
+				pathType: review ? "root_branch" : "primary",
+				contextMode: turnId === "generate_plan" ? "fresh" : "full",
+				startTarget: review
+					? { kind: "entry", entryId: "user-1" }
+					: turnId === "generate_plan"
+						? { kind: "root" }
+						: { kind: "current_leaf" },
+				forkPiEntryId: review ? "user-1" : null,
+			},
+			readyAt: "2026-01-01T00:00:00.000Z",
+		},
+		resumed: false,
+		primaryTreeFile: "/tmp/s",
+		workspaceRoot: "/tmp/w",
+		aggregatedAgentsSources: [],
+		loadedSkills: [],
+		loadedAgentsFiles: [],
+		loadedSkillFiles: [],
+	};
+	return { process, workerId, lease, start, ready };
 }
 
-async function acknowledgeAcceptedTurn(
-	handler: ReturnType<typeof createTestIpcHandler>,
-	input: { instanceId: string; workerId: string; turnRecordId: string },
+async function startWorkerTurn(
+	turnRecordId: string,
+	options: {
+		turnId?: TestTurn;
+		stateJson?: string;
+		callbacks?: Parameters<typeof createTestIpcHandler>[1];
+		toastTtlMs?: number;
+		workerEventLogger?: NonNullable<
+			Parameters<typeof createTestIpcHandler>[2]
+		>["workerEventLogger"];
+	} = {},
 ) {
-	const process = t.processes.getById(input.instanceId);
-	if (process?.currentExecution?.kind !== "worker_start") {
-		throw new Error("Fixture process has no current worker start");
-	}
+	const { turnId, stateJson, callbacks, ...opts } = options;
+	const reservation = reserveWorkerTurn(turnRecordId, turnId, stateJson);
+	const { process, workerId, start, ready } = reservation;
+	const send = vi.fn();
+	const started = () =>
+		baseEnvelope("worker.turn_started", process.id, workerId, {
+			startRecordId: start.id,
+			proposedTurnRecordId: turnRecordId,
+		});
+	const handler = createTestIpcHandler(t, callbacks, { ...opts, webSocketIpc: { send } });
+	handler.handleMessage(baseEnvelope("worker.ready", process.id, workerId, ready));
+	expect(t.turnRecords.getById(turnRecordId)).toBeNull();
+	handler.handleMessage(started());
+	await vi.waitFor(
+		() =>
+			expect(send).toHaveBeenCalledWith(
+				process.id,
+				workerId,
+				expect.objectContaining({
+					type: "worker.turn_start_accepted",
+					payload: { startRecordId: start.id, turnRecordId },
+				}),
+			),
+		{ interval: 2 },
+	);
 	handler.handleMessage(
-		baseEnvelope("worker.turn_started", input.instanceId, input.workerId, {
-			startRecordId: process.currentExecution.id,
-			proposedTurnRecordId: input.turnRecordId,
+		baseEnvelope("worker.state", process.id, workerId, {
+			from: "idle",
+			to: "busy",
+			reason: "turn_execution",
 		}),
 	);
-	await flushAsyncWork();
+	const frames: WsFrame[] = [];
+	const broadcast = t.broadcaster.broadcast.bind(t.broadcaster);
+	vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
+		frames.push(frame);
+		broadcast(frame);
+	});
+	return { ...reservation, handler, send, started, frames };
 }
 
 function baseEnvelope(
@@ -181,20 +223,6 @@ describe("createIpcHandler", () => {
 	});
 
 	it("notifies once before a slow extension can outlive the question", async () => {
-		const sendDurable = vi.spyOn(t.broadcaster, "sendDurable");
-		const sendEphemeral = vi.spyOn(t.broadcaster, "sendEphemeral");
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_questions";
-		const { lease } = setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_questions",
-			turnId: "generate_plan",
-		});
 		const payload = {
 			turnRecordId: "trn_questions",
 			toolCallId: "tool_questions",
@@ -203,7 +231,11 @@ describe("createIpcHandler", () => {
 		const onQuestionResponse = vi.fn();
 		const delivery = Promise.withResolvers<void>();
 		const onQuestionRequested = vi.fn(() => delivery.promise);
-		const handler = createTestIpcHandler(t, { onQuestionResponse, onQuestionRequested });
+		const { process, workerId, lease, handler } = await startWorkerTurn("trn_questions", {
+			callbacks: { onQuestionResponse, onQuestionRequested },
+		});
+		const sendDurable = vi.spyOn(t.broadcaster, "sendDurable");
+		const sendEphemeral = vi.spyOn(t.broadcaster, "sendEphemeral");
 
 		handler.handleMessage(baseEnvelope("worker.question_requested", process.id, workerId, payload));
 		await flushAsyncWork();
@@ -271,18 +303,6 @@ describe("createIpcHandler", () => {
 	});
 
 	it("reports question persistence failures instead of leaving a rejected promise unhandled", async () => {
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_question_failure";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_question_failure",
-			turnId: "generate_plan",
-		});
 		const payload = {
 			turnRecordId: "trn_question_failure",
 			toolCallId: "tool_question_failure",
@@ -294,7 +314,9 @@ describe("createIpcHandler", () => {
 			],
 		};
 		const onWorkerFailed = vi.fn();
-		const handler = createTestIpcHandler(t, { onWorkerFailed });
+		const { process, workerId, handler } = await startWorkerTurn("trn_question_failure", {
+			callbacks: { onWorkerFailed },
+		});
 		handler.handleMessage(baseEnvelope("worker.question_requested", process.id, workerId, payload));
 		await flushAsyncWork();
 
@@ -314,32 +336,12 @@ describe("createIpcHandler", () => {
 	});
 
 	it("handles worker.ready, updates lease, and persists rootEntry", async () => {
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test2";
-		const { lease } = setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_ready",
-			turnId: "generate_plan",
-		});
-		t.leases.update(lease.id, { state: "bootstrapping" });
-
+		const { process, workerId, ready } = reserveWorkerTurn("trn_ready");
 		const handler = createTestIpcHandler(t);
 
 		handler.handleMessage(
 			baseEnvelope("worker.ready", process.id, workerId, {
-				receipt: t.leases.getById(lease.id)?.bootstrapReceipt,
-				resumed: false,
-				primaryTreeFile: "/tmp/s",
-				workspaceRoot: "/tmp/w",
-				aggregatedAgentsSources: [],
-				loadedSkills: [],
-				loadedAgentsFiles: [],
-				loadedSkillFiles: [],
+				...ready,
 				rootEntryId: "user-1",
 			}),
 		);
@@ -439,6 +441,29 @@ describe("createIpcHandler", () => {
 		});
 
 		const handler = createTestIpcHandler(t);
+		const foreign = t.processes.create({ processId: "ticket_issue_process" });
+		const other = t.inputs.create({
+			instanceId: foreign.id,
+			sequence: 1,
+			source: "app_steer",
+			kind: "instruction",
+			bodyMarkdown: "Other process",
+		});
+		const stale = (inputId: string, sequence: number) =>
+			handler.handleMessage(
+				baseEnvelope("worker.input_consumed", process.id, workerId, {
+					inputId,
+					sequence,
+					deliveryMode: "prompt",
+					currentPrimaryPathLeafId: "wrong",
+				}),
+			);
+		stale(input.id, 2);
+		stale(other.id, 1);
+		await flushAsyncWork();
+		expect(t.inputs.listUnconsumed(process.id)).toEqual([input]);
+		expect(t.inputs.listUnconsumed(foreign.id)).toEqual([other]);
+		expect(t.processes.getById(process.id)?.stateJson).toBe(process.stateJson);
 
 		handler.handleMessage(
 			baseEnvelope("worker.input_consumed", process.id, workerId, {
@@ -449,6 +474,7 @@ describe("createIpcHandler", () => {
 				rootEntryId: "user-1",
 			}),
 		);
+		stale(input.id, 1);
 		await flushAsyncWork();
 
 		const row = t.inputs.listByInstance(process.id).find((i) => i.id === input.id);
@@ -558,30 +584,7 @@ describe("createIpcHandler", () => {
 	});
 
 	it("handles worker.event and records + broadcasts raw + normalized assistant partial frames", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test5";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_stream_live",
-			turnId: "generate_plan",
-		});
-
-		const handler = createTestIpcHandler(t);
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_stream_live",
-		});
+		const { process, workerId, handler, frames } = await startWorkerTurn("trn_stream_live");
 		handler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
 				eventType: "pi.stream.delta",
@@ -624,30 +627,7 @@ describe("createIpcHandler", () => {
 	});
 
 	it("broadcasts cumulative normalized usage frames when pi.usage arrives", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test_usage";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_usage_live",
-			turnId: "generate_plan",
-		});
-
-		const handler = createTestIpcHandler(t);
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_usage_live",
-		});
+		const { process, workerId, handler, frames } = await startWorkerTurn("trn_usage_live");
 		handler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
 				eventType: "pi.usage",
@@ -760,30 +740,7 @@ describe("createIpcHandler", () => {
 	});
 
 	it("forwards tool events as raw diagnostics and normalized primary-path tool frames", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test_tool";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_tool_live",
-			turnId: "generate_plan",
-		});
-
-		const handler = createTestIpcHandler(t);
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_tool_live",
-		});
+		const { process, workerId, handler, frames } = await startWorkerTurn("trn_tool_live");
 
 		handler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
@@ -863,30 +820,7 @@ describe("createIpcHandler", () => {
 	});
 
 	it("canonicalizes fallback toolCallIds so call/result events share the same durable identity", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test_tool_fallback";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_tool_fallback",
-			turnId: "generate_plan",
-		});
-
-		const handler = createTestIpcHandler(t);
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_tool_fallback",
-		});
+		const { process, workerId, handler, frames } = await startWorkerTurn("trn_tool_fallback");
 		handler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
 				eventType: "pi.tool.call",
@@ -933,29 +867,7 @@ describe("createIpcHandler", () => {
 	});
 
 	it("starts a new fallback tool-call identity after acknowledged handler recreation", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test_tool_hydrated";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_tool_hydrated",
-			turnId: "generate_plan",
-		});
-		const handler = createTestIpcHandler(t);
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_tool_hydrated",
-		});
+		const { process, workerId, started, frames } = await startWorkerTurn("trn_tool_hydrated");
 		t.events.create({
 			instanceId: process.id,
 			eventType: "pi.tool.call",
@@ -968,12 +880,22 @@ describe("createIpcHandler", () => {
 			},
 		});
 
-		const recreatedHandler = createTestIpcHandler(t);
-		await acknowledgeAcceptedTurn(recreatedHandler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_tool_hydrated",
-		});
+		const send = vi.fn();
+		const recreatedHandler = createTestIpcHandler(t, {}, { webSocketIpc: { send } });
+		recreatedHandler.handleMessage(started());
+		await vi.waitFor(
+			() =>
+				expect(send).toHaveBeenCalledWith(
+					process.id,
+					workerId,
+					expect.objectContaining({
+						type: "worker.turn_start_accepted",
+						payload: { startRecordId: "tsr_trn_tool_hydrated", turnRecordId: "trn_tool_hydrated" },
+					}),
+				),
+			{ interval: 2 },
+		);
+		expect(t.turnRecords.listByInstance(process.id)).toHaveLength(1);
 		recreatedHandler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
 				eventType: "pi.tool.result",
@@ -1004,30 +926,7 @@ describe("createIpcHandler", () => {
 	});
 
 	it("emits normalized label change frames while keeping raw pi diagnostics available", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test_label";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_label_live",
-			turnId: "generate_plan",
-		});
-
-		const handler = createTestIpcHandler(t);
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_label_live",
-		});
+		const { process, workerId, handler, frames } = await startWorkerTurn("trn_label_live");
 		handler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
 				eventType: "pi.label.changed",
@@ -1066,29 +965,8 @@ describe("createIpcHandler", () => {
 	});
 
 	it("persists worker.error diagnostics without emitting a toast frame", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test_diag";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_diag_live",
-			turnId: "generate_plan",
-		});
-
-		const handler = createTestIpcHandler(t, {}, { toastTtlMs: 1234 });
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_diag_live",
+		const { process, workerId, handler, frames } = await startWorkerTurn("trn_diag_live", {
+			toastTtlMs: 1234,
 		});
 		handler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
@@ -1118,29 +996,8 @@ describe("createIpcHandler", () => {
 	});
 
 	it("forwards pi.error raw frames and keeps worker.error diagnostics toast-free", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test_pi_diag";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_diag_live",
-			turnId: "generate_plan",
-		});
-
-		const handler = createTestIpcHandler(t, {}, { toastTtlMs: 1234 });
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_diag_live",
+		const { process, workerId, handler, frames } = await startWorkerTurn("trn_diag_live", {
+			toastTtlMs: 1234,
 		});
 		handler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
@@ -1187,29 +1044,8 @@ describe("createIpcHandler", () => {
 	});
 
 	it("persists retry scheduling traces without emitting a toast", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test_retry_trace";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_retry_live",
-			turnId: "generate_plan",
-		});
-
-		const handler = createTestIpcHandler(t, {}, { toastTtlMs: 1234 });
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_retry_live",
+		const { process, workerId, handler, frames } = await startWorkerTurn("trn_retry_live", {
+			toastTtlMs: 1234,
 		});
 		handler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
@@ -1260,24 +1096,8 @@ describe("createIpcHandler", () => {
 
 	it("can mirror worker.event payloads to an injected logger", async () => {
 		const workerEventLogger = vi.fn();
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test_log";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_log_live",
-			turnId: "generate_plan",
-		});
-
-		const handler = createTestIpcHandler(t, {}, { workerEventLogger });
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_log_live",
+		const { process, workerId, handler } = await startWorkerTurn("trn_log_live", {
+			workerEventLogger,
 		});
 		handler.handleMessage(
 			baseEnvelope("worker.event", process.id, workerId, {
@@ -1311,26 +1131,7 @@ describe("createIpcHandler", () => {
 	});
 
 	it("records successful outcomes and acknowledges terminal replay for an accepted turn", async () => {
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_test6";
-		const { start } = setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_plan_1",
-			turnId: "generate_plan",
-		});
-
-		const send = vi.fn();
-		const handler = createTestIpcHandler(t, {}, { webSocketIpc: { send } });
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_plan_1",
-		});
+		const { process, workerId, handler, start, send } = await startWorkerTurn("trn_plan_1");
 
 		expect(t.turnRecords.getById("trn_plan_1")?.status).toBe("running");
 		expect(t.processes.getById(process.id)?.currentExecution).toEqual({
@@ -1417,21 +1218,10 @@ describe("createIpcHandler", () => {
 	});
 
 	it("rejects stale acknowledged turn starts without replacing current execution", async () => {
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_stale_start";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_current",
-			turnId: "generate_plan",
-		});
 		const onWorkerFailed = vi.fn();
-
-		const handler = createTestIpcHandler(t, { onWorkerFailed });
+		const { process, workerId, handler } = await startWorkerTurn("trn_current", {
+			callbacks: { onWorkerFailed },
+		});
 		handler.handleMessage(
 			baseEnvelope("worker.turn_started", process.id, workerId, {
 				startRecordId: "tsr_stale",
@@ -1450,26 +1240,10 @@ describe("createIpcHandler", () => {
 	});
 
 	it("rejects stale outcomes from the active worker without failing the accepted attempt", async () => {
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "generate_plan",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_stale_outcome";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_current",
-			turnId: "generate_plan",
-		});
-
-		const send = vi.fn();
 		const onTurnTerminalRecordingFailed = vi.fn();
-		const handler = createTestIpcHandler(
-			t,
-			{ onTurnTerminalRecordingFailed },
-			{ webSocketIpc: { send } },
-		);
+		const { process, workerId, handler, send } = await startWorkerTurn("trn_current", {
+			callbacks: { onTurnTerminalRecordingFailed },
+		});
 		handler.handleMessage(
 			baseEnvelope("worker.turn_outcome", process.id, workerId, {
 				turnRecordId: "trn_stale",
@@ -1513,25 +1287,10 @@ describe("createIpcHandler", () => {
 	});
 
 	it("records failed turn records and parks lifecycle in error before lifecycle parking", async () => {
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "implement",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_turn_fail";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_impl_1",
-			turnId: "implement",
-		});
-
 		const onTurnFailedRecorded = vi.fn();
-		const handler = createTestIpcHandler(t, { onTurnFailedRecorded });
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_impl_1",
+		const { process, workerId, handler } = await startWorkerTurn("trn_impl_1", {
+			callbacks: { onTurnFailedRecorded },
+			turnId: "implement",
 		});
 
 		handler.handleMessage(
@@ -1574,24 +1333,8 @@ describe("createIpcHandler", () => {
 	});
 
 	it("keeps the process parked after compatibility parking", async () => {
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "implement",
-			lifecycleStatus: "active",
-		});
-		const workerId = "wkr_parked_compat";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_impl_auto_1",
+		const { process, workerId, handler } = await startWorkerTurn("trn_impl_auto_1", {
 			turnId: "implement",
-		});
-
-		const handler = createTestIpcHandler(t);
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_impl_auto_1",
 		});
 
 		handler.handleMessage(
@@ -1686,35 +1429,13 @@ describe("createIpcHandler", () => {
 	});
 
 	it("handles llm_review turn outcomes and emits review.updated + process.event", async () => {
-		const frames: WsFrame[] = [];
-		vi.spyOn(t.broadcaster, "broadcast").mockImplementation((frame) => {
-			frames.push(frame);
-		});
-
-		const process = t.processes.create({
-			processId: "ticket_issue_process",
-			selectedTurnId: "run_llm_review",
-			lifecycleStatus: "active",
+		const { process, workerId, handler, frames } = await startWorkerTurn("trn_review_1", {
+			turnId: "run_llm_review",
 			stateJson: JSON.stringify({
 				semanticEntryRefs: {
 					currentPrimaryPathLeaf: { entryId: "turn-1", turnRecordId: "trn_impl_1" },
 				},
 			}),
-		});
-		const workerId = "wkr_review_done";
-		setupAcceptedTurn({
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_review_1",
-			turnId: "run_llm_review",
-			pathType: "root_branch",
-		});
-
-		const handler = createTestIpcHandler(t);
-		await acknowledgeAcceptedTurn(handler, {
-			instanceId: process.id,
-			workerId,
-			turnRecordId: "trn_review_1",
 		});
 
 		handler.handleMessage(

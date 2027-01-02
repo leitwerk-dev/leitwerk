@@ -91,9 +91,6 @@ it("filters effective mappings, searches repository labels, and keeps resolution
 	expect(document.querySelectorAll("tbody tr")).toHaveLength(1);
 	expect(document.querySelector("tbody")?.textContent).toContain("Catalog");
 	expect(location.search).toContain("q=example%2Fcatalog");
-	window.dispatchEvent(new Event("leitwerk:settings-changed"));
-	await vi.waitFor(() => expect(fetchSettingsOverview).toHaveBeenCalledTimes(2));
-	expect(search.value).toBe("example/catalog");
 	search.value = "all";
 	search.dispatchEvent(new Event("input", { bubbles: true }));
 	await tick();

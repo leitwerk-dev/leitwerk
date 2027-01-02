@@ -105,7 +105,7 @@ async function executeAction<TState>(
 	state: TState,
 	input: Record<string, unknown> = {},
 ) {
-	const plan = process.server.actions.get(actionId)?.plan;
+	const plan = process.turns.get(selectedTurnId)?.actions?.get(actionId)?.plan;
 	if (!plan) throw new Error(`Missing action plan '${actionId}'`);
 	const transitions: unknown[] = [];
 	const queuedInputs: unknown[] = [];
@@ -181,7 +181,7 @@ describe("compileProcess", () => {
 		).toThrow("primary prompt must be a text or textarea field");
 	});
 
-	it("compiles process-owned turns, the graph, and worker handlers", () => {
+	it("compiles process-owned turns and the graph", () => {
 		const process = createBasicProcess();
 
 		expect(process.entryTurnId).toBe("draft");
@@ -196,8 +196,6 @@ describe("compileProcess", () => {
 			{ lifecycleStatus: "completed", outcome: "done" },
 		]);
 		expect([...process.turns.keys()]).toEqual(["draft", "review", "finalize"]);
-
-		expect([...process.workerTurns.keys()]).toEqual(["draft", "finalize"]);
 	});
 
 	it("compiles and validates alternate entry turns", () => {
@@ -431,34 +429,9 @@ describe("compileProcess", () => {
 		]);
 	});
 
-	it("allows custom worker overrides for compiled turns", async () => {
-		let overrideCalled = false;
-		const process = compileTestProcess({
-			id: "worker_override_process",
-			turns: {
-				draft: draftTurn({
-					turnEnd: { outcome: "ready", params: {}, to: "finalize" },
-				}),
-				finalize: automaticTurn({
-					description: "Finalize",
-					run: () => ({ outcome: "done", params: {} }),
-					outcomes: {
-						done: { description: "done", parameters: {}, complete: true },
-					},
-				}),
-			},
-			worker: {
-				turns: {
-					draft: async () => {
-						overrideCalled = true;
-					},
-				},
-			},
-		});
-
-		expect([...process.workerTurns.keys()]).toEqual(["draft", "finalize"]);
-		await process.workerTurns.get("draft")?.({} as never);
-		expect(overrideCalled).toBe(true);
+	it("rejects retired worker overrides instead of silently running different behavior", () => {
+		const input = { turns: basicTurns(), worker: { turns: { draft: async () => {} } } };
+		expect(() => compileTestProcess(input)).toThrow(/Replace worker overrides/);
 	});
 
 	it("dispatches a shared action id according to the selected human turn", async () => {
@@ -587,6 +560,31 @@ describe("compileProcess", () => {
 		expect(effectCalls).toBe(0);
 	});
 
+	it("keeps the previous number on a blank action field and accepts an explicit zero", async () => {
+		const process = compileWithActionForm({
+			id: "settings",
+			title: "Settings",
+			fields: [
+				{ id: "count", label: "Count", kind: "number", state: { path: "preferences.count" } },
+			],
+		});
+		const state = { branch: "draft", preferences: { count: 7 } };
+		for (const [input, count] of [
+			[{}, 7],
+			[{ count: "" }, 7],
+			[{ count: "  " }, 7],
+			[{ count: 0 }, 0],
+			[{ count: " 5 " }, 5],
+		] as const) {
+			const { transitions } = await executeAction(process, "revise", "review", state, input);
+			expect(transitions).toMatchObject([{ state: { preferences: { count } } }]);
+		}
+		expect(state.preferences.count).toBe(7);
+		await expect(
+			executeAction(process, "revise", "review", state, { count: null }),
+		).rejects.toThrow("must be a number");
+	});
+
 	it("applies declarative form state fields before transitioning", async () => {
 		const form: FormDefinition = {
 			id: "settings",
@@ -674,8 +672,6 @@ describe("compileProcess", () => {
 			{ nextTurnId: "await_completion", outcome: "completed" },
 		]);
 		expect(process.turns.get("await_completion")?.definition.kind).toBe("external");
-
-		expect([...process.workerTurns.keys()]).toEqual(["draft"]);
 
 		expect(process.server.actions.size).toBe(0);
 		expect(transitionsFor(process, "await_completion")).toEqual([

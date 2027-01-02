@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
 import type { ExtensionProcessDefinition } from "@leitwerk-dev/process-sdk";
 import {
-	createIpcMessage,
+	IPC_PROTOCOL_VERSION,
 	serializeMessage,
+	WORKER_API_VERSION,
 	WORKER_IPC_CONNECT_TOKEN_ENV,
 } from "@leitwerk-dev/worker-protocol";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -84,6 +85,7 @@ function storageFixture({
 	});
 	const webSocketIpc = createWorkerWebSocketIpcManager();
 	const ipcHandler = createIpcHandler({ ...deps, commands, webSocketIpc }, {});
+	const stop = vi.fn<WorkerRunner["stop"]>(async () => {});
 	const supervisor = createWorkerSupervisor({
 		...deps,
 		config,
@@ -99,7 +101,7 @@ function storageFixture({
 			},
 			runner: {
 				start: launch,
-				async stop() {},
+				stop,
 				async list() {
 					return [];
 				},
@@ -113,10 +115,89 @@ function storageFixture({
 		await supervisor.detachAll("test complete");
 		closeDatabase(deps.db);
 	});
-	return { deps, config, process, supervisor, ensure, launch, webSocketIpc };
+	return { deps, config, process, supervisor, ensure, launch, stop, webSocketIpc };
+}
+
+function connect(t: ReturnType<typeof storageFixture>) {
+	const input = t.launch.mock.calls[0]?.[0];
+	if (!input) throw new Error("Missing worker launch");
+	class Socket extends EventEmitter {
+		readyState = 1;
+		sent: unknown[] = [];
+		send(data: string) {
+			this.sent.push(JSON.parse(data));
+		}
+		close() {
+			this.readyState = 3;
+			this.emit("close");
+		}
+	}
+	const socket = new Socket();
+	expect(
+		t.webSocketIpc.bindSocket({ instanceId: t.process.id, workerId: input.workerId, socket }).ok,
+	).toBe(true);
+	socket.emit("message", input.env[WORKER_IPC_CONNECT_TOKEN_ENV]);
+	function report(type: string, payload: unknown) {
+		socket.emit(
+			"message",
+			serializeMessage({
+				type,
+				payload,
+				protocol: IPC_PROTOCOL_VERSION,
+				instanceId: t.process.id,
+				workerId: input.workerId,
+				messageId: crypto.randomUUID(),
+				sentAt: new Date().toISOString(),
+			}),
+		);
+	}
+	return { socket, report };
 }
 
 describe("createWorkerSupervisor", () => {
+	it.each([
+		"missing",
+		"stale",
+		"valid",
+	])("keeps the startup deadline until admission of a %s receipt", async (mode) => {
+		vi.useFakeTimers();
+		try {
+			const t = storageFixture();
+			await t.supervisor.spawnWorker(t.process.id);
+			const { socket, report } = connect(t);
+			const lease = t.deps.leases.getByInstance(t.process.id);
+			if (!lease?.turnStartRecordId) throw new Error("Missing worker start");
+			report("worker.hello", { version: "test", apiVersion: WORKER_API_VERSION, capabilities: [] });
+			expect(t.deps.leases.getById(lease.id)?.state).toBe("bootstrapping");
+			report("worker.ready", {
+				resumed: false,
+				primaryTreeFile: "",
+				workspaceRoot: "",
+				aggregatedAgentsSources: [],
+				loadedSkills: [],
+				loadedAgentsFiles: [],
+				loadedSkillFiles: [],
+				receipt:
+					mode === "missing"
+						? undefined
+						: {
+								kind: "automatic",
+								workerLeaseId: lease.id,
+								receiptEpoch: "epoch",
+								startRecordId: mode === "stale" ? "obsolete" : lease.turnStartRecordId,
+								readyAt: new Date().toISOString(),
+							},
+			});
+			const admitted = mode === "valid";
+			expect(t.deps.leases.getById(lease.id)?.state).toBe(admitted ? "idle" : "bootstrapping");
+			await vi.advanceTimersByTimeAsync(65_000);
+			expect(t.stop).toHaveBeenCalledTimes(admitted ? 0 : 1);
+			socket.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it.each([
 		false,
 		true,
@@ -161,39 +242,13 @@ describe("createWorkerSupervisor", () => {
 			receiptEpoch: "epoch",
 			readyAt: new Date().toISOString(),
 		});
-		class Socket extends EventEmitter {
-			readyState = 1;
-			sent: unknown[] = [];
-			send(data: string) {
-				this.sent.push(JSON.parse(data));
-			}
-			close() {
-				this.readyState = 3;
-				this.emit("close");
-			}
-		}
-		const socket = new Socket();
-		expect(
-			t.webSocketIpc.bindSocket({ instanceId: t.process.id, workerId: input.workerId, socket }).ok,
-		).toBe(true);
-		socket.emit("message", input.env[WORKER_IPC_CONNECT_TOKEN_ENV]);
+		const { socket, report } = connect(t);
 		try {
 			for (let replay = 0; replay < 2; replay++) {
-				socket.emit(
-					"message",
-					serializeMessage(
-						createIpcMessage({
-							type: "worker.turn_started",
-							instanceId: t.process.id,
-							workerId: input.workerId,
-							messageId: crypto.randomUUID(),
-							payload: {
-								startRecordId: lease.turnStartRecordId,
-								proposedTurnRecordId: "turn-storage",
-							},
-						}),
-					),
-				);
+				report("worker.turn_started", {
+					startRecordId: lease.turnStartRecordId,
+					proposedTurnRecordId: "turn-storage",
+				});
 				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
 			expect(socket.sent).toEqual(
@@ -268,31 +323,11 @@ describe("runtime exit after graceful cleanup", () => {
 			receiptEpoch: "epoch",
 			readyAt: new Date().toISOString(),
 		});
-		class Socket extends EventEmitter {
-			readyState = 1;
-			send() {}
-			close() {
-				this.readyState = 3;
-				this.emit("close");
-			}
-		}
-		const socket = new Socket();
-		expect(
-			t.webSocketIpc.bindSocket({ instanceId: t.process.id, workerId: input.workerId, socket }).ok,
-		).toBe(true);
-		socket.emit("message", input.env[WORKER_IPC_CONNECT_TOKEN_ENV]);
-		socket.emit(
-			"message",
-			serializeMessage(
-				createIpcMessage({
-					type: "worker.turn_started",
-					instanceId: t.process.id,
-					workerId: input.workerId,
-					messageId: crypto.randomUUID(),
-					payload: { startRecordId: lease.turnStartRecordId, proposedTurnRecordId: "turn-storage" },
-				}),
-			),
-		);
+		const { report } = connect(t);
+		report("worker.turn_started", {
+			startRecordId: lease.turnStartRecordId,
+			proposedTurnRecordId: "turn-storage",
+		});
 		await vi.waitFor(() =>
 			expect(t.deps.turnRecords.getById("turn-storage")?.status).toBe("running"),
 		);

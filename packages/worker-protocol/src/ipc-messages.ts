@@ -12,7 +12,10 @@ import type {
 	TurnStartRecord,
 	WorkerBootstrapReceipt,
 } from "@leitwerk-dev/domain";
-import type { ConfigSnapshot } from "@leitwerk-dev/protocol/config-snapshot";
+import type {
+	WorkerPiConfig,
+	WorkerRuntimeConfigSnapshot,
+} from "@leitwerk-dev/protocol/config-snapshot";
 import type { InferOutput } from "valibot";
 import type { dockerRegistryCredentialSchema } from "./docker-config.js";
 import { IPC_PROTOCOL_VERSION, type IpcEnvelope } from "./ipc-codec.js";
@@ -39,6 +42,18 @@ export interface InputDelivery {
 	receivedAt: string;
 	/** @internal */
 	bodyMarkdown: string;
+}
+
+/** The next turn uses the first contiguous group of targeted inputs after ordinary deliveries. @internal */
+export function firstTargetedInputBatch<T extends Pick<InputDelivery, "target">>(
+	items: readonly T[],
+) {
+	const batch: (T & { target: ProcessInputTarget })[] = [];
+	for (const item of items) {
+		if (item.target) batch.push(item as T & { target: ProcessInputTarget });
+		else if (batch.length) break;
+	}
+	return batch;
 }
 
 /** @internal */
@@ -111,7 +126,7 @@ export interface AutomaticWorkerStartBootstrap {
 }
 
 /** @internal */
-export type WorkerRuntimeSettingsSnapshot = ConfigSnapshot["workers"];
+export type WorkerRuntimeSettingsSnapshot = WorkerRuntimeConfigSnapshot;
 
 /** @internal */
 export interface DevelopmentToolsStartConfig {
@@ -144,12 +159,16 @@ interface WorkerStartPayloadBase extends WorkerRuntimeContextSnapshot {
 	workerLeaseId: string;
 	/** @internal */
 	turnStart: TurnStartRecord;
+	/** Fork of the failed attempt on an unaccepted Retry. An explicit null means tree root. @internal */
+	retryForkPiEntryId?: string | null;
 	/**
 	 * The immutable pre-acceptance tree plan from the lease that first accepted
 	 * this start. It is supplied only when a replacement resumes a running turn.
 	 */
 	/** @internal */
 	acceptedPreparedStart?: PreparedTurnStart | null;
+	/** Already applied on this accepted start. Verify on the retained tree without redelivery. @internal */
+	acknowledgedTargetedInputs?: InputDelivery[];
 	/** @internal */
 	pendingInputs: InputDelivery[];
 	/** @internal */
@@ -192,7 +211,7 @@ export type WorkerStartPayload =
 			/** @internal */
 			bootstrap: LlmWorkerStartBootstrap;
 			/** @internal */
-			configSnapshot: ConfigSnapshot;
+			workerPiConfig: WorkerPiConfig;
 	  })
 	| (WorkerStartPayloadBase & {
 			/** @internal */

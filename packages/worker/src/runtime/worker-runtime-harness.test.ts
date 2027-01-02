@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createEventBus, llmTurn, type WorkerTurnHandler } from "@leitwerk-dev/process-sdk";
+import { type AutomaticTurnDefinition, createEventBus, llmTurn } from "@leitwerk-dev/process-sdk";
 import { StubPiTreeHandleFactory } from "@leitwerk-dev/test-support/worker-testing";
 import type { InputDelivery, WorkerStartPayload } from "@leitwerk-dev/worker-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PiBranchDriftError } from "../pi-branch-guard.js";
 import { automaticProcess, workerProcess } from "../test-helpers/worker-process.js";
 import { FakeGitOps } from "../workspace/fake-git-ops.test-helper.js";
 import {
@@ -52,14 +53,15 @@ afterEach(async () => {
 	}
 });
 
-function llmProcess() {
+function llmProcess(restorePrimaryLeafAfterTurn = false, context: "fresh" | "full" = "fresh") {
 	return workerProcess(
 		"run",
 		llmTurn({
 			description: "Harness LLM turn",
+			restorePrimaryLeafAfterTurn,
 			availableTools: [],
 			branchType: "primary",
-			context: "fresh",
+			context,
 			prompt: async () => "Run the harness turn",
 			turnEnd: { outcome: "done", params: {}, complete: true },
 		}),
@@ -167,6 +169,38 @@ function createLlmHarness(
 	return { harness, root, workspaceRoot, primaryTreeFile, startPayload };
 }
 
+async function seededLlmHarness() {
+	const piFactory = new StubPiTreeHandleFactory();
+	const { harness, startPayload, primaryTreeFile, workspaceRoot } = createLlmHarness(
+		"worker-runtime-recovery-",
+		{
+			piFactory,
+			resolveWorkerProcess: () => llmProcess(false, "full"),
+		},
+	);
+	await piFactory.createPrimaryTreeHandle({
+		treeFile: primaryTreeFile,
+		workspaceRoot,
+		instanceId: INSTANCE_ID,
+		resume: false,
+	});
+	const seed = piFactory.sessions[0];
+	const fork = await seed.appendUserMessage("Original fork");
+	const leaf = await seed.appendUserMessage("Later result");
+	startPayload.resume = true;
+	startPayload.resumeLeafEntryId = leaf;
+	startPayload.processSnapshot.currentExecution = {
+		kind: "worker_start",
+		id: startPayload.turnStart.id,
+	};
+	startPayload.processSnapshot.metadata = {
+		retryForkPiEntryId: fork,
+		continueFromPiEntryId: fork,
+		continuePrompt: "Stale prompt",
+	};
+	return { harness, startPayload, seed, fork, leaf, piFactory };
+}
+
 function deferred(): { promise: Promise<void>; resolve(): void } {
 	let resolve!: () => void;
 	const promise = new Promise<void>((done) => {
@@ -177,8 +211,8 @@ function deferred(): { promise: Promise<void>; resolve(): void } {
 }
 
 function createAutomaticHarness(
-	handler: WorkerTurnHandler = async (run) => {
-		await run.complete({ outcome: "done", params: {} });
+	handler: AutomaticTurnDefinition["run"] = async () => {
+		return { outcome: "done", params: {} };
 	},
 	options: Pick<WorkerRuntimeHarnessOptions, "autoAcknowledgeTerminals"> = {},
 ): WorkerRuntimeHarness {
@@ -242,6 +276,17 @@ describe("worker runtime harness", () => {
 			{ ...start, processSnapshot: { ...start.processSnapshot, selectedTurnId: null } },
 		],
 		["different selected turn", { ...start, turnStart: { ...start.turnStart, turnId: "another" } }],
+		["different instance", { ...start, turnStart: { ...start.turnStart, instanceId: "another" } }],
+		[
+			"different reservation",
+			{
+				...start,
+				processSnapshot: {
+					...start.processSnapshot,
+					currentExecution: { kind: "worker_start", id: "another" },
+				},
+			},
+		],
 		[
 			"different accepted record",
 			{
@@ -262,9 +307,7 @@ describe("worker runtime harness", () => {
 	});
 
 	it("does not execute an automatic turn before start acceptance", async () => {
-		const handler = vi.fn(async (run) => {
-			await run.complete({ outcome: "done", params: {} });
-		});
+		const handler = vi.fn(() => ({ outcome: "done" }));
 		const harness = createAutomaticHarness(handler);
 		await startHarness(harness);
 		expect(handler).not.toHaveBeenCalled();
@@ -273,9 +316,7 @@ describe("worker runtime harness", () => {
 	});
 
 	it("executes an accepted start exactly once when acceptance is replayed", async () => {
-		const handler = vi.fn(async (run) => {
-			await run.complete({ outcome: "done", params: {} });
-		});
+		const handler = vi.fn(() => ({ outcome: "done" }));
 		const harness = createAutomaticHarness(handler);
 		await startHarness(harness);
 		const accepted = { startRecordId: "start_1", turnRecordId: "trn_1" };
@@ -289,9 +330,7 @@ describe("worker runtime harness", () => {
 	});
 
 	it("runs a start that was already accepted without requesting acceptance again", async () => {
-		const handler = vi.fn(async (run) => {
-			await run.complete({ outcome: "done", params: {} });
-		});
+		const handler = vi.fn(() => ({ outcome: "done" }));
 		const harness = createAutomaticHarness(handler);
 		await harness.start(automaticStart({ state: "accepted" }));
 		expect(handler).toHaveBeenCalledOnce();
@@ -306,9 +345,7 @@ describe("worker runtime harness", () => {
 	});
 
 	it("consumes bootstrap inputs in FIFO sequence before the accepted turn", async () => {
-		const handler = vi.fn(async (run) => {
-			await run.complete({ outcome: "done", params: {} });
-		});
+		const handler = vi.fn(() => ({ outcome: "done" }));
 		const harness = createAutomaticHarness(handler);
 		await harness.start(automaticStart({ state: "accepted", pendingInputs: [input(1), input(2)] }));
 		const consumed = harness.outgoing.filter((message) => message.type === "worker.input_consumed");
@@ -381,8 +418,8 @@ describe("worker runtime harness", () => {
 		{ startRecordId: "stale" },
 		{ turnRecordId: "other" },
 	])("ignores mismatched acceptance %j and runs once when both ids match", async (stale) => {
-		const handler = vi.fn(async (run) => {
-			await run.complete({ outcome: "done" });
+		const handler = vi.fn(async () => {
+			return { outcome: "done" };
 		});
 		const harness = createAutomaticHarness(handler);
 		await startHarness(harness);
@@ -426,7 +463,7 @@ describe("worker runtime harness", () => {
 	});
 
 	it("retries a pending outcome during shutdown until the matching acknowledgement", async () => {
-		const handler = vi.fn<WorkerTurnHandler>((run) => run.complete({ outcome: "done" }));
+		const handler = vi.fn<AutomaticTurnDefinition["run"]>(() => ({ outcome: "done" }));
 		const harness = createAutomaticHarness(handler, { autoAcknowledgeTerminals: false });
 		await harness.start(automaticStart({ state: "accepted" }));
 		const first = await harness.waitForMessage("worker.turn_outcome");
@@ -490,16 +527,44 @@ describe("worker runtime harness", () => {
 
 		bootstrap.resolve();
 		await harness.waitForMessage("worker.cleanup_completed");
+		await harness.flush();
 
 		expect(types(harness)).not.toContain("worker.input_consumed");
 		expect(harness.transportStopCount).toBe(1);
 		expect(harness.exitCodes).toEqual([0]);
 	});
 
-	it("waits for bootstrap and skips final LLM snapshot when acceptance never opened Pi", async () => {
+	it("opens Pi only once and only after acceptance matches both reserved ids", async () => {
+		const piFactory = new StubPiTreeHandleFactory();
+		const { harness } = createLlmHarness("worker-runtime-llm-acceptance-", { piFactory });
+		await harness.start();
+		await harness.waitForMessage("worker.turn_started");
+		await harness.acceptStart({ startRecordId: "stale" });
+		await harness.acceptStart({ turnRecordId: "stale" });
+		expect(piFactory.sessions).toHaveLength(0);
+
+		await harness.acceptStart();
+		await harness.acceptStart();
+		await harness.waitForMessage("worker.turn_outcome");
+		expect(piFactory.sessions).toHaveLength(1);
+		await harness.stop("test_complete");
+		expect(piFactory.sessions[0]?.closed).toBe(true);
+	});
+
+	it("disposes prepared services without opening or uploading a tree if stopped before acceptance", async () => {
 		const bootstrap = deferred();
 		const uploads: string[] = [];
+		const dispose = vi.fn(async () => {});
+		class TrackingFactory extends StubPiTreeHandleFactory {
+			override async prepareManagedBootstrap(
+				options: Parameters<StubPiTreeHandleFactory["prepareManagedBootstrap"]>[0],
+			) {
+				return { ...(await super.prepareManagedBootstrap(options)), dispose };
+			}
+		}
+		const piFactory = new TrackingFactory();
 		const { harness } = createLlmHarness("worker-runtime-stop-bootstrap-", {
+			piFactory,
 			resolveWorkerProcess: async () => {
 				await bootstrap.promise;
 				return llmProcess();
@@ -524,6 +589,8 @@ describe("worker runtime harness", () => {
 		bootstrap.resolve();
 		await stop;
 
+		expect(dispose).toHaveBeenCalledOnce();
+		expect(piFactory.sessions).toHaveLength(0);
 		expect(uploads).toEqual([]);
 		expect(harness.transportStopCount).toBe(1);
 		expect(types(harness)).toContain("worker.cleanup_completed");
@@ -537,13 +604,192 @@ describe("worker runtime harness", () => {
 		});
 		const { harness, startPayload } = createLlmHarness("worker-runtime-lost-fork-", { piFactory });
 		startPayload.resume = true;
-		startPayload.processSnapshot.metadata = { retryForkPiEntryId: "fork" };
+		startPayload.turnStart.startKind = "retry";
+		startPayload.turnStart.recoveryTurnRecordId = "failed";
+		startPayload.retryForkPiEntryId = "fork";
 
 		const parked = await harness.startLlmTo("worker.lifecycle_parked");
 		expect(parked.payload.reason).toContain("Retry fork Pi entry 'fork'");
 		expect(piFactory.sessions[0]?.closed).toBe(true);
 		await harness.stop("after_failed_activation");
 		expect(types(harness)).toContain("worker.cleanup_completed");
+	});
+
+	it("ignores stale Retry and Continue metadata on a later full-context selection", async () => {
+		const { harness, seed, leaf, piFactory } = await seededLlmHarness();
+		await seed.close();
+		await harness.startLlmTo("worker.turn_outcome");
+		const prompt = piFactory.sessions[1]
+			.getBranch()
+			.find((entry) => entry.type === "custom_message");
+		expect(prompt).toMatchObject({
+			parentId: leaf,
+			content: expect.stringContaining("Run the harness turn"),
+			details: { purpose: "kickoff" },
+		});
+	});
+
+	it.each([
+		"root",
+		"entry",
+	])("applies the reserved %s Retry fork before the prompt", async (kind) => {
+		const { harness, seed, startPayload, fork, piFactory } = await seededLlmHarness();
+		await seed.close();
+		startPayload.turnStart.startKind = "startup_retry";
+		startPayload.turnStart.recoveryTurnRecordId = "failed";
+		startPayload.retryForkPiEntryId = kind === "root" ? null : fork;
+		await harness.startLlmTo("worker.turn_outcome");
+		const prompt = piFactory.sessions[1]
+			.getBranch()
+			.find((entry) => entry.type === "custom_message");
+		expect(prompt).toMatchObject({
+			parentId: startPayload.retryForkPiEntryId,
+			details: { purpose: "kickoff" },
+		});
+	});
+
+	it.each([
+		"before",
+		"after",
+	])("replaces a worker %s its identified Continue prompt and keeps later inputs", async (when) => {
+		const { harness, startPayload, seed, leaf, piFactory } = await seededLlmHarness();
+		const { turnStart } = startPayload;
+		if (turnStart.state.kind !== "starting") throw new Error("Expected a resolved LLM start");
+		const details = {
+			kind: "turn_prompt",
+			purpose: "continue",
+			startRecordId: turnStart.id,
+		} as const;
+		const content = "Resume the saved task";
+		if (when === "after") await seed.appendCustomMessage({ details, content });
+		const later = await seed.appendUserMessage("A later input");
+		await seed.close();
+		startPayload.workerLeaseId = "lease_2";
+		startPayload.turnStart = {
+			...turnStart,
+			startKind: "startup_retry",
+			recoveryTurnRecordId: "failed",
+			continuation: {
+				continueFromPiEntryId: leaf,
+				continuePrompt: content,
+				savedPrimaryLeafEntryId: null,
+			},
+			state: {
+				kind: "accepted",
+				start: turnStart.state.start,
+				turnRecordId: turnStart.proposedTurnRecordId,
+				acceptedWorkerLeaseId: "lease_1",
+			},
+		};
+		startPayload.acceptedPreparedStart = {
+			pathType: "primary",
+			contextMode: "full",
+			startTarget: { kind: "entry", entryId: leaf },
+			forkPiEntryId: leaf,
+		};
+		await harness.start();
+		await harness.waitForMessage("worker.turn_outcome");
+		expect(types(harness)).not.toContain("worker.turn_started");
+		const branch = piFactory.sessions[1].getBranch();
+		expect(branch.filter((entry) => entry.type === "custom_message")).toMatchObject([
+			{ parentId: leaf, content, details },
+		]);
+		expect(branch.some((entry) => entry.id === later)).toBe(when === "after");
+	});
+
+	it.each([
+		"partial",
+		"complete",
+		"old snapshot",
+		"sibling",
+		"changed content",
+	])("recovers a targeted handoff after acknowledgement (%s)", async (scenario) => {
+		const { harness, startPayload, seed, leaf, piFactory } = await seededLlmHarness();
+		await seed.close();
+		const { primaryTreeFile: treeFile, workspaceRoot } = startPayload.treePaths;
+		const oldSnapshot = readFileSync(treeFile);
+		const batch = [1, 2].map((sequence) => ({
+			...targetedInput(sequence),
+			source: "action_prompt",
+			kind: "instruction",
+		}));
+		startPayload.pendingInputs = batch;
+		const result = await harness.startLlmTo("worker.turn_outcome");
+		const ready = await harness.waitForMessage("worker.ready");
+		const { turnStart } = startPayload;
+		if (ready.payload.receipt.kind !== "llm" || turnStart.state.kind !== "starting")
+			throw new Error("Missing prepared LLM start");
+		const consumed = harness.outgoing.filter((message) => message.type === "worker.input_consumed");
+		expect(consumed).toHaveLength(2);
+		await harness.stop("interrupted");
+
+		// A replacement loads the persisted volume independently of the lost worker.
+		const restored = new StubPiTreeHandleFactory();
+		if (scenario === "old snapshot") writeFileSync(treeFile, oldSnapshot);
+		if (scenario === "sibling") {
+			await restored.createPrimaryTreeHandle({
+				treeFile,
+				workspaceRoot,
+				instanceId: INSTANCE_ID,
+				resume: true,
+			});
+			const sibling = restored.sessions[0];
+			await sibling.branch(leaf);
+			await sibling.appendUserMessage("Other branch");
+			await sibling.close();
+		}
+		const count = scenario === "partial" ? 1 : 2;
+		const replacement = createWorkerRuntimeHarness({
+			adapters: {
+				piFactory: restored,
+				gitOps: new FakeGitOps(new Map()),
+				resolveWorkerProcess: () => llmProcess(false, "full"),
+			},
+		});
+		const accepted = structuredClone(startPayload);
+		accepted.turnStart.state = {
+			kind: "accepted",
+			start: turnStart.state.start,
+			turnRecordId: turnStart.proposedTurnRecordId,
+			acceptedWorkerLeaseId: startPayload.workerLeaseId,
+			targetedInputIds: batch.map((item) => item.inputId),
+		};
+		accepted.workerLeaseId = "lease_2";
+		accepted.acceptedPreparedStart = ready.payload.receipt.preparedStart;
+		accepted.pendingInputs = batch.slice(count);
+		accepted.acknowledgedTargetedInputs = batch.slice(0, count);
+		if (scenario === "changed content")
+			accepted.acknowledgedTargetedInputs[0].bodyMarkdown = "Changed";
+		accepted.processSnapshot.stateJson = JSON.stringify({
+			semanticEntryRefs: {
+				currentPrimaryPathLeaf: {
+					entryId: consumed[count - 1].payload.targetEntryId,
+					turnRecordId: null,
+				},
+			},
+		});
+		await replacement.start(accepted);
+		if (scenario === "partial" || scenario === "complete") {
+			const resumed = await replacement.waitForMessage("worker.turn_outcome");
+			expect(resumed.payload.turnRecordId).toBe(result.payload.turnRecordId);
+			const branch = restored.sessions[0].getBranch();
+			expect(branch.slice(0, piFactory.sessions[1].getBranch().length)).toEqual(
+				piFactory.sessions[1].getBranch(),
+			);
+			expect(branch.filter((item) => item.type === "custom_message")).toHaveLength(2);
+			expect(
+				replacement.outgoing
+					.filter((message) => message.type === "worker.input_consumed")
+					.map((message) => message.payload.inputId),
+			).toEqual(batch.slice(count).map((item) => item.inputId));
+		} else {
+			const failure = await replacement.waitForMessage("worker.turn_failed");
+			expect(failure.payload.turnRecordId).toBe(result.payload.turnRecordId);
+			expect(failure.payload.errorSummary).toContain("acknowledged");
+			expect(failure.payload.recoveryContext).toBeUndefined();
+			expect(types(replacement)).not.toContain("worker.input_consumed");
+			expect(restored.sessions.at(-1)?.prompts).toEqual([]);
+		}
 	});
 
 	it("waits for accepted-start activation before cleanup", async () => {
@@ -575,9 +821,9 @@ describe("worker runtime harness", () => {
 
 	it("waits for selected-turn execution before cleanup", async () => {
 		const turn = deferred();
-		const harness = createAutomaticHarness(async (run) => {
+		const harness = createAutomaticHarness(async () => {
 			await turn.promise;
-			await run.complete({ outcome: "done", params: {} });
+			return { outcome: "done", params: {} };
 		});
 		await harness.start(automaticStart({ state: "accepted" }));
 		const stop = harness.stop("stop_during_turn");
@@ -628,7 +874,11 @@ describe("worker runtime harness", () => {
 		const handle = piFactory.sessions[0];
 		if (!handle) throw new Error("Expected a Pi session");
 		const inputDelivery = deferred();
-		vi.spyOn(handle, "prompt").mockImplementation(() => inputDelivery.promise);
+		const prompt = handle.prompt.bind(handle);
+		vi.spyOn(handle, "prompt").mockImplementation(async (...args) => {
+			await inputDelivery.promise;
+			return prompt(...args);
+		});
 
 		harness.deliver("input.batch", {
 			inputs: [input(1)],
@@ -647,6 +897,7 @@ describe("worker runtime harness", () => {
 
 		inputDelivery.resolve();
 		await harness.waitForMessage("worker.cleanup_completed");
+		await harness.flush();
 
 		const consumed = harness.outgoing.filter((message) => message.type === "worker.input_consumed");
 		expect(consumed).toHaveLength(1);
@@ -658,9 +909,7 @@ describe("worker runtime harness", () => {
 
 	it("stops once and exits nonzero on a fatal transport failure", async () => {
 		const stderr = { write: vi.fn(() => true) };
-		const process = automaticProcess(async (run) => {
-			await run.complete({ outcome: "done", params: {} });
-		});
+		const process = automaticProcess(() => ({ outcome: "done" }));
 		const harness = createWorkerRuntimeHarness({
 			adapters: {
 				piFactory: new StubPiTreeHandleFactory(),
@@ -679,14 +928,15 @@ describe("worker runtime harness", () => {
 	});
 
 	it("ignores a bootstrap completion after a fatal transport failure", async () => {
-		const process = automaticProcess(async (run) => {
-			await run.complete({ outcome: "done", params: {} });
-		});
+		const process = automaticProcess(() => ({ outcome: "done" }));
 		const bootstrap = deferred();
+		const gitOps = Object.assign(new FakeGitOps(new Map()), {
+			configureRepositoryCredentials: vi.fn(),
+		});
 		const harness = createWorkerRuntimeHarness({
 			adapters: {
 				piFactory: new StubPiTreeHandleFactory(),
-				gitOps: new FakeGitOps(new Map()),
+				gitOps,
 				resolveWorkerProcess: async () => {
 					await bootstrap.promise;
 					return process;
@@ -700,11 +950,134 @@ describe("worker runtime harness", () => {
 		bootstrap.resolve();
 		await harness.flush();
 
+		expect(gitOps.configureRepositoryCredentials).not.toHaveBeenCalled();
 		expect(types(harness)).not.toContain("worker.ready");
 		expect(types(harness)).not.toContain("worker.heartbeat");
 		expect(types(harness)).not.toContain("worker.turn_started");
 		expect(harness.transportStopCount).toBe(1);
 		expect(harness.exitCodes).toEqual([1]);
+	});
+
+	it.each([
+		"bootstrap",
+		"ready",
+		"activation",
+		"prompt",
+		"outcome snapshot",
+	])("releases Pi once after fatal transport loss during %s, even if work completes late", async (phase) => {
+		const reached = deferred();
+		const release = deferred();
+		const block = async () => {
+			reached.resolve();
+			await release.promise;
+			return undefined;
+		};
+		const dispose = vi.fn(async () => {});
+		class DelayedFactory extends StubPiTreeHandleFactory {
+			override async prepareManagedBootstrap(
+				options: Parameters<StubPiTreeHandleFactory["prepareManagedBootstrap"]>[0],
+			) {
+				const prepared = await super.prepareManagedBootstrap(options);
+				if (phase === "bootstrap") await block();
+				return { ...prepared, dispose };
+			}
+
+			override async createPrimaryTreeHandle(
+				options: Parameters<StubPiTreeHandleFactory["createPrimaryTreeHandle"]>[0],
+			) {
+				if (phase === "activation") await block();
+				const handle = await super.createPrimaryTreeHandle(options);
+				vi.spyOn(handle, "close");
+				if (phase === "prompt") this.sessions[0].beforeTurn = block;
+				return handle;
+			}
+		}
+		const piFactory = new DelayedFactory();
+		const gitOps = Object.assign(new FakeGitOps(new Map()), {
+			cleanupRepositoryCredentials: vi.fn(),
+		});
+		const { harness } = createLlmHarness("worker-runtime-fatal-", {
+			piFactory,
+			gitOps,
+			sessionSnapshots: {
+				async uploadSnapshot(_file, reason) {
+					if (phase === "outcome snapshot" && reason === "before_turn_outcome") await block();
+					return { kind: "uploaded", bytes: 1 };
+				},
+			},
+		});
+		const accepted = phase !== "bootstrap" && phase !== "ready";
+		await harness.start();
+		if (phase !== "bootstrap") await harness.waitForMessage("worker.turn_started");
+		if (accepted) await harness.acceptStart();
+		if (phase !== "ready") await reached.promise;
+		const observations = [...harness.observations];
+
+		harness.failTransport(new Error("lost"));
+		await harness.flush();
+		expect(harness.exitCodes).toEqual([1]);
+		expect(gitOps.cleanupRepositoryCredentials).toHaveBeenCalledOnce();
+		release.resolve();
+		await harness.flush();
+		await harness.stop("after_fatal");
+
+		expect(harness.observations).toEqual(observations);
+		expect(gitOps.cleanupRepositoryCredentials).toHaveBeenCalledOnce();
+		if (accepted) {
+			expect(dispose).not.toHaveBeenCalled();
+			expect(piFactory.sessions[0].close).toHaveBeenCalledOnce();
+			expect(piFactory.sessions[0].closed).toBe(true);
+		} else {
+			expect(dispose).toHaveBeenCalledOnce();
+			expect(piFactory.sessions).toHaveLength(0);
+		}
+	});
+
+	it("bounds fatal shutdown while an existing Pi close is blocked", async () => {
+		const piFactory = new StubPiTreeHandleFactory();
+		const { harness } = createLlmHarness("worker-runtime-fatal-close-", { piFactory });
+		await harness.startLlmTo("worker.turn_outcome");
+		const release = deferred();
+		const session = piFactory.sessions[0];
+		const close = session.close.bind(session);
+		vi.spyOn(session, "close").mockImplementation(async () => {
+			await release.promise;
+			await close();
+		});
+		harness.deliver("worker.stop", { reason: "stop" });
+		await harness.flush();
+		expect(session.close).toHaveBeenCalledOnce();
+		harness.failTransport(new Error("lost while closing"));
+		await harness.flush();
+		expect(harness.exitCodes).toEqual([]);
+		await harness.scheduler.advanceBy(1_000);
+		await harness.flush();
+		expect(harness.exitCodes).toEqual([1]);
+		release.resolve();
+		await harness.flush();
+		expect(session.close).toHaveBeenCalledOnce();
+		expect(harness.exitCodes).toEqual([1]);
+		expect(types(harness)).not.toContain("worker.cleanup_completed");
+	});
+
+	it("drops late events and results from a blocked automatic turn after transport loss", async () => {
+		const release = deferred();
+		const harness = createAutomaticHarness(async ({ reportDiagnostic }) => {
+			await release.promise;
+			reportDiagnostic?.({ level: "info", code: "late", message: "late" });
+			return { outcome: "done" };
+		});
+		await harness.start(automaticStart({ state: "accepted" }));
+		await harness.waitForMessage("worker.state");
+		const observations = [...harness.observations];
+		harness.failTransport(new Error("lost"));
+		await harness.flush();
+		expect(harness.exitCodes).toEqual([1]);
+		release.resolve();
+		await harness.flush();
+		harness.reconnect();
+		await harness.scheduler.advanceBy(5_000);
+		expect(harness.observations).toEqual(observations);
 	});
 
 	it("uploads ready and outcome snapshots before publishing the LLM outcome", async () => {
@@ -781,7 +1154,10 @@ describe("worker runtime harness", () => {
 				options: Parameters<StubPiTreeHandleFactory["createPrimaryTreeHandle"]>[0],
 			) {
 				const handle = await super.createPrimaryTreeHandle(options);
-				handle.beforeTurn = () => prompt.promise;
+				this.sessions[0].beforeTurn = async () => {
+					await prompt.promise;
+					return undefined;
+				};
 				handle.abortTurn = async () => {
 					abortCount++;
 					prompt.resolve();
@@ -805,18 +1181,35 @@ describe("worker runtime harness", () => {
 				options: Parameters<StubPiTreeHandleFactory["createPrimaryTreeHandle"]>[0],
 			) {
 				const handle = await super.createPrimaryTreeHandle(options);
-				handle.failNextTurnWithBranchDrift();
+				this.sessions[0].beforeTurn = () => {
+					throw new PiBranchDriftError({
+						operation: "prompt",
+						anchorEntryId: "expected-parent",
+						rejectedResultEntryId: "unrelated",
+					});
+				};
 				return handle;
 			}
 		}
 		const extensionEvents = createEventBus();
 		const taintReasons: unknown[] = [];
-		extensionEvents.on("worker.session_tainted", (payload) => taintReasons.push(payload));
+		extensionEvents.on("worker.session_tainted", (payload) => {
+			taintReasons.push(payload);
+		});
 		const { harness } = createLlmHarness("worker-runtime-taint-", {
 			piFactory: new DriftingFactory(),
 			extensionEvents,
 		});
-		await harness.startLlmTo("worker.turn_failed");
+		const { payload } = await harness.startLlmTo("worker.turn_failed");
+		expect(payload).toMatchObject({
+			turnRecordId: "trn_1",
+			turnId: "run",
+			errorClass: "infrastructure",
+			failureCode: "branch_drift",
+			failureDetails: { rejectedResultEntryId: "unrelated" },
+			resultPiEntryId: null,
+		});
+		expect(payload.recoveryContext).toBeUndefined();
 		harness.deliver("input.batch", {
 			inputs: [input(1)],
 		});
@@ -889,24 +1282,33 @@ describe("worker runtime harness", () => {
 
 	it("attempts the best-effort bootstrap snapshot before publishing worker.failed", async () => {
 		const snapshot = deferred();
-		let snapshotStarted = false;
+		const snapshotStarted = deferred();
+		const gitOps = Object.assign(new FakeGitOps(new Map()), {
+			configureRepositoryCredentials: vi.fn(),
+			cleanupRepositoryCredentials: vi.fn(),
+		});
+		const piFactory = new StubPiTreeHandleFactory();
+		vi.spyOn(piFactory, "prepareManagedBootstrap").mockRejectedValue(new Error("Pi unavailable"));
 		const { harness } = createLlmHarness("worker-runtime-bootstrap-failure-snapshot-", {
-			resolveWorkerProcess: () => {
-				throw new Error("process catalog unavailable");
-			},
+			piFactory,
+			gitOps,
 			sessionSnapshots: {
 				async uploadSnapshot() {
-					snapshotStarted = true;
+					snapshotStarted.resolve();
 					await snapshot.promise;
 					return { kind: "uploaded", bytes: 1 };
 				},
 			},
 		});
 		await harness.start();
-		expect(snapshotStarted).toBe(true);
+		await snapshotStarted.promise;
+		expect(gitOps.configureRepositoryCredentials).toHaveBeenCalledOnce();
+		expect(gitOps.cleanupRepositoryCredentials).toHaveBeenCalledOnce();
 		expect(types(harness)).not.toContain("worker.failed");
 		snapshot.resolve();
 		await harness.waitForMessage("worker.failed");
+		await harness.flush();
+		expect(gitOps.cleanupRepositoryCredentials).toHaveBeenCalledOnce();
 		expect(harness.exitCodes).toEqual([1]);
 	});
 
@@ -947,6 +1349,48 @@ describe("worker runtime harness", () => {
 		expect(failed?.type === "worker.turn_failed" && failed.payload.errorClass).toBe(
 			"infrastructure",
 		);
+	});
+
+	it.each([
+		true,
+		false,
+	])("publishes one failure if restoring the primary leaf fails after a turn (prompt failed: %s)", async (promptFailed) => {
+		const piFactory = new StubPiTreeHandleFactory();
+		const open = piFactory.createPrimaryTreeHandle.bind(piFactory);
+		const restore = vi.fn(async () => {
+			throw new Error("restore unavailable");
+		});
+		piFactory.createPrimaryTreeHandle = async (options) => {
+			const handle = await open(options);
+			const prompt = handle.promptCustom.bind(handle);
+			handle.promptCustom = async (...args) => {
+				handle.branchFromRoot = restore;
+				if (promptFailed) throw new Error("prompt unavailable");
+				return prompt(...args);
+			};
+			return handle;
+		};
+		const { harness } = createLlmHarness("worker-runtime-restore-error-", {
+			piFactory,
+			resolveWorkerProcess: () => llmProcess(true),
+		});
+		const { payload } = await harness.startLlmTo("worker.turn_failed");
+		expect(payload).toMatchObject({
+			turnRecordId: "trn_1",
+			turnId: "run",
+			errorClass: "infrastructure",
+			errorSummary: expect.stringContaining("restore unavailable"),
+		});
+		if (promptFailed) {
+			expect(payload.errorSummary).toContain("prompt unavailable");
+			expect(payload.recoveryContext).toBeUndefined();
+		} else {
+			expect(payload.resultPiEntryId).toBeTruthy();
+			expect(payload.recoveryContext).toBeDefined();
+		}
+		expect(restore).toHaveBeenCalledOnce();
+		expect(types(harness)).not.toContain("worker.turn_outcome");
+		expect(types(harness)).not.toContain("worker.lifecycle_parked");
 	});
 
 	it("replaces an existing turn failure when its mandatory snapshot fails", async () => {
@@ -1067,17 +1511,24 @@ describe("worker runtime harness", () => {
 		await harness.stop("credential_test_complete");
 	});
 
-	it("runs an already-accepted LLM start on a replacement worker", async () => {
-		const root = createTempRoot("worker-runtime-replacement-");
-		mkdirSync(path.join(root, "workspace"), { recursive: true });
-		const piFactory = new StubPiTreeHandleFactory();
+	it("positions a replacement at the accepted primary leaf before its first kickoff", async () => {
+		const {
+			harness: original,
+			startPayload,
+			seed,
+			fork,
+			leaf,
+			piFactory,
+		} = await seededLlmHarness();
+		await seed.branch(fork);
+		await seed.appendUserMessage("Unrelated sibling");
+		await seed.close();
 		const adapters = {
 			piFactory,
 			gitOps: new FakeGitOps(new Map()),
-			resolveWorkerProcess: () => llmProcess(),
+			resolveWorkerProcess: () => llmProcess(false, "full"),
 		};
-		const original = createWorkerRuntimeHarness({ adapters });
-		await original.start(llmStart(root));
+		await original.start();
 		const ready = await original.waitForMessage("worker.ready");
 		if (ready.payload.receipt.kind !== "llm") {
 			throw new Error("Expected the original worker's prepared LLM start");
@@ -1085,7 +1536,7 @@ describe("worker runtime harness", () => {
 		original.failTransport(new Error("original worker disconnected after acceptance"));
 		await original.flush();
 
-		const replacementStart = llmStart(root);
+		const replacementStart = structuredClone(startPayload);
 		replacementStart.workerLeaseId = "lease_2";
 		replacementStart.resume = true;
 		replacementStart.acceptedPreparedStart = ready.payload.receipt.preparedStart;
@@ -1105,6 +1556,12 @@ describe("worker runtime harness", () => {
 		const outcome = await replacement.waitForMessage("worker.turn_outcome");
 		expect(types(replacement)).not.toContain("worker.turn_started");
 		expect(outcome.payload.turnRecordId).toBe("trn_1");
+		expect(
+			piFactory.sessions[1].getBranch().find((entry) => entry.type === "custom_message"),
+		).toMatchObject({
+			parentId: leaf,
+			details: { purpose: "kickoff" },
+		});
 	});
 
 	it("publishes lifecycle and Pi progress over IPC before extension events", async () => {

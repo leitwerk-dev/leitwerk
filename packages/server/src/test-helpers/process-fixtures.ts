@@ -121,8 +121,32 @@ export function withActionOverrides<P, S>(
 	process: CompiledProcess<P, S>,
 	overrides: readonly ProcessActionDefinition<P, S>[],
 ): CompiledProcess<P, S> {
-	const actions = new Map(overrides.map((action) => [action.id, action]));
-	return { ...process, server: { ...process.server, actions } };
+	const actions = new Map(
+		overrides.map((action) => [action.id, process.server.actions.get(action.id) ?? action]),
+	);
+	const turns = new Map(process.turns);
+	for (const [turnId, turn] of process.turns) {
+		if (!turn.actions) continue;
+		const bindings = new Map(turn.actions);
+		for (const [id, binding] of turn.actions) {
+			const override = overrides.find((action) => action.id === id);
+			if (!override) {
+				bindings.delete(id);
+				continue;
+			}
+			const action = {
+				...binding,
+				...override,
+				plan: override.plan,
+				label: binding.label,
+				preview: binding.preview ?? override.preview,
+				scheduling: binding.scheduling ?? override.scheduling,
+			};
+			bindings.set(id, action);
+		}
+		turns.set(turnId, { ...turn, actions: bindings });
+	}
+	return { ...process, turns, server: { ...process.server, actions } };
 }
 
 export function createTurnOwnershipFixtureProcess(

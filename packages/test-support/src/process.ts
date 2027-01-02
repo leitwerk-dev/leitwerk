@@ -484,7 +484,7 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 			assertOpen();
 			const defaults = structuredClone(initial);
 			const definition = compileProcess(declaration);
-			const { workerTurns, server, launchers, watchers } = definition;
+			const { server, launchers, watchers } = definition;
 			function context(fixture: ExtensionProcessFixture<TParams, TState> = {}) {
 				assertOpen();
 				const input = structuredClone({ ...defaults, ...fixture });
@@ -543,7 +543,7 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 						entryTurnId: definition.entryTurnId,
 						entryTurnIds: [definition.entryTurnId, ...definition.alternateEntryTurnIds],
 						/** @public */
-						turns: turns.map(([id, { definition: turn, humanView }]) => ({
+						turns: turns.map(([id, { definition: turn, actions }]) => ({
 							id,
 							kind: turn.kind,
 							description: turn.description,
@@ -557,8 +557,33 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 										publishedProduct: turn.publishedProduct,
 										consumedProducts: turn.consumedProducts,
 									}
-								: humanView
-									? { humanView }
+								: actions
+									? {
+											humanView: {
+												actions: [...actions.values()].map(
+													({
+														id,
+														acceptanceState,
+														label,
+														description,
+														destructive,
+														preview,
+														scheduling,
+													}) => ({
+														actionId: id,
+														acceptanceState,
+														label,
+														description,
+														destructive,
+														preview,
+														scheduling,
+													}),
+												),
+												externalTriggers: [...actions.values()].flatMap(({ externalTrigger }) =>
+													externalTrigger ? [externalTrigger] : [],
+												),
+											},
+										}
 									: {}),
 						})),
 						/** @public */
@@ -620,7 +645,7 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 						return null;
 					return observe(await watcher.resolveLaunchConfig(structuredClone(event), ctx));
 				},
-				/** Run preparation, prompt evaluation, and the registered worker handler. @public */
+				/** Evaluate the selected automatic or LLM turn. @public */
 				async evaluateTurn(
 					id: string,
 					options: {
@@ -632,9 +657,9 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 						fixture?: ExtensionProcessFixture<TParams, TState>;
 					} = {},
 				) {
-					const binding = definition.turns.get(id);
-					const handler = workerTurns.get(id);
-					if (!binding || !handler) throw new Error(`Unknown worker turn '${id}'`);
+					const def = definition.turns.get(id)?.definition;
+					if (def?.kind !== "automatic" && def?.kind !== "llm")
+						throw new Error(`Unknown worker turn '${id}'`);
 					const base = context({
 						...options.fixture,
 						position: { selectedTurnId: id, lifecycleStatus: "active" },
@@ -647,18 +672,14 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 					};
 					const completed: ExtensionTurnResponse[] = [];
 					const requestedTools = new Set<string>();
-					const parked: (string | undefined)[] = [];
-					const responses = structuredClone([...(options.responses ?? [])]);
+					const response = structuredClone(options.responses?.[0]);
 					const ctx = {
 						...base,
 						async callIntegrationTool(name: string, args: Record<string, unknown>) {
-							const def = binding.definition;
 							const allowed =
 								def.kind === "llm"
 									? (def.resolveIntegrationTools?.(base.params, base.state) ?? def.integrationTools)
-									: def.kind === "automatic"
-										? def.integrationTools
-										: [];
+									: def.integrationTools;
 							if (!allowed?.includes(name))
 								throw new Error(`Integration tool '${name}' is not declared for '${id}'`);
 							tools.push({ name, arguments: structuredClone(args) });
@@ -678,52 +699,40 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 						},
 						reportProgress,
 					};
-					await handler({
-						ctx,
-						async turn(def) {
-							for (const name of [
-								...def.availableTools,
-								...Object.keys(def.outcomes ?? {}),
-								...(def.resolveIntegrationTools?.(base.params, base.state) ??
-									def.integrationTools ??
-									[]),
-							])
-								requestedTools.add(name);
-							const prepared = await def.prepare?.({
-								...ctx,
-								callIntegrationTool: ctx.callIntegrationTool,
-								reportProgress: ctx.reportProgress,
-							});
-							if (def.askQuestions && (def.resolveAskQuestions?.({ ...ctx, prepared }) ?? true))
-								requestedTools.add("ask_questions");
-							prompts.push(await def.prompt({ ...ctx, prepared }));
-							const response = responses.shift();
-							if (!response)
-								throw new Error(
-									`Script exhausted while evaluating '${definition.id}/${id}' after ${prompts.length} prompt(s)`,
-								);
-							if (
-								def.turnEnd?.outcome !== response.outcome &&
-								!Object.hasOwn(def.outcomes ?? {}, response.outcome)
-							)
-								throw new Error(`Undeclared outcome '${response.outcome}' for '${id}'`);
-							completed.push(response);
-							return { outcome: response.outcome as never, params: response.params ?? {} };
-						},
-						async complete(input) {
-							completed.push(structuredClone(input));
-						},
-						park(reason) {
-							parked.push(reason);
-						},
-					});
+					if (def.kind === "automatic") {
+						completed.push(structuredClone(await def.run(ctx)));
+					} else {
+						for (const name of [
+							...def.availableTools,
+							...Object.keys(def.outcomes ?? {}),
+							...(def.resolveIntegrationTools?.(base.params, base.state) ??
+								def.integrationTools ??
+								[]),
+						])
+							requestedTools.add(name);
+						const prepared = await def.prepare?.(ctx);
+						if (def.askQuestions && (def.resolveAskQuestions?.({ ...ctx, prepared }) ?? true))
+							requestedTools.add("ask_questions");
+						prompts.push(await def.prompt({ ...ctx, prepared }));
+
+						if (!response)
+							throw new Error(
+								`Script exhausted while evaluating '${definition.id}/${id}' after ${prompts.length} prompt(s)`,
+							);
+						if (
+							def.turnEnd?.outcome !== response.outcome &&
+							!Object.hasOwn(def.outcomes ?? {}, response.outcome)
+						)
+							throw new Error(`Undeclared outcome '${response.outcome}' for '${id}'`);
+						completed.push(response);
+					}
 					return observe({
 						prompts,
 						tools,
 						requestedTools: [...requestedTools],
 						progress,
 						completed,
-						parked,
+						parked: [] as (string | undefined)[],
 					});
 				},
 				/** Evaluate a process action and collect its requested effects. @public */
@@ -732,9 +741,15 @@ export async function createExtensionTestHarness(options: ExtensionTestHarnessOp
 					input: Record<string, unknown> = {},
 					fixture?: ExtensionProcessFixture<TParams, TState>,
 				): Promise<TestObservation<ExtensionProcessEffects<TState>>> {
-					const action = server.actions.get(id);
-					if (!action) throw new Error(`Unknown action '${id}'`);
 					const { ctx, result } = effects(fixture);
+					const turnId = ctx.process.selectedTurnId;
+					const action =
+						(turnId && definition.turns.get(turnId)?.actions?.get(id)) || server.actions.get(id);
+					if (!action) throw new Error(`Unknown action '${id}'`);
+					if ("firstTurnId" in action)
+						throw new Error(
+							`Action '${id}' is not available for selected turn '${String(turnId)}'`,
+						);
 					await action.plan?.(structuredClone(input), ctx);
 					await action.execute?.(structuredClone(input), ctx);
 					return observe(result);

@@ -1,9 +1,8 @@
 import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
-import {
-	isLlmTurnDefinition,
-	type ProcessActionDefinition,
-	type ProcessActionExecutionOrigin,
-	type ProcessActionExecutionSource,
+import type {
+	ProcessActionDefinition,
+	ProcessActionExecutionOrigin,
+	ProcessActionExecutionSource,
 } from "@leitwerk-dev/process-sdk";
 import { generateId, now } from "../../db/repo-helpers.js";
 import { evaluateScheduledActionLock } from "../../domain-logic/scheduled-action-lock.js";
@@ -161,13 +160,14 @@ export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unk
 			actionInput: input.input,
 			actor,
 			actionSource,
+			nextTurnModelProfileId: input.opts?.nextTurnModelProfileId,
 		});
 		if (!plannedAction.ok) {
 			return reject(plannedAction.code, plannedAction.error);
 		}
 		const { action, actionLabel, mutation, resolvedTurnAction } = plannedAction;
 		if (ctx.process.lifecycleStatus === "error" && mutation.process.lifecycleStatus !== "error") {
-			mutation.updateMetadata(["retry", "continuation"]);
+			mutation.resetTurnRecovery();
 		}
 		let publishedFormField: { productName: string; markdown: string } | null = null;
 		try {
@@ -176,37 +176,20 @@ export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unk
 			return reject("action_failed", error instanceof Error ? error.message : String(error));
 		}
 
-		if (input.opts?.nextTurnModelProfileId !== undefined) {
-			const candidateSelectedTurnId = plannedAction.candidateSelectedTurnId;
-			const candidateTurnDef = candidateSelectedTurnId
-				? registry.getTurnDefinition(ctx.process.processId, candidateSelectedTurnId)
-				: undefined;
-			if (!action.plan) {
-				return reject(
-					"action_failed",
-					"Next-turn model override is only available for actions that declare plan(...)",
-				);
-			}
-			if (!candidateSelectedTurnId || !candidateTurnDef || !isLlmTurnDefinition(candidateTurnDef)) {
-				return reject(
-					"action_failed",
-					"Next-turn model override is only available when the action selects an LLM turn",
-				);
-			}
-			if (input.opts.nextTurnModelProfileId !== null) {
-				const evaluation = ctx.deps.processModelPolicy.evaluate({
-					kind: "runtime_selection",
-					target: { kind: "turn", turnId: candidateSelectedTurnId },
-					availability: ctx.deps.getModelAvailabilitySnapshot(),
-					processId: ctx.process.processId,
-					selection: {
-						modelProfileId: input.opts.nextTurnModelProfileId,
-						provenance: { kind: "explicit", source: "action_override" },
-					},
-				});
-				if (!evaluation.ok) {
-					return reject("invalid_model_profile", presentProcessModelPolicyFailure(evaluation));
-				}
+		const candidateSelectedTurnId = plannedAction.candidateProcess.selectedTurnId;
+		if (input.opts?.nextTurnModelProfileId != null && candidateSelectedTurnId) {
+			const evaluation = ctx.deps.processModelPolicy.evaluate({
+				kind: "runtime_selection",
+				target: { kind: "turn", turnId: candidateSelectedTurnId },
+				availability: ctx.deps.getModelAvailabilitySnapshot(),
+				processId: ctx.process.processId,
+				selection: {
+					modelProfileId: input.opts.nextTurnModelProfileId,
+					provenance: { kind: "explicit", source: "action_override" },
+				},
+			});
+			if (!evaluation.ok) {
+				return reject("invalid_model_profile", presentProcessModelPolicyFailure(evaluation));
 			}
 		}
 
@@ -221,8 +204,9 @@ export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unk
 			const publishedResultEntryId = publishedFormField
 				? `action:${turnRecordId}:${publishedFormField.productName}`
 				: null;
-			const annotationType =
-				resolvedTurnAction.kind === "ui_human_action" ? "acceptance_state" : "external_trigger";
+			const annotationType = resolvedTurnAction.externalTrigger
+				? "external_trigger"
+				: "acceptance_state";
 			mutation.write((tx) => {
 				const selected = mutation.process.selectedTurnId;
 				const causedSelectedTurnId = selected !== ctx.process.selectedTurnId ? selected : null;
@@ -234,7 +218,7 @@ export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unk
 					id: turnRecordId,
 					instanceId: input.instanceId,
 					turnId: resolvedTurnAction.turnId,
-					turnType: resolvedTurnAction.turnType,
+					turnType: resolvedTurnAction.externalTrigger ? "external" : "human",
 					status: "succeeded",
 					pathType: "primary",
 					...(publishedResultEntryId ? { resultPiEntryId: publishedResultEntryId } : {}),
@@ -277,16 +261,14 @@ export const ExecuteAction: OperationSpec<ExecuteActionInput, Record<string, unk
 								}
 							: {}),
 						actionSource,
-						...(resolvedTurnAction.kind === "ui_human_action"
-							? { acceptanceState: resolvedTurnAction.acceptanceState }
-							: {
+						acceptanceState: resolvedTurnAction.acceptanceState,
+						...(resolvedTurnAction.externalTrigger
+							? {
 									triggerId: resolvedTurnAction.externalTrigger.id,
 									triggerLabel: resolvedTurnAction.externalTrigger.label,
 									triggerDescription: resolvedTurnAction.externalTrigger.description,
-									...(resolvedTurnAction.kind === "external_human_trigger"
-										? { acceptanceState: resolvedTurnAction.acceptanceState }
-										: {}),
-								}),
+								}
+							: {}),
 						actionOrigin,
 						...transitionStartReferences(mutation),
 						actor,

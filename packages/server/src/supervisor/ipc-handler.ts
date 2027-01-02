@@ -145,25 +145,20 @@ function handleWorkerInputConsumed(
 	instanceId: string,
 	payload: WorkerInputConsumedPayload,
 ): void {
-	if (payload.inputId) {
-		deps.inputs.markConsumed(payload.inputId);
-		const input = deps.inputs
-			.listByInstance(instanceId)
-			.find((candidate) => candidate.id === payload.inputId);
-		if (input) {
-			deps.broadcaster.broadcast(
-				createDurableWsFrame({
-					type: "process.input.acknowledged",
-					payload: {
-						instanceId,
-						inputId: input.id,
-						sequence: input.sequence,
-					},
-					instanceId,
-				}),
-			);
-		}
-	}
+	const { inputId, sequence } = payload;
+	if (
+		typeof inputId !== "string" ||
+		!Number.isSafeInteger(sequence) ||
+		!deps.inputs.markConsumed(instanceId, inputId, sequence)
+	)
+		return;
+	deps.broadcaster.broadcast(
+		createDurableWsFrame({
+			type: "process.input.acknowledged",
+			payload: { instanceId, inputId, sequence },
+			instanceId,
+		}),
+	);
 	const semanticEntryRefPatch = deriveInputConsumedSemanticEntryRefPatch(payload);
 	if (Object.keys(semanticEntryRefPatch).length > 0) {
 		void deps.commands.updateSemanticEntryRefs(instanceId, semanticEntryRefPatch).catch(() => {});
@@ -209,8 +204,8 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 	);
 
 	return {
-		/** @internal */
-		handleMessage(envelope: IpcEnvelope): void {
+		/** Return only admitted observations that can affect supervision. @internal */
+		handleMessage(envelope: IpcEnvelope): WorkerToServerMessage | undefined {
 			const decoded = decodeWorkerToServerMessage(envelope);
 			if (!decoded.ok) {
 				return;
@@ -278,7 +273,7 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 					observeWorkerLease("handshake_received", "worker.hello");
 					deps.leases.observeTimestamp(activeLease.id, "connectedAt");
 					launchCoordinator?.refresh(instanceId);
-					break;
+					return msg;
 				}
 				case "worker.diagnostic_trace": {
 					deps.appendDiagnosticTrace?.(instanceId, msg.payload.text);
@@ -299,12 +294,11 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 						callbacks.onWorkerFailed?.(instanceId, workerId, "Worker bootstrap receipt is missing");
 						break;
 					}
+					const execution = deps.processes.getById(instanceId)?.currentExecution;
 					if (
 						msg.payload.receipt.workerLeaseId !== activeLease.id ||
-						msg.payload.receipt.startRecordId !==
-							(deps.processes.getById(instanceId)?.currentExecution?.kind === "worker_start"
-								? deps.processes.getById(instanceId)?.currentExecution?.id
-								: null)
+						execution?.kind !== "worker_start" ||
+						msg.payload.receipt.startRecordId !== execution.id
 					) {
 						callbacks.onWorkerFailed?.(instanceId, workerId, "Worker bootstrap receipt is stale");
 						break;
@@ -333,16 +327,26 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 							})
 							.catch(() => {});
 					}
+					if (
+						result.kind === "applied" ||
+						(result.kind === "noop" && ["idle", "busy"].includes(result.transition.to))
+					)
+						return msg;
 					break;
 				}
 				case "worker.heartbeat": {
 					deps.leases.updateHeartbeat(activeLease.workerId);
-					break;
+					return msg;
 				}
 				case "worker.state": {
 					const observation = mapWorkerStateToObservation(msg.payload.to);
 					if (observation) {
-						observeWorkerLease(observation, msg.payload.reason);
+						const applied = observeWorkerLease(observation, msg.payload.reason);
+						if (
+							applied.kind === "applied" ||
+							(applied.kind === "noop" && applied.transition.to === msg.payload.to)
+						)
+							return msg;
 					}
 					break;
 				}
@@ -457,7 +461,7 @@ export function createIpcHandler(deps: IpcHandlerDeps, callbacks: IpcHandlerCall
 							message: "Worker cleanup completed",
 						});
 					}
-					break;
+					return msg;
 				}
 				case "worker.failed": {
 					eventIngestor.clearLiveTurnState(instanceId);

@@ -19,7 +19,7 @@ export class ProviderStartupFailure extends Error {
 		report: unknown,
 	): ProviderStartupFailure | undefined {
 		const data = asUnknownRecord(report);
-		if (!data || data.providerId !== opts.expectedModel.providerId) return;
+		if (!data || data.providerId !== opts.manifest.model.providerId) return;
 		const resource = opts.manifest.provenance.find(
 			(item) => item.kind === "extension" && item.snapshotPath === data.snapshotPath,
 		);

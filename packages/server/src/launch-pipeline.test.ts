@@ -2,16 +2,29 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { closeDatabase, createInMemoryDatabase } from "./db/database.js";
 import { createAllRepos } from "./db/repositories.js";
 import { createLaunchPipeline, failLaunchRun, initialLaunchSteps } from "./launch-pipeline.js";
+import type { ProcessLaunchPlanExecutor } from "./process-launch-executor.js";
+import { createTestLaunchPlan } from "./test-helpers/process-model-fixtures.js";
+
+function unexpectedFailure(error: unknown) {
+	return { safeSummary: "The launch could not be completed. Try again.", value: error };
+}
 
 function fixture(logger?: { info(message: string): void; warn(message: string): void }) {
 	const db = createInMemoryDatabase();
 	onTestFinished(() => closeDatabase(db));
 	const repos = createAllRepos(db);
-	const broadcaster = { sendDurable: vi.fn() } as never;
+	const broadcaster = { sendDurable: vi.fn() };
+	const execute = vi.fn<ProcessLaunchPlanExecutor>();
 	return {
 		repos,
+		execute,
 		broadcaster,
-		pipeline: createLaunchPipeline({ launchRuns: repos.launchRuns, broadcaster, logger }),
+		pipeline: createLaunchPipeline({
+			launchRuns: repos.launchRuns,
+			broadcaster,
+			logger,
+			execute,
+		}),
 	};
 }
 
@@ -24,6 +37,35 @@ function process(repos: ReturnType<typeof createAllRepos>) {
 }
 
 describe("LaunchPipeline", () => {
+	it("treats an empty optional idempotency header as an unkeyed launch", () => {
+		const { pipeline } = fixture();
+		const request = { launcherId: "demo", origin: "ui", idempotencyKey: "" } as const;
+		const first = pipeline.open(request);
+		const second = pipeline.open(request);
+		expect(second.launchRunId).not.toBe(first.launchRunId);
+	});
+
+	it("does not turn a missed progress notification into a failed creation", async () => {
+		const { repos, pipeline, execute, broadcaster } = fixture();
+		broadcaster.sendDurable.mockImplementation(() => {
+			throw new Error("offline");
+		});
+		const run = pipeline.open({ launcherId: "demo", origin: "ui" });
+		const committed = process(repos);
+		execute.mockResolvedValue({ ok: true, process: committed, reused: false, projects: [] });
+		const result = await pipeline.run(run.launchRunId, {
+			async resolve() {
+				return { kind: "resolved", value: {} };
+			},
+			async prepare() {
+				return { ok: true, value: { launchPlan: createTestLaunchPlan({ startTurnId: null }) } };
+			},
+			unexpectedFailure,
+		});
+		expect(result).toMatchObject({ kind: "executed", outcome: { process: { id: committed.id } } });
+		expect(repos.launchRuns.getById(run.launchRunId)).toMatchObject({ status: "completed" });
+	});
+
 	it("forces a terminal step to failed when startup failure is observed", () => {
 		const run = {
 			id: "launch-1",
@@ -50,7 +92,7 @@ describe("LaunchPipeline", () => {
 	});
 
 	it("opens idempotently and runs ordered preparation before commit", async () => {
-		const { pipeline, repos, broadcaster } = fixture();
+		const { pipeline, repos, broadcaster, execute } = fixture();
 		const first = pipeline.open({
 			launcherId: "demo.ui",
 			idempotencyKey: "launch:1",
@@ -62,6 +104,10 @@ describe("LaunchPipeline", () => {
 			origin: "ui",
 		});
 		const calls: string[] = [];
+		execute.mockImplementationOnce(async () => {
+			calls.push("commit");
+			return { ok: true, process: process(repos), reused: false, projects: [] };
+		});
 		const result = await pipeline.run(first.launchRunId, {
 			async resolve() {
 				calls.push("resolve");
@@ -80,23 +126,20 @@ describe("LaunchPipeline", () => {
 			},
 			async prepare() {
 				calls.push("prepare");
-				return { ok: true as const, value: {} };
-			},
-			async commit() {
-				calls.push("commit");
 				return {
-					kind: "committed" as const,
-					result: "created",
-					process: process(repos),
-					startTurnId: null,
-					reused: false,
+					ok: true as const,
+					value: { launchPlan: createTestLaunchPlan({ startTurnId: null }) },
 				};
 			},
+			unexpectedFailure,
 		});
 
-		expect(second).toEqual({ launchRunId: first.launchRunId, existing: true });
+		expect(second).toMatchObject({
+			launchRunId: first.launchRunId,
+			existing: { id: first.launchRunId, status: "preparing" },
+		});
 		expect(calls).toEqual(["resolve", "check", "prepare", "commit"]);
-		expect(result).toMatchObject({ kind: "committed", result: "created" });
+		expect(result).toMatchObject({ kind: "executed", outcome: { ok: true } });
 		expect(repos.launchRuns.getById(first.launchRunId)).toMatchObject({
 			status: "completed",
 			steps: expect.arrayContaining([
@@ -104,39 +147,44 @@ describe("LaunchPipeline", () => {
 				expect.objectContaining({ id: "create_process", status: "completed" }),
 			]),
 		});
-		if (result.kind !== "committed") throw new Error("Expected committed process");
+		if (result.kind !== "executed" || !result.outcome.ok)
+			throw new Error("Expected committed process");
 		expect(broadcaster.sendDurable).toHaveBeenLastCalledWith(
 			"launch.updated",
-			{ launchRunId: first.launchRunId, instanceId: result.process.id },
-			result.process.id,
+			{ launchRunId: first.launchRunId, instanceId: result.outcome.process.id },
+			result.outcome.process.id,
 		);
 	});
 
 	it("retains a committed process when its reaction fails", async () => {
-		const { pipeline, repos } = fixture();
+		const { pipeline, repos, execute } = fixture();
 		const opened = pipeline.open({ launcherId: "demo.ui", origin: "ui" });
 		const committed = process(repos);
+		execute.mockResolvedValueOnce({
+			ok: false,
+			stage: "post_commit",
+			status: 500,
+			body: { error: "Worker startup failed." },
+			process: committed,
+			reused: false,
+			projects: [],
+		});
 		const result = await pipeline.run(opened.launchRunId, {
 			async resolve() {
 				return { kind: "resolved" as const, value: {} };
 			},
 			async prepare() {
-				return { ok: true as const, value: {} };
-			},
-			async commit() {
 				return {
-					kind: "committed_with_reaction_error" as const,
-					result: "reaction_failed",
-					process: committed,
-					startTurnId: "start",
-					safeSummary: "Worker startup failed.",
+					ok: true as const,
+					value: { launchPlan: createTestLaunchPlan({ startTurnId: "start" }) },
 				};
 			},
+			unexpectedFailure,
 		});
 
 		expect(result).toMatchObject({
-			kind: "committed_with_reaction_error",
-			process: { id: committed.id },
+			kind: "executed",
+			outcome: { ok: false, stage: "post_commit", process: { id: committed.id } },
 		});
 		expect(repos.launchRuns.getById(opened.launchRunId)).toMatchObject({
 			instanceId: committed.id,
@@ -145,7 +193,7 @@ describe("LaunchPipeline", () => {
 				expect.objectContaining({
 					id: "start_worker",
 					status: "failed",
-					safeSummary: "Worker startup failed.",
+					safeSummary: expect.stringContaining("worker could not be started"),
 				}),
 			]),
 		});
@@ -153,10 +201,13 @@ describe("LaunchPipeline", () => {
 
 	it("logs unexpected preparation failures with a correlation id, not exception secrets", async () => {
 		const logs: string[] = [];
-		const { pipeline, repos } = fixture({ info() {}, warn: (message) => logs.push(message) });
+		const { pipeline, repos, execute } = fixture({
+			info() {},
+			warn: (message) => logs.push(message),
+		});
 		const opened = pipeline.open({ launcherId: "demo.ui", origin: "ui" });
 		const prepare = vi.fn();
-		const commit = vi.fn();
+
 		await pipeline.run(opened.launchRunId, {
 			async resolve() {
 				return { kind: "resolved" as const, value: {} };
@@ -171,18 +222,18 @@ describe("LaunchPipeline", () => {
 				},
 			],
 			prepare,
-			commit,
+			unexpectedFailure,
 		});
 		const run = repos.launchRuns.getById(opened.launchRunId);
 		expect(run).toMatchObject({ status: "failed", instanceId: null });
 		expect(logs).toEqual([expect.stringContaining(`correlationId=${opened.launchRunId}`)]);
 		expect(JSON.stringify({ run, logs })).not.toContain("secret-canary");
 		expect(prepare).not.toHaveBeenCalled();
-		expect(commit).not.toHaveBeenCalled();
+		expect(execute).not.toHaveBeenCalled();
 	});
 
 	it("maps an unexpected stage exception to the active checklist step", async () => {
-		const { pipeline, repos } = fixture();
+		const { pipeline, repos, execute } = fixture();
 		const opened = pipeline.open({ launcherId: "demo.ui", origin: "ui" });
 		const result = await pipeline.run(opened.launchRunId, {
 			async resolve() {
@@ -191,12 +242,11 @@ describe("LaunchPipeline", () => {
 			async prepare() {
 				throw new Error("secret backend detail");
 			},
-			async commit() {
-				throw new Error("unreachable");
-			},
+			unexpectedFailure,
 		});
 
 		expect(result.kind).toBe("failed");
+		expect(execute).not.toHaveBeenCalled();
 		expect(repos.launchRuns.getById(opened.launchRunId)).toMatchObject({
 			status: "failed",
 			steps: expect.arrayContaining([

@@ -24,7 +24,8 @@ async function fixture() {
 	const [backendPort, uiPort] = await Promise.all([unusedPort(), unusedPort()]);
 	mkdirSync(path.join(root, "extension/src"), { recursive: true });
 	symlinkSync(path.join(publicRoot, "node_modules"), path.join(root, "node_modules"), "dir");
-	json("package.json", { private: true, type: "module", workspaces: ["extension"] });
+	// This editable extension is declared only by the composition.
+	json("package.json", { private: true, type: "module", workspaces: [] });
 	writeFileSync(
 		path.join(root, "leitwerk.composition.yaml"),
 		"version: 1\nruntime_config: ./leitwerk.yaml\nextensions: [./extension]\n",

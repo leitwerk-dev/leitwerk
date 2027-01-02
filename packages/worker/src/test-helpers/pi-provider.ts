@@ -6,8 +6,7 @@ import path from "node:path";
 import { text } from "node:stream/consumers";
 import type { FakeLlmProvider } from "@leitwerk-dev/test-support";
 import { onTestFinished } from "vitest";
-import { SdkPiTreeHandleFactory } from "../pi-adapter.js";
-import { createTestConfigSnapshot } from "./config-snapshot.js";
+import { type PiTreeHandleOptions, SdkPiTreeHandleFactory } from "../pi-adapter.js";
 
 /** @internal */
 export async function createTempRoot(): Promise<string> {
@@ -55,17 +54,26 @@ export default function providerExtension(pi) {
 }
 
 /** @internal */
-export function createConfig(agentDir: string) {
-	const config = createTestConfigSnapshot();
-	config.pi.agent_dir = agentDir;
-	config.pi.model_profiles = [
-		{
-			id: "extension-profile",
-			provider: "extension-provider",
-			model_id: "extension-model",
+export async function openTestProvider(input: PiTreeHandleOptions & { agentDir: string }) {
+	const prepared = await new SdkPiTreeHandleFactory().prepareManagedBootstrap({
+		...input,
+		sessionCwd: input.sessionCwd ?? input.workspaceRoot,
+		manifest: {
+			schemaVersion: 1,
+			model: {
+				profileId: "extension-profile",
+				providerId: "extension-provider",
+				modelId: "extension-model",
+				thinkingLevel: "off",
+			},
+			providerOptions: {},
+			providerWorkerConfig: null,
+			declaredCredentialPaths: ["auth.json"],
+			compatibility: { workerApiVersion: "test", piVersion: "test" },
+			provenance: [],
 		},
-	];
-	return config;
+	});
+	return prepared.open();
 }
 
 /** @internal */
@@ -116,13 +124,12 @@ export async function createPiProviderFixture(
 		providerExtensionSource(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`),
 	);
 	await writeFile(path.join(agentDir, "auth.json"), "{}\n");
-	const handle = await new SdkPiTreeHandleFactory().createPrimaryTreeHandle({
+	const handle = await openTestProvider({
 		instanceId: "pi-provider-extension-test",
 		treeFile: path.join(root, "tree.jsonl"),
 		workspaceRoot,
 		resume: false,
-		configSnapshot: createConfig(agentDir),
-		modelProfileId: "extension-profile",
+		agentDir,
 	});
 	onTestFinished(() => handle.close());
 	return handle;

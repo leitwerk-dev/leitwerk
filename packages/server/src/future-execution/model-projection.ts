@@ -7,7 +7,7 @@ import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import { parseFutureActionPayloadJson, parseFutureLaunchPayloadJson } from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
-import { planProcessAction } from "../process-action-planner.js";
+import { preflightScheduledActionRequest } from "../process-action-planner.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
 import {
@@ -68,19 +68,19 @@ function selectionStateFromEvaluation(
 export function evaluateFutureModelSelection(input: {
 	policy: ServerProcessModelPolicy;
 	availability: ModelStatusCacheSnapshot;
-	process: ProcessInstance;
-	turnId: string | null;
+	candidateProcess: ProcessInstance;
 	overrideProvided?: boolean;
 	overrideModelProfileId?: string | null;
 	detectedAt?: string;
 	existingBlockedReason?: FutureExecutionBlockReason | null;
 }): FutureModelSelectionState {
-	if (!input.turnId) return { modelSelection: null, blockedReason: null };
+	const turnId = input.candidateProcess.selectedTurnId;
+	if (!turnId) return { modelSelection: null, blockedReason: null };
 	const result = input.policy.evaluate({
 		kind: "process_turn",
-		process: input.process,
+		process: input.candidateProcess,
 		availability: input.availability,
-		turnId: input.turnId,
+		turnId,
 		...(input.overrideProvided ? { modelOverride: input.overrideModelProfileId ?? null } : {}),
 	});
 	return selectionStateFromEvaluation(
@@ -139,7 +139,7 @@ export async function projectFutureExecutionModelState(
 	if (!parsed.ok) return null;
 	const process = deps.processes.getById(execution.instanceId);
 	if (!process) return null;
-	const preflight = await planProcessAction({
+	const preflight = await preflightScheduledActionRequest({
 		processGraphs: deps.processGraphs,
 		processActionRegistry: deps.processActionRegistry,
 		process,
@@ -147,16 +147,15 @@ export async function projectFutureExecutionModelState(
 		turnRecords: deps.turnRecords,
 		actionId: execution.actionId,
 		actionInput: parsed.value.input,
-		requirePurePlan: true,
+		nextTurnModelProfileId: parsed.value.nextTurnModelProfileId ?? undefined,
 	});
-	if (!preflight.ok || !preflight.candidateSelectedTurnId) {
+	if (!preflight.ok) {
 		return { modelSelection: null, blockedReason: null };
 	}
 	return evaluateFutureModelSelection({
 		policy: deps.policy,
 		availability: deps.availability,
-		process: preflight.candidateProcess,
-		turnId: preflight.candidateSelectedTurnId,
+		candidateProcess: preflight.candidateProcess,
 		overrideModelProfileId: parsed.value.nextTurnModelProfileId,
 		overrideProvided: parsed.value.nextTurnModelProfileId !== null,
 		detectedAt: now().toISOString(),

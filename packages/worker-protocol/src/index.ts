@@ -37,7 +37,7 @@ export type {
 	WorkerTurnStartAcceptedPayload,
 	WorkerTurnTerminalRecordedPayload,
 } from "./ipc-messages.js";
-export { createIpcMessage } from "./ipc-messages.js";
+export { createIpcMessage, firstTargetedInputBatch } from "./ipc-messages.js";
 export * from "./pi-resource-bundle.js";
 export {
 	canonicalizeJson,

@@ -8,7 +8,12 @@ import { get, writable } from "svelte/store";
 import { queuePendingProcessToastFocus } from "./process-toast-focus.svelte.js";
 import { buildProcessPath, navigate } from "./router.svelte.js";
 
-export type ToastItem = WsPayloadByType[typeof WS_PROCESS_TYPES.TOAST] & {
+// Schedule notices can outlive the editor without a process to open.
+type Toast = Omit<WsPayloadByType[typeof WS_PROCESS_TYPES.TOAST], "instanceId"> & {
+	instanceId: string | null;
+};
+
+export type ToastItem = Toast & {
 	id: string;
 	createdAt: string;
 };
@@ -50,7 +55,7 @@ export function resolveToastFocusTarget(eventType: string): ProcessAttentionTarg
 
 export function openToast(id: string): void {
 	const toast = get(toastStore).find((item) => item.id === id);
-	if (!toast) {
+	if (!toast?.instanceId) {
 		return;
 	}
 	const target = toast.focusTarget ?? resolveToastFocusTarget(toast.eventType);
@@ -73,8 +78,20 @@ export function dismissLatestToast(): void {
 	dismissToast(latestToast.id);
 }
 
+export function showCommittedWarning(message?: string, instanceId: string | null = null) {
+	if (!message) return;
+	pushToast({
+		instanceId,
+		level: "warn",
+		message,
+		eventType: "committed_warning",
+		dedupeKey: `committed:${instanceId}:${message}`,
+		ttlMs: 12000,
+	});
+}
+
 export function pushToast(
-	payload: WsPayloadByType[typeof WS_PROCESS_TYPES.TOAST],
+	payload: Toast,
 	ttlMs = Number.isFinite(payload.ttlMs) ? Math.max(0, payload.ttlMs) : FALLBACK_TOAST_TTL_MS,
 ): void {
 	if (get(toastStore).some((toast) => toast.dedupeKey === payload.dedupeKey)) {

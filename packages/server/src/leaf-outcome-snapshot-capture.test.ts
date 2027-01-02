@@ -19,6 +19,7 @@ import { captureLeafOutcomeSnapshot } from "./leaf-outcome-snapshot-capture.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createFilesystemSessionReader } from "./process-session-store.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
+import { createTestTurnRecord } from "./test-helpers/process-model-fixtures.js";
 
 const tempDirs: string[] = [];
 
@@ -172,7 +173,7 @@ describe("captureLeafOutcomeSnapshot", () => {
 			paramsJson: JSON.stringify({ prompt: "Skip the capture" }),
 			stateJson: baseStateJson("root-user"),
 		});
-		const turnRecord = deps.turnRecords.create({
+		const turnRecord = createTestTurnRecord({
 			id: "trn_skip_capture",
 			instanceId: process.id,
 			turnId,
@@ -237,7 +238,7 @@ describe("captureLeafOutcomeSnapshot", () => {
 			paramsJson: JSON.stringify({ prompt: "Validate the capture result" }),
 			stateJson: baseStateJson("root-user"),
 		});
-		const turnRecord = deps.turnRecords.create({
+		const turnRecord = createTestTurnRecord({
 			id: "trn_invalid_capture",
 			instanceId: process.id,
 			turnId,

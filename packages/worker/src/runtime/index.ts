@@ -42,6 +42,8 @@ export interface WorkerRuntime {
 	stop(reason: string): Promise<void>;
 }
 
+const CLOSE_TIMEOUT_MS = 1_000;
+
 /** One non-reentrant driver around the pure runtime reducer. @internal */
 export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntime {
 	const { config, adapters } = options;
@@ -69,8 +71,10 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			) as T;
 		return value;
 	}
-	const emitExtensionEvent = (event: string, payload: unknown) =>
-		adapters.extensionEvents?.emit(event, redactValue(payload));
+	let closing = false;
+	const emitExtensionEvent = (event: string, payload: unknown) => {
+		if (!closing) adapters.extensionEvents?.emit(event, redactValue(payload));
+	};
 	const writeStderr = (text: string) => adapters.stderr?.write(`${redact(text)}\n`);
 	const queue: WorkerRuntimeEvent[] = [];
 	const timers = new Map<WorkerTimerName, WorkerRuntimeTimer>();
@@ -79,13 +83,14 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 	let started = false;
 	let invariantQueued = false;
 	const { promise: closed, resolve: resolveClosed } = Promise.withResolvers<void>();
-	let closing: Promise<void> | undefined;
 
 	const reporter = createWorkerIpcReporter({
 		instanceId: config.instanceId,
 		workerId: config.workerId,
 		now: () => adapters.scheduler.now(),
-		send: (message) => ipc.send(redactValue(message)),
+		send(message) {
+			if (!closing) ipc.send(redactValue(message));
+		},
 		emitExtensionEvent,
 	});
 	const questionBridge = new WorkerQuestionBridge(reporter);
@@ -144,6 +149,22 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 	};
 
 	const complete = (event: WorkerRuntimeEvent): void => dispatch(event);
+	const closeTransport = (waitForPeer?: boolean): void => {
+		closing = true;
+		for (const timer of timers.values()) adapters.scheduler.clearTimeout(timer);
+		timers.clear();
+		questionBridge.cancelAll("Worker stopped");
+		integrationToolBridge.cancelAll("Worker stopped");
+		// Fatal exits skip graceful draining. Never wait indefinitely for Pi or a dead peer.
+		const timeout = adapters.scheduler.setTimeout(resolveClosed, CLOSE_TIMEOUT_MS);
+		const stop = async () => ipc.stop({ waitForPeer });
+		void Promise.allSettled([stop(), resources.shutdown()]).then((results) => {
+			adapters.scheduler.clearTimeout(timeout);
+			resolveClosed();
+			if (results.some((result) => result.status === "rejected"))
+				writeStderr("Worker shutdown failed");
+		});
+	};
 	const launch = (command: WorkerRuntimeCommand): void => {
 		switch (command.kind) {
 			case "arm_timer": {
@@ -163,15 +184,10 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 				return;
 			}
 			case "close_transport":
-				for (const timer of timers.values()) adapters.scheduler.clearTimeout(timer);
-				timers.clear();
-				closing = ipc.stop({ waitForPeer: command.waitForPeer }) || undefined;
-				if (closing) void closing.then(resolveClosed, () => resolveClosed());
-				else resolveClosed();
+				closeTransport(command.waitForPeer);
 				return;
 			case "exit":
-				if (closing) void closed.then(() => adapters.exit(command.code));
-				else adapters.exit(command.code);
+				void closed.then(() => adapters.exit(command.code));
 				return;
 			case "bootstrap":
 				void Promise.resolve()
@@ -262,16 +278,14 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 									command.session.integrationTools,
 									command.turnRecordId,
 								),
-								...(command.session.resolvedWorkerProcess.runtime?.repositoryCheckout ===
-								"on_demand"
+								...(command.session.runtime.repositoryCheckout === "on_demand"
 									? [
 											createCheckoutTool(
 												command.session.workspaceRoot,
 												command.session.processSnapshot.id,
 												command.session.projectSnapshots,
 												adapters.gitOps,
-												command.session.resolvedWorkerProcess.runtime?.repositorySubmodules ===
-													"best_effort"
+												command.session.runtime.repositorySubmodules === "best_effort"
 													? { signal }
 													: undefined,
 											),
@@ -410,6 +424,8 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 					try {
 						processOutput(output);
 					} catch (error) {
+						// A failing final observer must not prevent transport and resource shutdown.
+						if (state.phase.kind === "exited") continue;
 						invariant(error);
 						break;
 					}
@@ -427,6 +443,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 	};
 
 	const receive = (message: ServerToWorkerMessage): void => {
+		if (closing) return;
 		if (message.type === "worker.start") {
 			for (const secret of extractSecretValuesFromPayload(message.payload))
 				inspectionSecrets.add(secret);
@@ -446,7 +463,7 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 			dispatch({ kind: "operator_abort_observed" });
 			return;
 		}
-		if (message.type === "worker.stop") resources.abortToolPreparation();
+		if (message.type === "worker.stop") resources.abortBootstrap();
 		dispatch({ kind: "server_message", message });
 	};
 

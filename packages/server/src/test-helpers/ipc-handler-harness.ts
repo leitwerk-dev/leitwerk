@@ -31,9 +31,20 @@ export interface TestIpcHandlerDeps
 	broadcaster: ReturnType<typeof createBroadcaster>;
 }
 
+const ticket = createTicketFixture();
+const reviewTurn = ticket.turns.run_llm_review;
+if (reviewTurn.kind !== "llm") throw new Error("Review turn must be an LLM turn");
 const testProcessGraphs = createProcessGraphRegistry([
 	{
-		...createTicketFixture(),
+		...ticket,
+		turns: {
+			...ticket.turns,
+			run_llm_review: {
+				...reviewTurn,
+				branchType: "root_branch",
+				startFrom: { kind: "session_root" },
+			},
+		},
 		server: {
 			turnOutcomeHandlers: {
 				generate_plan(event, ctx) {

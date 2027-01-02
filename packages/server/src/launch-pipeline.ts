@@ -4,9 +4,17 @@ import type {
 	LaunchRun,
 	ProcessInstance,
 } from "@leitwerk-dev/domain";
+import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import { type LaunchPreparationCheck, SafeLaunchPreparationError } from "@leitwerk-dev/process-sdk";
+import type { OccurrenceChange } from "./db/future-execution-repo.js";
 import type { RepositoryBundle } from "./db/repositories.js";
-import type { ProcessLaunchExecutionResult } from "./process-launch-executor.js";
+import { committedWarning } from "./post-commit.js";
+import {
+	type ProcessLaunchExecutionResult,
+	type ProcessLaunchOptions,
+	type ProcessLaunchPlanExecutor,
+	repositoryCredentialFailure,
+} from "./process-launch-executor.js";
 import type { Broadcaster } from "./ws/broadcast.js";
 
 const STARTUP_FAILURE_SUMMARY =
@@ -80,106 +88,58 @@ export interface LaunchPipelineCheck {
 	}): Promise<void>;
 }
 
-/** @internal */
-export type LaunchCommit<TResult, TFailure> =
-	| {
-			/** @internal */
-			kind: "committed";
-			/** @internal */
-			result: TResult;
-			/** @internal */
-			process: ProcessInstance;
-			/** @internal */
-			startTurnId: string | null;
-			/** @internal */
-			reused: boolean;
-	  }
-	| {
-			/** @internal */
-			kind: "committed_with_reaction_error";
-			/** @internal */
-			result: TResult;
-			/** @internal */
-			process: ProcessInstance;
-			/** @internal */
-			startTurnId: string | null;
-			/** @internal */
-			safeSummary: string;
-			/** @internal */
-			reused?: boolean;
-	  }
-	| {
-			/** @internal */
-			kind: "failed";
-			/** @internal */
-			failure: LaunchStageFailure<TFailure>;
-	  };
+type PreparedLaunch = {
+	launchPlan: ProcessLaunchPlan;
+	options?: Omit<ProcessLaunchOptions, "launchRunId">;
+	occurrence?: OccurrenceChange;
+};
 
-/** @internal */
-export interface LaunchAdapter<TResolved, TPrepared, TResult, TFailure> {
-	resolve(): Promise<LaunchResolution<TResolved, TFailure>>;
-	preparationChecks?(resolved: TResolved): readonly LaunchPipelineCheck[];
-	preparationCheckFailure?(error: unknown, safeSummary: string): TFailure;
-	prepare(resolved: TResolved): Promise<
-		| {
-				/** @internal */
-				ok: true;
-				/** @internal */
-				value: TPrepared;
-		  }
-		| {
-				/** @internal */
-				ok: false;
-				/** @internal */
-				failure: LaunchStageFailure<TFailure>;
-		  }
-	>;
-	commit(
-		prepared: TPrepared,
-		ctx: {
-			/** @internal */
-			launchRunId: string;
-		},
-	): Promise<LaunchCommit<TResult, TFailure>>;
-	unexpectedFailure?(error: unknown): LaunchStageFailure<TFailure>;
+type LaunchSource<T, F> = {
+	resolve(): Promise<LaunchResolution<T, F>>;
+	preparationChecks?(resolved: T): readonly LaunchPipelineCheck[];
+	preparationCheckFailure?(error: unknown, safeSummary: string): F;
+	prepare(
+		resolved: T,
+	): Promise<{ ok: true; value: PreparedLaunch } | { ok: false; failure: LaunchStageFailure<F> }>;
+	unexpectedFailure(error: unknown): LaunchStageFailure<F>;
+};
+
+type LaunchResult<F> =
+	| { kind: "skipped" }
+	| { kind: "failed"; failure: LaunchStageFailure<F> }
+	| { kind: "executed"; prepared: PreparedLaunch; outcome: ProcessLaunchExecutionResult };
+
+function creationFailureSummary(
+	failure: Extract<ProcessLaunchExecutionResult, { stage: "pre_commit" }>,
+	scheduled: boolean,
+) {
+	if (failure.body.code === repositoryCredentialFailure.code)
+		return repositoryCredentialFailure.error;
+	return scheduled
+		? "The scheduled process could not be created. It will be retried."
+		: "The process could not be created. Try again later.";
 }
 
-/** @internal */
-export type LaunchPipelineRunResult<TResult, TFailure> =
-	| {
-			/** @internal */
-			kind: "skipped";
-	  }
-	| {
-			/** @internal */
-			kind: "failed";
-			/** @internal */
-			failure: LaunchStageFailure<TFailure>;
-	  }
-	| {
-			/** @internal */
-			kind: "committed" | "committed_with_reaction_error";
-			/** @internal */
-			result: TResult;
-			/** @internal */
-			process: ProcessInstance;
-			/** @internal */
-			reused: boolean;
-	  };
-
-export function presentPipelineResult<TResult, TFailure>(
+export function presentPipelineResult<F>(
 	launchRunId: string,
-	result: LaunchPipelineRunResult<TResult, TFailure>,
+	result: LaunchResult<F>,
 	skippedError: string | null,
 ): { launchRunId: string; process: ProcessInstance | null; error: string | null } {
-	if (result.kind === "failed") {
+	if (result.kind === "failed")
 		return { launchRunId, process: null, error: result.failure.safeSummary };
-	}
 	if (result.kind === "skipped") return { launchRunId, process: null, error: skippedError };
+	const created = result.outcome;
+	if (!created.ok && created.stage === "pre_commit") {
+		return {
+			launchRunId,
+			process: null,
+			error: creationFailureSummary(created, false),
+		};
+	}
 	return {
 		launchRunId,
-		process: result.process,
-		error: result.kind === "committed_with_reaction_error" ? STARTUP_FAILURE_SUMMARY : null,
+		process: created.process,
+		error: created.ok ? null : STARTUP_FAILURE_SUMMARY,
 	};
 }
 
@@ -192,23 +152,25 @@ export interface LaunchPipeline {
 		idempotencyKey?: string | null;
 		/** @internal */
 		origin: LaunchRun["origin"];
-		/** @internal */
-		broadcast?: boolean;
 	}): {
 		/** @internal */
 		launchRunId: string;
 		/** @internal */
-		existing: boolean;
+		existing: LaunchRun | null;
 	};
 	update(id: string, fn: (run: LaunchRun) => LaunchRun): LaunchRun;
-	run<TResolved, TPrepared, TResult, TFailure>(
-		launchRunId: string,
-		adapter: LaunchAdapter<TResolved, TPrepared, TResult, TFailure>,
-	): Promise<LaunchPipelineRunResult<TResult, TFailure>>;
+	run<T, F>(launchRunId: string, adapter: LaunchSource<T, F>): Promise<LaunchResult<F>>;
 }
 
-export function initialLaunchSteps(): LaunchChecklistStep[] {
-	return CORE_STEPS.map(([id, label]) => ({ id, label, status: "pending" }));
+export function initialLaunchSteps(origin?: LaunchRun["origin"]): LaunchChecklistStep[] {
+	return CORE_STEPS.map(([id, label]) => ({
+		id,
+		label,
+		status:
+			origin === "startup_retry" && !STARTUP_STEP_IDS.some((step) => step === id)
+				? "skipped"
+				: "pending",
+	}));
 }
 
 export function transitionLaunchStep(
@@ -236,7 +198,7 @@ export function transitionLaunchStep(
 	};
 }
 
-export function finishLaunchRun(run: LaunchRun, status: "failed" | "cancelled"): LaunchRun {
+export function finishLaunchRun(run: LaunchRun, status: "failed" | "cancelled") {
 	return { ...run, status, completedAt: run.completedAt ?? new Date().toISOString() };
 }
 
@@ -261,20 +223,42 @@ export function failLaunchRun(run: LaunchRun, stepId: string, summary: string): 
 	);
 }
 
+/** Close the remaining startup steps when the process ends before acceptance. @internal */
+export function cancelLaunchStartup(run: LaunchRun): LaunchRun {
+	if (["completed", "failed", "cancelled"].includes(run.status)) return run;
+	const cancelled = finishLaunchRun(run, "cancelled");
+	return {
+		...cancelled,
+		steps: run.steps.map((step) =>
+			step.status === "in_progress" || step.status === "pending"
+				? { ...step, status: "skipped", completedAt: cancelled.completedAt }
+				: step,
+		),
+	};
+}
+
 export function completeCommittedLaunch(
 	run: LaunchRun,
 	process: ProcessInstance,
 	startTurnId: string | null,
 	titleGenerationAvailable: boolean | undefined,
-	reactionError?: string,
+	reaction: { startupFailure?: string; warningCode?: string; cancelled?: boolean },
 ): LaunchRun {
 	let next = transitionLaunchStep(run, "resolve_models_skills", "completed");
-	next = transitionLaunchStep(next, "create_process", "completed");
+	next = transitionLaunchStep(
+		next,
+		"create_process",
+		"completed",
+		reaction.warningCode ? committedWarning("launch", reaction.warningCode) : undefined,
+	);
+	const generateTitle =
+		titleGenerationAvailable && reaction.warningCode !== "queue_process_title_failed";
 	next = transitionLaunchStep(
 		next,
 		"choose_title",
-		process.title ? "completed" : titleGenerationAvailable ? "in_progress" : "skipped",
+		process.title ? "completed" : generateTitle ? "in_progress" : "skipped",
 	);
+	if (reaction.cancelled) return cancelLaunchStartup({ ...next, instanceId: process.id });
 	if (
 		!startTurnId ||
 		(process.selectedTurnId !== null &&
@@ -284,8 +268,8 @@ export function completeCommittedLaunch(
 		for (const id of STARTUP_STEP_IDS) next = transitionLaunchStep(next, id, "skipped");
 	}
 	next = { ...next, instanceId: process.id, status: "starting" };
-	return reactionError
-		? failLaunchRun(next, "start_worker", reactionError)
+	return reaction.startupFailure
+		? failLaunchRun(next, "start_worker", reaction.startupFailure)
 		: completeLaunchWhenReady(next);
 }
 
@@ -323,18 +307,23 @@ function activeStepId(run: LaunchRun): string {
 }
 
 export function createLaunchPipeline(deps: {
+	execute: ProcessLaunchPlanExecutor;
 	launchRuns: RepositoryBundle["launchRuns"];
-	broadcaster: Broadcaster;
+	broadcaster: Pick<Broadcaster, "sendDurable">;
 	titleGenerationAvailable?: boolean;
 	logger?: { info(message: string): void; warn(message: string): void };
 }): LaunchPipeline {
 	const logger = deps.logger ?? { info() {}, warn() {} };
 	function broadcast(run: LaunchRun): void {
-		deps.broadcaster.sendDurable(
-			"launch.updated",
-			{ launchRunId: run.id, instanceId: run.instanceId },
-			run.instanceId ?? undefined,
-		);
+		try {
+			deps.broadcaster.sendDurable(
+				"launch.updated",
+				{ launchRunId: run.id, instanceId: run.instanceId },
+				run.instanceId ?? undefined,
+			);
+		} catch {
+			logger.warn(`Could not publish launch progress for ${run.id}`);
+		}
 	}
 	function mutate(id: string, fn: (run: LaunchRun) => LaunchRun): LaunchRun {
 		const run = deps.launchRuns.update(id, fn);
@@ -349,22 +338,41 @@ export function createLaunchPipeline(deps: {
 
 	return {
 		open(input) {
-			const existing = input.idempotencyKey
-				? deps.launchRuns.getByIdempotencyKey(input.idempotencyKey)
-				: null;
-			if (existing) return { launchRunId: existing.id, existing: true };
-			const { broadcast: shouldBroadcast = true, ...createInput } = input;
-			const run = deps.launchRuns.create({ ...createInput, steps: initialLaunchSteps() });
-			if (shouldBroadcast) broadcast(run);
-			return { launchRunId: run.id, existing: false };
+			const sameOwner = (run: LaunchRun) =>
+				run.origin === input.origin && run.launcherId === input.launcherId;
+			let idempotencyKey = input.idempotencyKey || null;
+			let existing = idempotencyKey ? deps.launchRuns.getByIdempotencyKey(idempotencyKey) : null;
+			// Client keys share the namespace with scheduled occurrences. Keep their history
+			// and replay intact, and give the due occurrence its own stable key.
+			let collision = 0;
+			while (input.origin === "scheduled" && existing && !sameOwner(existing)) {
+				collision++;
+				idempotencyKey = `${input.idempotencyKey}:scheduled:${collision}`;
+				existing = deps.launchRuns.getByIdempotencyKey(idempotencyKey);
+			}
+			let run: LaunchRun;
+			if (existing && idempotencyKey) {
+				const retryable =
+					(input.origin === "watcher" || input.origin === "scheduled") &&
+					sameOwner(existing) &&
+					!existing.instanceId &&
+					(existing.status === "failed" || existing.status === "cancelled");
+				if (!retryable) return { launchRunId: existing.id, existing };
+				run = deps.launchRuns.replaceFailedAttempt(existing, {
+					...input,
+					idempotencyKey,
+					steps: initialLaunchSteps(),
+				});
+			} else {
+				run = deps.launchRuns.create({ ...input, idempotencyKey, steps: initialLaunchSteps() });
+			}
+			broadcast(run);
+			return { launchRunId: run.id, existing: null };
 		},
 
 		update: mutate,
 
-		async run<TResolved, TPrepared, TResult, TFailure>(
-			launchRunId: string,
-			adapter: LaunchAdapter<TResolved, TPrepared, TResult, TFailure>,
-		): Promise<LaunchPipelineRunResult<TResult, TFailure>> {
+		async run<T, F>(launchRunId: string, adapter: LaunchSource<T, F>): Promise<LaunchResult<F>> {
 			try {
 				mutate(launchRunId, (run) => transitionLaunchStep(run, "validate_request", "in_progress"));
 				const resolution = await adapter.resolve();
@@ -402,7 +410,7 @@ export function createLaunchPipeline(deps: {
 							safeSummary,
 							value: adapter.preparationCheckFailure
 								? adapter.preparationCheckFailure(error, safeSummary)
-								: (error as TFailure),
+								: adapter.unexpectedFailure(error).value,
 						});
 					}
 				}
@@ -417,31 +425,33 @@ export function createLaunchPipeline(deps: {
 					next = transitionLaunchStep(next, "create_process", "in_progress");
 					return next;
 				});
-				const committed = await adapter.commit(prepared.value, { launchRunId });
-				if (committed.kind === "failed")
-					return fail(launchRunId, "create_process", committed.failure);
-				mutate(launchRunId, (run) =>
-					completeCommittedLaunch(
-						run,
-						committed.process,
-						committed.startTurnId,
-						deps.titleGenerationAvailable,
-						committed.kind === "committed_with_reaction_error" ? committed.safeSummary : undefined,
-					),
-				);
-				return {
-					kind: committed.kind,
-					result: committed.result,
-					process: committed.process,
-					reused: committed.reused ?? false,
-				};
+				const { launchPlan, options, occurrence } = prepared.value;
+				const outcome = await deps.execute(launchPlan, { ...options, launchRunId }, occurrence);
+				const due = deps.launchRuns.getById(launchRunId)?.origin === "scheduled";
+				if (!outcome.ok && outcome.stage === "pre_commit") {
+					const summary = creationFailureSummary(outcome, due);
+					mutate(launchRunId, (run) => failLaunchRun(run, "create_process", summary));
+				} else {
+					const summary = due
+						? "Process was created, but scheduled startup failed. Retry startup from the process page."
+						: STARTUP_FAILURE_SUMMARY;
+					mutate(launchRunId, (run) =>
+						completeCommittedLaunch(
+							run,
+							outcome.process,
+							launchPlan.startTurnId,
+							deps.titleGenerationAvailable,
+							outcome.ok
+								? { warningCode: outcome.warning?.code, cancelled: outcome.startupCancelled }
+								: { startupFailure: summary },
+						),
+					);
+				}
+				return { kind: "executed", prepared: prepared.value, outcome };
 			} catch (error) {
 				logger.warn(`Unexpected launch failure; correlationId=${launchRunId}`);
 				const run = deps.launchRuns.getById(launchRunId);
-				const failure = adapter.unexpectedFailure?.(error) ?? {
-					safeSummary: "The launch could not be completed. Try again.",
-					value: error as TFailure,
-				};
+				const failure = adapter.unexpectedFailure(error);
 				return fail(launchRunId, run ? activeStepId(run) : "validate_request", failure);
 			} finally {
 				deps.launchRuns.deleteReplay(launchRunId);
@@ -460,45 +470,4 @@ export function bindLaunchPreparationChecks(
 		label: check.label,
 		run: ({ signal, logger }) => check.run({ signal, logger, launchConfig }),
 	}));
-}
-
-/** @internal */
-export function toLaunchPipelineCommit<TFailure, TResult = ProcessLaunchExecutionResult>(
-	created: ProcessLaunchExecutionResult,
-	input: {
-		startTurnId: string | null;
-		preCommitSummary: string;
-		postCommitSummary?: string;
-		mapPreCommitFailure(
-			created: Extract<ProcessLaunchExecutionResult, { ok: false; stage: "pre_commit" }>,
-		): TFailure;
-		mapCommittedResult?(
-			created: Exclude<ProcessLaunchExecutionResult, { stage: "pre_commit" }>,
-		): TResult;
-	},
-): LaunchCommit<TResult, TFailure> {
-	const mapResult = (value: Exclude<ProcessLaunchExecutionResult, { stage: "pre_commit" }>) =>
-		input.mapCommittedResult?.(value) ?? (value as TResult);
-	if (!created.ok && created.stage === "pre_commit") {
-		return {
-			kind: "failed",
-			failure: {
-				safeSummary: input.preCommitSummary,
-				value: input.mapPreCommitFailure(created),
-			} satisfies LaunchStageFailure<TFailure>,
-		};
-	}
-	const committed = {
-		result: mapResult(created),
-		process: created.process,
-		startTurnId: input.startTurnId,
-		reused: created.reused,
-	};
-	return created.ok
-		? { ...committed, kind: "committed" }
-		: {
-				...committed,
-				kind: "committed_with_reaction_error",
-				safeSummary: input.postCommitSummary ?? STARTUP_FAILURE_SUMMARY,
-			};
 }

@@ -26,11 +26,12 @@ async function continueFailedTurn(options: {
 			},
 		}),
 	});
-	const failed = deps.turnRecords.create({
+	const failed = deps.seedAcceptedTurn({
 		id: "failed",
 		instanceId,
 		turnId: "implement",
 		status: "failed",
+		current: true,
 		attemptNumber: 2,
 		modelProfileId: "claude_fast",
 		pathType: options.pathType ?? "primary",
@@ -92,14 +93,14 @@ async function continueFailedTurn(options: {
 
 describe("ContinueFailedTurn", () => {
 	it("continues legacy terminal recording failures without recovery metadata", async () => {
-		const { result, current } = await continueFailedTurn({
+		const { result, current, start } = await continueFailedTurn({
 			errorSummary: "Server could not durably record worker turn outcome: invalid transition",
 		});
 		expect(result.ok).toBe(true);
-		expect(current).toMatchObject({
-			lifecycleStatus: "active",
-			metadata: {
-				continueFromTurnRecordId: "failed",
+		expect(current).toMatchObject({ lifecycleStatus: "active", metadata: null });
+		expect(start).toMatchObject({
+			recoveryTurnRecordId: "failed",
+			continuation: {
 				continueFromPiEntryId: "saved",
 				continuePrompt: "continue",
 			},
@@ -116,6 +117,11 @@ describe("ContinueFailedTurn", () => {
 	});
 	it.each([
 		["primary", { continuePrompt: "Persisted instructions." }, "Persisted instructions."],
+		[
+			"primary",
+			{ continueFromTurnRecordId: "earlier", continuePrompt: "Old instructions." },
+			"Please finish the result.",
+		],
 		["root_branch", {}, "Please finish the result."],
 	] as const)("preserves recovery instructions and branch lineage for %s", async (pathType, storedPrompt, expectedPrompt) => {
 		const recovery = buildFailedTurnRecoveryMetadata("failed", {
@@ -135,14 +141,7 @@ describe("ContinueFailedTurn", () => {
 		expect(result.ok).toBe(true);
 		// This catalog has no profiles. Retain the request on the start only.
 		expect(current?.selectedTurnModelProfileId).toBeNull();
-		expect(current?.metadata).toEqual({
-			...recovery,
-			externalRef: "JRA-123",
-			continueFromTurnRecordId: "failed",
-			continueFromPiEntryId: "saved",
-			continuePrompt: expectedPrompt,
-			...(pathType === "root_branch" ? { continueSavedPrimaryLeafEntryId: "primary" } : {}),
-		});
+		expect(current?.metadata).toEqual({ externalRef: "JRA-123" });
 		expect(start).toMatchObject({
 			startKind: "continue",
 			turnType: "llm",

@@ -201,10 +201,6 @@ export {
 } from "./turn-annotations.js";
 export {
 	buildFailedTurnRecoveryMetadata,
-	CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY,
-	CONTINUE_FROM_TURN_RECORD_ID_METADATA_KEY,
-	CONTINUE_PROMPT_METADATA_KEY,
-	CONTINUE_SAVED_PRIMARY_LEAF_ENTRY_ID_METADATA_KEY,
 	createGenericFailedTurnRecoveryContext,
 	DEFAULT_CONTINUE_PROMPT,
 	FAILED_TURN_RECOVERY_METADATA_KEY,
@@ -213,9 +209,6 @@ export {
 	inferTerminalRecordingFailedTurnRecoveryContext,
 	normalizeContinuePrompt,
 	readFailedTurnRecoveryContext,
-	readTurnContinuationMetadata,
-	TURN_CONTINUATION_METADATA_KEYS,
-	type TurnContinuationMetadata,
 } from "./turn-recovery.js";
 export {
 	type ProcessTurnStartSelection,

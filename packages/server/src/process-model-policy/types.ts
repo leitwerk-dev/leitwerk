@@ -9,6 +9,10 @@ import type {
 } from "@leitwerk-dev/domain";
 import type { LaunchPlanPreparationResultLike, ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import type {
+	WorkerPiConfig,
+	WorkerRuntimeConfigSnapshot,
+} from "@leitwerk-dev/protocol/config-snapshot";
+import type {
 	LauncherModelConfigPreview,
 	LauncherModelConfigSchema,
 	ModelProfileOptionSummary,
@@ -377,7 +381,6 @@ export interface PolicyProfile {
 	readonly provider: string;
 	readonly modelId: string;
 	readonly thinkingLevel: string;
-	readonly providerOptions: Readonly<Record<string, unknown>>;
 }
 /** @internal */
 export interface PolicyRequirementLayer {
@@ -385,6 +388,7 @@ export interface PolicyRequirementLayer {
 	readonly requirements: import("@leitwerk-dev/protocol").ModelRequirements;
 }
 export interface PolicyProcess {
+	readonly workerPiConfig?: WorkerPiConfig;
 	readonly requirements: readonly PolicyRequirementLayer[];
 	readonly turnRequirements: Readonly<Record<string, readonly PolicyRequirementLayer[]>>;
 	readonly id: string;
@@ -402,7 +406,7 @@ export interface PolicySnapshot {
 	readonly profiles: readonly PolicyProfile[];
 	readonly profilesById: ReadonlyMap<string, PolicyProfile>;
 	readonly processesById: ReadonlyMap<string, PolicyProcess>;
-	readonly workerStaticConfig: unknown;
+	readonly workerRuntimeSettings: WorkerRuntimeConfigSnapshot;
 }
 export function provenanceKindForSource(
 	source: import("@leitwerk-dev/domain").ProcessSelectedTurnModelSource | null | undefined,

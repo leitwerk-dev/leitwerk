@@ -41,12 +41,7 @@ $effect(() => {
 	<div class="toast-container" aria-live="polite" aria-atomic="false">
 		{#each $toastStore as toast (toast.id)}
 			<div class="toast" class:warn={toast.level === "warn"} class:error={toast.level === "error"}>
-				<button
-					type="button"
-					class="toast-open"
-					data-pressable="true"
-					onclick={() => openToast(toast.id)}
-				>
+				{#snippet copy()}
 					<div class="toast-copy">
 						<p class="toast-title">
 							<span class="toast-kicker">{toastKicker(toast.eventType, toast.level)}</span>
@@ -54,7 +49,14 @@ $effect(() => {
 						</p>
 						<p class="toast-message">{toast.message}</p>
 					</div>
-				</button>
+				{/snippet}
+				{#if toast.instanceId}
+					<button type="button" class="toast-open" data-pressable="true" onclick={() => openToast(toast.id)}>
+						{@render copy()}
+					</button>
+				{:else}
+					{@render copy()}
+				{/if}
 				<button
 					type="button"
 					class="toast-dismiss"

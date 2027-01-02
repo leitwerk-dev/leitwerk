@@ -3,6 +3,45 @@ import { createOwnedInMemoryDatabase as createInMemoryDatabase } from "../test-h
 import { createAllRepos } from "./repositories.js";
 
 describe("launch run repository", () => {
+	it("reserves each supplied key and permits unkeyed launches", () => {
+		const { launchRuns } = createAllRepos(createInMemoryDatabase());
+		const input = { launcherId: "demo", origin: "ui", steps: [] } as const;
+		const keyed = { ...input, idempotencyKey: "launch" };
+		const first = launchRuns.create(keyed);
+		expect(() => launchRuns.create(keyed)).toThrow();
+		expect(launchRuns.getByIdempotencyKey("launch")?.id).toBe(first.id);
+		launchRuns.create(input);
+		launchRuns.create(input);
+		launchRuns.create({ ...input, idempotencyKey: "LAUNCH" });
+	});
+
+	it("rolls back watcher archival if the replacement cannot be inserted", () => {
+		const db = createInMemoryDatabase();
+		const { launchRuns } = createAllRepos(db);
+		const input = {
+			launcherId: "demo",
+			origin: "watcher",
+			idempotencyKey: "event",
+			steps: [],
+		} as const;
+		const first = launchRuns.create(input);
+		const failed = launchRuns.update(first.id, (run) => ({ ...run, status: "failed" }));
+		if (!failed) throw new Error("Missing failed attempt");
+		const archive = `event:attempt:${failed.id}`;
+		const other = launchRuns.create({ ...input, origin: "ui", idempotencyKey: archive });
+		db.$client.exec(`CREATE TEMP TRIGGER fail_launch BEFORE INSERT ON launch_runs
+			BEGIN SELECT RAISE(ABORT, 'insert failed'); END`);
+		expect(() => launchRuns.replaceFailedAttempt(failed, input)).toThrow();
+		expect(launchRuns.getByIdempotencyKey("event")).toEqual(failed);
+		db.$client.exec("DROP TRIGGER fail_launch");
+		const replacement = launchRuns.replaceFailedAttempt(failed, input);
+		expect(launchRuns.getByIdempotencyKey("event")).toEqual(replacement);
+		expect(launchRuns.getByIdempotencyKey(archive)).toEqual(other);
+		expect(launchRuns.getById(first.id)).toEqual(failed);
+		expect(() => launchRuns.replaceFailedAttempt(failed, input)).toThrow();
+		expect(launchRuns.getByIdempotencyKey("event")).toEqual(replacement);
+	});
+
 	it("persists checklist progress with compare-and-set revisions", () => {
 		const repos = createAllRepos(createInMemoryDatabase());
 		const created = repos.launchRuns.create({

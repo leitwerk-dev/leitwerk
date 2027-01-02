@@ -124,6 +124,8 @@ Container isolation depends on operator-selected privileges and runtimes; see [S
 
 SQLite gives the singleton server one durable transaction boundary. Workers exchange facts over authenticated IPC rather than accessing storage. Full repository clones keep component work independent of host worktrees. Extension contracts keep provider and business behavior outside core packages.
 
+The Drizzle tables and explicit foreign keys in `packages/server/src/db/schema.ts` define the SQLite baseline for fresh storage, upgrades and drift checks. Declare uniqueness with a named `uniqueIndex`. Unsupported declarations fail during schema compilation. Every durable change requires a [backed-up migration](../admin/backup-and-upgrades.md#sqlite-migrations-and-upgrades). Verify the constraint in SQLite on both fresh and upgraded files.
+
 ## 10. Quality scenarios
 
 Design invariants verified across the suite:

@@ -108,7 +108,7 @@ COPY --link --from=build --parents \
 
 LABEL org.opencontainers.image.title="leitwerk-worker-generic" \
 	org.opencontainers.image.description="generic leitwerk worker" \
-	leitwerk.dev/worker-api-version="2026-09-16"
+	leitwerk.dev/worker-api-version="2027-01-02"
 
 VOLUME ["/state"]
 WORKDIR /app/packages/worker

@@ -34,7 +34,7 @@ import { createKubernetesPreparation } from "./kubernetes-preparation.js";
 import { sampleKubernetesStartup, startupReceipt } from "./kubernetes-startup-sampler.js";
 import { createKubernetesVolumePool } from "./kubernetes-volume-pool.js";
 import { retireKubernetesProcessVolume } from "./kubernetes-volume-retirement.js";
-import { UnitExitNotifier } from "./runner-utils.js";
+import { createWorkerUnitTracker } from "./runner-utils.js";
 import type {
 	IsolatedStartWorkerInput,
 	ProcessStateExporter,
@@ -283,8 +283,8 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 		},
 	};
 
-	const exitNotifier = new UnitExitNotifier();
-	const unsubscribers = new Map<string, () => void>();
+	const track = createWorkerUnitTracker();
+
 	const disappearancePromises = new Map<string, Promise<void>>();
 
 	function unitKey(namespace: string, unitId: string): string {
@@ -325,24 +325,18 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 		return operation;
 	}
 
-	function watchPod(
-		unitId: string,
-		namespace: string,
-		sensitiveValues: readonly string[] = [],
-	): void {
-		const key = unitKey(namespace, unitId);
-		if (unsubscribers.has(key)) return;
-		const unsubscribe = client.onPodExit(
-			unitId,
-			namespace,
-			(info) => {
-				exitNotifier.fireExit(key, info);
-				unsubscribers.get(key)?.();
-				unsubscribers.delete(key);
-			},
-			{ sensitiveValues },
+	function watchPod(ref: WorkerUnitRef, sensitiveValues: readonly string[] = []) {
+		return track(
+			ref,
+			(complete) =>
+				client.onPodExit(
+					ref.unitId,
+					ref.namespace ?? namespaceForProcess(ref.instanceId),
+					complete,
+					{ sensitiveValues },
+				),
+			"stop-before-replacement",
 		);
-		unsubscribers.set(key, unsubscribe);
 	}
 
 	const runner: WorkerRunner<IsolatedStartWorkerInput> = {
@@ -388,10 +382,7 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 				unitId: manifest.metadata.name,
 				namespace: manifest.metadata.namespace,
 			};
-			watchPod(ref.unitId, ref.namespace ?? processNamespace, Object.values(input.env));
-			return exitNotifier.wrapUnit(ref, unitKey(ref.namespace ?? processNamespace, ref.unitId), {
-				replacementHandoff: "stop-before-replacement",
-			});
+			return watchPod(ref, Object.values(input.env));
 		},
 		async stop(ref: WorkerUnitRef, opts: StopWorkerOptions): Promise<void> {
 			samplers.get(ref.instanceId)?.stop();
@@ -455,10 +446,7 @@ export function createKubernetesWorkerRunner(options: KubernetesWorkerRunnerOpti
 				sampler.attachPod({ name: ref.unitId, workerId: ref.workerId, instanceId: ref.instanceId });
 				samplers.set(descriptor.instanceId, sampler);
 			}
-			watchPod(ref.unitId, podNamespace);
-			return exitNotifier.wrapUnit(ref, unitKey(podNamespace, ref.unitId), {
-				replacementHandoff: "stop-before-replacement",
-			});
+			return watchPod(ref);
 		},
 	};
 

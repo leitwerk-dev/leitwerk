@@ -1,8 +1,4 @@
-import {
-	DEFAULT_CONTINUE_PROMPT,
-	type FailedTurnRecoveryContext,
-	type WorkerErrorClass,
-} from "@leitwerk-dev/domain";
+import { DEFAULT_CONTINUE_PROMPT, type FailedTurnRecoveryContext } from "@leitwerk-dev/domain";
 import type { LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
 import type { WorkerDiagnosticPayload, WorkerOperationEmitter } from "./diagnostics.js";
 import {
@@ -18,7 +14,7 @@ import {
 	PromptTimeoutError,
 	promptWithGuards,
 } from "./prompt-guards.js";
-import { failTurnFromError, type TurnFailureReportOptions } from "./turn-execution-error.js";
+import { TurnExecutionError, turnErrorFromCause } from "./turn-execution-error.js";
 import {
 	TERMINAL_ACKNOWLEDGEMENT_TIMEOUT_MS,
 	type ToolCompletionSnapshot,
@@ -104,21 +100,14 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 	turnAbortGracePeriodMs?: number;
 	operatorAbortSignal?: AbortSignal;
 	emit?: WorkerOperationEmitter;
-	reportFailedTurn(
-		errorClass: WorkerErrorClass,
-		message: string,
-		resultPiEntryId: string | null,
-		options?: TurnFailureReportOptions,
-	): Promise<never>;
 }): Promise<LogicalPromptAttempt<TOutcome>> {
 	input.toolSession.reset(input.baseState);
 	const trace = (payload: WorkerDiagnosticPayload) => input.emit?.({ kind: "trace", payload });
-	const { turnId, turnRecordId, emit, reportFailedTurn } = input;
+	const { turnId, turnRecordId, emit } = input;
 	const failureContext = () => ({
 		turnId,
 		turnRecordId,
 		emit,
-		reportFailedTurn,
 		currentLeafId: input.piHandle.getLeafId(),
 	});
 	let currentPlan = input.plan;
@@ -191,7 +180,7 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 				}
 			}
 		} catch (error: unknown) {
-			return failTurnFromError(error, {
+			throw turnErrorFromCause(error, {
 				...failureContext(),
 				code: "turn.continue_prepare_failed",
 			});
@@ -254,7 +243,8 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 		} catch (error: unknown) {
 			const { abortReason } = input.toolSession.getCompletionState();
 			if (abortReason)
-				return input.reportFailedTurn(
+				throw new TurnExecutionError(
+					turnId,
 					"llm_error",
 					`Turn aborted by LLM: ${abortReason}`,
 					input.piHandle.getLeafId(),
@@ -269,7 +259,7 @@ export async function executeLogicalPromptPlan<TOutcome extends string>(input: {
 				requestCompactionContinuation(input.piHandle.getLeafId(), true);
 				continue;
 			}
-			return failTurnFromError(error, {
+			throw turnErrorFromCause(error, {
 				...failureContext(),
 				code: "turn.continue_failed",
 				emitWorkerError: !(

@@ -21,8 +21,13 @@ function execute(
 	sessionOverrides: Partial<PreparedAutomaticSession> = {},
 	emit: WorkerOperationEmitter = () => {},
 ) {
+	const definition = process.turns.get("run")?.definition;
+	if (definition?.kind !== "automatic") throw new Error("Missing test turn");
 	const session: PreparedAutomaticSession = {
-		resolvedWorkerProcess: process,
+		definition,
+		params: process.params,
+		state: process.state,
+		runtime: process.runtime,
 		processSnapshot: createTestProcessInstance({
 			id: "proc_1",
 			processId: "test_process",
@@ -71,10 +76,10 @@ describe("executeSelectedTurn", () => {
 			content: { state: "recorded" as const, value: "Version one" },
 		};
 		const result = await execute(
-			automaticProcess(async (run) => {
-				expect(run.ctx.turnResultMarkdownByProduct?.plan).toBe("Version one");
-				expect(run.ctx.turnResultMarkdownByProduct?.plan).toBe("Version one");
-				await run.complete({ outcome: "done", params: {} });
+			automaticProcess(async (ctx) => {
+				expect(ctx.turnResultMarkdownByProduct?.plan).toBe("Version one");
+				expect(ctx.turnResultMarkdownByProduct?.plan).toBe("Version one");
+				return { outcome: "done", params: {} };
 			}),
 			[],
 			{
@@ -83,7 +88,7 @@ describe("executeSelectedTurn", () => {
 			},
 			(event) => emitted.push(event),
 		);
-		expect(result.kind).toBe("outcome");
+		expect(result.terminal.type).toBe("worker.turn_outcome");
 		const observations = emitted.flatMap((event) =>
 			event.kind === "inspection" ? [event.capture] : [],
 		);
@@ -99,9 +104,9 @@ describe("executeSelectedTurn", () => {
 	it("allows automatic turns to invoke authorized integration tools", async () => {
 		const calls: Array<{ args: Record<string, unknown>; toolCallId: string | undefined }> = [];
 		const result = await execute(
-			automaticProcess(async (run) => {
-				const value = await run.ctx.callIntegrationTool?.("provider_echo", { value: 2 });
-				await run.complete({ outcome: "done", params: { value } });
+			automaticProcess(async (ctx) => {
+				const value = await ctx.callIntegrationTool?.("provider_echo", { value: 2 });
+				return { outcome: "done", params: { value } };
 			}),
 			[
 				{
@@ -117,24 +122,27 @@ describe("executeSelectedTurn", () => {
 		);
 
 		expect(calls).toEqual([{ args: { value: 2 }, toolCallId: "turn_1:1:provider_echo" }]);
-		expect(result).toMatchObject({ kind: "outcome", params: { value: 2 } });
+		expect(result.terminal).toMatchObject({
+			type: "worker.turn_outcome",
+			payload: { params: { value: 2 } },
+		});
 	});
 
 	it("returns an automatic turn outcome directly", async () => {
-		const process = automaticProcess(async (run) => {
-			await run.complete({ outcome: "done", params: { value: 1 }, markdown: "Done" });
+		const process = automaticProcess(async () => {
+			return { outcome: "done", params: { value: 1 }, markdown: "Done" };
 		});
 		const result = await execute({
 			...process,
 			state: { semanticEntryRefs: { rootEntry: { entryId: "root", turnRecordId: null } } },
 		});
 
-		expect(result).toMatchObject({
-			kind: "outcome",
-			turnId: "run",
-			outcome: "done",
-			params: { value: 1 },
-			meta: {
+		expect(result.terminal).toMatchObject({
+			type: "worker.turn_outcome",
+			payload: {
+				turnId: "run",
+				outcome: "done",
+				params: { value: 1 },
 				turnRecordId: "turn_1",
 				turnType: "automatic",
 				pathType: "primary",
@@ -144,52 +152,49 @@ describe("executeSelectedTurn", () => {
 		});
 	});
 
-	it("returns a failed terminal fact when an automatic handler does not complete", async () => {
-		const result = await execute(automaticProcess(async () => {}));
-
-		expect(result).toMatchObject({
-			kind: "failed",
-			failure: {
+	it("returns a correlated protocol failure when an untyped automatic handler omits its result", async () => {
+		const result = await execute(automaticProcess(() => undefined as never));
+		expect(result.terminal).toMatchObject({
+			type: "worker.turn_failed",
+			payload: {
 				turnRecordId: "turn_1",
 				turnId: "run",
 				turnType: "automatic",
 				pathType: "primary",
-				failure: { errorClass: "protocol_error" },
+				errorClass: "protocol_error",
 			},
 		});
 	});
 
-	it("rejects a second completion on the same accepted automatic turn", async () => {
+	it("fails an automatic turn and its active progress step on an unauthorized tool", async () => {
+		const emitted: WorkerOperationEmission[] = [];
 		const result = await execute(
-			automaticProcess(async (run) => {
-				await run.complete({ outcome: "first" });
-				await run.complete({ outcome: "second" });
+			automaticProcess(async (ctx) => {
+				ctx.reportProgress?.({
+					title: "Check",
+					steps: [{ id: "poll", label: "Poll", status: "in_progress" }],
+				});
+				await ctx.callIntegrationTool?.("undeclared", {});
+				return { outcome: "done" };
 			}),
+			[],
+			{},
+			(event) => emitted.push(event),
 		);
-		expect(result).toMatchObject({
-			kind: "failed",
-			failure: {
+		const message = "Integration tool 'undeclared' is not authorized for turn 'run'";
+		expect(result.terminal).toMatchObject({
+			type: "worker.turn_failed",
+			payload: {
 				turnRecordId: "turn_1",
-				failure: {
-					errorClass: "protocol_error",
-					message: expect.stringContaining("more than once"),
-				},
+				turnId: "run",
+				errorClass: "infrastructure",
+				errorSummary: message,
 			},
 		});
-	});
-
-	it.each([true, false])("honors park with a prior completion of %s", async (complete) => {
-		const result = await execute(
-			automaticProcess(async (run) => {
-				if (complete) await run.complete({ outcome: "done" });
-				run.park("waiting");
-			}),
-		);
-
-		expect(result).toEqual({
-			kind: "parked",
-			reason: "waiting",
-			appliedTargetedInputs: [],
+		expect(emitted.at(-1)).toMatchObject({
+			kind: "progress",
+			turnRecordId: "turn_1",
+			report: { steps: [{ status: "failed", detail: message }] },
 		});
 	});
 });

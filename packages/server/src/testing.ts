@@ -1,6 +1,5 @@
 export type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
 export { buildTurnTraceIndexFromSession } from "./process-turn-trace.js";
-export { buildProcessUiSnapshotProjections } from "./process-ui-snapshot-presenter.js";
 export {
 	createAcceptedLlmTurn,
 	createAcceptedWorkerTurn,

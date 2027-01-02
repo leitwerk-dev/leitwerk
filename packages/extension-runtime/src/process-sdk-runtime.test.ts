@@ -133,7 +133,7 @@ describe("buildWorkerRuntimeDefinition", () => {
 			},
 			runtime: { developmentTools: false, docker: true },
 		});
-		expect(runtime.workerTurns.has("entry_turn")).toBe(true);
+		expect(runtime.turns.has("entry_turn")).toBe(true);
 	});
 
 	it("falls back to codec/default-derived params, state, and disabled capabilities", () => {

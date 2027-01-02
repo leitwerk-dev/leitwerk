@@ -1,10 +1,4 @@
-import type {
-	MappedItem,
-	MappedTurnItemRef,
-	ProcessInstance,
-	ProcessProject,
-	TurnOutcomePayload,
-} from "@leitwerk-dev/domain";
+import type { ProcessInstance, ProcessProject, TurnOutcomePayload } from "@leitwerk-dev/domain";
 import {
 	collectMappedResults,
 	freezeMappedItems,
@@ -16,6 +10,7 @@ import {
 } from "@leitwerk-dev/process-sdk";
 import { generateId } from "../db/repo-helpers.js";
 import type { RepositoryBundle } from "../db/repositories.js";
+import { mappedIteration } from "../mapped-iteration.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
 import { type RejectedDecision, reject } from "./decision.js";
@@ -38,21 +33,6 @@ export function getMappedTurnSpec(
 	if (!registry || !turnId) return undefined;
 	const turn = registry.getTurnDefinition(processId, turnId);
 	return turn?.kind === "llm" ? turn.forEach : undefined;
-}
-
-export function mappedIteration(
-	runId: string,
-	itemCount: number,
-	item: Pick<MappedItem, "itemIndex" | "itemKey" | "label" | "itemJson">,
-): MappedTurnIteration {
-	return {
-		runId,
-		itemCount,
-		itemKey: item.itemKey,
-		itemIndex: item.itemIndex,
-		itemLabel: item.label,
-		item: JSON.parse(item.itemJson),
-	};
 }
 
 function planningFailure(error: unknown, code: string): RejectedDecision {
@@ -223,7 +203,7 @@ export async function applyMappedItemOutcome(input: {
 	projects: readonly ProcessProject[];
 	payload: TurnOutcomePayload;
 	spec: MappedLlmTurnSpec;
-	iteration: MappedTurnItemRef | null | undefined;
+	iteration: MappedTurnIteration | undefined;
 	prepared?: unknown;
 }): Promise<RejectedDecision | undefined> {
 	const { payload, iteration, mutation } = input;
@@ -233,22 +213,7 @@ export async function applyMappedItemOutcome(input: {
 	if (!iteration) {
 		return reject("mapped_item_missing", `Turn '${payload.turnId}' has no active mapped item`);
 	}
-	const run = input.mappedRuns.getById(iteration.runId);
-	const item = input.mappedRuns.getItem(iteration.runId, iteration.itemIndex);
-	if (
-		!run ||
-		!item ||
-		run.status !== "active" ||
-		run.turnId !== payload.turnId ||
-		run.nextIndex !== iteration.itemIndex ||
-		item.itemKey !== iteration.itemKey ||
-		item.status !== "pending"
-	) {
-		return reject(
-			"stale_mapped_item",
-			`Mapped item '${iteration.itemKey}' is no longer the current item of '${payload.turnId}'`,
-		);
-	}
+	const { runId, itemIndex, itemCount } = iteration;
 	const ctx = serverContext(input.registry, mutation.process, input.projects);
 	let resultJson: string;
 	try {
@@ -256,7 +221,7 @@ export async function applyMappedItemOutcome(input: {
 			turnId: payload.turnId,
 			spec: input.spec,
 			ctx,
-			iteration: mappedIteration(run.id, run.itemCount, item),
+			iteration,
 			event: {
 				turnRecordId: payload.turnRecordId,
 				turnId: payload.turnId,
@@ -272,19 +237,20 @@ export async function applyMappedItemOutcome(input: {
 	mutation.mappedResultJson = resultJson;
 	mutation.write(({ repos }) => {
 		repos.mappedRuns.completeItem({
-			runId: run.id,
-			itemIndex: item.itemIndex,
+			runId,
+			itemIndex,
 			outcome: payload.outcome,
 			resultJson,
 			turnRecordId: payload.turnRecordId,
 		});
 	});
-	const nextIndex = item.itemIndex + 1;
-	if (nextIndex < run.itemCount) {
-		const next = input.mappedRuns.getItem(run.id, nextIndex);
-		if (!next) return reject("stale_mapped_item", `Mapped run '${run.id}' lost item ${nextIndex}`);
+	const nextIndex = itemIndex + 1;
+	if (nextIndex < itemCount) {
+		const next = input.mappedRuns.getItem(runId, nextIndex);
+		if (!next) return reject("stale_mapped_item", `Mapped run '${runId}' lost item ${nextIndex}`);
+		mutation.mappedItem = mappedIteration(runId, itemCount, next);
 		reserveSelectedTurnStart(mutation, payload.turnId, "llm", {
-			runId: run.id,
+			runId,
 			itemKey: next.itemKey,
 			itemIndex: nextIndex,
 		});
@@ -292,10 +258,10 @@ export async function applyMappedItemOutcome(input: {
 		return;
 	}
 	const resultJsons = input.mappedRuns
-		.listItems(run.id)
-		.map((stored) => (stored.itemIndex === item.itemIndex ? resultJson : stored.resultJson));
+		.listItems(runId)
+		.map((stored) => (stored.itemIndex === itemIndex ? resultJson : stored.resultJson));
 	if (!resultJsons.every((json) => json !== null)) {
-		return reject("stale_mapped_item", `Mapped run '${run.id}' is missing item results`);
+		return reject("stale_mapped_item", `Mapped run '${runId}' is missing item results`);
 	}
 	return collectAndRoute({
 		processGraphs: input.processGraphs,
@@ -303,7 +269,7 @@ export async function applyMappedItemOutcome(input: {
 		ctx,
 		spec: input.spec,
 		turnId: payload.turnId,
-		runId: run.id,
+		runId,
 		resultJsons,
 	});
 }

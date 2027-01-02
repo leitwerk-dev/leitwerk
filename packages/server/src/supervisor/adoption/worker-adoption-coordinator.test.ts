@@ -1,5 +1,5 @@
 import type { ProcessInput, ProcessInstance } from "@leitwerk-dev/domain";
-import type { IpcEnvelope } from "@leitwerk-dev/worker-protocol";
+import { IPC_PROTOCOL_VERSION, type IpcEnvelope } from "@leitwerk-dev/worker-protocol";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RepositoryBundle } from "../../db/repositories.js";
 import type { WorkerUnit, WorkerUnitDescriptor } from "../../worker-runners/types.js";
@@ -45,7 +45,7 @@ function input(id: string, sequence: number): ProcessInput {
 
 function heartbeat(sequence = 0): IpcEnvelope {
 	return {
-		protocol: "leitwerk/ipc/v1",
+		protocol: IPC_PROTOCOL_VERSION,
 		type: "worker.heartbeat",
 		instanceId: "proc-1",
 		workerId: "wkr-1",
@@ -219,7 +219,10 @@ describe("createWorkerAdoptionCoordinator", () => {
 		await harness.coordinator.adoptRegisteredWorkers();
 		harness.coordinator.onHeartbeat("proc-1", "wkr-1", { lastSequenceConsumed: 2 });
 
-		expect(vi.mocked(harness.inputs.markConsumed).mock.calls).toEqual([["inp-1"], ["inp-2"]]);
+		expect(vi.mocked(harness.inputs.markConsumed).mock.calls).toEqual([
+			["proc-1", "inp-1", 1],
+			["proc-1", "inp-2", 2],
+		]);
 		expect(harness.sendInputBatch).toHaveBeenCalledWith("proc-1", harness.workers.get("proc-1"), [
 			expect.objectContaining({ inputId: "inp-3", sequence: 3 }),
 		]);

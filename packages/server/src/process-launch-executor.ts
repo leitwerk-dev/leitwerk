@@ -20,7 +20,7 @@ import type {
 	ModelStatusCache,
 	ModelStatusCacheSnapshot,
 } from "./model-providers/model-status-cache.js";
-import { createNotifications } from "./post-commit.js";
+import { committedWarning, createNotifications } from "./post-commit.js";
 import {
 	isInternalEngineFailureCode,
 	logProcessEngineError,
@@ -36,10 +36,18 @@ import {
 	presentLaunchPlanPreparationIssues,
 	type ServerProcessModelPolicy,
 } from "./process-model-policy/index.js";
+import type { LauncherModelProjection } from "./process-model-selection.js";
 import type { ProcessTitleGenerator } from "./process-title-generator.js";
 import { projectUpdatedFrame } from "./project-mutation-service.js";
 import { type LaunchSkillDefaults, resolveLaunchSkills } from "./skills/launch-skills.js";
 import type { Broadcaster } from "./ws/broadcast.js";
+
+/** Never expose a credential provider's exception or credential material. @internal */
+export const repositoryCredentialFailure = {
+	code: "repository_credentials_unavailable",
+	error:
+		"Repository credentials could not be verified. Ask an administrator to check repository access.",
+} as const;
 
 export interface ProcessLaunchCommit {
 	process: ProcessInstance;
@@ -50,7 +58,11 @@ export interface ProcessLaunchCommit {
 type LaunchFailure = { ok: false; status: number; body: Record<string, unknown> };
 
 export type ProcessLaunchExecutionResult =
-	| ({ ok: true } & ProcessLaunchCommit)
+	| ({
+			ok: true;
+			startupCancelled?: true;
+			warning?: { code: string; message: string };
+	  } & ProcessLaunchCommit)
 	| (LaunchFailure & { stage: "pre_commit" })
 	| (LaunchFailure & { stage: "post_commit" } & ProcessLaunchCommit);
 
@@ -58,6 +70,7 @@ export interface ProcessLaunchExecutorDeps
 	extends Pick<
 		RepositoryBundle,
 		| "processes"
+		| "turnStarts"
 		| "projects"
 		| "processRelations"
 		| "skills"
@@ -77,6 +90,17 @@ export interface ProcessLaunchExecutorDeps
 	skillDefaults?: LaunchSkillDefaults;
 }
 
+/** A terminal process can already have finished its first worker turn. @internal */
+export function launchCancelledBeforeStart(
+	deps: Pick<RepositoryBundle, "turnStarts">,
+	process: ProcessInstance,
+) {
+	return (
+		["completed", "aborted"].includes(process.lifecycleStatus) &&
+		deps.turnStarts.listStartup(process.id).length === 0
+	);
+}
+
 /** @internal */
 export type ProcessLaunchRelationInput = Omit<
 	ProcessRelation,
@@ -94,6 +118,7 @@ export interface ProcessLaunchOptions {
 export type ProcessLaunchPlanExecutor = (
 	launchPlan: ProcessLaunchPlan,
 	opts?: ProcessLaunchOptions,
+	occurrence?: OccurrenceChange,
 ) => Promise<ProcessLaunchExecutionResult>;
 
 export interface CommittedLaunchReplay {
@@ -144,10 +169,15 @@ export function prepareResolvedLaunch(
 		resourceSelections?: readonly SkillSelection[];
 	},
 ):
-	| { ok: true; prepared: PreparedResolvedLaunch }
-	| { ok: false; issues: readonly LauncherValidationError[] } {
-	let resourceSelections = input.resourceSelections;
-	if (resourceSelections === undefined) {
+	| { ok: true; prepared: PreparedResolvedLaunch; projection: LauncherModelProjection }
+	| {
+			ok: false;
+			issues: readonly LauncherValidationError[];
+			projection?: LauncherModelProjection;
+	  } {
+	let resourceSelections = input.resourceSelections ?? [];
+	let skillIssue: LauncherValidationError | undefined;
+	if (input.resourceSelections === undefined) {
 		try {
 			resourceSelections = resolveLaunchSkills(
 				deps,
@@ -155,15 +185,12 @@ export function prepareResolvedLaunch(
 				input.request.skillIds ?? [],
 			);
 		} catch (error) {
-			return {
-				ok: false,
-				issues: [
-					{
-						code: "invalid_skill_selection",
-						message: error instanceof Error ? error.message : "Invalid skill selection",
-					},
-				],
+			skillIssue = {
+				code: "invalid_skill_selection",
+				message: error instanceof Error ? error.message : "Invalid skill selection",
 			};
+			// A draft can still show the effective models while skills are being edited.
+			if (!input.resolvedLauncher.launchPlan.preview) return { ok: false, issues: [skillIssue] };
 		}
 	}
 
@@ -181,7 +208,10 @@ export function prepareResolvedLaunch(
 		invalidModelConfig: "reject",
 	});
 	if (!preparedPlan.ok) {
-		return { ok: false, issues: presentLaunchPlanPreparationIssues(preparedPlan.errors) };
+		return {
+			ok: false,
+			issues: skillIssue ? [skillIssue] : presentLaunchPlanPreparationIssues(preparedPlan.errors),
+		};
 	}
 
 	const launchPlan = applySubmittedProcessTitleToLaunchPlan(preparedPlan.launchPlan, input.request);
@@ -193,6 +223,8 @@ export function prepareResolvedLaunch(
 		modelConfig: preparedPlan.modelConfig,
 		availability,
 	});
+	const projection = { preview, plan: launchPlan };
+	if (skillIssue) return { ok: false, issues: [skillIssue], projection };
 	const modelIssues = preview.turns
 		.filter((turn) => turn.effective.error)
 		.map((turn) => ({
@@ -200,11 +232,12 @@ export function prepareResolvedLaunch(
 			message: `${turn.turnId}: ${turn.effective.error}`,
 		}));
 	if (modelIssues.length > 0) {
-		return { ok: false, issues: modelIssues };
+		return { ok: false, issues: modelIssues, projection };
 	}
 
 	return {
 		ok: true,
+		projection,
 		prepared: {
 			processId: input.resolvedLauncher.processId,
 			launcherId: input.resolvedLauncher.launcherId,
@@ -466,23 +499,6 @@ async function notifyProcessCreated(
 	return notifications.result;
 }
 
-export async function createProcessFromLaunchPlan(
-	deps: ProcessLaunchExecutorDeps,
-	launchPlan: ProcessLaunchPlan,
-	opts?: ProcessLaunchOptions,
-): Promise<ProcessLaunchExecutionResult> {
-	return createProcessFromLaunchPlanWithDisposition(deps, launchPlan, opts);
-}
-
-export async function createScheduledProcessFromLaunchPlan(
-	deps: ProcessLaunchExecutorDeps,
-	launchPlan: ProcessLaunchPlan,
-	occurrence: OccurrenceChange,
-	opts?: ProcessLaunchOptions,
-): Promise<ProcessLaunchExecutionResult> {
-	return createProcessFromLaunchPlanWithDisposition(deps, launchPlan, opts, occurrence);
-}
-
 function recoverDeduplicatedCommit(
 	deps: ProcessLaunchExecutorDeps,
 	dedupKey: string,
@@ -505,7 +521,7 @@ function postCommitFailure(
 	};
 }
 
-async function createProcessFromLaunchPlanWithDisposition(
+export async function createProcessFromLaunchPlan(
 	deps: ProcessLaunchExecutorDeps,
 	launchPlan: ProcessLaunchPlan,
 	opts?: ProcessLaunchOptions,
@@ -541,13 +557,8 @@ async function createProcessFromLaunchPlanWithDisposition(
 				paramsJson: launchPlan.processInput.paramsJson,
 				projects: launchPlan.projectInputs,
 			});
-		} catch (error) {
-			return {
-				ok: false,
-				stage: "pre_commit",
-				status: 400,
-				body: { error: error instanceof Error ? error.message : String(error) },
-			};
+		} catch {
+			return { ok: false, stage: "pre_commit", status: 400, body: repositoryCredentialFailure };
 		}
 	}
 	let commit: ProcessLaunchCommit;
@@ -581,23 +592,34 @@ async function createProcessFromLaunchPlanWithDisposition(
 	}
 
 	try {
-		if (!commit.reused) {
-			const result = await notifyProcessCreated(deps, commit, launchPlan, opts?.launchRunId);
-			if (occurrence && !result.ok)
-				return postCommitFailure(commit, 500, { error: result.message });
+		// Notification failures cannot cancel server-owned startup after creation.
+		const notification = commit.reused
+			? null
+			: await notifyProcessCreated(deps, commit, launchPlan, opts?.launchRunId);
+		const notificationCode = notification && !notification.ok ? notification.code : undefined;
+		const launched = (process: ProcessInstance, code?: string) => ({
+			...commit,
+			process,
+			ok: true as const,
+			...(code ? { warning: { code, message: committedWarning("launch", code) } } : {}),
+		});
+		const unstarted =
+			commit.process.lifecycleStatus === "discovered" && commit.process.selectedTurnId === null;
+		if (!launchPlan.startTurnId || (commit.reused && !unstarted))
+			return launched(commit.process, notificationCode);
+
+		// Another handoff or an extension may have selected a turn during process_created.
+		// Check the original precondition under the process lock, just as recovery does.
+		const started = await deps.commands.startProcess(commit.process.id, launchPlan.startTurnId, {
+			actor: opts?.actor,
+			onlyIfUnstarted: unstarted,
+		});
+		if (started.ok) {
+			const result = launched(started.process, notificationCode ?? started.warningCode);
+			return launchCancelledBeforeStart(deps, started.process)
+				? { ...result, startupCancelled: true }
+				: result;
 		}
-
-		const canStart =
-			!commit.reused ||
-			(commit.process.lifecycleStatus === "discovered" && commit.process.selectedTurnId === null);
-		if (!canStart || !launchPlan.startTurnId) return { ...commit, ok: true };
-
-		const started = await deps.commands.startProcess(
-			commit.process.id,
-			launchPlan.startTurnId,
-			opts,
-		);
-		if (started.ok) return { ...commit, ok: true, process: started.process };
 
 		const failure = mapLaunchStartFailure(started);
 		return postCommitFailure(

@@ -370,7 +370,7 @@ describe("ticket approval decisions", () => {
 			selectedTurnId: "generate_plan",
 			lifecycleStatus: "active",
 		});
-		const original = repos.turnRecords.create({
+		const original = repos.seedAcceptedTurn({
 			instanceId: process.id,
 			turnId: "generate_plan",
 			status: "running",
@@ -421,7 +421,7 @@ describe("ticket approval decisions", () => {
 						if (turnState === "replacement") {
 							await processOperations.runExclusive(process.id, () => {
 								repos.processes.update(process.id, { lifecycleStatus: "active" });
-								repos.turnRecords.create({
+								repos.seedAcceptedTurn({
 									id: "approval-replacement",
 									instanceId: process.id,
 									turnId: original.turnId,

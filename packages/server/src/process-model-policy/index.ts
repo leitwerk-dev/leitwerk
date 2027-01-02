@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { type ProcessInstance, trimToNull } from "@leitwerk-dev/domain";
 import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
+import { WORKER_API_VERSION } from "@leitwerk-dev/worker-protocol";
 import type { LeitwerkConfig } from "../config/config-types.js";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
@@ -100,9 +101,17 @@ function fingerprintPolicy(
 		start.state.kind === "bootstrap_failed"
 			? { ...start.state.start, availabilityRevision: undefined }
 			: null;
+	const profile =
+		prepared?.kind === "llm" ? snapshot.profilesById.get(prepared.model.profileId) : undefined;
 	const material = canonical({
-		version: 3,
-		workerStaticConfig: snapshot.workerStaticConfig,
+		version: 4,
+		workerApiVersion: WORKER_API_VERSION,
+		workerRuntimeSettings: snapshot.workerRuntimeSettings,
+		workerPiConfig:
+			prepared?.kind === "llm"
+				? snapshot.processesById.get(request.process.processId)?.workerPiConfig
+				: undefined,
+		configuredModel: profile && { provider: profile.provider, modelId: profile.modelId },
 		process: {
 			id: request.process.id,
 			processId: request.process.processId,
@@ -116,6 +125,7 @@ function fingerprintPolicy(
 			startKind: start.startKind,
 			recoveryTurnRecordId: start.recoveryTurnRecordId,
 			continuation: start.continuation,
+			iteration: start.iteration,
 			prepared,
 		},
 	});

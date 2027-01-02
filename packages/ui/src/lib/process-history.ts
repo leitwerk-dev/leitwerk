@@ -1,3 +1,4 @@
+import type { ProcessHistoryPage } from "@leitwerk-dev/protocol/http-contracts";
 import type { ProcessDetailData } from "./api.js";
 
 /** @internal */
@@ -9,11 +10,20 @@ export function mergeUniqueBy<T>(
 	return [...new Map([...items, ...incoming].map((item) => [key(item), item])).values()];
 }
 
+export function sameHistoryRevision(a: ProcessHistoryPage, b: ProcessHistoryPage) {
+	return (
+		a.process.id === b.process.id &&
+		a.process.planRevision === b.process.planRevision &&
+		a.session?.signature === b.session?.signature
+	);
+}
+
 /** Add older evidence without replacing live process state or newer versions of records. */
 export function mergeProcessHistory(
 	current: ProcessDetailData,
-	older: ProcessDetailData,
+	older: ProcessHistoryPage,
 ): ProcessDetailData {
+	if (!sameHistoryRevision(current, older)) return current;
 	const byId = <T extends { id: string }>(a: readonly T[], b: readonly T[]) =>
 		mergeUniqueBy(a, b, (item) => item.id);
 	return {
@@ -35,23 +45,5 @@ export function mergeProcessHistory(
 		leafOutcomeSnapshots: byId(older.leafOutcomeSnapshots, current.leafOutcomeSnapshots),
 		questionRequests: byId(older.questionRequests, current.questionRequests),
 		toolApprovalRequests: byId(older.toolApprovalRequests, current.toolApprovalRequests),
-		instanceTree: {
-			...current.instanceTree,
-			nodes: byId(older.instanceTree.nodes, current.instanceTree.nodes),
-			edges: byId(older.instanceTree.edges, current.instanceTree.edges),
-		},
-		startup: {
-			...current.startup,
-			attempts: mergeUniqueBy(
-				older.startup.attempts,
-				current.startup.attempts,
-				(item) => item.startRecordId,
-			),
-			workerStarts: mergeUniqueBy(
-				older.startup.workerStarts ?? [],
-				current.startup.workerStarts ?? [],
-				(item) => item.workerLeaseId,
-			),
-		},
 	};
 }

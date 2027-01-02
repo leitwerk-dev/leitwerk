@@ -56,57 +56,111 @@ const actionStructuredBodySchema = v.strictObject({
 	nextTurnModelProfileId: optionalNullableStringSchema,
 	schedule: v.optional(v.unknown()),
 });
-const futureLaunchPayloadInputSchema = v.object({
-	/** @internal */
-	launcherInput: v.optional(v.nullable(unknownRecordSchema)),
-	/** @internal */
-	modelConfig: v.optional(v.unknown()),
-	/** @internal */
-	actor: v.optional(v.nullable(unknownRecordSchema)),
-	/** @internal */
-	launchPlan: v.object({
+// Read and write the same durable representation. Missing fields on older rows
+// take their defaults here. Request validation has separate presence semantics.
+const storedString = v.nullish(v.string(), null);
+const storedLabel = v.pipe(
+	storedString,
+	v.transform((value) => trimToNull(value)),
+);
+const storedMetadata = v.pipe(
+	v.nullish(unknownRecordSchema, null),
+	v.transform((value) => value && { ...value }),
+);
+const storedInput = v.pipe(
+	v.nullish(unknownRecordSchema, () => ({})),
+	v.transform((value) => ({ ...value })),
+);
+const storedActor = v.pipe(
+	v.nullish(unknownRecordSchema, null),
+	v.transform((value) => normalizeActor(value)),
+);
+const storedTurnConfig = v.pipe(unknownRecordSchema, v.object({ modelProfileId: storedString }));
+const storedModelConfig = v.pipe(
+	v.nullish(
+		v.pipe(
+			unknownRecordSchema,
+			v.object({
+				defaultModelProfileId: storedString,
+				turnConfigs: v.nullish(
+					v.pipe(unknownRecordSchema, v.record(v.string(), storedTurnConfig)),
+					() => ({}),
+				),
+			}),
+		),
+		() => ({}),
+	),
+	v.transform((config) => {
+		const normalized = normalizeLaunchModelConfigInput(config);
+		return {
+			defaultModelProfileId: normalized.defaultModelProfileId ?? null,
+			turnConfigs: normalized.turnConfigs ?? {},
+		};
+	}),
+);
+const futureLaunchPayloadSchema = v.pipe(
+	v.object({
 		/** @internal */
-		launcherId: v.string(),
+		launcherInput: storedInput,
 		/** @internal */
-		processId: v.string(),
+		modelConfig: storedModelConfig,
 		/** @internal */
-		handoffDedupKey: optionalNullableStringSchema,
+		actor: storedActor,
+		/** Keep field order stable when deriving legacy selections from revisions. @internal */
+		selectedSkillIds: v.optional(v.array(v.string()), () => undefined),
 		/** @internal */
-		processInput: v.object({
+		resourceSelections: v.optional(
+			v.array(
+				v.object({
+					/** @internal */
+					skillId: v.string(),
+					/** @internal */
+					revisionId: v.string(),
+				}),
+			),
+			() => [],
+		),
+		/** @internal */
+		launchPlan: v.object({
+			/** @internal */
+			launcherId: v.string(),
 			/** @internal */
 			processId: v.string(),
 			/** @internal */
-			selectedTurnId: optionalNullableStringSchema,
+			handoffDedupKey: storedLabel,
 			/** @internal */
-			lifecycleStatus: v.picklist(PROCESS_LIFECYCLE_STATUSES),
+			processInput: v.object({
+				/** @internal */
+				processId: v.string(),
+				/** @internal */
+				selectedTurnId: storedString,
+				/** @internal */
+				lifecycleStatus: v.picklist(PROCESS_LIFECYCLE_STATUSES),
+				/** @internal */
+				title: storedString,
+				/** @internal */
+				externalId: storedString,
+				/** @internal */
+				externalUrl: storedString,
+				/** @internal */
+				metadata: storedMetadata,
+				/** @internal */
+				defaultModelProfileId: storedString,
+				/** @internal */
+				turnConfigsJson: storedString,
+				/** @internal */
+				selectedTurnModelProfileId: storedString,
+				/** @internal */
+				selectedTurnModelKind: v.nullish(v.picklist(["explicit", "inherited"]), null),
+				/** @internal */
+				selectedTurnModelSource: v.nullish(v.picklist(PROCESS_SELECTED_TURN_MODEL_SOURCES), null),
+				/** @internal */
+				paramsJson: storedString,
+				/** @internal */
+				stateJson: storedString,
+			}),
 			/** @internal */
-			title: optionalNullableStringSchema,
-			/** @internal */
-			externalId: optionalNullableStringSchema,
-			/** @internal */
-			externalUrl: optionalNullableStringSchema,
-			/** @internal */
-			metadata: v.optional(v.nullable(unknownRecordSchema)),
-			/** @internal */
-			defaultModelProfileId: optionalNullableStringSchema,
-			/** @internal */
-			turnConfigsJson: optionalNullableStringSchema,
-			/** @internal */
-			selectedTurnModelProfileId: optionalNullableStringSchema,
-			/** @internal */
-			selectedTurnModelKind: v.optional(v.nullable(v.picklist(["explicit", "inherited"]))),
-			/** @internal */
-			selectedTurnModelSource: v.optional(
-				v.nullable(v.picklist(PROCESS_SELECTED_TURN_MODEL_SOURCES)),
-			),
-			/** @internal */
-			paramsJson: optionalNullableStringSchema,
-			/** @internal */
-			stateJson: optionalNullableStringSchema,
-		}),
-		/** @internal */
-		titleSourceFields: v.optional(
-			v.nullable(
+			titleSourceFields: v.nullish(
 				v.array(
 					v.object({
 						/** @internal */
@@ -115,11 +169,10 @@ const futureLaunchPayloadInputSchema = v.object({
 						value: v.string(),
 					}),
 				),
+				() => [],
 			),
-		),
-		/** @internal */
-		projectInputs: v.optional(
-			v.nullable(
+			/** @internal */
+			projectInputs: v.nullish(
 				v.array(
 					v.object({
 						/** @internal */
@@ -129,43 +182,36 @@ const futureLaunchPayloadInputSchema = v.object({
 						/** @internal */
 						baseBranch: v.string(),
 						/** @internal */
-						workBranch: optionalNullableStringSchema,
+						workBranch: storedString,
 						/** @internal */
-						externalId: optionalNullableStringSchema,
+						externalId: storedString,
 						/** @internal */
-						externalUrl: optionalNullableStringSchema,
+						externalUrl: storedString,
 						/** @internal */
-						metadata: v.optional(v.nullable(unknownRecordSchema)),
+						metadata: storedMetadata,
 					}),
 				),
+				() => [],
 			),
-		),
-		/** @internal */
-		startTurnId: optionalNullableStringSchema,
+			/** @internal */
+			startTurnId: storedString,
+		}),
 	}),
+	v.transform((payload) => ({
+		...payload,
+		selectedSkillIds:
+			payload.selectedSkillIds ?? payload.resourceSelections.map(({ skillId }) => skillId),
+	})),
+);
+const futureActionPayloadSchema = v.object({
 	/** @internal */
-	selectedSkillIds: v.optional(v.array(v.string())),
+	input: storedInput,
 	/** @internal */
-	resourceSelections: v.optional(
-		v.array(
-			v.object({
-				/** @internal */
-				skillId: v.string(),
-				/** @internal */
-				revisionId: v.string(),
-			}),
-		),
-	),
-});
-const futureActionPayloadInputSchema = v.object({
+	nextTurnModelProfileId: storedLabel,
 	/** @internal */
-	input: v.optional(v.nullable(unknownRecordSchema)),
+	actionLabel: storedLabel,
 	/** @internal */
-	nextTurnModelProfileId: optionalNullableStringSchema,
-	/** @internal */
-	actionLabel: optionalNullableStringSchema,
-	/** @internal */
-	actor: v.optional(v.nullable(unknownRecordSchema)),
+	actor: storedActor,
 });
 
 /** @internal */
@@ -213,117 +259,10 @@ type ValidatedScheduleRequest =
 			cronExpression: string;
 	  };
 
-type FutureLaunchPayloadBase = v.InferOutput<typeof futureLaunchPayloadInputSchema>;
-type FutureActionPayloadBase = v.InferOutput<typeof futureActionPayloadInputSchema>;
-const cloneUnknownRecord = (value?: Record<string, unknown> | null) =>
-	value ? { ...value } : null;
 /** @internal */
-const normalizeFutureLaunchPayload = (payload: FutureLaunchPayloadBase) => {
-	const modelConfig = normalizeLaunchModelConfigInput(
-		(payload.modelConfig ?? {}) as LaunchModelConfigInput,
-	);
-	return {
-		/** @internal */
-		launcherInput: cloneUnknownRecord(payload.launcherInput) ?? {},
-		/** @internal */
-		modelConfig: {
-			/** @internal */
-			defaultModelProfileId: modelConfig.defaultModelProfileId ?? null,
-			/** @internal */
-			turnConfigs: { ...modelConfig.turnConfigs },
-		},
-		/** @internal */
-		actor: normalizeActor(payload.actor),
-		/** @internal */
-		selectedSkillIds: [
-			...(payload.selectedSkillIds ??
-				payload.resourceSelections?.map(({ skillId }) => skillId) ??
-				[]),
-		],
-		/** @internal */
-		resourceSelections: (payload.resourceSelections ?? []).map((selection) => ({ ...selection })),
-		/** @internal */
-		launchPlan: {
-			/** @internal */
-			launcherId: payload.launchPlan.launcherId,
-			/** @internal */
-			processId: payload.launchPlan.processId,
-			/** @internal */
-			handoffDedupKey: trimToNull(payload.launchPlan.handoffDedupKey) ?? null,
-			/** @internal */
-			processInput: {
-				/** @internal */
-				processId: payload.launchPlan.processInput.processId,
-				/** @internal */
-				selectedTurnId: payload.launchPlan.processInput.selectedTurnId ?? null,
-				/** @internal */
-				lifecycleStatus: payload.launchPlan.processInput.lifecycleStatus,
-				/** @internal */
-				title: payload.launchPlan.processInput.title ?? null,
-				/** @internal */
-				externalId: payload.launchPlan.processInput.externalId ?? null,
-				/** @internal */
-				externalUrl: payload.launchPlan.processInput.externalUrl ?? null,
-				/** @internal */
-				metadata: cloneUnknownRecord(payload.launchPlan.processInput.metadata),
-				/** @internal */
-				defaultModelProfileId: payload.launchPlan.processInput.defaultModelProfileId ?? null,
-				/** @internal */
-				turnConfigsJson: payload.launchPlan.processInput.turnConfigsJson ?? null,
-				/** @internal */
-				selectedTurnModelProfileId:
-					payload.launchPlan.processInput.selectedTurnModelProfileId ?? null,
-				/** @internal */
-				selectedTurnModelKind: payload.launchPlan.processInput.selectedTurnModelKind ?? null,
-				/** @internal */
-				selectedTurnModelSource: payload.launchPlan.processInput.selectedTurnModelSource ?? null,
-				/** @internal */
-				paramsJson: payload.launchPlan.processInput.paramsJson ?? null,
-				/** @internal */
-				stateJson: payload.launchPlan.processInput.stateJson ?? null,
-			},
-			/** @internal */
-			titleSourceFields: (payload.launchPlan.titleSourceFields ?? []).map((field) => ({
-				...field,
-			})),
-			/** @internal */
-			projectInputs: (payload.launchPlan.projectInputs ?? []).map((project) => ({
-				/** @internal */
-				key: project.key,
-				/** @internal */
-				repoLocator: project.repoLocator,
-				/** @internal */
-				baseBranch: project.baseBranch,
-				/** @internal */
-				workBranch: project.workBranch ?? null,
-				/** @internal */
-				externalId: project.externalId ?? null,
-				/** @internal */
-				externalUrl: project.externalUrl ?? null,
-				/** @internal */
-				metadata: cloneUnknownRecord(project.metadata),
-			})),
-			/** @internal */
-			startTurnId: payload.launchPlan.startTurnId ?? null,
-		},
-	};
-};
+export type FutureLaunchPayload = v.InferOutput<typeof futureLaunchPayloadSchema>;
 /** @internal */
-const normalizeFutureActionPayload = (payload: FutureActionPayloadBase) => ({
-	/** @internal */
-	input: cloneUnknownRecord(payload.input) ?? {},
-	/** @internal */
-	nextTurnModelProfileId: trimToNull(payload.nextTurnModelProfileId) ?? null,
-	/** @internal */
-	actionLabel: trimToNull(payload.actionLabel) ?? null,
-	/** @internal */
-	actor: normalizeActor(payload.actor),
-});
-
-/** @internal */
-export type FutureLaunchPayload = ReturnType<typeof normalizeFutureLaunchPayload>;
-/** @internal */
-export type FutureActionPayload = ReturnType<typeof normalizeFutureActionPayload>;
+export type FutureActionPayload = v.InferOutput<typeof futureActionPayloadSchema>;
 
 function parseJsonPayload(payloadJson: string, context: string): ParseResult<unknown> {
 	try {
@@ -574,7 +513,7 @@ export function parseActionRequestBody(value: unknown): ParseResult<ParsedAction
 
 /** @internal */
 export function serializeFutureLaunchPayload(payload: unknown): string {
-	return JSON.stringify(normalizeFutureLaunchPayload(payload as FutureLaunchPayloadBase));
+	return JSON.stringify(v.parse(futureLaunchPayloadSchema, payload));
 }
 
 /** @internal */
@@ -582,8 +521,7 @@ export function parseFutureLaunchPayloadObject(
 	value: unknown,
 	context = "Scheduled launch payload",
 ): ParseResult<FutureLaunchPayload> {
-	const parsed = parseSchema(futureLaunchPayloadInputSchema, value, context);
-	return parsed.ok ? ok(normalizeFutureLaunchPayload(parsed.value)) : parsed;
+	return parseSchema(futureLaunchPayloadSchema, value, context);
 }
 
 /** @internal */
@@ -596,7 +534,7 @@ export function parseFutureLaunchPayloadJson(
 
 /** @internal */
 export function serializeFutureActionPayload(payload: unknown): string {
-	return JSON.stringify(normalizeFutureActionPayload(payload as FutureActionPayloadBase));
+	return JSON.stringify(v.parse(futureActionPayloadSchema, payload));
 }
 
 /** @internal */
@@ -604,8 +542,7 @@ export function parseFutureActionPayloadObject(
 	value: unknown,
 	context = "Scheduled action payload",
 ): ParseResult<FutureActionPayload> {
-	const parsed = parseSchema(futureActionPayloadInputSchema, value, context);
-	return parsed.ok ? ok(normalizeFutureActionPayload(parsed.value)) : parsed;
+	return parseSchema(futureActionPayloadSchema, value, context);
 }
 
 /** @internal */

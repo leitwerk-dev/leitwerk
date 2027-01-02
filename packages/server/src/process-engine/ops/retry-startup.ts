@@ -9,6 +9,7 @@ import {
 } from "@leitwerk-dev/domain";
 import type { ProcessObservationGuard } from "@leitwerk-dev/process-sdk";
 import { generateId } from "../../db/repo-helpers.js";
+import { initialLaunchSteps } from "../../launch-pipeline.js";
 import {
 	automaticStartupRecovery,
 	capturedModelSelection,
@@ -66,10 +67,14 @@ function automaticRetryInput({ deps }: DecideContext, failed: FailedStart, episo
 function reserveRetry(
 	mutation: Mutation,
 	failed: FailedStart,
-	actor: Actor = SYSTEM_ACTOR,
-	automaticRetry?: StartupRetryState,
-	previous = failed.state,
+	options: {
+		actor?: Actor;
+		launchRunId?: string;
+		automaticRetry?: StartupRetryState;
+		previous?: FailedStart["state"];
+	},
 ) {
+	const { actor = SYSTEM_ACTOR, automaticRetry, previous = failed.state, launchRunId } = options;
 	const id = generateId("tsr");
 	// Operator retries validate current inputs; the old failure stays on its record.
 	let state: TurnStartRecordState;
@@ -111,6 +116,7 @@ function reserveRetry(
 			data: {
 				previousStartRecordId: failed.id,
 				startRecordId: id,
+				...(launchRunId ? { launchRunId } : {}),
 				state: state.kind,
 				retrySource: automaticRetry ? "automatic" : "manual",
 			},
@@ -122,8 +128,8 @@ function reserveRetry(
 }
 
 export const RetryStartup: OperationSpec<
-	StartupTarget & DecisionMetadata & { actor?: Actor },
-	{ startRecordId: string }
+	StartupTarget & DecisionMetadata & { actor?: Actor; checklist?: true },
+	{ startRecordId: string; launchRunId?: string }
 > = {
 	kind: "retry_startup",
 	admission: "new_turn",
@@ -131,9 +137,27 @@ export const RetryStartup: OperationSpec<
 		const target = currentFailedStart(ctx, input.startRecordId);
 		if (!target.ok) return target;
 		const mutation = new Mutation(ctx.process);
+		const launchRunId = input.checklist ? generateId("lnr") : undefined;
+		const data = reserveRetry(mutation, target.failed, { actor: input.actor, launchRunId });
+		if (launchRunId) {
+			const instanceId = ctx.instanceId;
+			mutation.write(({ repos }) => {
+				repos.launchRuns.create({
+					origin: "startup_retry",
+					launcherId: null,
+					retry: { id: launchRunId, instanceId },
+					steps: initialLaunchSteps("startup_retry"),
+				});
+			});
+			mutation.broadcasts.push({
+				type: "launch.updated",
+				instanceId,
+				payload: { launchRunId, instanceId },
+			});
+		}
 		return accept({
 			mutation,
-			data: reserveRetry(mutation, target.failed, input.actor),
+			data: { ...data, launchRunId },
 			metadata: modelOverrideMetadata(input),
 		});
 	},
@@ -192,13 +216,10 @@ export const AutomaticRetryStartup: OperationSpec<
 			return accept({ data: summary, mutation });
 		}
 
-		reserveRetry(
-			mutation,
-			start,
-			SYSTEM_ACTOR,
-			{ ...retry, starts: retry.starts + 1, nextRetryAt: null },
-			automaticRetryInput(ctx, start, retry.episodeStartRecordId),
-		);
+		reserveRetry(mutation, start, {
+			automaticRetry: { ...retry, starts: retry.starts + 1, nextRetryAt: null },
+			previous: automaticRetryInput(ctx, start, retry.episodeStartRecordId),
+		});
 		mutation.observedRetry = input.observation;
 		return accept({
 			mutation,

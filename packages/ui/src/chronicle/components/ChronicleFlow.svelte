@@ -9,7 +9,6 @@ import {
 	CHRONICLE_PROCESS_ERROR_SECTION_ANCHOR_ID,
 } from "../lib/chronicle-selectable-items.js";
 import type { ChronicleTicketArtifact } from "../lib/chronicle-view-model.js";
-import { groupRetryChains } from "../lib/retry-groups.js";
 import ActionConfirmation from "./ActionConfirmation.svelte";
 import ChronicleActionSection from "./ChronicleActionSection.svelte";
 import ChronicleLeafOutcomePlaceholder from "./ChronicleLeafOutcomePlaceholder.svelte";
@@ -72,19 +71,6 @@ const recoveryModel = $derived(
 			: inheritedRecoveryModel),
 );
 
-const retryGroups = $derived(
-	groupRetryChains(projection.timelineItems, (item) =>
-		item.kind === "turn_cluster" || item.kind === "live_tail"
-			? {
-					id: item.turnRecordId,
-					turnId: item.turnId,
-					parentTurnRecordId: item.parentTurnRecordId,
-					failed: item.kind === "turn_cluster" && Boolean(item.failure),
-					itemKey: item.iteration?.itemKey,
-				}
-			: null,
-	),
-);
 const latestTimelineItem = $derived.by(() => projection.timelineItems.at(-1) ?? null);
 const latestResultItem = $derived(
 	projection.timelineItems.findLast(
@@ -310,7 +296,7 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 	{#if actionsController.actionConfirmation && (recovery || startupRecovery || processError)}
 		<ActionConfirmation confirmation={actionsController.actionConfirmation} />
 	{/if}
-	{#each retryGroups as group, groupIndex (chronicleItemKey(group[0], groupIndex))}
+	{#each projection.timelineGroups as group, groupIndex (chronicleItemKey(group[0], groupIndex))}
 		{#if group.length > 1 && group[0].kind === "turn_cluster"}
 			<details data-section="retry-history">
 				<summary>{group.length - 1} earlier {group.length === 2 ? "attempt" : "attempts"}</summary>

@@ -282,7 +282,9 @@ function createRepositoryChangePlanThenImplementReasoningProcess(
 		selectedTurnId: waitingForApproval ? "plan_decision" : "implement",
 		lifecycleStatus: waitingForApproval ? "waiting" : "active",
 		externalId: label,
-		title: "Desktop scroll repro · repository change",
+		title: waitingForApproval
+			? "Simplify the outcome renderer"
+			: "Desktop scroll repro · repository change",
 		stateJson: JSON.stringify(createEmptyStructuralProcessState()),
 		paramsJson: JSON.stringify({
 			repoLocator: "/tmp/leitwerk",
@@ -292,8 +294,13 @@ function createRepositoryChangePlanThenImplementReasoningProcess(
 		}),
 	});
 
+	const plan = {
+		turnRecordId: `trn_generate_plan_${process.id}`,
+		entryId: `leaf_generate_plan_${process.id}`,
+	};
 	createAcceptedLlmTurn({
-		id: `trn_generate_plan_${process.id}`,
+		id: plan.turnRecordId,
+		resultPiEntryId: plan.entryId,
 		instanceId: process.id,
 		turnId: "generate_plan",
 		turnType: "llm",
@@ -305,8 +312,8 @@ function createRepositoryChangePlanThenImplementReasoningProcess(
 
 	ctx.deps.leafOutcomeSnapshots.create({
 		instanceId: process.id,
-		leafEntryId: `leaf_generate_plan_${process.id}`,
-		turnRecordId: `trn_generate_plan_${process.id}`,
+		leafEntryId: plan.entryId,
+		turnRecordId: plan.turnRecordId,
 		rendererId: null,
 		schemaVersion: null,
 		props: null,
@@ -318,7 +325,16 @@ function createRepositoryChangePlanThenImplementReasoningProcess(
 	});
 
 	const runningTurnId = `trn_implement_running_${process.id}`;
-	if (waitingForApproval) return { process, runningTurnId };
+	if (waitingForApproval) {
+		const state = createEmptyStructuralProcessState();
+		ctx.deps.processes.update(process.id, {
+			stateJson: JSON.stringify({
+				...state,
+				semanticEntryRefs: { ...state.semanticEntryRefs, plan, currentPrimaryPathLeaf: plan },
+			}),
+		});
+		return { process, runningTurnId };
+	}
 
 	ctx.deps.turnRecords.create({
 		id: `trn_plan_decision_${process.id}`,
@@ -1129,7 +1145,9 @@ test("reveals the unanswered question on a short phone and respects reading hist
 });
 
 for (const width of [1440, 390]) {
-	test(`keeps approval options keyboard accessible and inline at ${width}px`, async ({ page }) => {
+	test(`keeps approval options keyboard accessible and inline at ${width}px`, async ({
+		page,
+	}, testInfo) => {
 		await page.setViewportSize({ width, height: 900 });
 		const { process } = createRepositoryChangePlanThenImplementReasoningProcess(
 			`PLAN-APPROVAL-${width}`,
@@ -1156,6 +1174,14 @@ for (const width of [1440, 390]) {
 		await expect(caret).toHaveAttribute("aria-expanded", "true");
 		await expect(model).toBeVisible();
 		await expect(caret).toBeFocused();
+		await expect(card.getByRole("button", { name: "Run with settings" })).toBeEnabled();
+		await expect(model.locator("option:checked")).toContainText(fixtureModelProfile.id);
+		await page.evaluate(() => document.fonts.ready);
+		await card.scrollIntoViewIfNeeded();
+		await page.screenshot({
+			path: testInfo.outputPath(`approval-${width}.png`),
+			animations: "disabled",
+		});
 		const layout = await card.evaluate((element) => {
 			const style = getComputedStyle(element);
 			const row = element

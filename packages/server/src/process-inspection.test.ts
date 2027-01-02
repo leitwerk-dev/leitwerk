@@ -161,7 +161,6 @@ describe("inspection lineage", () => {
 				tree: session,
 				record: parent,
 				captures: [],
-				events: [],
 				owner: lineage.owner,
 			}).map((message) => message.entryId),
 		).toEqual(["a-result"]);
@@ -206,7 +205,6 @@ describe("inspection lineage", () => {
 			record: execution,
 			owner: lineage.owner,
 			captures: [],
-			events: [],
 		});
 		expect(messages.map((m) => [m.entryId, m.role])).toEqual([
 			["prompt", "user"],
@@ -257,7 +255,6 @@ it("keeps unassigned legacy branch content readable without assigning it to an e
 		record: execution,
 		owner: lineage.owner,
 		captures: [],
-		events: [],
 	};
 	expect(buildInspectionTraceMessages(input).map((message) => message.entryId)).toEqual([
 		"legacy-result",

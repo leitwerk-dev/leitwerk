@@ -1256,6 +1256,20 @@ export interface ProcessDetailUiSnapshotResponseBody {
 	sessionTransfer: SessionTransferOperationView | null;
 }
 
+/** Earlier Chronicle rows and their snapshot identity. The live process owns current state. @internal */
+export interface ProcessHistoryPage
+	extends Pick<
+		ProcessDetailUiSnapshotResponseBody,
+		"questionRequests" | "toolApprovalRequests" | "leafOutcomeSnapshots" | "session"
+	> {
+	process: Pick<ProcessUiSnapshotProcess, "id" | "planRevision">;
+	primaryPath: Pick<PrimaryPathUiSnapshot, "throughEventSequence">;
+	timeline: Pick<
+		ProcessTimelineSnapshot,
+		"turns" | "inputs" | "history" | "tracePreviewsByTurnRecordId"
+	>;
+}
+
 /** @internal */
 export type InstanceTreeTurnResultState = "succeeded" | "failed" | "aborted" | "pending";
 
@@ -1301,6 +1315,8 @@ export interface InstanceTreeEdgeSummary {
 
 /** @internal */
 export interface ProcessInstanceTreeResponseBody {
+	/** A paged snapshot cannot describe links across pages. Read the process context map. @internal */
+	partial?: boolean;
 	currentLeafId: string | null;
 	nodes: InstanceTreeNodeSummary[];
 	edges: InstanceTreeEdgeSummary[];
@@ -1380,6 +1396,12 @@ export type LauncherRecentValuesResponseBody = {
 export interface LauncherValidationResponseBody {
 	/** Empty when the current launch request passes validation. @internal */
 	errors: readonly LauncherValidationError[];
+}
+
+/** @internal */
+export interface LauncherDraftResponseBody extends LauncherValidationResponseBody {
+	/** Field errors can still yield a model preview. @internal */
+	preview: LauncherModelConfigPreview | null;
 }
 
 /** @internal */

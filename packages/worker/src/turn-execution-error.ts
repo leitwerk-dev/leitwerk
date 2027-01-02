@@ -15,25 +15,15 @@ export type TurnFailureReportOptions = {
 };
 
 export class TurnExecutionError extends Error {
-	readonly errorClass: WorkerErrorClass;
-	readonly turnId: string;
-	readonly failureCode: TurnFailureCode | null;
-	readonly failureDetails: Record<string, unknown> | null;
-	readonly recoveryContext: FailedTurnRecoveryContext | null;
-
 	constructor(
-		turnId: string,
-		errorClass: WorkerErrorClass,
+		readonly turnId: string,
+		readonly errorClass: WorkerErrorClass,
 		message: string,
-		options: Omit<TurnFailureReportOptions, "restorePrimaryLeaf"> = {},
+		readonly resultPiEntryId: string | null = null,
+		readonly options: TurnFailureReportOptions = {},
 	) {
 		super(message);
 		this.name = "TurnExecutionError";
-		this.turnId = turnId;
-		this.errorClass = errorClass;
-		this.failureCode = options.failureCode ?? null;
-		this.failureDetails = options.failureDetails ?? null;
-		this.recoveryContext = options.recoveryContext ?? null;
 	}
 }
 
@@ -65,35 +55,7 @@ export function classifyRuntimeError(
 	return { errorClass: fallbackErrorClass, message: toErrorMessage(error) };
 }
 
-export function buildTurnFailureReport(
-	error: unknown,
-	input: {
-		turnId: string;
-		currentLeafId: string | null;
-		fallbackErrorClass?: WorkerErrorClass;
-		messagePrefix?: string;
-	},
-) {
-	const classified = classifyRuntimeError(error, input.fallbackErrorClass);
-	const branchDrift = isPiBranchDriftError(error) ? error : null;
-	return {
-		errorClass: classified.errorClass,
-		message: input.messagePrefix
-			? `${input.messagePrefix}: ${classified.message}`
-			: classified.message,
-		resultPiEntryId: branchDrift ? null : input.currentLeafId,
-		...(branchDrift
-			? {
-					details: branchDrift.failureDetails,
-					options: branchDrift.toTurnFailureOptions(),
-					taintReason: `branch_drift:${input.turnId}`,
-				}
-			: {}),
-	};
-}
-
-/** @internal */
-export function failTurnFromError(
+export function turnErrorFromCause(
 	error: unknown,
 	input: {
 		turnId: string;
@@ -104,45 +66,34 @@ export function failTurnFromError(
 		emitWorkerError?: boolean;
 		fallbackErrorClass?: WorkerErrorClass;
 		messagePrefix?: string;
-		restorePrimaryLeaf?: boolean;
-		reportFailedTurn: (
-			errorClass: WorkerErrorClass,
-			message: string,
-			resultPiEntryId: string | null,
-			options?: TurnFailureReportOptions,
-		) => Promise<never>;
 	},
-): Promise<never> {
-	const failure = buildTurnFailureReport(error, {
-		turnId: input.turnId,
-		currentLeafId: input.currentLeafId,
-		fallbackErrorClass: input.fallbackErrorClass,
-		messagePrefix: input.messagePrefix,
-	});
-	if (failure.taintReason) {
-		input.emit?.({ kind: "session_tainted", reason: failure.taintReason });
-	}
+): TurnExecutionError {
+	const classified = classifyRuntimeError(error, input.fallbackErrorClass);
+	const message = input.messagePrefix
+		? `${input.messagePrefix}: ${classified.message}`
+		: classified.message;
+	const drift = isPiBranchDriftError(error) ? error : null;
+	if (drift) input.emit?.({ kind: "session_tainted", reason: `branch_drift:${input.turnId}` });
 	if (input.emitWorkerError ?? true) {
 		input.emit?.({
 			kind: "error",
 			payload: {
 				level: "error",
 				code: input.code,
-				message: failure.message,
+				message,
 				turnRecordId: input.turnRecordId,
 				turnId: input.turnId,
-				errorClass: failure.errorClass,
-				...(failure.details ? { details: failure.details } : {}),
+				errorClass: classified.errorClass,
+				...(drift ? { details: drift.failureDetails } : {}),
 			},
 		});
 	}
-	return input.reportFailedTurn(
-		failure.errorClass,
-		failure.message,
-		failure.resultPiEntryId,
-		input.restorePrimaryLeaf === undefined
-			? failure.options
-			: { ...(failure.options ?? {}), restorePrimaryLeaf: input.restorePrimaryLeaf },
+	return new TurnExecutionError(
+		input.turnId,
+		classified.errorClass,
+		message,
+		drift ? null : input.currentLeafId,
+		drift?.toTurnFailureOptions(),
 	);
 }
 

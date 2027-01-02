@@ -1,5 +1,5 @@
 import type { FutureExecution, ProcessInstance } from "@leitwerk-dev/domain";
-import type { ProcessLauncherService } from "@leitwerk-dev/process-sdk";
+import { findUiLauncherById, type ProcessLauncherService } from "@leitwerk-dev/process-sdk";
 import { parseFutureActionPayloadJson, parseFutureLaunchPayloadJson } from "@leitwerk-dev/protocol";
 import type {
 	FutureActionSummary,
@@ -9,14 +9,11 @@ import type {
 } from "@leitwerk-dev/protocol/http-contracts";
 import type { RepositoryBundle } from "./db/repositories.js";
 import { buildActionSummaryForProcess } from "./process-action-presenter.js";
-import {
-	listCurrentVisibleActions,
-	type ProcessOperatorAttentionDeps,
-} from "./process-operator-attention.js";
+import type { ProcessOperatorAttentionDeps } from "./process-operator-attention.js";
 
 export interface FutureExecutionPresenterDeps
 	extends Pick<RepositoryBundle, "futureExecutions" | "processes"> {
-	launcherService: Pick<ProcessLauncherService, "listUiLaunchers">;
+	launcherService: Pick<ProcessLauncherService, "listUiLaunchers" | "getUiLauncherMetadata">;
 }
 
 function futureSummaryState(execution: FutureExecution) {
@@ -44,9 +41,9 @@ export function buildFutureExecutionListView(
 		cronExpression: execution.cronExpression,
 	};
 	if (execution.kind === "launch") {
-		const launcher = deps.launcherService
-			.listUiLaunchers()
-			.find((candidate) => candidate.id === execution.launcherId);
+		const launcher = execution.launcherId
+			? findUiLauncherById(deps.launcherService, execution.launcherId)
+			: null;
 		const parsedPayload = parseFutureLaunchPayloadJson(execution.payloadJson);
 		if (!parsedPayload.ok) {
 			const launcherLabel = launcher?.label ?? execution.launcherId ?? execution.processId;
@@ -128,28 +125,35 @@ export function getScheduledActionDetailForProcess(
 	if (!scheduledAction?.actionId) {
 		return null;
 	}
-	const action = deps.processActionRegistry.getAction(process.processId, scheduledAction.actionId);
-	if (!action) {
-		return null;
-	}
+	const action = deps.processActionRegistry.resolveAction(
+		process,
+		scheduledAction.actionId,
+		"scheduled",
+	)?.summary;
 	const parsedPayload = parseFutureActionPayloadJson(scheduledAction.payloadJson);
 	if (!parsedPayload.ok) {
 		return null;
 	}
 	const payload = parsedPayload.value;
-	const actionLabel = futureActionLabel(payload.actionLabel, action.label);
+	const actionLabel = futureActionLabel(
+		payload.actionLabel,
+		action?.supportsScheduling ? action.label : scheduledAction.actionId,
+	);
 	return {
 		...futureSummaryState(scheduledAction),
 		actionId: scheduledAction.actionId,
 		actionLabel,
 		input: payload.input,
 		nextTurnModelProfileId: payload.nextTurnModelProfileId,
-		action: buildActionSummaryForProcess(deps, process, {
-			...listCurrentVisibleActions(deps, process).find((candidate) => candidate.id === action.id),
-			id: action.id,
-			form: action.form,
-			label: actionLabel.trim() ? actionLabel : action.label,
-			supportsScheduling: true,
-		}),
+		action: action?.supportsScheduling
+			? buildActionSummaryForProcess(deps, process, { ...action, label: actionLabel })
+			: {
+					id: scheduledAction.actionId,
+					label: actionLabel,
+					description: null,
+					preview: null,
+					supportsScheduling: false,
+					supportsNextTurnModelOverride: false,
+				},
 	};
 }

@@ -1,4 +1,3 @@
-import { mkdirSync } from "node:fs";
 import coding from "@leitwerk-dev/coding";
 import { buildExtensionCatalogFromModules } from "@leitwerk-dev/extension-runtime/testing";
 import { gitSshIntegration } from "@leitwerk-dev/git-ssh";
@@ -72,7 +71,7 @@ test.use({
 test("searchable mappings keep selected unavailable values and recover conflicting drafts with the keyboard", async ({
 	page,
 	leitwerk,
-}) => {
+}, testInfo) => {
 	void leitwerk;
 	await page.goto("/settings");
 	const field = page.getByRole("region", { name: "GitLab repositories", exact: true });
@@ -102,19 +101,21 @@ test("searchable mappings keep selected unavailable values and recover conflicti
 	await expect(field.getByRole("status")).toContainText("Saved");
 	await field.getByRole("button", { name: "Edit override" }).click();
 	await expect(field.getByLabel("unavailable (unavailable)", { exact: true })).toBeChecked();
-	mkdirSync(".impeccable/review", { recursive: true });
-	await field.screenshot({ path: ".impeccable/review/settings-desktop.png" });
+	await expect(field.getByLabel("team/client · team / git-ssh-team")).toBeVisible();
+	await expect(field.getByText("Loading options…")).toHaveCount(0);
+	await page.evaluate(() => document.fonts.ready);
+	await field.screenshot({ path: testInfo.outputPath("settings-desktop.png") });
 	await page.setViewportSize({ width: 390, height: 844 });
 	await expect(page.getByRole("button", { name: "Close navigation" })).not.toBeVisible();
 	await expect(page.getByRole("button", { name: "Open navigation" })).toBeVisible();
 	await expectNoPageOverflow(page);
-	await field.screenshot({ path: ".impeccable/review/settings-mobile.png" });
+	await field.screenshot({ path: testInfo.outputPath("settings-mobile.png") });
 });
 
 test("launcher keeps review choices and the request when switching process types", async ({
 	page,
 	leitwerk,
-}) => {
+}, testInfo) => {
 	void leitwerk;
 	await page.setViewportSize({ width: 1280, height: 1100 });
 	await page.goto("/processes/new");
@@ -152,10 +153,10 @@ test("launcher keeps review choices and the request when switching process types
 	await expect(page.getByRole("button", { name: "Start change" })).toBeEnabled();
 	await summary.getByRole("button", { name: "Edit Requested change" }).click();
 	await expect(request).toBeFocused();
-	mkdirSync(".impeccable/review", { recursive: true });
-	await approval.evaluate((element) => element.blur());
+	await page.evaluate(() => document.fonts.ready);
+	await request.blur();
 	await page.screenshot({
-		path: ".impeccable/review/launcher-desktop.png",
+		path: testInfo.outputPath("launcher-desktop.png"),
 		fullPage: true,
 		animations: "disabled",
 	});
@@ -164,7 +165,7 @@ test("launcher keeps review choices and the request when switching process types
 	await expect(page.getByRole("button", { name: "Open navigation" })).toBeVisible();
 	await expectNoPageOverflow(page);
 	await page.screenshot({
-		path: ".impeccable/review/launcher-mobile.png",
+		path: testInfo.outputPath("launcher-mobile.png"),
 		fullPage: true,
 		animations: "disabled",
 	});

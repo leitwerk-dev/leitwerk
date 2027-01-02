@@ -130,11 +130,12 @@ describe("generic process retry", () => {
 
 	it("retains accepted failed-turn retry lineage", async () => {
 		const s = setup();
-		const failed = s.deps.turnRecords.create({
+		const failed = s.deps.seedAcceptedTurn({
 			instanceId: s.process.id,
 			turnId: "assess",
 			turnType: "automatic",
 			status: "failed",
+			current: true,
 		});
 		expect(await s.engine.retryProcess(s.process.id)).toMatchObject({ ok: true });
 		expect(s.currentStart()).toMatchObject({
@@ -165,11 +166,12 @@ describe("automatic accepted-turn recovery", () => {
 
 	it("checks the failed record and commits the budget with one replacement start", async () => {
 		const s = setup();
-		const failed = s.deps.turnRecords.create({
+		const failed = s.deps.seedAcceptedTurn({
 			instanceId: s.process.id,
 			turnId: "assess",
 			turnType: "automatic",
 			status: "failed",
+			current: true,
 		});
 		const prior = s.currentProcess();
 		const retry = (turnRecordId: string, expected = prior) =>

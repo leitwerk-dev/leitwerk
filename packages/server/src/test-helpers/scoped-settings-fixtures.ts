@@ -57,7 +57,9 @@ const process = createFixtureProcess({
 	turns: {
 		run: createFixtureLlmTurn("Plan", { executionPurpose: "settings-test.planning" }),
 		review: createFixtureHumanTurn({
-			actions: { proceed: { label: "Proceed", acceptanceState: "accepted", to: "run" } },
+			actions: {
+				proceed: { label: "Proceed", acceptanceState: "accepted", to: "run", schedulable: true },
+			},
 		}),
 	},
 });

@@ -82,3 +82,43 @@ export interface FormDefinition<TField extends FormFieldDefinition = FormFieldDe
 
 /** @public */
 export type ActionFormDefinition = FormDefinition<ActionFormFieldDefinition>;
+
+/** Blank form controls omit the field. Only a supplied finite number can set it. @internal */
+function parseFormNumber(value: unknown): { ok: true; value: number | undefined } | { ok: false } {
+	if (value === undefined || (typeof value === "string" && value.trim() === "")) {
+		return { ok: true, value: undefined };
+	}
+	const number = typeof value === "string" ? Number(value) : value;
+	return typeof number === "number" && Number.isFinite(number)
+		? { ok: true, value: number }
+		: { ok: false };
+}
+
+/** Normalize only declared number fields. Incomplete drafts still supply the other fields. @internal */
+export function normalizeFormNumbers(
+	fields: readonly FormFieldDefinition[],
+	input: Record<string, unknown>,
+) {
+	let values = input;
+	const errors: Array<{ fieldId: string; code: string; message: string }> = [];
+	for (const { id, kind, required } of fields) {
+		if (kind !== "number") continue;
+		const parsed = parseFormNumber(input[id]);
+		if (!parsed.ok) {
+			errors.push({
+				fieldId: id,
+				code: "invalid_number",
+				message: `Field '${id}' must be a number`,
+			});
+			continue;
+		}
+		if (required && parsed.value === undefined)
+			errors.push({ fieldId: id, code: "required", message: `Field '${id}' is required` });
+		if (!Object.hasOwn(input, id) || (parsed.value !== undefined && parsed.value === input[id]))
+			continue;
+		if (values === input) values = { ...input };
+		if (parsed.value === undefined) delete values[id];
+		else values[id] = parsed.value;
+	}
+	return { input: values, errors };
+}

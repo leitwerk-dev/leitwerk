@@ -76,9 +76,8 @@ function configuredProcessVolumeMountPath(config: LeitwerkConfig): string {
 }
 
 export function resolveWorkerPiAgentDir(config: LeitwerkConfig, mountPath?: string): string {
-	return mountPath
-		? joinContainerPath(mountPath, "pi-agent")
-		: expandPiAgentDir(config.pi.agent_dir);
+	if (!mountPath && config.workers.runner === "local") return expandPiAgentDir(config.pi.agent_dir);
+	return joinContainerPath(mountPath ?? configuredProcessVolumeMountPath(config), "pi-agent");
 }
 
 /** @internal */

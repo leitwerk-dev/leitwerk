@@ -1,4 +1,3 @@
-import type { ProcessTurnRecordPathType, ProcessTurnType } from "@leitwerk-dev/domain";
 import type {
 	WorkerFailedPayload,
 	WorkerLifecycleParkedPayload,
@@ -8,7 +7,8 @@ import type {
 import type { WorkerDiagnosticPayload } from "../diagnostics.js";
 import { ProviderStartupFailure } from "../provider-startup-failure.js";
 import { transportErrorDetails } from "../transport-error.js";
-import { classifyRuntimeError, type TurnExecutionError } from "../turn-execution-error.js";
+import { classifyRuntimeError } from "../turn-execution-error.js";
+import type { TurnTerminal } from "../worker-ipc-reporter.js";
 import type { WorkerRuntimeState, WorkerSnapshotPoint } from "./lifecycle-reducer.js";
 
 export interface WorkerFailureSessionContext {
@@ -17,27 +17,13 @@ export interface WorkerFailureSessionContext {
 	snapshotTreeFile?: string;
 }
 
-export interface WorkerTurnFailureCorrelation {
-	turnRecordId: string;
-	turnId: string;
-	turnType?: ProcessTurnType;
-	pathType?: ProcessTurnRecordPathType;
-	forkPiEntryId?: string | null;
-	resultPiEntryId?: string | null;
-}
-
 export type WorkerFailure =
 	| { kind: "bootstrap"; error: unknown; payload: WorkerStartPayload }
-	| {
-			kind: "turn";
-			error: TurnExecutionError;
-			correlation: WorkerTurnFailureCorrelation;
-	  }
 	| {
 			kind: "mandatory_snapshot";
 			error: unknown;
 			point: WorkerSnapshotPoint;
-			correlation: WorkerTurnFailureCorrelation;
+			correlation: TurnTerminal["payload"];
 	  }
 	| {
 			kind: "dispatch";
@@ -139,56 +125,38 @@ export function normalizeWorkerFailure(failure: WorkerFailure): WorkerFailureDis
 		};
 	}
 
-	if (failure.kind === "turn" || failure.kind === "mandatory_snapshot") {
-		const correlation = failure.correlation;
-		const turnError = failure.kind === "turn" ? failure.error : null;
-		const summary =
-			failure.kind === "mandatory_snapshot"
-				? message.startsWith(`Mandatory session snapshot upload failed before ${failure.point}: `)
-					? message
-					: `Mandatory session snapshot upload failed before ${failure.point}: ${message}`
-				: (turnError?.message ?? message);
-		const errorClass = turnError?.errorClass ?? classified.errorClass;
-		const payload: WorkerTurnFailedPayload = {
-			turnRecordId: correlation.turnRecordId,
-			turnId: correlation.turnId,
-			turnType: correlation.turnType ?? "llm",
-			pathType: correlation.pathType ?? "primary",
-			errorSummary: summary,
-			errorClass,
-			forkPiEntryId: correlation.forkPiEntryId ?? null,
-			resultPiEntryId: correlation.resultPiEntryId ?? null,
-			...(turnError?.failureCode ? { failureCode: turnError.failureCode } : {}),
-			...(failure.kind === "mandatory_snapshot"
-				? {
-						failureDetails: {
-							reason: failure.point,
-							transport: transportErrorDetails(failure.error),
-						},
-					}
-				: turnError?.failureDetails
-					? { failureDetails: turnError.failureDetails }
-					: {}),
-			...(turnError?.recoveryContext ? { recoveryContext: turnError.recoveryContext } : {}),
-		};
+	if (failure.kind === "mandatory_snapshot") {
+		const { turnRecordId, turnId, turnType, pathType, forkPiEntryId, resultPiEntryId } =
+			failure.correlation;
+		const prefix = `Mandatory session snapshot upload failed before ${failure.point}: `;
+		const summary = message.startsWith(prefix) ? message : prefix + message;
+		const errorClass = classified.errorClass;
+		const details = { reason: failure.point, transport: transportErrorDetails(failure.error) };
 		return {
 			diagnostic: {
 				level: "error",
-				code:
-					failure.kind === "mandatory_snapshot"
-						? "session_snapshot.upload_failed"
-						: "turn.execution_failed",
-				message:
-					failure.kind === "mandatory_snapshot" ? summary : `Turn execution failed: ${summary}`,
+				code: "session_snapshot.upload_failed",
+				message: summary,
 				errorClass,
-				turnRecordId: correlation.turnRecordId,
-				turnId: correlation.turnId,
-				...(failure.kind === "mandatory_snapshot"
-					? { details: payload.failureDetails ?? undefined }
-					: {}),
+				turnRecordId,
+				turnId,
+				details,
 			},
 			stderrMessage: summary,
-			terminal: { kind: "turn_failed", payload },
+			terminal: {
+				kind: "turn_failed",
+				payload: {
+					turnRecordId,
+					turnId,
+					turnType,
+					pathType: pathType ?? "primary",
+					forkPiEntryId: forkPiEntryId ?? null,
+					resultPiEntryId: resultPiEntryId ?? null,
+					errorSummary: summary,
+					errorClass,
+					failureDetails: details,
+				},
+			},
 		};
 	}
 

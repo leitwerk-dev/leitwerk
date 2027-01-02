@@ -526,11 +526,12 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			repos,
 			catalog: extensionCatalog,
 			config,
-			modelChoices: () =>
-				config.pi.model_profiles.map((profile) => {
-					const status = modelStatusCache
-						.snapshot()
-						.profiles.find((entry) => entry.profileId === profile.id);
+			modelChoices: () => {
+				const byId = new Map(
+					modelStatusCache.snapshot().profiles.map((entry) => [entry.profileId, entry]),
+				);
+				return config.pi.model_profiles.map((profile) => {
+					const status = byId.get(profile.id);
 					return {
 						value: profile.id,
 						labels: [...new Set(profile.labels ?? [])],
@@ -539,7 +540,8 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 							? {}
 							: { disabledReason: status?.safeReason ?? "Model unavailable" }),
 					};
-				}),
+				});
+			},
 		});
 		const processModelPolicy = createServerProcessModelPolicy({
 			capabilities: (providerId, modelId) => {
@@ -1143,12 +1145,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			stopHooks.push(() => processTitles.close?.());
 		}
 
-		const launchPipeline = createLaunchPipeline({
-			launchRuns: baseDeps.launchRuns,
-			broadcaster,
-			titleGenerationAvailable: Boolean(processTitles),
-			logger: app.log,
-		});
 		const assertRuntimeAvailable = (processId: string) =>
 			assertProcessRuntimeAvailable(
 				{
@@ -1169,23 +1165,24 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			repositoryCredentials,
 			assertRuntimeAvailable,
 		};
-		const createProcess = createProcessFromLaunchPlan.bind(null, processLaunchDeps);
+		const launchPipeline = createLaunchPipeline({
+			execute: createProcessFromLaunchPlan.bind(null, processLaunchDeps),
+			launchRuns: baseDeps.launchRuns,
+			broadcaster,
+			titleGenerationAvailable: Boolean(processTitles),
+			logger: app.log,
+		});
 		futureExecutionLifecycle = createFutureExecutionLifecycle({
 			skillDefaults: config,
 			futureExecutions: baseDeps.futureExecutions,
 			processes: baseDeps.processes,
 			projects: baseDeps.projects,
-			processRelations: baseDeps.processRelations,
-			handoffDedupKeys: baseDeps.handoffDedupKeys,
 			turnRecords: baseDeps.turnRecords,
 			skills: baseDeps.skills,
-			processSkills: baseDeps.processSkills,
-			transaction: baseDeps.transaction,
 			broadcaster,
 			commands: processEngine,
 			processOperations,
 			processTitles,
-			extensionHost,
 			launcherService,
 			launcherRecentValues,
 			processGraphs,
@@ -1193,7 +1190,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			processModelPolicy,
 			modelStatusCache,
 			launchPipeline,
-			assertRuntimeAvailable,
 			logger: app.log,
 		});
 		applyGeneratedFutureExecutionTitle = (input) =>
@@ -1215,7 +1211,6 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			modelStatusCache,
 			launcherRecentValues,
 			launchPipeline,
-			createProcessFromLaunchPlan: createProcess,
 			titleGenerationAvailable: Boolean(processTitles),
 			logger: app.log,
 		});

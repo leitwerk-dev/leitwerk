@@ -101,7 +101,10 @@ const processDefinition = defineProcess<Params, State>({
 				label: ({ item }) => `Item ${item.name}`,
 				stateAfterSnapshot: ({ state }) => ({ kept: state.kept }),
 				yields: {
-					keep: ({ ctx }) => ({ id: ctx.item.id, keep: true }),
+					keep: ({ ctx, event }) => {
+						expect(event.prepared).toEqual({ itemId: ctx.item.id });
+						return { id: ctx.item.id, keep: true };
+					},
 					drop: ({ ctx }) => ({ id: ctx.item.id, keep: false }),
 				},
 				collect: ({ state }, results) => ({
@@ -245,10 +248,44 @@ it("returns correction feedback and accepts only the corrected assessment within
 	);
 });
 
+it("continues a mapped item with its original preparation in validation and yield", async () => {
+	let first = true;
+	const f = await fixture([items[0]], (context) => {
+		if (!context.iteration)
+			return { calls: [{ toolName: "summarized", args: {} }], textChunks: ["Summary"] };
+		if (first) {
+			first = false;
+			return { calls: [{ toolName: "abort_turn", args: { reason: "Pause for review" } }] };
+		}
+		return { calls: [{ toolName: "keep", args: { reason: "relevant", markdown: "Final" } }] };
+	});
+
+	await f.wait("error");
+	const [failed] = f.ctx.deps.turnRecords.listByInstance(f.id);
+	const response = await f.ctx.app.inject({
+		method: "POST",
+		url: `/api/processes/${f.id}/turn-records/${failed.id}/continue`,
+		payload: { prompt: "Continue now" },
+	});
+	expect(response.statusCode, response.body).toBe(200);
+	await f.wait("completed");
+	const [, continued] = f.ctx.deps.turnRecords.listByInstance(f.id);
+	expect(continued).toMatchObject({
+		parentTurnRecordId: failed.id,
+		iteration: failed.iteration,
+		status: "succeeded",
+	});
+	expect(f.ctx.deps.events.listByInstanceEventTypes(f.id, ["turn.prepared"], -1)).toMatchObject([
+		{ data: { turnRecordId: failed.id, data: { itemId: "a" } } },
+	]);
+});
+
 it("runs one durable LLM turn per frozen item, retries the failed item, and collects once", async () => {
 	const prompts: string[] = [];
+	const reviewingBravo = Promise.withResolvers<void>();
+	const finishBravo = Promise.withResolvers<void>();
 	let failBravo = true;
-	const f = await fixture(items, (context) => {
+	const f = await fixture(items, async (context) => {
 		if (!context.iteration) {
 			return { calls: [{ toolName: "summarized", args: {} }], textChunks: ["Summary"] };
 		}
@@ -256,6 +293,8 @@ it("runs one durable LLM turn per frozen item, retries the failed item, and coll
 		const item = context.iteration.item as Item;
 		if (item.id === "b" && failBravo) {
 			failBravo = false;
+			reviewingBravo.resolve();
+			await finishBravo.promise;
 			throw new Error("Scripted item failure");
 		}
 		return item.id === "c"
@@ -270,6 +309,28 @@ it("runs one durable LLM turn per frozen item, retries the failed item, and coll
 				};
 	});
 
+	await reviewingBravo.promise;
+	try {
+		const snapshot = await f.ctx.app.inject({
+			method: "GET",
+			url: `/api/processes/${f.id}/ui-snapshot`,
+		});
+		expect(snapshot.statusCode, snapshot.body).toBe(200);
+		expect(snapshot.json()).toMatchObject({
+			timeline: {
+				turns: [
+					{ iteration: { itemKey: "a", label: "Item Alpha", index: 0, count: 3 } },
+					{ iteration: { itemKey: "b", label: "Item Bravo", index: 1, count: 3 } },
+				],
+			},
+			plannedNextTurn: {
+				turnId: "review_item",
+				iteration: { itemKey: "c", label: "Item Charlie", index: 2, count: 3 },
+			},
+		});
+	} finally {
+		finishBravo.resolve();
+	}
 	await f.wait("error");
 	const failed = f.ctx.deps.turnRecords
 		.listByInstance(f.id)
@@ -354,7 +415,7 @@ it("rejects replayed item outcomes, aborts the active run, and deletes it with t
 		(value) => value === null,
 	);
 	expect(f.ctx.deps.mappedRuns.listByInstance(f.id)).toEqual([]);
-	expect(f.ctx.deps.mappedRuns.listItemsByInstance(f.id)).toEqual([]);
+	expect(f.ctx.deps.mappedRuns.listItems(run.id)).toEqual([]);
 });
 
 it("collects an empty item list without starting an item turn", async () => {

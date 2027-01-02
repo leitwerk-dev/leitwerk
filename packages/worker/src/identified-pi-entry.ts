@@ -33,7 +33,10 @@ function sameIdentity(left: unknown, right: LeitwerkEntryIdentity): boolean {
 	if (value.kind !== right.kind) return false;
 	if (right.kind === "process_input") return value.processInputId === right.processInputId;
 	if (right.kind === "turn_compaction") return value.startRecordId === right.startRecordId;
-	return value.startRecordId === right.startRecordId && value.purpose === right.purpose;
+	if (value.startRecordId !== right.startRecordId) return false;
+	if (value.purpose !== right.purpose)
+		throw new Error(`Pi tree has mismatched Leitwerk prompt purpose for '${right.startRecordId}'`);
+	return true;
 }
 
 function matchingEntries(handle: PiTreeHandle, identity: LeitwerkEntryIdentity) {
@@ -137,6 +140,10 @@ export async function ensureIdentifiedCompaction(input: {
 		if (!input.reuseWithoutBranching) await input.piHandle.branch(match.id);
 		return match.id;
 	}
+	if (input.requireExisting)
+		throw new Error(
+			`Pi tree is missing retained Leitwerk compaction '${JSON.stringify(input.identity)}'`,
+		);
 	if (!input.piHandle.compact) throw new Error("Pi handle does not support compaction");
 	if (input.piHandle.getLeafId() !== input.expectedParentId) {
 		throw new Error("Pi tree changed before the identified compaction could be appended");

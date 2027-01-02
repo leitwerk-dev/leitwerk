@@ -18,7 +18,7 @@ function createHarness() {
 		selectedTurnId: "generate_plan",
 		lifecycleStatus: "active",
 	});
-	const turn = deps.turnRecords.create({
+	const turn = deps.seedAcceptedTurn({
 		id: `trn_${process.id}`,
 		instanceId: process.id,
 		turnId: "generate_plan",

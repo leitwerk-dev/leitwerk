@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { PROVIDER_CREDENTIAL_KEY_ENV } from "../db/credential-cipher.js";
 import { createFilesystemProcessStateExporter } from "./filesystem-process-state-exporter.js";
-import { UnitExitNotifier } from "./runner-utils.js";
+import { createWorkerUnitTracker } from "./runner-utils.js";
 import type {
 	LocalStartWorkerInput,
 	ProcessStateExporter,
@@ -56,12 +56,6 @@ export async function preflightHostDocker(timeoutMs: number): Promise<void> {
 		}
 		throw error;
 	}
-}
-
-interface LocalWorkerUnitState {
-	ref: WorkerUnitRef;
-	child: ChildProcess;
-	status: "running" | "stopping" | "exited";
 }
 
 let localUnitCounter = 0;
@@ -117,12 +111,8 @@ export function createLocalWorkerRunner(options: LocalWorkerRunnerOptions): {
 	const cwd = options.cwd ?? findServerPackageDir();
 	const localWorkerSpawnImpl = options.localWorkerSpawnImpl ?? spawn;
 	const dockerPreflightImpl = options.dockerPreflightImpl ?? preflightHostDocker;
-	const units = new Map<string, LocalWorkerUnitState>();
-	const exitNotifier = new UnitExitNotifier();
-
-	function wrap(ref: WorkerUnitRef): WorkerUnit {
-		return exitNotifier.wrapUnit(ref, ref.unitId);
-	}
+	const units = new Map<string, ChildProcess>();
+	const track = createWorkerUnitTracker();
 
 	const runner: WorkerRunner<LocalStartWorkerInput> = {
 		async start(input: LocalStartWorkerInput, observer): Promise<WorkerUnit> {
@@ -172,31 +162,20 @@ export function createLocalWorkerRunner(options: LocalWorkerRunnerOptions): {
 					...input.env,
 				},
 			});
-			const state: LocalWorkerUnitState = {
-				ref,
-				child,
-				status: "running",
-			};
-			units.set(unitId, state);
-			child.once("exit", (code, signal) => {
-				state.status = "exited";
-				exitNotifier.fireExit(unitId, exitInfo(code, signal));
+			units.set(unitId, child);
+			return track(ref, (complete) => {
+				child.once("exit", (code, signal) => complete(exitInfo(code, signal)));
+				child.once("error", (error) =>
+					complete({ exitCode: null, signal: null, reason: error.message }),
+				);
+				return () => {
+					units.delete(unitId);
+				};
 			});
-			child.once("error", (error) => {
-				state.status = "exited";
-				exitNotifier.fireExit(unitId, {
-					exitCode: null,
-					signal: null,
-					reason: error instanceof Error ? error.message : String(error),
-				});
-			});
-			return wrap(ref);
 		},
 		async stop(ref: WorkerUnitRef, opts: StopWorkerOptions): Promise<void> {
-			const state = units.get(ref.unitId);
-			if (!state || state.status === "exited") return;
-			state.status = "stopping";
-			const child = state.child;
+			const child = units.get(ref.unitId);
+			if (!child) return;
 			const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
 			child.kill("SIGTERM");
 			const timedOut = await Promise.race([

@@ -4,6 +4,7 @@ import type {
 	InspectionProduct,
 	PreparedTurnStart,
 	ProcessEvent,
+	ProcessQuestionRequest,
 	ProcessTurnAnnotation,
 	ProcessTurnRecord,
 	TurnStartKind,
@@ -58,6 +59,8 @@ export interface InspectionTraceMessage {
 	toolCallId: string | null;
 	toolName: string | null;
 	isError: boolean;
+	/** Retained tool result metadata without the renderer's private details. @internal */
+	truncated?: boolean;
 }
 
 /** Target validation never substitutes another execution. @internal */
@@ -77,6 +80,8 @@ export type InspectionTargetState =
 
 /** Expanded trace reuses the existing sequenced live-history contract. @internal */
 export interface ExecutionInspectionTrace extends TurnReasoningDetailResponseBody {
+	/** Include questions even when the execution is outside the visible history page. @internal */
+	questionRequests?: ProcessQuestionRequest[];
 	/** Retained branch messages with unknown execution ownership, never inherited-context claims. @internal */
 	unassignedMessages?: InspectionTraceMessage[];
 	/** Durable events retain addressable evidence even without a committed session. @internal */

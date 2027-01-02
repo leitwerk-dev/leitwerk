@@ -1,7 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
+import { getTableColumns, getTableName } from "drizzle-orm";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import * as schema from "./schema.js";
-import { generateCreateIndexDDL, generateCreateTableDDL, getTableName } from "./schema-ddl.js";
+import { compileSchema } from "./schema-ddl.js";
 
 /** @internal */
 export interface InitializeSchemaOptions {
@@ -34,69 +35,47 @@ export class DatabaseSchemaMismatchError extends Error {
 	}
 }
 
-const ALL_TABLES = [
-	schema.wikiTopics,
-	schema.wikiPages,
-	schema.wikiRevisions,
-	schema.topicPublications,
-	schema.inspectionContents,
-	schema.executionInspections,
+const { BASELINE_TABLE_CONSTRAINTS, ...schemaTables } = schema;
+const baseline = compileSchema(schemaTables, BASELINE_TABLE_CONSTRAINTS);
 
-	schema.settingsSubjects,
-	schema.settingsAliases,
-	schema.settingsOverrides,
-	schema.settingsSubjectRedirects,
-	schema.startupObservations,
-	schema.processInstances,
-	schema.launchRuns,
-	schema.launchRunReplays,
-	schema.skills,
-	schema.skillRevisions,
-	schema.skillRevisionDependencies,
-	schema.skillCatalogEntries,
-	schema.processSkills,
-	schema.skillInvocations,
-	schema.processProjects,
-	schema.processInputs,
-	schema.processEvents,
-	schema.turnSummaries,
-	schema.sessionSummaries,
-	schema.processHandoffDedupKeys,
-	schema.futureExecutions,
-	schema.launcherRecentValues,
-	schema.ticketDestinationRecents,
-	schema.pendingExternalSourceFires,
-	schema.processLeafOutcomeSnapshots,
-	schema.turnRecords,
-	schema.turnStartRecords,
-	schema.mappedLlmRuns,
-	schema.mappedLlmItems,
-	schema.apiTokens,
-	schema.authSessions,
-	schema.githubAdmissions,
-	schema.authLoginFlows,
-	schema.turnAnnotations,
-	schema.workerLeases,
-	schema.processQuestionRequests,
-	schema.processRelations,
-	schema.processToolApprovalRequests,
-	schema.providerCredentials,
-	schema.sessionTransferGrants,
-	schema.sessionTransferAttempts,
-	schema.externalWriteLog,
-	schema.watcherChecks,
-] as const;
+function definitionFor(table: SQLiteTable) {
+	const definition = baseline.tables.get(getTableName(table));
+	if (!definition) throw new Error(`Unknown SQLite table ${getTableName(table)}`);
+	return definition;
+}
 
-function createTableSql(table: SQLiteTable): string {
-	return generateCreateTableDDL(
-		table,
-		schema.BASELINE_TABLE_CONSTRAINTS[getTableName(table)] ?? [],
-	);
+function createIndex(sqlite: DatabaseSync, name: string) {
+	const sql = baseline.indexes.get(name);
+	if (!sql) throw new Error(`Unknown SQLite index ${name}`);
+	sqlite.exec(sql);
 }
 
 function createTableWithIndexes(sqlite: DatabaseSync, table: SQLiteTable): void {
-	sqlite.exec(createTableSql(table));
-	for (const statement of generateCreateIndexDDL(table)) sqlite.exec(statement);
+	const { sql, indexes } = definitionFor(table);
+	sqlite.exec(sql);
+	for (const statement of indexes.values()) sqlite.exec(statement);
+}
+
+// Only use after validating the legacy table and its indexes. Project every
+// destination column by name so an older rebuild preserves newer data too.
+function rebuildTable(
+	sqlite: DatabaseSync,
+	table: SQLiteTable,
+	convert?: (staged: string) => void,
+): void {
+	const name = getTableName(table);
+	const staged = `staged_${name}`;
+	const columns = Object.values(getTableColumns(table))
+		.map((column) => column.name)
+		.join(", ");
+	sqlite.exec(`CREATE TEMP TABLE ${staged} AS SELECT rowid AS old_rowid, ${columns} FROM ${name}`);
+	convert?.(staged);
+	sqlite.exec(`DROP TABLE ${name}`);
+	createTableWithIndexes(sqlite, table);
+	sqlite.exec(`
+		INSERT INTO ${name} (rowid, ${columns}) SELECT old_rowid, ${columns} FROM ${staged};
+		DROP TABLE ${staged};
+	`);
 }
 
 function existingTableSql(sqlite: DatabaseSync, tableName: string): string | null {
@@ -112,87 +91,63 @@ function tableHasColumn(sqlite: DatabaseSync, tableName: string, columnName: str
 	);
 }
 
-function existingSchemaObjects(sqlite: DatabaseSync, type: "table" | "index"): Map<string, string> {
-	const rows = sqlite
-		.prepare(
-			"SELECT name, sql FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name",
-		)
-		.all(type) as Array<{ name: string; sql: string | null }>;
-	return new Map(rows.flatMap((row) => (row.sql ? [[row.name, row.sql] as const] : [])));
+function hasIndex(sqlite: DatabaseSync, name: string): boolean {
+	return Boolean(
+		sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(name),
+	);
+}
+
+// Some supported sources predate these indexes. A matching name alone does
+// not authorize dropping an index or replacing it during a table rebuild.
+function assertIndexIfPresent(
+	sqlite: DatabaseSync,
+	sqlitePath: string,
+	name: string,
+	expectedSql: string,
+): void {
+	const index = sqlite
+		.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+		.get(name) as { sql: string } | undefined;
+	if (index && normalizeSchemaSql(index.sql) !== normalizeSchemaSql(expectedSql))
+		throw new DatabaseSchemaMismatchError(sqlitePath, `index:${name}`);
 }
 
 /** @internal */
 export function hasExistingSchema(sqlite: DatabaseSync): boolean {
-	const row = sqlite
-		.prepare(
-			"SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-		)
-		.get() as { count: number };
-	return row.count > 0;
-}
-
-function splitCreateTableDefinitions(body: string): string[] {
-	const definitions: string[] = [];
-	let start = 0;
-	let depth = 0;
-	let quote: "'" | '"' | "`" | "[" | null = null;
-	for (let index = 0; index < body.length; index++) {
-		const character = body[index];
-		if (quote !== null) {
-			if (quote === "[" ? character === "]" : character === quote) {
-				if (body[index + 1] === character && quote !== "[") {
-					index++;
-				} else {
-					quote = null;
-				}
-			}
-			continue;
-		}
-		if (character === "'" || character === '"' || character === "`" || character === "[") {
-			quote = character;
-		} else if (character === "(") {
-			depth++;
-		} else if (character === ")") {
-			depth--;
-		} else if (character === "," && depth === 0) {
-			definitions.push(body.slice(start, index));
-			start = index + 1;
-		}
-	}
-	definitions.push(body.slice(start));
-	return definitions;
-}
-
-function normalizeCreateTableSql(sql: string): string {
-	const compact = sql
-		.toLowerCase()
-		.replace(/create\s+table\s+if\s+not\s+exists/g, "create table")
-		.replace(/\s+/g, "")
-		.trim();
-	const openingParenthesis = compact.indexOf("(");
-	const closingParenthesis = compact.lastIndexOf(")");
-	if (openingParenthesis < 0 || closingParenthesis <= openingParenthesis) return compact;
-	const body = compact.slice(openingParenthesis + 1, closingParenthesis);
-	const definitions = splitCreateTableDefinitions(body).sort();
-	return `${compact.slice(0, openingParenthesis + 1)}${definitions.join(",")}${compact.slice(closingParenthesis)}`;
+	return Boolean(
+		sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get(),
+	);
 }
 
 function normalizeSchemaSql(sql: string): string {
-	return normalizeCreateTableSql(sql).replace(/create(unique)?indexifnotexists/g, "create$1index");
+	// Preserve quoted literals and identifiers. Only top-level table definitions
+	// can move when ALTER TABLE appends a column. Index and key order matters.
+	const tokens =
+		sql
+			.replace(/^\s*CREATE\s+((?:UNIQUE\s+)?INDEX|TABLE)\s+IF\s+NOT\s+EXISTS\s+/i, "CREATE $1 ")
+			.match(/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[\w$]+|\S/g)
+			?.map((token) => (/^\w/.test(token) ? token.toLowerCase() : token)) ?? [];
+	if (tokens[1] !== "table" || tokens[3] !== "(" || tokens.at(-1) !== ")") return tokens.join(" ");
+	const definitions: string[] = [];
+	let start = 4;
+	let depth = 0;
+	for (let i = start; i < tokens.length - 1; i++) {
+		if (tokens[i] === "(") depth++;
+		if (tokens[i] === ")") depth--;
+		if (tokens[i] === "," && depth === 0) {
+			definitions.push(tokens.slice(start, i).join(" "));
+			start = i + 1;
+		}
+	}
+	definitions.push(tokens.slice(start, -1).join(" "));
+	return `${tokens.slice(0, 4).join(" ")} ${definitions.sort().join(", ")} )`;
 }
 
-function assertCompatibleTableSchema(
-	sqlite: DatabaseSync,
-	table: SQLiteTable,
-	sqlitePath: string,
-): void {
-	const tableName = getTableName(table);
-	const actualSql = existingTableSql(sqlite, tableName);
-	const expectedSql = createTableSql(table);
-	if (!actualSql || normalizeCreateTableSql(actualSql) !== normalizeCreateTableSql(expectedSql)) {
-		throw new DatabaseSchemaMismatchError(sqlitePath, tableName);
-	}
-}
+const expectedSchema = new Map<string, string>();
+for (const { name, sql } of baseline.tables.values())
+	expectedSchema.set(name, normalizeSchemaSql(sql));
+for (const [name, sql] of baseline.indexes)
+	expectedSchema.set(`index:${name}`, normalizeSchemaSql(sql));
 
 /** @internal */
 export function assertBaselineSchema(
@@ -201,44 +156,25 @@ export function assertBaselineSchema(
 	migratingTables: ReadonlySet<string> = new Set(),
 	migratingLegacyIndexes: ReadonlySet<string> = new Set(),
 ): void {
-	const actualTables = existingSchemaObjects(sqlite, "table");
-	const expectedTableNames = new Set([...ALL_TABLES.map(getTableName), ...migratingTables]);
-	const unknownTable = [...actualTables.keys()].find((name) => !expectedTableNames.has(name));
-	if (unknownTable) {
-		throw new DatabaseSchemaMismatchError(sqlitePath, unknownTable);
+	const migrating = new Set(migratingTables);
+	for (const name of migratingLegacyIndexes) migrating.add(`index:${name}`);
+	for (const table of migratingTables) {
+		for (const name of baseline.tables.get(table)?.indexes.keys() ?? [])
+			migrating.add(`index:${name}`);
 	}
-	for (const table of ALL_TABLES) {
-		if (!migratingTables.has(getTableName(table))) {
-			assertCompatibleTableSchema(sqlite, table, sqlitePath);
+	const objects = sqlite
+		.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")
+		.all() as Array<{ type: string; name: string; sql: string }>;
+	const missing = new Set(expectedSchema.keys());
+	for (const { type, name, sql } of objects) {
+		const key = type === "table" ? name : `${type}:${name}`;
+		if (!migrating.has(key) && expectedSchema.get(key) !== normalizeSchemaSql(sql)) {
+			throw new DatabaseSchemaMismatchError(sqlitePath, key);
 		}
+		missing.delete(key);
 	}
-
-	const actualIndexes = existingSchemaObjects(sqlite, "index");
-	const expectedIndexes = new Map<string, string>();
-	const migratingIndexNames = new Set<string>(migratingLegacyIndexes);
-	for (const table of ALL_TABLES) {
-		if (migratingTables.has(getTableName(table))) {
-			for (const statement of generateCreateIndexDDL(table)) {
-				const name = /index if not exists ([^ ]+)/i.exec(statement)?.[1];
-				if (name) migratingIndexNames.add(name);
-			}
-			continue;
-		}
-		for (const statement of generateCreateIndexDDL(table)) {
-			const name = /index if not exists ([^ ]+)/i.exec(statement)?.[1];
-			if (!name) throw new Error(`Could not read generated index name: ${statement}`);
-			expectedIndexes.set(name, statement);
-		}
-	}
-	const changedIndex = [...new Set([...actualIndexes.keys(), ...expectedIndexes.keys()])].find(
-		(name) =>
-			!migratingIndexNames.has(name) &&
-			normalizeSchemaSql(actualIndexes.get(name) ?? "") !==
-				normalizeSchemaSql(expectedIndexes.get(name) ?? ""),
-	);
-	if (changedIndex) {
-		throw new DatabaseSchemaMismatchError(sqlitePath, `index:${changedIndex}`);
-	}
+	for (const key of missing)
+		if (!migrating.has(key)) throw new DatabaseSchemaMismatchError(sqlitePath, key);
 }
 
 const PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL = `CREATE TABLE process_question_requests (
@@ -284,8 +220,8 @@ function assertMigrationSource(
 	expectedIndexes: readonly string[],
 ): void {
 	if (
-		normalizeCreateTableSql(existingTableSql(sqlite, tableName) ?? "") !==
-		normalizeCreateTableSql(expectedSql)
+		normalizeSchemaSql(existingTableSql(sqlite, tableName) ?? "") !==
+		normalizeSchemaSql(expectedSql)
 	) {
 		throw new DatabaseSchemaMismatchError(sqlitePath, tableName);
 	}
@@ -304,13 +240,6 @@ function assertMigrationSource(
 		)
 	) {
 		throw new DatabaseSchemaMismatchError(sqlitePath, `indexes:${tableName}`);
-	}
-	if (
-		sqlite
-			.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?")
-			.get(tableName)
-	) {
-		throw new DatabaseSchemaMismatchError(sqlitePath, `triggers:${tableName}`);
 	}
 }
 
@@ -346,7 +275,7 @@ interface KnownMigration {
 	tableNames: readonly string[];
 	legacyIndexNames?: readonly string[];
 	matches(sqlite: DatabaseSync): boolean;
-	validateSource?(sqlite: DatabaseSync, sqlitePath: string): void;
+	validateSource?(sqlite: DatabaseSync, sqlitePath: string, backupPath: string): void;
 	apply(sqlite: DatabaseSync): void;
 }
 
@@ -392,6 +321,9 @@ const HISTORY_INDEXES = [
 	"idx_worker_leases_started",
 	"idx_worker_leases_exited",
 ] as const;
+
+const LAUNCH_KEY_INDEX = "uq_launch_runs_idempotency_key";
+const LEGACY_LAUNCH_KEY_INDEX = "idx_launch_runs_idempotency_key";
 
 const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 	addTablesMigration(
@@ -526,7 +458,7 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 				tableHasColumn(sqlite, "session_transfer_attempts", "entries_processed") ||
 				tableHasColumn(sqlite, "session_transfer_attempts", "logical_bytes_processed")),
 		validateSource(sqlite, sqlitePath) {
-			const legacyIndexes = generateCreateIndexDDL(schema.sessionTransferAttempts).map(
+			const legacyIndexes = [...definitionFor(schema.sessionTransferAttempts).indexes.values()].map(
 				(statement) =>
 					statement.includes("uq_session_transfer_active_instance")
 						? `CREATE UNIQUE INDEX uq_session_transfer_active_instance ON session_transfer_attempts(instance_id) WHERE "session_transfer_attempts"."state" in ('queued', 'exporting', 'awaiting_ack')`
@@ -541,30 +473,7 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 			);
 		},
 		apply(sqlite) {
-			for (const index of [
-				"uq_session_transfer_active_instance",
-				"idx_session_transfer_attempts_grant",
-				"idx_session_transfer_attempts_instance",
-				"idx_session_transfer_attempts_deadlines",
-			]) {
-				sqlite.exec(`DROP INDEX IF EXISTS ${index}`);
-			}
-			sqlite.exec(
-				"ALTER TABLE session_transfer_attempts RENAME TO session_transfer_attempts_legacy",
-			);
-			createTableWithIndexes(sqlite, schema.sessionTransferAttempts);
-			sqlite.exec(`
-				INSERT INTO session_transfer_attempts (
-					id, grant_id, instance_id, phase, created_at, lease_until, hard_deadline,
-					entries_total, logical_bytes_total, compressed_bytes, stream_sha256,
-					failure_code, completed_at
-				)
-				SELECT id, grant_id, instance_id, phase, created_at, lease_until, hard_deadline,
-					entries_total, logical_bytes_total, compressed_bytes, stream_sha256,
-					failure_code, completed_at
-				FROM session_transfer_attempts_legacy
-			`);
-			sqlite.exec("DROP TABLE session_transfer_attempts_legacy");
+			rebuildTable(sqlite, schema.sessionTransferAttempts);
 		},
 	},
 	{
@@ -627,23 +536,25 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 		tableNames: ["process_question_requests"],
 		legacyIndexNames: ["idx_question_requests_turn"],
 		matches: (sqlite) =>
-			normalizeCreateTableSql(existingTableSql(sqlite, "process_question_requests") ?? "") ===
-			normalizeCreateTableSql(PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL),
-		apply(sqlite) {
-			sqlite.exec(
-				"ALTER TABLE process_question_requests RENAME TO process_question_requests_before_20260727",
+			normalizeSchemaSql(existingTableSql(sqlite, "process_question_requests") ?? "") ===
+			normalizeSchemaSql(PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL),
+		validateSource(sqlite, sqlitePath) {
+			// Development databases can have a subset of these indexes.
+			const allowed = new Map(definitionFor(schema.processQuestionRequests).indexes);
+			allowed.set(
+				"idx_question_requests_turn",
+				"CREATE INDEX idx_question_requests_turn ON process_question_requests(turn_record_id)",
 			);
-			sqlite.exec(createTableSql(schema.processQuestionRequests));
-			sqlite.exec(`INSERT INTO process_question_requests
-				(id, instance_id, turn_record_id, tool_call_id, questions_json, status,
-				 answers_json, asked_at, answered_at, answered_by_json, cancelled_at)
-			SELECT id, instance_id, turn_record_id, tool_call_id, questions_json, status,
-				answers_json, asked_at, answered_at, answered_by_json, cancelled_at
-			FROM process_question_requests_before_20260727`);
-			sqlite.exec("DROP TABLE process_question_requests_before_20260727");
-			for (const statement of generateCreateIndexDDL(schema.processQuestionRequests)) {
-				sqlite.exec(statement);
-			}
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"process_question_requests",
+				PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL,
+				[...allowed].filter(([name]) => hasIndex(sqlite, name)).map(([, sql]) => sql),
+			);
+		},
+		apply(sqlite) {
+			rebuildTable(sqlite, schema.processQuestionRequests);
 		},
 	},
 	addTablesMigration(
@@ -663,6 +574,24 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 			!tableHasColumn(sqlite, "skill_catalog_entries", "available") ||
 			tableHasColumn(sqlite, "skill_catalog_entries", "skill_markdown") ||
 			existingTableSql(sqlite, "skill_invocations") === null,
+		validateSource(sqlite, sqlitePath) {
+			if (!tableHasColumn(sqlite, "skill_catalog_entries", "skill_markdown")) return;
+			const { sql, indexes } = definitionFor(schema.skillCatalogEntries);
+			const available = "available integer NOT NULL DEFAULT true";
+			const legacy = "skill_markdown text NOT NULL DEFAULT ''";
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"skill_catalog_entries",
+				sql.replace(
+					available,
+					tableHasColumn(sqlite, "skill_catalog_entries", "available")
+						? `${available}, ${legacy}`
+						: legacy,
+				),
+				[...indexes.values()],
+			);
+		},
 		apply(sqlite) {
 			if (!tableHasColumn(sqlite, "skills", "registration_kind")) {
 				sqlite.exec(
@@ -746,27 +675,45 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 		matches: (sqlite) =>
 			!tableHasColumn(sqlite, "process_instances", "launch_intent_json") ||
 			existingTableSql(sqlite, "process_launch_intents") !== null,
+		validateSource(sqlite, sqlitePath) {
+			if (!existingTableSql(sqlite, "process_launch_intents")) return;
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"process_launch_intents",
+				`CREATE TABLE process_launch_intents (
+					instance_id text PRIMARY KEY NOT NULL REFERENCES process_instances(id) ON DELETE CASCADE,
+					launcher_id text NOT NULL,
+					launcher_input_json text NOT NULL,
+					selected_skill_ids_json text NOT NULL
+				)`,
+				[],
+			);
+		},
 		apply(sqlite) {
 			if (!tableHasColumn(sqlite, "process_instances", "launch_intent_json")) {
 				sqlite.exec("ALTER TABLE process_instances ADD COLUMN launch_intent_json text");
 			}
-			if (existingTableSql(sqlite, "process_launch_intents") !== null) {
-				sqlite.exec(`
-					UPDATE process_instances
-					SET launch_intent_json = (
-						SELECT json_object(
-							'launcherId', launcher_id,
-							'launcherInput', json(launcher_input_json),
-							'selectedSkillIds', json(selected_skill_ids_json)
-						)
-						FROM process_launch_intents
-						WHERE instance_id = process_instances.id
-					)
-					WHERE launch_intent_json IS NULL
-						AND id IN (SELECT instance_id FROM process_launch_intents);
-					DROP TABLE process_launch_intents;
-				`);
-			}
+			if (!existingTableSql(sqlite, "process_launch_intents")) return;
+			const { changes } = sqlite
+				.prepare(`
+				UPDATE process_instances SET launch_intent_json = intent
+				FROM (
+					SELECT instance_id, json_object(
+						'launcherId', launcher_id,
+						'launcherInput', json(launcher_input_json),
+						'selectedSkillIds', json(selected_skill_ids_json)
+					) AS intent FROM process_launch_intents
+				)
+				WHERE id = instance_id AND (launch_intent_json IS NULL OR json(launch_intent_json) = intent)
+			`)
+				.run();
+			const total = sqlite.prepare("SELECT count(*) AS n FROM process_launch_intents").get();
+			if (changes !== total?.n)
+				throw new Error(
+					"Conflicting or orphaned launch intents require operator review before migration.",
+				);
+			sqlite.exec("DROP TABLE process_launch_intents");
 		},
 	},
 	{
@@ -789,18 +736,19 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 		id: "20260724_remove_provider_credential_schema_version",
 		tableNames: ["provider_credentials"],
 		matches: (sqlite) =>
-			normalizeCreateTableSql(existingTableSql(sqlite, "provider_credentials") ?? "") ===
-			normalizeCreateTableSql(PROVIDER_CREDENTIALS_WITH_SCHEMA_VERSION_SQL),
-		apply(sqlite) {
-			sqlite.exec(
-				"ALTER TABLE provider_credentials RENAME TO provider_credentials_before_20260724",
+			normalizeSchemaSql(existingTableSql(sqlite, "provider_credentials") ?? "") ===
+			normalizeSchemaSql(PROVIDER_CREDENTIALS_WITH_SCHEMA_VERSION_SQL),
+		validateSource(sqlite, sqlitePath) {
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"provider_credentials",
+				PROVIDER_CREDENTIALS_WITH_SCHEMA_VERSION_SQL,
+				[],
 			);
-			sqlite.exec(createTableSql(schema.providerCredentials));
-			sqlite.exec(`INSERT INTO provider_credentials
-				(provider_id, revision, encrypted_payload, created_at, updated_at)
-			SELECT provider_id, revision, encrypted_payload, created_at, updated_at
-			FROM provider_credentials_before_20260724`);
-			sqlite.exec("DROP TABLE provider_credentials_before_20260724");
+		},
+		apply(sqlite) {
+			rebuildTable(sqlite, schema.providerCredentials);
 		},
 	},
 	{
@@ -838,8 +786,8 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 		validateSource(sqlite, sqlitePath) {
 			// Earlier migrations restore model provenance and launch-intent columns first.
 			// Validate the complete source before rebuilding either table loses its DDL.
-			const legacyProcessSql = createTableSql(schema.processInstances)
-				.replace("(\n", "(\ncurrent_server_turn_record_id text,\n")
+			const legacyProcessSql = definitionFor(schema.processInstances)
+				.sql.replace("(\n", "(\ncurrent_server_turn_record_id text,\n")
 				.replace(
 					/\n\)$/,
 					`,
@@ -847,7 +795,7 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 				CONSTRAINT fk_process_instances_server_turn FOREIGN KEY (id, current_server_turn_record_id) REFERENCES turn_records(instance_id, id)
 				)`,
 				);
-			const legacyTurnSql = createTableSql(schema.turnRecords).replace(
+			const legacyTurnSql = definitionFor(schema.turnRecords).sql.replace(
 				"in ('llm', 'human', 'external', 'automatic')",
 				"in ('llm', 'human', 'external', 'automatic', 'server_automatic')",
 			);
@@ -855,13 +803,13 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 				[schema.processInstances, legacyProcessSql],
 				[schema.turnRecords, legacyTurnSql],
 			] as const) {
-				assertMigrationSource(
-					sqlite,
-					sqlitePath,
-					getTableName(table),
-					expectedSql,
-					generateCreateIndexDDL(table),
-				);
+				const indexes = new Map(definitionFor(table).indexes);
+				// The separate 20261005 history migration runs after this rebuild.
+				if (table === schema.turnRecords && !hasIndex(sqlite, "idx_turn_records_page"))
+					indexes.delete("idx_turn_records_page");
+				assertMigrationSource(sqlite, sqlitePath, getTableName(table), expectedSql, [
+					...indexes.values(),
+				]);
 			}
 		},
 		apply(sqlite) {
@@ -903,62 +851,14 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 					started_at, coalesce(ended_at, ?)
 				FROM turn_records WHERE turn_type = 'server_automatic'`)
 				.run(endedAt, endedAt);
-			const stagedProcesses = "staged_process_instances_20260821";
-			const stagedTurns = "staged_turn_records_20260821";
-			sqlite.exec(`
-				CREATE TEMP TABLE ${stagedProcesses} AS
-				SELECT id, process_id, selected_turn_id, lifecycle_status, current_worker_start_id,
-					plan_revision, title, external_id, external_url, metadata, default_model_profile_id,
-					turn_configs_json, selected_turn_model_profile_id, params_json, state_json,
-					created_at, updated_at, closed_at, initial_default_model_profile_id,
-					selected_turn_model_source, selected_turn_model_kind, launch_intent_json
-				FROM process_instances;
-
-				CREATE TEMP TABLE ${stagedTurns} AS
-				SELECT id, instance_id, turn_id,
-					CASE turn_type WHEN 'server_automatic' THEN 'automatic' ELSE turn_type END AS turn_type,
-					status, attempt_number, parent_turn_record_id,
-					CASE turn_type
-						WHEN 'server_automatic' THEN 'tsr_migrated_20260821_' || id
-						ELSE turn_start_record_id
-					END AS turn_start_record_id,
-					CASE turn_type
-						WHEN 'server_automatic' THEN 'wkr_migrated_20260821_' || id
-						ELSE accepted_worker_lease_id
-					END AS accepted_worker_lease_id,
-					path_type, fork_pi_entry_id, result_pi_entry_id,
-					model_profile_id, turn_result_markdown, error_summary, error_class, started_at,
-					ended_at, model_selection_kind, model_selection_source
-				FROM turn_records;
-
-				DROP TABLE turn_records;
-				DROP TABLE process_instances;
-			`);
-			sqlite.exec(createTableSql(schema.processInstances));
-			sqlite.exec(createTableSql(schema.turnRecords));
-			sqlite.exec(`
-				INSERT INTO process_instances (
-					id, process_id, selected_turn_id, lifecycle_status, current_worker_start_id,
-					plan_revision, title, external_id, external_url, metadata, default_model_profile_id,
-					turn_configs_json, selected_turn_model_profile_id, params_json, state_json,
-					created_at, updated_at, closed_at, initial_default_model_profile_id,
-					selected_turn_model_source, selected_turn_model_kind, launch_intent_json
-				)
-				SELECT * FROM ${stagedProcesses};
-
-				INSERT INTO turn_records (
-					id, instance_id, turn_id, turn_type, status, attempt_number, parent_turn_record_id,
-					turn_start_record_id, accepted_worker_lease_id, path_type, fork_pi_entry_id,
-					result_pi_entry_id, model_profile_id, turn_result_markdown, error_summary,
-					error_class, started_at, ended_at, model_selection_kind, model_selection_source
-				)
-				SELECT * FROM ${stagedTurns};
-				DROP TABLE ${stagedProcesses};
-				DROP TABLE ${stagedTurns};
-			`);
-			for (const table of [schema.processInstances, schema.turnRecords]) {
-				for (const statement of generateCreateIndexDDL(table)) sqlite.exec(statement);
-			}
+			rebuildTable(sqlite, schema.processInstances);
+			rebuildTable(sqlite, schema.turnRecords, (staged) => {
+				sqlite.exec(`UPDATE ${staged} SET
+					turn_type = 'automatic',
+					turn_start_record_id = 'tsr_migrated_20260821_' || id,
+					accepted_worker_lease_id = 'wkr_migrated_20260821_' || id
+					WHERE turn_type = 'server_automatic'`);
+			});
 		},
 	},
 	{
@@ -966,19 +866,23 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 		tableNames: [],
 		legacyIndexNames: [...HISTORY_INDEXES, "idx_leaf_outcomes_anchored"],
 		matches(sqlite) {
-			const indexes = existingSchemaObjects(sqlite, "index");
 			return (
 				hasExistingSchema(sqlite) &&
-				(indexes.has("idx_leaf_outcomes_anchored") ||
-					HISTORY_INDEXES.some((name) => !indexes.has(name)))
+				(hasIndex(sqlite, "idx_leaf_outcomes_anchored") ||
+					HISTORY_INDEXES.some((name) => !hasIndex(sqlite, name)))
+			);
+		},
+		validateSource(sqlite, sqlitePath) {
+			assertIndexIfPresent(
+				sqlite,
+				sqlitePath,
+				"idx_leaf_outcomes_anchored",
+				"CREATE INDEX idx_leaf_outcomes_anchored ON process_leaf_outcome_snapshots(instance_id, anchored_at)",
 			);
 		},
 		apply(sqlite) {
-			sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_turn_records_page ON turn_records(instance_id, started_at, id);
-CREATE INDEX IF NOT EXISTS idx_turn_annotations_created ON turn_annotations(instance_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_worker_leases_started ON worker_leases(instance_id, started_at);
-CREATE INDEX IF NOT EXISTS idx_worker_leases_exited ON worker_leases(instance_id, exited_at);
-DROP INDEX IF EXISTS idx_leaf_outcomes_anchored;`);
+			for (const name of HISTORY_INDEXES) createIndex(sqlite, name);
+			sqlite.exec("DROP INDEX IF EXISTS idx_leaf_outcomes_anchored");
 		},
 	},
 	{
@@ -1019,7 +923,73 @@ DROP INDEX IF EXISTS idx_leaf_outcomes_anchored;`);
 			sqlite.exec("DROP TABLE IF EXISTS process_title_jobs");
 		},
 	},
+	{
+		id: "20270102_unique_launch_idempotency_key",
+		tableNames: [],
+		legacyIndexNames: [LAUNCH_KEY_INDEX],
+		matches: (sqlite) =>
+			existingTableSql(sqlite, "launch_runs") !== null &&
+			!hasIndex(sqlite, LAUNCH_KEY_INDEX) &&
+			!hasIndex(sqlite, LEGACY_LAUNCH_KEY_INDEX),
+		validateSource(sqlite, sqlitePath, backupPath) {
+			const duplicate = sqlite
+				.prepare(`SELECT 1 FROM launch_runs
+					WHERE idempotency_key IS NOT NULL
+					GROUP BY idempotency_key HAVING COUNT(*) > 1 LIMIT 1`)
+				.get();
+			if (duplicate)
+				throw new Error(
+					`Duplicate launch idempotency keys at ${sqlitePath}. The backup is at ${backupPath}. ` +
+						"Review the affected launch_runs with the server stopped before retrying. No keys were changed.",
+				);
+		},
+		apply(sqlite) {
+			createIndex(sqlite, LAUNCH_KEY_INDEX);
+		},
+	},
+	{
+		// The original 20260826 operator SQL used an inline UNIQUE constraint
+		// plus a redundant index. Only this exact variant needs a table rebuild.
+		id: "20270102_normalize_operator_launch_idempotency_key",
+		tableNames: ["launch_runs"],
+		legacyIndexNames: [LEGACY_LAUNCH_KEY_INDEX],
+		matches: (sqlite) =>
+			hasIndex(sqlite, LEGACY_LAUNCH_KEY_INDEX) && !hasIndex(sqlite, LAUNCH_KEY_INDEX),
+		validateSource(sqlite, sqlitePath) {
+			const { sql, indexes } = definitionFor(schema.launchRuns);
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"launch_runs",
+				sql.replace("idempotency_key text,", "idempotency_key text UNIQUE,"),
+				[...indexes].map(([name, statement]) =>
+					name === LAUNCH_KEY_INDEX
+						? "CREATE INDEX idx_launch_runs_idempotency_key ON launch_runs(idempotency_key)"
+						: statement,
+				),
+			);
+		},
+		apply(sqlite) {
+			rebuildTable(sqlite, schema.launchRuns);
+		},
+	},
 ];
+
+function inSchemaTransaction(sqlite: DatabaseSync, sqlitePath: string, apply: () => void) {
+	sqlite.exec("BEGIN");
+	try {
+		apply();
+		assertBaselineSchema(sqlite, sqlitePath);
+		const violations = sqlite.prepare("PRAGMA foreign_key_check").all();
+		if (violations.length > 0) {
+			throw new Error(`SQLite migration produced ${violations.length} foreign-key violation(s)`);
+		}
+		sqlite.exec("COMMIT");
+	} catch (error) {
+		sqlite.exec("ROLLBACK");
+		throw error;
+	}
+}
 
 /** @internal */
 export function applyKnownMigrations(
@@ -1038,22 +1008,12 @@ export function applyKnownMigrations(
 	const backupPath = backupSqlite(sqlite, sqlitePath);
 	sqlite.exec("PRAGMA foreign_keys = OFF");
 	try {
-		sqlite.exec("BEGIN");
-		try {
+		inSchemaTransaction(sqlite, sqlitePath, () => {
 			for (const migration of migrations) {
-				migration.validateSource?.(sqlite, sqlitePath);
+				migration.validateSource?.(sqlite, sqlitePath, backupPath);
 				migration.apply(sqlite);
 			}
-			assertBaselineSchema(sqlite, sqlitePath);
-			const violations = sqlite.prepare("PRAGMA foreign_key_check").all();
-			if (violations.length > 0) {
-				throw new Error(`SQLite migration produced ${violations.length} foreign-key violation(s)`);
-			}
-			sqlite.exec("COMMIT");
-		} catch (error) {
-			sqlite.exec("ROLLBACK");
-			throw error;
-		}
+		});
 	} finally {
 		sqlite.exec("PRAGMA foreign_keys = ON");
 	}
@@ -1063,8 +1023,9 @@ export function applyKnownMigrations(
 /** @internal */
 export function initializeSchema(sqlite: DatabaseSync, opts: InitializeSchemaOptions = {}) {
 	const sqlitePath = opts.sqlitePath ?? ":memory:";
-	for (const table of ALL_TABLES) {
-		createTableWithIndexes(sqlite, table);
-		assertCompatibleTableSchema(sqlite, table, sqlitePath);
-	}
+	if (hasExistingSchema(sqlite)) return assertBaselineSchema(sqlite, sqlitePath);
+	inSchemaTransaction(sqlite, sqlitePath, () => {
+		for (const { sql } of baseline.tables.values()) sqlite.exec(sql);
+		for (const sql of baseline.indexes.values()) sqlite.exec(sql);
+	});
 }

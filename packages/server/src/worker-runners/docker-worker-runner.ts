@@ -15,7 +15,7 @@ import {
 	createHelperProcessStateExporter,
 	exportHelperEnvironment,
 } from "./helper-process-state-exporter.js";
-import { UnitExitNotifier } from "./runner-utils.js";
+import { createWorkerUnitTracker } from "./runner-utils.js";
 import type {
 	IsolatedStartWorkerInput,
 	ProcessStateExporter,
@@ -195,8 +195,8 @@ export function createDockerWorkerRunner(options: DockerWorkerRunnerOptions): {
 		deleteProcessResources: releaseManagedStorage,
 	};
 
-	const exitNotifier = new UnitExitNotifier();
-	const watched = new Set<string>();
+	const track = createWorkerUnitTracker();
+
 	const stopPromises = new Map<string, Promise<void>>();
 
 	function stopAndRemove(ref: WorkerUnitRef, opts: StopWorkerOptions): Promise<void> {
@@ -232,16 +232,17 @@ export function createDockerWorkerRunner(options: DockerWorkerRunnerOptions): {
 		}
 	}
 
-	function watchForExit(unitId: string): void {
-		if (watched.has(unitId)) return;
-		watched.add(unitId);
-		engine
-			.waitContainer(unitId)
-			.then((exit) => exitNotifier.fireExit(unitId, mapExit(exit)))
-			.catch(() =>
-				exitNotifier.fireExit(unitId, { exitCode: null, signal: null, reason: "wait_failed" }),
-			)
-			.finally(() => watched.delete(unitId));
+	function watchForExit(ref: WorkerUnitRef) {
+		return track(
+			ref,
+			(complete) => {
+				void engine
+					.waitContainer(ref.unitId)
+					.then((exit) => complete(mapExit(exit)))
+					.catch(() => complete({ exitCode: null, signal: null, reason: "wait_failed" }));
+			},
+			"stop-before-replacement",
+		);
 	}
 
 	const runner: WorkerRunner<IsolatedStartWorkerInput> = {
@@ -288,10 +289,7 @@ export function createDockerWorkerRunner(options: DockerWorkerRunnerOptions): {
 				workerId: input.workerId,
 				unitId: id,
 			};
-			watchForExit(id);
-			return exitNotifier.wrapUnit(ref, ref.unitId, {
-				replacementHandoff: "stop-before-replacement",
-			});
+			return watchForExit(ref);
 		},
 		async stop(ref: WorkerUnitRef, opts: StopWorkerOptions) {
 			await stopAndRemove(ref, opts);
@@ -335,10 +333,7 @@ export function createDockerWorkerRunner(options: DockerWorkerRunnerOptions): {
 				workerId: descriptor.workerId,
 				unitId: descriptor.unitId,
 			};
-			watchForExit(descriptor.unitId);
-			return exitNotifier.wrapUnit(ref, ref.unitId, {
-				replacementHandoff: "stop-before-replacement",
-			});
+			return watchForExit(ref);
 		},
 	};
 

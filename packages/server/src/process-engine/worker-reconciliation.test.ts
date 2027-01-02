@@ -92,7 +92,7 @@ describe("worker reconciliation after commit", () => {
 
 	it("keeps the replacement worker when a failure listener retries immediately", async () => {
 		const { deps, id, engine, supervisor, extensionHost } = setup();
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			instanceId: id,
 			turnId: "automatic_turn",
 			turnType: "automatic",
@@ -114,7 +114,7 @@ describe("worker reconciliation after commit", () => {
 
 	it("preempts a graceful stop and waits for it to finish before restarting on retry", async () => {
 		const { deps, id, engine, supervisor } = setup();
-		const turn = deps.turnRecords.create({
+		const turn = deps.seedAcceptedTurn({
 			instanceId: id,
 			turnId: "automatic_turn",
 			turnType: "automatic",

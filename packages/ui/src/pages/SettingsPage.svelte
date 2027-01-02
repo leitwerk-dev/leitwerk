@@ -175,14 +175,16 @@ async function loadScopes(discover = false) {
 		const result = await fetchSettingsScopes(discover);
 		if (token === scopesLoadId) {
 			scopes = result;
-			refreshVersion++;
 			if (discover) await load(selected, true);
 		}
 	} catch (caught) {
 		if (token === scopesLoadId)
 			sourceError = caught instanceof Error ? caught.message : "Could not refresh settings sources";
 	} finally {
-		if (token === scopesLoadId) refreshing = false;
+		if (token === scopesLoadId) {
+			refreshing = false;
+			refreshVersion++;
+		}
 	}
 }
 onMount(() => {

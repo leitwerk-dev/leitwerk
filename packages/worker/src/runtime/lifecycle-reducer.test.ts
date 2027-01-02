@@ -72,16 +72,19 @@ function readySnapshotState(): WorkerRuntimeStateMachine {
 	};
 }
 
-function outcomeResult() {
+function outcomeResult(turnRecordId = "record_1") {
 	return {
-		kind: "outcome" as const,
-		turnId: "turn_definition",
-		outcome: "done",
-		params: {},
-		meta: {
-			turnRecordId: "record_1",
-			turnType: "llm" as const,
-			pathType: "primary" as const,
+		terminal: {
+			kind: "protocol" as const,
+			type: "worker.turn_outcome" as const,
+			payload: {
+				turnRecordId,
+				turnId: "turn_definition",
+				outcome: "done",
+				params: {},
+				turnType: "llm" as const,
+				pathType: "primary" as const,
+			},
 		},
 		appliedTargetedInputs: [],
 	};
@@ -322,6 +325,43 @@ describe("worker runtime reducer", () => {
 		expect(protocolTypes(acknowledged.outputs)).toContain("worker.state");
 	});
 
+	it("ignores stale commands and reports an invalid result from the current command", () => {
+		const state = activeLlmState();
+		const result = outcomeResult("old_record");
+		expect(
+			reduceWorkerRuntime(state, { kind: "turn_completed", turnRecordId: "old_record", result }),
+		).toEqual({ state, outputs: [] });
+		const defect = { kind: "turn_completed", turnRecordId: "record_1", result } as const;
+		const failed = reduceWorkerRuntime(state, defect);
+		expect(protocolTypes(failed.outputs)).toContain("worker.lifecycle_parked");
+		expect(outputsOfKind(failed.outputs, "upload_snapshot")).toHaveLength(0);
+		const stopped = reduceWorkerRuntime(state, {
+			kind: "stop_requested",
+			reason: "operator",
+			exitAfterCleanup: true,
+		});
+		const drained = reduceWorkerRuntime(stopped.state, defect);
+		expect(protocolTypes(drained.outputs)).toContain("worker.cleanup_started");
+	});
+
+	it.each([
+		{ turnId: "other_turn" },
+		{ turnType: "automatic" as const },
+	])("parks without publishing a result with an incorrect accepted identity %j", (mismatch) => {
+		const { terminal } = outcomeResult();
+		const failed = reduceWorkerRuntime(activeLlmState(), {
+			kind: "turn_completed",
+			turnRecordId: "record_1",
+			result: {
+				terminal: { ...terminal, payload: { ...terminal.payload, ...mismatch } },
+				appliedTargetedInputs: [],
+			},
+		});
+		expect(protocolTypes(failed.outputs)).toContain("worker.lifecycle_parked");
+		expect(protocolTypes(failed.outputs)).not.toContain("worker.turn_outcome");
+		expect(outputsOfKind(failed.outputs, "upload_snapshot")).toHaveLength(0);
+	});
+
 	it("retains the accepted turn and branch when its mandatory snapshot fails", () => {
 		const result = outcomeResult();
 		const completed = reduceWorkerRuntime(activeLlmState(), {
@@ -329,7 +369,10 @@ describe("worker runtime reducer", () => {
 			turnRecordId: "record_1",
 			result: {
 				...result,
-				meta: { ...result.meta, forkPiEntryId: "fork", resultPiEntryId: "leaf" },
+				terminal: {
+					...result.terminal,
+					payload: { ...result.terminal.payload, forkPiEntryId: "fork", resultPiEntryId: "leaf" },
+				},
 			},
 		});
 		const failed = reduceWorkerRuntime(completed.state, {

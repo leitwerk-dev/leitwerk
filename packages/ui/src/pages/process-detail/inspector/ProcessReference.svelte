@@ -5,7 +5,7 @@ import ChronicleUsageStats from "../../../chronicle/components/ChronicleUsageSta
 import ConversationTreeDiagram from "../../../components/ConversationTreeDiagram.svelte";
 import ExternalLink from "../../../components/ExternalLink.svelte";
 import ProcessSettings from "../../../components/ProcessSettings.svelte";
-import type { ProcessDetailData } from "../../../lib/api.js";
+import { fetchProcessContextMap, type ProcessDetailData } from "../../../lib/api.js";
 import { formatLocalDateTime24Hour } from "../../../lib/format.js";
 import { buildInspectorPath, type InspectorTarget } from "../../../lib/router-logic.js";
 import ProcessFlowDiagram from "../../ProcessFlowDiagram.svelte";
@@ -69,12 +69,64 @@ const source = $derived(
 );
 let contextView = $state<"map" | "list">("map");
 let contextList = $state<HTMLUListElement>();
+let fullTree = $state.raw<{ instanceId: string; tree: ProcessDetailData["instanceTree"] } | null>(
+	null,
+);
+let mapError = $state<string | null>(null);
+let mapAttempt = $state(0);
+const instanceId = $derived(detail.process.id);
+const pageTree = $derived(detail.instanceTree);
+const planRevision = $derived(detail.process.planRevision);
+const sessionSignature = $derived(detail.session.signature);
+// The compact tree is bounded to the current page. Title changes and streamed
+// text leave it unchanged, while an accepted turn can precede a session upload.
+const mapRevision = $derived(
+	target.scope === "process" && target.section === "context-map" && pageTree.partial
+		? JSON.stringify([instanceId, planRevision, sessionSignature, pageTree])
+		: null,
+);
+$effect(() => {
+	if (!mapRevision) {
+		fullTree = null;
+		return;
+	}
+	mapAttempt;
+	mapError = null;
+	const owner = instanceId;
+	let cancelled = false;
+	void fetchProcessContextMap(owner).then(
+		(result) => {
+			if (!cancelled) fullTree = { instanceId: owner, tree: result };
+		},
+		(error) => {
+			if (!cancelled)
+				mapError = error instanceof Error ? error.message : "Couldn't load the context map";
+		},
+	);
+	return () => {
+		cancelled = true;
+	};
+});
+const tree = $derived(
+	!pageTree.partial ? pageTree : fullTree?.instanceId === instanceId ? fullTree.tree : null,
+);
+const contextLabels = $derived(new Map(tree?.nodes.map((node) => [node.id, node.label])));
+const suppliedProducts = $derived.by(() => {
+	const products = new Map<string, ProcessDetailData["instanceTree"]["edges"]>();
+	for (const edge of tree?.edges ?? []) {
+		if (!edge.targetNodeId || !edge.productLabels.length) continue;
+		const links = products.get(edge.targetNodeId) ?? [];
+		links.push(edge);
+		products.set(edge.targetNodeId, links);
+	}
+	return products;
+});
 $effect(() => {
 	const selected = target;
 	if (
 		selected.scope === "process" &&
 		selected.section === "context-map" &&
-		detail.instanceTree.nodes.length
+		(!tree || tree.nodes.length)
 	)
 		return;
 	let cancelled = false;
@@ -88,10 +140,10 @@ $effect(() => {
 $effect(() => {
 	const list = contextList;
 	const selected = target.scope === "process" ? target.turnRecordId : undefined;
-	if (!list || !selected) return;
+	if (!list) return;
 	let cancelled = false;
 	void tick().then(() => {
-		if (cancelled || onReady?.()) return;
+		if (cancelled || onReady?.() || !selected) return;
 		const item = list.querySelector<HTMLElement>(".selected");
 		if (item) list.scrollTop = item.offsetTop - (list.clientHeight - item.clientHeight) / 2;
 	});
@@ -166,12 +218,29 @@ function selectExecution(turnRecordId: string) {
     <section class="context-map-section">
       <div class="context-heading"><h2>Context map</h2><div class="context-views" role="group" aria-label="Context map view"><button class="ui-button" aria-pressed={contextView === "map"} onclick={() => contextView = "map"}>Map</button><button class="ui-button" aria-pressed={contextView === "list"} onclick={() => contextView = "list"}>List</button></div></div>
       <details class="map-description" data-disclosure-key="context-map-description"><summary>About this map</summary><p class="note">Conversation inheritance and explicitly supplied products. Unconnected executions can have unknown context; they are not assumed to be fresh.</p></details>
-      {#if target.turnRecordId && !detail.instanceTree.nodes.some(node => node.id === target.turnRecordId)}<p class="notice" role="status">The selected execution is unavailable in this process.</p>{/if}
-      {#if !detail.instanceTree.nodes.length}<p class="note">No execution context has been recorded yet.</p>
-      {:else if contextView === "map"}<ConversationTreeDiagram tree={detail.instanceTree} selectedTurnRecordId={target.turnRecordId} onSelectExecution={selectExecution} {onReady} />
-      {:else}
-        <h3>Context ancestry list · {detail.instanceTree.nodes.length} executions</h3>
-        <ul class="context-list" bind:this={contextList} aria-label="Context ancestry list" tabindex="0">{#each detail.instanceTree.nodes as execution (execution.id)}<li class:selected={target.turnRecordId === execution.id}><button class="text-link" onclick={() => selectExecution(execution.id)}>{execution.label} · {execution.resultState}</button><p class="note">{execution.origin?.summary ?? "Context origin not recorded"}</p>{#each detail.instanceTree.edges.filter(edge => edge.targetNodeId === execution.id && edge.productLabels.length) as edge (edge.id)}<p class="note">Supplied {edge.productLabels.join(", ")} from <button class="text-link" onclick={() => selectExecution(edge.sourceNodeId)}>{detail.instanceTree.nodes.find(node => node.id === edge.sourceNodeId)?.label ?? edge.sourceNodeId}</button></p>{/each}</li>{/each}</ul>
+      {#if mapRevision && mapError}
+        <p class="notice" role="status">{mapError}{tree ? " Showing the last loaded context map." : ""}</p><button class="ui-button" onclick={() => mapAttempt++}>Retry</button>
+      {/if}
+      {#if tree}
+        {#if target.turnRecordId && !contextLabels.has(target.turnRecordId)}<p class="notice" role="status">The selected execution is unavailable in this process.</p>{/if}
+        {#if !tree.nodes.length}<p class="note">No execution context has been recorded yet.</p>
+        {:else if contextView === "map"}<ConversationTreeDiagram {tree} selectedTurnRecordId={target.turnRecordId} onSelectExecution={selectExecution} {onReady} />
+        {:else}
+          <h3>Context ancestry list · {tree.nodes.length} executions</h3>
+          <ul class="context-list" bind:this={contextList} aria-label="Context ancestry list" tabindex="0">
+            {#each tree.nodes as execution (execution.id)}
+              <li class:selected={target.turnRecordId === execution.id}>
+                <button class="text-link" onclick={() => selectExecution(execution.id)}>{execution.label} · {execution.resultState}</button>
+                <p class="note">{execution.origin?.summary ?? "Context origin not recorded"}</p>
+                {#each suppliedProducts.get(execution.id) ?? [] as edge (edge.id)}
+                  <p class="note">Supplied {edge.productLabels.join(", ")} from <button class="text-link" onclick={() => selectExecution(edge.sourceNodeId)}>{contextLabels.get(edge.sourceNodeId) ?? edge.sourceNodeId}</button></p>
+                {/each}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {:else if !mapError}
+        <p class="note" role="status">Loading context map…</p>
       {/if}
     </section>
   {/if}

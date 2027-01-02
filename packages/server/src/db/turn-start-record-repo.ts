@@ -98,6 +98,24 @@ export function createTurnStartRecordRepo(db: LeitwerkDb) {
 				);
 		},
 		/** @internal */
+		listStartup(instanceId: string): TurnStartRecord[] {
+			const starts = s.turnStartRecords;
+			const first = db
+				.select({ createdAt: starts.createdAt })
+				.from(starts)
+				.where(
+					and(
+						eq(starts.instanceId, instanceId),
+						sql`json_extract(${starts.stateJson}, '$.kind') = 'accepted'`,
+					),
+				)
+				.orderBy(starts.createdAt)
+				.limit(1)
+				.get();
+			// Include timestamp ties so startup evidence applies its usual stable ID order.
+			return this.listByInstance(instanceId, { until: first?.createdAt });
+		},
+		/** @internal */
 		listByInstance(instanceId: string, window?: HistoryWindow): TurnStartRecord[] {
 			return db
 				.select()

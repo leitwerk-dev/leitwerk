@@ -156,12 +156,13 @@ describe("buildProcessAttentionToast", () => {
 			lifecycleStatus: "error",
 			title: "PROJ-999",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_failed",
 			instanceId: process.id,
 			turnId: "generate_plan",
 			turnType: "llm",
 			status: "failed",
+			current: true,
 			pathType: "primary",
 		});
 		const failedProcess = deps.processes.getById(process.id);
@@ -289,7 +290,7 @@ describe("server-owned process attention", () => {
 			selectedTurnId: "generate_plan",
 			lifecycleStatus: "active",
 		});
-		const { id: turnRecordId } = deps.turnRecords.create({
+		const { id: turnRecordId } = deps.seedAcceptedTurn({
 			instanceId,
 			turnId: "generate_plan",
 			status: "running",
@@ -350,7 +351,7 @@ describe("server-owned process attention", () => {
 			selectedTurnId: "generate_plan",
 			lifecycleStatus: "active",
 		}).id;
-		const turn = deps.turnRecords.create({
+		const turn = deps.seedAcceptedTurn({
 			instanceId,
 			turnId: "generate_plan",
 			status: "running",

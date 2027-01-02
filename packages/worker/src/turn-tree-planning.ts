@@ -1,5 +1,4 @@
 import {
-	CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY,
 	type PreparedTurnStart,
 	type ProcessInstance,
 	type ProcessProductRefs,
@@ -7,10 +6,9 @@ import {
 	type ProcessTurnRecordPathType,
 	type ProcessTurnStartSelection,
 	type ProcessTurnStartTarget,
-	readNonBlankString as readNonEmptyString,
-	readTurnContinuationMetadata,
 	resolveProcessTurnStartSelection,
 	resolveProcessTurnStartTarget,
+	type TurnStartContinuation,
 } from "@leitwerk-dev/domain";
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
 import {
@@ -215,102 +213,36 @@ export async function prepareContinuationUserPrompt(input: {
 	return normalizedPrompt;
 }
 
-/** @internal */
-export function resolveTurnContinuationState(input: {
-	process: Pick<ProcessInstance, "selectedTurnId" | "metadata">;
-	turnId: string;
-	state: unknown;
-}): {
-	continueFromPiEntryId: string;
-	continuePrompt: string;
-	savedPrimaryLeafId: string | null;
-} | null {
-	if (input.process.selectedTurnId !== input.turnId) {
-		return null;
-	}
-	const continuation = readTurnContinuationMetadata(input.process.metadata);
-	if (!continuation) {
-		return null;
-	}
-	return {
-		continueFromPiEntryId: continuation.continueFromPiEntryId,
-		continuePrompt: continuation.continuePrompt,
-		savedPrimaryLeafId:
-			continuation.savedPrimaryLeafEntryId ??
-			readProcessSemanticEntryRefs(input.state)?.currentPrimaryPathLeaf?.entryId ??
-			null,
-	};
-}
+/** Inputs needed to position an accepted tree without retaining the bootstrap archive. @internal */
+export type TreePositionInput = Pick<
+	WorkerStartPayload,
+	"turnStart" | "resume" | "resumeLeafEntryId" | "retryForkPiEntryId"
+>;
 
-/** @internal */
-export function shouldPreservePersistedLeafForActiveTurnResume(input: {
-	processSnapshot: Pick<ProcessInstance, "selectedTurnId" | "currentExecution" | "metadata">;
-	payload: Pick<WorkerStartPayload, "resume" | "turnStart">;
-}): boolean {
-	const { payload, processSnapshot } = input;
-	return (
-		payload.resume &&
-		readNonEmptyString(processSnapshot.selectedTurnId) !== null &&
-		processSnapshot.currentExecution?.kind === "worker_start" &&
-		processSnapshot.currentExecution.id === payload.turnStart.id &&
-		payload.turnStart.state.kind === "accepted" &&
-		readNonEmptyString(payload.turnStart.state.turnRecordId) !== null &&
-		readNonEmptyString(processSnapshot.metadata?.[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY]) ===
-			null &&
-		readNonEmptyString(processSnapshot.metadata?.retryForkPiEntryId) === null
+function primaryLeafCandidates(process: ProcessInstance, payload: TreePositionInput) {
+	if (!payload.resume) return [];
+	const refs = parseProcessSemanticEntryRefsFromStateJson(process.stateJson);
+	return [refs.currentPrimaryPathLeaf?.entryId, payload.resumeLeafEntryId].filter(
+		(id): id is string => Boolean(id),
 	);
 }
 
-type ResumeLeafEntryCandidate = {
-	entryId: string;
-	source: "continue" | "retry" | "state" | "payload";
-};
-
-function resolveResumeLeafEntryCandidates(
-	processSnapshot: ProcessInstance,
-	payload: WorkerStartPayload,
-): ResumeLeafEntryCandidate[] {
-	const semanticEntryRefs = parseProcessSemanticEntryRefsFromStateJson(processSnapshot.stateJson);
-	const candidates: ResumeLeafEntryCandidate[] = [];
-	for (const [source, entryId] of [
-		[
-			"continue",
-			readNonEmptyString(processSnapshot.metadata?.[CONTINUE_FROM_PI_ENTRY_ID_METADATA_KEY]),
-		],
-		[
-			"retry",
-			typeof processSnapshot.metadata?.retryForkPiEntryId === "string"
-				? processSnapshot.metadata.retryForkPiEntryId
-				: null,
-		],
-		["state", payload.resume ? semanticEntryRefs.currentPrimaryPathLeaf?.entryId : null],
-		["payload", payload.resume ? payload.resumeLeafEntryId : null],
-	] as const) {
-		if (entryId && !candidates.some((candidate) => candidate.entryId === entryId)) {
-			candidates.push({ entryId, source });
-		}
+function recoveryFork(
+	payload: TreePositionInput,
+	entryExists: (entryId: string) => boolean,
+): string | null | undefined {
+	const { continuation, recoveryTurnRecordId } = payload.turnStart;
+	const fork = continuation?.continueFromPiEntryId ?? payload.retryForkPiEntryId;
+	if ((fork !== undefined) !== Boolean(recoveryTurnRecordId)) {
+		throw new Error("Recovery start does not identify its failed attempt and fork");
 	}
-
-	return candidates;
-}
-
-function requireResumeLeafEntry(
-	candidate: ResumeLeafEntryCandidate,
-	entryExists: boolean,
-): boolean {
-	if (entryExists) return true;
-	const subject =
-		candidate.source === "continue"
-			? "Continuation Pi entry"
-			: candidate.source === "retry"
-				? "Retry fork Pi entry"
-				: null;
-	if (subject) {
+	if (fork !== undefined && fork !== null && !entryExists(fork)) {
+		const source = continuation ? "Continuation" : "Retry fork";
 		throw new Error(
-			`${subject} '${candidate.entryId}' was requested but does not exist in the persisted instance tree`,
+			`${source} Pi entry '${fork}' was requested but does not exist in the persisted instance tree`,
 		);
 	}
-	return false;
+	return fork;
 }
 
 function resolvePlanningRootEntryId(
@@ -349,24 +281,24 @@ export async function prepareFreshLlmTurnStart(input: {
 		sessionCwd: input.sessionCwd,
 	});
 	const entries = new Map(snapshot.entries.map((entry) => [entry.id, entry]));
-	const continuation = input.payload.turnStart.continuation;
-	if (continuation) {
-		requireResumeLeafEntry(
-			{ entryId: continuation.continueFromPiEntryId, source: "continue" },
-			entries.has(continuation.continueFromPiEntryId),
-		);
+	const fork = recoveryFork(input.payload, (id) => entries.has(id));
+	if (fork !== undefined) {
+		const primary = input.payload.turnStart.continuation?.savedPrimaryLeafEntryId;
+		if (definition.branchType !== "primary" && primary && !entries.has(primary))
+			throw new Error(
+				"Saved primary leaf for Continue is missing from the persisted instance tree",
+			);
 		return {
 			pathType: definition.branchType,
 			contextMode: definition.context,
-			startTarget: { kind: "entry", entryId: continuation.continueFromPiEntryId },
-			forkPiEntryId: continuation.continueFromPiEntryId,
+			startTarget: fork === null ? { kind: "root" } : { kind: "entry", entryId: fork },
+			forkPiEntryId: fork,
 		};
 	}
 
-	const resume = resolveResumeLeafEntryCandidates(input.processSnapshot, input.payload).find(
-		(candidate) => requireResumeLeafEntry(candidate, entries.has(candidate.entryId)),
-	);
-	const currentLeafId = resume?.entryId ?? snapshot.currentLeafId;
+	const currentLeafId =
+		primaryLeafCandidates(input.processSnapshot, input.payload).find((id) => entries.has(id)) ??
+		snapshot.currentLeafId;
 	const target = input.pendingInputs.find((item) => item.target !== null)?.target;
 	const plan = planTurnTreeExecution({
 		turnDef: definition,
@@ -395,20 +327,21 @@ export async function prepareFreshLlmTurnStart(input: {
 export async function restorePrimaryPathLeaf(
 	piHandle: PiTreeHandle,
 	processSnapshot: ProcessInstance,
-	payload: WorkerStartPayload,
+	payload: TreePositionInput,
 ): Promise<string[]> {
-	if (shouldPreservePersistedLeafForActiveTurnResume({ processSnapshot, payload })) {
+	// An accepted replacement may already have retained prompts and later inputs.
+	if (payload.turnStart.state.kind === "accepted") return [];
+	// The accepted plan positions a recovery turn once, immediately before its prompt.
+	if (recoveryFork(payload, (id) => Boolean(piHandle.getEntry(id))) !== undefined) return [];
+	const candidates = primaryLeafCandidates(processSnapshot, payload);
+	const leafId = candidates.find((id) => piHandle.getEntry(id));
+	if (leafId) {
+		await piHandle.branch(leafId);
 		return [];
 	}
-	const candidates = resolveResumeLeafEntryCandidates(processSnapshot, payload);
-	for (const candidate of candidates) {
-		if (!requireResumeLeafEntry(candidate, Boolean(piHandle.getEntry(candidate.entryId)))) continue;
-		await piHandle.branch(candidate.entryId);
-		return [];
-	}
-	return candidates.length > 0
+	return candidates.length
 		? [
-				`Worker bootstrap could not restore any requested primary-path leaf candidates (${candidates.map((candidate) => `${candidate.source}:${candidate.entryId}`).join(", ")}). Continuing with the persisted instance-tree leaf.`,
+				`Worker bootstrap could not restore any requested primary-path leaf candidates (${candidates.join(", ")}). Continuing with the persisted instance-tree leaf.`,
 			]
 		: [];
 }
@@ -433,12 +366,20 @@ export function resolveAcceptedTurnTreePlan(input: {
 	preparedStart: PreparedTurnStart;
 	turnDef: LlmTurnDefinition<string, unknown, unknown>;
 	piHandle: PiTreeHandle;
+	replacement: boolean;
 	hasActiveTurnResume: boolean;
-	continuationState: ReturnType<typeof resolveTurnContinuationState>;
+	continuation: TurnStartContinuation | null;
 	semanticEntryRefs: ProcessSemanticEntryRefs | null | undefined;
 	currentLeafIdBeforePlan: string | null;
 }): TurnTreePlan {
-	const { preparedStart, turnDef, piHandle } = input;
+	const {
+		preparedStart,
+		turnDef,
+		piHandle,
+		hasActiveTurnResume,
+		currentLeafIdBeforePlan,
+		continuation,
+	} = input;
 	if (preparedStart.pathType !== turnDef.branchType) {
 		throw new Error("Accepted tree plan path type no longer matches the selected turn");
 	}
@@ -446,10 +387,16 @@ export function resolveAcceptedTurnTreePlan(input: {
 		throw new Error("Accepted tree plan context mode no longer matches the selected turn");
 	}
 
-	switch (preparedStart.startTarget.kind) {
+	let startTarget = preparedStart.startTarget;
+	if (
+		continuation &&
+		(startTarget.kind !== "entry" || startTarget.entryId !== continuation.continueFromPiEntryId)
+	)
+		throw new Error("Accepted tree plan does not match the Continue anchor");
+	switch (startTarget.kind) {
 		case "current_leaf":
 			if (preparedStart.forkPiEntryId === null) {
-				if (!input.hasActiveTurnResume && !isPiTreeEmptyForPreparedEmptyPlan(piHandle)) {
+				if (!hasActiveTurnResume && !isPiTreeEmptyForPreparedEmptyPlan(piHandle)) {
 					throw new Error("Accepted empty-tree plan no longer has an empty Pi tree");
 				}
 			} else if (
@@ -457,13 +404,20 @@ export function resolveAcceptedTurnTreePlan(input: {
 					.getBranch(piHandle.getLeafId() ?? undefined)
 					.some((entry) => entry.id === preparedStart.forkPiEntryId)
 			) {
-				throw new Error("Pi tree leaf no longer matches the accepted tree plan");
+				// A replacement can arrive before the first worker positions the tree.
+				if (
+					!input.replacement ||
+					hasActiveTurnResume ||
+					!piHandle.getEntry(preparedStart.forkPiEntryId)
+				)
+					throw new Error("Pi tree leaf no longer matches the accepted tree plan");
+				startTarget = { kind: "entry", entryId: preparedStart.forkPiEntryId };
 			}
 			break;
 		case "entry":
 			if (
-				preparedStart.forkPiEntryId !== preparedStart.startTarget.entryId ||
-				!piHandle.getEntry(preparedStart.startTarget.entryId)
+				preparedStart.forkPiEntryId !== startTarget.entryId ||
+				!piHandle.getEntry(startTarget.entryId)
 			) {
 				throw new Error("Pi tree entry no longer matches the accepted tree plan");
 			}
@@ -477,21 +431,20 @@ export function resolveAcceptedTurnTreePlan(input: {
 
 	// Replacement workers continue the identified kickoff on its retained branch.
 	// Keep the receipt unchanged for provenance and targeted input validation.
-	const { hasActiveTurnResume, currentLeafIdBeforePlan, continuationState } = input;
 	let savedPrimaryLeafId = currentLeafIdBeforePlan;
-	if (hasActiveTurnResume) {
-		const primary = input.semanticEntryRefs?.currentPrimaryPathLeaf?.entryId;
-		if (preparedStart.pathType === "primary") savedPrimaryLeafId = null;
-		else if (primary && piHandle.getEntry(primary)) savedPrimaryLeafId = primary;
-	} else if (continuationState && preparedStart.pathType !== "primary") {
-		savedPrimaryLeafId = continuationState.savedPrimaryLeafId;
+	if (preparedStart.pathType !== "primary") {
+		const primary = continuation
+			? continuation.savedPrimaryLeafEntryId
+			: input.semanticEntryRefs?.currentPrimaryPathLeaf?.entryId;
+		if (primary && !piHandle.getEntry(primary))
+			throw new Error("Saved primary leaf no longer exists in the accepted tree");
+		if (primary || continuation || hasActiveTurnResume) savedPrimaryLeafId = primary ?? null;
 	}
 	return {
 		pathType: preparedStart.pathType,
-		forkPiEntryId:
-			preparedStart.forkPiEntryId ?? (hasActiveTurnResume ? currentLeafIdBeforePlan : null),
+		forkPiEntryId: preparedStart.forkPiEntryId,
 		savedPrimaryLeafId,
 		restorePrimaryLeafAfterTurn: resolveLlmTurnRestorePrimaryLeafAfterTurn(turnDef),
-		startTarget: hasActiveTurnResume ? { kind: "current_leaf" } : preparedStart.startTarget,
+		startTarget: hasActiveTurnResume ? { kind: "current_leaf" } : startTarget,
 	};
 }

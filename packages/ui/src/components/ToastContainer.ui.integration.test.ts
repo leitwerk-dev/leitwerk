@@ -3,7 +3,7 @@
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPendingProcessToastFocus } from "../lib/process-toast-focus.svelte.js";
-import { dismissToast, pushToast, toastStore } from "../lib/toasts.svelte.js";
+import { dismissToast, pushToast, showCommittedWarning, toastStore } from "../lib/toasts.svelte.js";
 import { mountTest, unmountTests } from "../test-support/mount.js";
 import ToastContainer from "./ToastContainer.svelte";
 
@@ -36,6 +36,19 @@ describe("ToastContainer", () => {
 		clearPendingProcessToastFocus();
 		window.history.replaceState(null, "", "/");
 		vi.useRealTimers();
+	});
+
+	it("presents a schedule warning without a broken process link", async () => {
+		const { target } = mountSubject();
+		showCommittedWarning("Schedule saved. Refresh the list.");
+		await flush();
+		expect(target.querySelector(".toast-message")?.textContent).toBe(
+			"Schedule saved. Refresh the list.",
+		);
+		expect(target.querySelector(".toast-open")).toBeNull();
+		target.querySelector<HTMLButtonElement>(".toast-dismiss")?.click();
+		await flush();
+		expect(get(toastStore)).toEqual([]);
 	});
 
 	it("renders an open affordance for actionable toasts", async () => {

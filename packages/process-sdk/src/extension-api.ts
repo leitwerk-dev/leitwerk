@@ -27,7 +27,6 @@ import type {
 } from "@leitwerk-dev/protocol/launcher-contract";
 import type { CapabilityToken } from "./capabilities.js";
 import type {
-	LlmTurnDefinition,
 	ProcessEffectPlan,
 	ProcessLifecycleEffects,
 	TurnDefinition,
@@ -44,13 +43,12 @@ import type {
 import type { ToolCallRendererDefinition } from "./tool-renderers.js";
 import type {
 	EventBus,
-	HumanTurnActionView,
 	HumanTurnExternalTrigger,
 	PiTreeEntry,
 	ProcessActionPreviewDefinition,
 	ProcessActionSchedulingDefinition,
 	ProcessPiConfig,
-	TurnOptions,
+	TurnAcceptanceState,
 } from "./types.js";
 
 export type {
@@ -364,7 +362,10 @@ export interface UiLauncherSummary extends UiLauncherSummaryBase {}
 
 /** @internal */
 export interface ProcessLauncherService {
-	listUiLaunchers(): readonly UiLauncherSummary[];
+	/** Gallery reads include live readiness by default. @internal */
+	listUiLaunchers(options?: { readiness?: boolean }): readonly UiLauncherSummary[];
+	/** Static metadata lookup without running extension hooks. @internal */
+	getUiLauncherMetadata?(launcherId: string): UiLauncherSummary | null;
 	/** Same local check used by the gallery, form and launch preparation. @internal */
 	resolveUiReadiness?(launcherId: string, input: Record<string, unknown>): LauncherReadiness;
 	resolveUiDefaults(launcherId: string, ctx?: LauncherContext): Promise<Record<string, unknown>>;
@@ -396,12 +397,18 @@ export interface ProcessLauncherService {
 	): Promise<UiLauncherResolutionResult>;
 }
 
-/** Resolve a UI launcher summary by id, returning `null` when it is unknown. @internal */
+/** Resolve static metadata by id, returning `null` when it is unknown. @internal */
 export function findUiLauncherById(
-	launcherService: Pick<ProcessLauncherService, "listUiLaunchers">,
+	launcherService: Pick<ProcessLauncherService, "listUiLaunchers" | "getUiLauncherMetadata">,
 	launcherId: string,
 ): UiLauncherSummary | null {
-	return launcherService.listUiLaunchers().find((launcher) => launcher.id === launcherId) ?? null;
+	if (launcherService.getUiLauncherMetadata)
+		return launcherService.getUiLauncherMetadata(launcherId);
+	return (
+		launcherService
+			.listUiLaunchers({ readiness: false })
+			.find((launcher) => launcher.id === launcherId) ?? null
+	);
 }
 
 /** @public */
@@ -734,27 +741,6 @@ export interface WorkerCompleteInput<TOutcome extends string = string> {
 }
 
 /** @internal */
-export interface WorkerRunHandle<TParams = unknown, TState = unknown> {
-	readonly ctx: WorkerProcessContext<TParams, TState>;
-	turn<TOutcome extends string>(
-		def: LlmTurnDefinition<TOutcome, TParams, TState>,
-		options?: TurnOptions,
-	): Promise<{
-		/** @internal */
-		outcome: TOutcome;
-		/** @internal */
-		params: Record<string, unknown>;
-	}>;
-	complete<TOutcome extends string>(input: WorkerCompleteInput<TOutcome>): Promise<void>;
-	park(reason?: string): void;
-}
-
-/** @internal */
-export type WorkerTurnHandler<TParams = unknown, TState = unknown> = (
-	run: WorkerRunHandle<TParams, TState>,
-) => Promise<void>;
-
-/** @internal */
 export type ServerTurnOutcomeHandler<TParams = unknown, TState = unknown> = (
 	event: ProcessTurnOutcomeEvent,
 	ctx: ServerProcessContext<TParams, TState>,
@@ -762,9 +748,21 @@ export type ServerTurnOutcomeHandler<TParams = unknown, TState = unknown> = (
 
 /** @internal */
 export interface BuiltServerProcessDefinition<TParams = unknown, TState = unknown> {
-	actions: ReadonlyMap<string, ProcessActionDefinition<TParams, TState>>;
+	/** Standalone actions and data-only listings for turn action IDs. @internal */
+	actions: ReadonlyMap<string, ProcessActionDefinition<TParams, TState> & { firstTurnId?: TurnId }>;
 	turnOutcomeHandlers: ReadonlyMap<string, readonly ServerTurnOutcomeHandler<TParams, TState>[]>;
 	cleanupHandlers: readonly ProcessCleanupHandler<TParams, TState>[];
+}
+
+/** A planner and its display metadata belong to the same turn. @internal */
+export interface CompiledTurnAction<TParams = unknown, TState = unknown>
+	extends ProcessActionDefinition<TParams, TState> {
+	turnId: TurnId;
+	acceptanceState: TurnAcceptanceState;
+	description?: string;
+	destructive?: boolean;
+	externalTrigger?: HumanTurnExternalTrigger;
+	previewTarget?: ProcessTurnTransition;
 }
 
 /** @public */
@@ -772,13 +770,8 @@ export interface ProcessTurnBinding<TTurn = TurnDefinition> {
 	definition: TTurn;
 	/** @internal */
 	readonly transitions: readonly ProcessTurnTransition[];
-	/** @internal */
-	readonly humanView?: {
-		actions: readonly HumanTurnActionView[];
-		externalTriggers: readonly HumanTurnExternalTrigger[];
-	};
-	/** Operator recovery actions exposed when this turn is parked in `error`. @internal */
-	readonly errorActions?: readonly HumanTurnActionView[];
+	/** Operator actions on a human turn, or recovery actions on an LLM turn. @internal */
+	readonly actions?: ReadonlyMap<string, CompiledTurnAction>;
 }
 
 /** @public */
@@ -925,11 +918,6 @@ export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown>
 		/** @internal */
 		cleanupHandlers?: readonly ProcessCleanupHandler<TParams, TState>[];
 	};
-	/** @internal */
-	worker?: {
-		/** @internal */
-		turns?: Readonly<Record<TurnId, WorkerTurnHandler<TParams, TState>>>;
-	};
 	/** @public */
 	ui?: {
 		/** @internal */
@@ -943,7 +931,7 @@ export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown>
 export interface CompiledProcess<TParams = unknown, TState = unknown>
 	extends Omit<
 		ExtensionProcessDefinition<TParams, TState>,
-		"entry" | "alternateEntries" | "turns" | "server" | "worker" | "launchers" | "watchers"
+		"entry" | "alternateEntries" | "turns" | "server" | "launchers" | "watchers"
 	> {
 	/** @internal */
 	readonly graph: ProcessGraphView;
@@ -952,8 +940,6 @@ export interface CompiledProcess<TParams = unknown, TState = unknown>
 	readonly turns: ReadonlyMap<TurnId, ProcessTurnBinding<TurnDefinition<TParams, TState>>>;
 	/** @internal */
 	readonly server: BuiltServerProcessDefinition<TParams, TState>;
-	/** @internal */
-	readonly workerTurns: ReadonlyMap<TurnId, WorkerTurnHandler<TParams, TState>>;
 	readonly launchers: ReadonlyMap<string, ProcessLauncherDefinition<TParams>>;
 	readonly watchers: ReadonlyMap<string, ProcessWatcherDefinition<TParams, unknown, unknown>>;
 }

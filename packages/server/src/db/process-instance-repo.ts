@@ -14,11 +14,28 @@ import type {
 	ProcessAttentionKind,
 	ProcessBrowseFacets,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { and, asc, count, desc, eq, inArray, notInArray, or, type SQL, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	count,
+	desc,
+	eq,
+	inArray,
+	notInArray,
+	or,
+	type SQL,
+	type SQLWrapper,
+	sql,
+} from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { DecisionTurn } from "../process-action-registry.js";
 import { normalizeProcessTitleInput } from "../process-launch-plan.js";
 import type { LeitwerkDb } from "./database.js";
+import {
+	rowToFutureExecution,
+	type ScheduledLaunchBrowseQuery,
+	scheduledLaunchBrowseKeys,
+} from "./future-execution-repo.js";
 import { attentionTime, overviewAttention } from "./process-overview-attention.js";
 import { generateId, now, sqliteLikePatterns } from "./repo-helpers.js";
 import * as s from "./schema.js";
@@ -72,7 +89,10 @@ export interface ProcessOverviewQuery {
 }
 
 /** @internal */
-export interface ProcessOverviewWindowQuery extends ProcessOverviewQuery {
+export interface ProcessOverviewWindowQuery
+	extends ProcessOverviewQuery,
+		ScheduledLaunchBrowseQuery {
+	offset: number;
 	limit: number;
 	sortKey: "status" | "title" | "timeline";
 	sortDirection: "asc" | "desc";
@@ -368,30 +388,64 @@ export function createProcessInstanceRepo(db: LeitwerkDb) {
 				when ${s.processInstances.lifecycleStatus} in ('completed', 'aborted')
 					then coalesce(${s.processInstances.closedAt}, ${s.processInstances.updatedAt})
 				else ${s.processInstances.updatedAt} end`;
-			const primary =
-				input.sortKey === "status" ? status : input.sortKey === "title" ? title : timeline;
-			return db
+			// Sort only keys. The bounded subquery keeps payloads and process state
+			// out of the sort and gives both sources the same binary tie-breaks.
+			const keys = db
 				.select({
-					process: s.processInstances,
-					title,
-					status,
-					timeline,
-					attentionKind: overviewAttention(input.decisionTurns),
+					id: s.processInstances.id,
+					kind: sql<string>`'process'`.as("source"),
+					title: title.as("browse_title"),
+					status: status.as("sort_rank"),
+					timeline: timeline.as("timeline"),
 				})
 				.from(s.processInstances)
 				.where(overviewWhere(input))
-				.orderBy(
-					input.sortDirection === "desc" ? desc(primary) : asc(primary),
-					asc(title),
-					asc(s.processInstances.id),
-				)
+				.unionAll(scheduledLaunchBrowseKeys(db, input))
+				.as("matches");
+			const order = (
+				rows: Record<ProcessOverviewWindowQuery["sortKey"] | "id" | "kind", SQLWrapper>,
+			) => [
+				(input.sortDirection === "desc" ? desc : asc)(rows[input.sortKey]),
+				asc(rows.title),
+				asc(rows.id),
+				desc(rows.kind),
+			];
+			const page = db
+				.select()
+				.from(keys)
+				.orderBy(...order(keys))
 				.limit(input.limit)
+				.offset(input.offset)
+				.as("page");
+			return db
+				.select({
+					process: s.processInstances,
+					future: s.futureExecutions,
+					timeline: page.timeline,
+					attentionKind: overviewAttention(input.decisionTurns),
+				})
+				.from(page)
+				.leftJoin(
+					s.processInstances,
+					and(eq(page.kind, "process"), eq(s.processInstances.id, page.id)),
+				)
+				.leftJoin(
+					s.futureExecutions,
+					and(eq(page.kind, "future"), eq(s.futureExecutions.id, page.id)),
+				)
+				.orderBy(...order(page))
 				.all()
-				.map(({ process, attentionKind, ...order }) => ({
-					...order,
-					kind: "process" as const,
-					value: { ...rowToProcessInstance(process), attentionKind },
-				}));
+				.map(({ process, future, timeline, attentionKind }) => {
+					if (process)
+						return {
+							kind: "process" as const,
+							timeline,
+							value: { ...rowToProcessInstance(process), attentionKind },
+						};
+					if (future)
+						return { kind: "future" as const, timeline, value: rowToFutureExecution(future) };
+					throw new Error("Missing row in process browse page");
+				});
 		},
 
 		/** @internal */

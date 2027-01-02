@@ -4,7 +4,7 @@ import type {
 	LaunchRun,
 	LaunchRunStatus,
 } from "@leitwerk-dev/domain";
-import { and, asc, eq, inArray, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, type SQL } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
@@ -27,12 +27,14 @@ function toLaunchRun(row: typeof s.launchRuns.$inferSelect): LaunchRun {
 }
 
 /** @internal */
-export interface CreateLaunchRunInput {
+export type CreateLaunchRunInput = {
 	launcherId: string | null;
 	idempotencyKey?: string | null;
-	origin: LaunchOrigin;
 	steps: readonly LaunchChecklistStep[];
-}
+} & (
+	| { origin: LaunchOrigin; retry?: never }
+	| { origin: "startup_retry"; retry: { id: string; instanceId: string } }
+);
 
 /** @internal */
 export function createLaunchRunRepo(db: LeitwerkDb) {
@@ -49,12 +51,12 @@ export function createLaunchRunRepo(db: LeitwerkDb) {
 		create(input: CreateLaunchRunInput): LaunchRun {
 			const ts = now();
 			const row = {
-				id: generateId("lnr"),
+				id: input.retry?.id ?? generateId("lnr"),
 				idempotencyKey: input.idempotencyKey ?? null,
 				launcherId: input.launcherId,
 				origin: input.origin,
-				instanceId: null,
-				status: "preparing",
+				instanceId: input.retry?.instanceId ?? null,
+				status: input.retry ? "starting" : "preparing",
 				stepsJson: [...input.steps],
 				createdAt: ts,
 				updatedAt: ts,
@@ -104,11 +106,30 @@ export function createLaunchRunRepo(db: LeitwerkDb) {
 		},
 
 		/** @internal */
-		archiveIdempotencyKey(id: string, key: string): void {
-			db.update(s.launchRuns)
-				.set({ idempotencyKey: `${key}:attempt:${id}` })
-				.where(and(eq(s.launchRuns.id, id), eq(s.launchRuns.idempotencyKey, key)))
-				.run();
+		replaceFailedAttempt(
+			previous: LaunchRun,
+			input: CreateLaunchRunInput & { idempotencyKey: string },
+		): LaunchRun {
+			return db.transaction(() => {
+				const base = `${input.idempotencyKey}:attempt:${previous.id}`;
+				let archive = base;
+				for (let n = 1; this.getByIdempotencyKey(archive); n++) archive = `${base}:${n}`;
+				const updated = db
+					.update(s.launchRuns)
+					.set({ idempotencyKey: archive })
+					.where(
+						and(
+							eq(s.launchRuns.id, previous.id),
+							eq(s.launchRuns.revision, previous.revision),
+							eq(s.launchRuns.idempotencyKey, input.idempotencyKey),
+							isNull(s.launchRuns.instanceId),
+							inArray(s.launchRuns.status, ["failed", "cancelled"]),
+						),
+					)
+					.run();
+				if (updated.changes !== 1) throw new Error("Launch attempt changed before retry");
+				return this.create(input);
+			});
 		},
 
 		/** @internal */

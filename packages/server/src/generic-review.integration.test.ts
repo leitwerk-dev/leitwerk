@@ -891,6 +891,63 @@ describe("generic review integration", () => {
 		});
 	});
 
+	it.each([
+		"immediate",
+		"scheduled",
+	])("returns the committed %s action when live updates fail", async (mode) => {
+		const { app: server, deps } = app.ctx;
+		const process = deps.processes.create({
+			processId: "generic_plan_review_process",
+			lifecycleStatus: "waiting",
+			selectedTurnId: "plan_review",
+			stateJson: JSON.stringify(createEmptyStructuralProcessState()),
+		});
+		const original = deps.broadcaster.broadcast;
+		const broadcast = vi.spyOn(deps.broadcaster, "broadcast").mockImplementation((frame) => {
+			if (
+				frame.instanceId === process.id &&
+				(frame.type === "future.updated" || frame.type === "process.updated")
+			)
+				throw new Error("private-transport-diagnostic");
+			original(frame);
+		});
+		onTestFinished(() => broadcast.mockRestore());
+		const url = `/api/processes/${process.id}/actions`;
+		let submitUrl = `${url}/finish_review`;
+		if (mode === "scheduled") {
+			const scheduled = await server.inject({
+				method: "POST",
+				url: `${url}/approve_plan`,
+				payload: { schedule: { mode: "once", runAt: futureIso() } },
+			});
+			const execution = deps.futureExecutions.getScheduledActionByInstance(process.id);
+			expect(execution).not.toBeNull();
+			expect(scheduled.statusCode).toBe(200);
+			expect(scheduled.json()).toMatchObject({
+				kind: "scheduled",
+				scheduledAction: { id: execution?.id },
+				code: "broadcast_failed",
+				error: expect.stringMatching(/^Schedule saved\..*Refresh/),
+			});
+			expect(scheduled.body).not.toContain("private-transport-diagnostic");
+			submitUrl = `/api/future-executions/${execution?.id}/action`;
+		}
+		const response = await server.inject({
+			method: mode === "scheduled" ? "PUT" : "POST",
+			url: submitUrl,
+			payload: { schedule: { mode: "now" } },
+		});
+		expect(deps.futureExecutions.getScheduledActionByInstance(process.id)).toBeNull();
+		expect(response.statusCode).toBe(200);
+		expect(response.json()).toMatchObject({
+			process: { id: process.id, selectedTurnId: mode === "scheduled" ? "implement" : null },
+			code: mode === "scheduled" ? "post_commit_failed" : "broadcast_failed",
+			error: expect.stringMatching(/^Action recorded\..*Refresh/),
+		});
+		expect(response.body).not.toContain("private-transport-diagnostic");
+		expect(deps.turnAnnotations.listByInstance(process.id)).toHaveLength(1);
+	});
+
 	it("schedules plan approval actions and rejects duplicates", async () => {
 		const process = app.ctx.deps.processes.create({
 			processId: "generic_plan_review_process",

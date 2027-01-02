@@ -4,7 +4,7 @@ import type {
 	ProcessToolApprovalRequest,
 	ToolApprovalStatus,
 } from "@leitwerk-dev/domain";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { generateId, now } from "./repo-helpers.js";
 import * as s from "./schema.js";
@@ -28,22 +28,30 @@ function map(row: typeof s.processToolApprovalRequests.$inferSelect): ProcessToo
 
 /** @internal */
 export function createProcessToolApprovalRequestRepo(db: LeitwerkDb) {
-	const list = (instanceId?: string, openOnly = false): ProcessToolApprovalRequest[] => {
-		const filters = [
-			...(instanceId ? [eq(s.processToolApprovalRequests.instanceId, instanceId)] : []),
-			...(openOnly ? [eq(s.processToolApprovalRequests.status, "open")] : []),
-		];
+	const list = (
+		instanceId?: string,
+		openOnly = false,
+		turnRecordIds?: string[],
+	): ProcessToolApprovalRequest[] => {
+		const requests = s.processToolApprovalRequests;
 		return db
 			.select()
-			.from(s.processToolApprovalRequests)
-			.where(filters.length ? and(...filters) : undefined)
+			.from(requests)
+			.where(
+				and(
+					instanceId ? eq(requests.instanceId, instanceId) : undefined,
+					openOnly ? eq(requests.status, "open") : undefined,
+					turnRecordIds ? inArray(requests.turnRecordId, turnRecordIds) : undefined,
+				),
+			)
 			.orderBy(asc(s.processToolApprovalRequests.requestedAt))
 			.all()
 			.map(map);
 	};
 	return {
 		/** @internal */
-		listByInstance: (instanceId: string) => list(instanceId),
+		listByInstance: (instanceId: string, turnRecordIds?: string[]) =>
+			list(instanceId, false, turnRecordIds),
 		/** @internal */
 		listOpen: (instanceId?: string) => list(instanceId, true),
 		/** @internal */

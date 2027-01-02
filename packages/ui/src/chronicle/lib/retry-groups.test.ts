@@ -29,5 +29,6 @@ describe("verified retry chains", () => {
 		).toHaveLength(3);
 		expect(groupRetryChains([a, attempt("missing", "absent")], (item) => item)).toHaveLength(2);
 		expect(groupRetryChains([attempt("a", null, false), b], (item) => item)).toHaveLength(2);
+		expect(groupRetryChains([attempt("a", "b"), b], (item) => item)).toHaveLength(2);
 	});
 });

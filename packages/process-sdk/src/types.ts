@@ -6,17 +6,6 @@ import type {
 } from "@leitwerk-dev/domain";
 import type { UsageCostSnapshot, UsageTokenCounts } from "@leitwerk-dev/protocol";
 
-/** @internal */
-export interface TurnOptions {
-	reset?: boolean;
-}
-
-/** @internal */
-export interface TurnResult<T extends string = string> {
-	outcome: T;
-	params: Record<string, unknown>;
-}
-
 /** @public */
 export const PI_BUILT_IN_TOOL_NAMES = [
 	"read",
@@ -458,18 +447,6 @@ export type ProcessActionPreviewDefinition = ProcessActionSchedulingPreview;
 /** @internal */
 export interface ProcessActionSchedulingDefinition {
 	preview: ProcessActionSchedulingPreview;
-}
-
-/** @internal */
-export interface HumanTurnActionView {
-	actionId: string;
-	acceptanceState: TurnAcceptanceState;
-	label?: string;
-	description?: string;
-	/** @internal Action can abort the process. */
-	destructive?: boolean;
-	preview?: ProcessActionPreviewDefinition;
-	scheduling?: ProcessActionSchedulingDefinition;
 }
 
 /** @internal */

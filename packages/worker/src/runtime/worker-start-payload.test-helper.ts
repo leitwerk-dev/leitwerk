@@ -11,7 +11,6 @@ import {
 	type WorkerCredentialMaterial,
 	type WorkerStartPayload,
 } from "@leitwerk-dev/worker-protocol";
-import { createTestConfigSnapshot } from "../test-helpers/config-snapshot.js";
 
 /** @internal */
 type LlmStart = Extract<ResolvedTurnStart, { kind: "llm" }>;
@@ -88,17 +87,6 @@ export function createTestLlmWorkerStartPayload(
 		...immutableFiles,
 		{ path: "generated.json", content: Buffer.from(`${JSON.stringify(generated)}\n`) },
 	]);
-	const configSnapshot = createTestConfigSnapshot();
-	configSnapshot.pi.agent_dir = path.join(options.root, "agent");
-	configSnapshot.pi.default_model_profile = model.profileId;
-	configSnapshot.pi.model_profiles = [
-		{
-			id: model.profileId,
-			provider: model.providerId,
-			model_id: model.modelId,
-			thinking_level: model.thinkingLevel,
-		},
-	];
 	const now = options.now ?? "2025-01-01T00:00:00.000Z";
 	return {
 		processSnapshot: options.processSnapshot,
@@ -142,7 +130,7 @@ export function createTestLlmWorkerStartPayload(
 					? { providerId: model.providerId, revision: 1, values: { apiKey: "test-secret" } }
 					: options.credential,
 		},
-		configSnapshot,
+		workerPiConfig: { agentDir: path.join(options.root, "agent") },
 		treePaths: {
 			primaryTreeFile: path.join(options.root, "tree", "primary.jsonl"),
 			workspaceRoot: path.join(options.root, "workspace"),

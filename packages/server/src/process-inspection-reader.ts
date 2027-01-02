@@ -13,10 +13,13 @@ import {
 	type InspectionTargetState,
 	type TurnReasoningDetailResponseBody,
 } from "@leitwerk-dev/protocol";
+import { getProcessGraph } from "./process-graph.js";
 import { createInspectionLineage } from "./process-inspection.js";
 import { buildInspectionTraceMessages } from "./process-inspection-trace.js";
-import { buildCommittedTurnTrace } from "./process-turn-trace.js";
+import { presentProcessInstanceTree } from "./process-instance-tree-presenter.js";
+import { buildCommittedTurnTrace, protectUnassignedTurnActivity } from "./process-turn-trace.js";
 import type { ProcessUiSnapshotAssembler } from "./process-ui-snapshot-presenter.js";
+import { indexTurnActivity } from "./turn-activity.js";
 
 /** One server-owned adapter for compact facts and on-demand inspection evidence. @internal */
 export class ProcessInspectionReader {
@@ -28,10 +31,28 @@ export class ProcessInspectionReader {
 	}
 	private lineageSnapshot(instanceId: string) {
 		return {
-			records: this.deps.turnRecords.listByInstance(instanceId),
+			records: this.deps.turnRecords.listForInspection(instanceId),
 			leases: this.deps.leases.listByInstance(instanceId),
 			observations: this.deps.executionInspections.listContextFacts(instanceId),
 		};
+	}
+	/** Resolve conversation and product edges over one process-wide set of owners. */
+	contextMap(instanceId: string) {
+		const process = this.deps.processes.getById(instanceId);
+		if (!process) return null;
+		const snapshot = this.lineageSnapshot(instanceId);
+		const graph = getProcessGraph(this.deps.processGraphs, process.processId);
+		return presentProcessInstanceTree({
+			process,
+			turnRecords: snapshot.records,
+			leases: snapshot.leases,
+			observations: snapshot.observations,
+			turnDetails: Array.from(graph.turns, ([turnId, turn]) => ({
+				turnId,
+				description: turn.description,
+			})),
+			currentPiEntryId: this.deps.turnSummaries.getSession(instanceId)?.leafId ?? null,
+		});
 	}
 	/** No session or immutable-content reads are needed to open the shell. */
 	summary(instanceId: string, turnRecordId: string): ExecutionInspectionSummary | null {
@@ -175,7 +196,6 @@ export class ProcessInspectionReader {
 			tree: session.piTree,
 			record,
 			captures: modelCaptures,
-			events: [],
 			owner: lineage.owner,
 		}).filter((message) => message.role === "user" || message.role === "system");
 		return {
@@ -217,9 +237,12 @@ export class ProcessInspectionReader {
 		const snapshot = this.reasoningSnapshot(instanceId, turnRecordId);
 		if (!snapshot) return null;
 		const { record, events, header, live, liveSignature } = snapshot;
+		const links = live
+			? []
+			: this.deps.executionInspections.listForTrace(instanceId, turnRecordId, "links");
 		const session = live ? null : await this.deps.sessionReader.readSessionTree(instanceId);
 		const reasoning = session
-			? buildCommittedTurnTrace({ tree: session.piTree, turnRecord: record, events })
+			? buildCommittedTurnTrace({ tree: session.piTree, turnRecord: record, events, links })
 			: createLiveTurnProjection(events).snapshot();
 		if (!live) reasoning.usage ??= buildUsageSnapshotsByTurnRecordId(events)[record.id] ?? null;
 		return {
@@ -238,33 +261,30 @@ export class ProcessInspectionReader {
 		const { record, events, header, live, liveSignature } = snapshot;
 		const lineageSnapshot = this.lineageSnapshot(instanceId);
 		const captures = this.deps.executionInspections.listForTrace(instanceId, turnRecordId);
-		const annotations = this.deps.turnAnnotations
-			.listByInstance(instanceId)
-			.filter((annotation) =>
-				annotation.references.some(
-					(reference) =>
-						reference.kind === "turn_record" && reference.turnRecordId === turnRecordId,
-				),
-			);
+		const annotations = this.deps.turnAnnotations.listByTurnRecord(instanceId, turnRecordId);
+		const questionRequests = this.deps.questionRequests.listByInstance(instanceId, [turnRecordId]);
 		const summaryUsage = !live ? (this.deps.turnSummaries.get(turnRecordId)?.usage ?? null) : null;
 		const session = await this.deps.sessionReader.readSessionTree(instanceId);
 		const lineage = createInspectionLineage({ ...lineageSnapshot, tree: session.piTree });
-		// An earlier message can be uploaded before the execution's recorded result.
-		const result = record.resultPiEntryId && session.piTree.getEntry(record.resultPiEntryId);
-		const retained =
-			!live &&
-			result &&
-			result.type === "message" &&
-			(result.message.role === "assistant" || result.message.role === "toolResult") &&
-			lineage.owner(result.id) === turnRecordId;
+		const activity = indexTurnActivity(events, captures);
 		const messages = buildInspectionTraceMessages({
 			tree: session.piTree,
 			record,
 			captures,
-			events,
+			activity,
 			owner: lineage.owner,
 		});
-		const reasoning = createLiveTurnProjection(retained ? [] : events).snapshot();
+		const unassignedMessages = buildInspectionTraceMessages({
+			tree: session.piTree,
+			record,
+			scope: "unassigned_branch",
+			captures: [],
+			owner: lineage.owner,
+		});
+		if (events.length && (unassignedMessages.length || record.status === "failed"))
+			protectUnassignedTurnActivity(session.piTree, record, lineage.owner, activity);
+		const remaining = activity.remaining();
+		const reasoning = createLiveTurnProjection(remaining).snapshot();
 		if (!live)
 			reasoning.usage ??=
 				summaryUsage ?? buildUsageSnapshotsByTurnRecordId(events)[record.id] ?? null;
@@ -280,7 +300,7 @@ export class ProcessInspectionReader {
 				messages.find((message) => message.role === "user" || message.role === "system")?.id ??
 				itemId;
 		if (itemId === "reasoning") {
-			const delta = events.find(
+			const delta = remaining.find(
 				(event) => event.eventType === "pi.stream.delta" && event.data.streamType === "thinking",
 			);
 			itemId =
@@ -296,7 +316,7 @@ export class ProcessInspectionReader {
 					message.aliases.includes(itemId) ||
 					message.blocks.some((block) => block.id === itemId),
 			);
-			const event = events.find((event) => `event:${event.eventSequence}` === itemId);
+			const event = remaining.find((event) => `event:${event.eventSequence}` === itemId);
 			targetState =
 				message || event
 					? { state: "available", itemId: message?.aliases.includes(itemId) ? message.id : itemId }
@@ -319,27 +339,15 @@ export class ProcessInspectionReader {
 						};
 			} else targetState = unavailable;
 		}
-		const aliases = retained ? new Set(messages.flatMap((message) => message.aliases)) : null;
 		return {
 			...header,
 			sessionSignature: live ? liveSignature : (session.signature ?? null),
 			reasoning,
 			messages,
-			unassignedMessages: buildInspectionTraceMessages({
-				tree: session.piTree,
-				record,
-				scope: "unassigned_branch",
-				captures: [],
-				events: [],
-				owner: lineage.owner,
-			}),
-			events: aliases
-				? events.filter(
-						(event) =>
-							event.eventType !== "pi.stream.delta" || !aliases.has(`event:${event.eventSequence}`),
-					)
-				: events,
+			unassignedMessages,
+			events: remaining,
 			annotations,
+			questionRequests,
 			output: record.turnResultMarkdown,
 			target: targetState,
 			inheritedBoundary,

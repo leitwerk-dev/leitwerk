@@ -15,9 +15,15 @@ import {
 import path from "node:path";
 import { stringify } from "yaml";
 import { run } from "./command.js";
-import { loadWorkspaceComposition } from "./composition.js";
+import { loadWorkspaceComposition, standalonePackages } from "./composition.js";
 import { coreEnvironment, prepareCheckout } from "./core-checkout.js";
-import { isInside, packageDirectory, readJson, workspacePackages } from "./workspace.js";
+import {
+	isInside,
+	packageDirectory,
+	readJson,
+	type WorkspacePackage,
+	workspacePackages,
+} from "./workspace.js";
 
 const scope = "@leitwerk-dev";
 
@@ -73,7 +79,10 @@ function writeSelection(root: string, state: Selection) {
 	renameSync(`${file}.tmp`, file);
 }
 
-export function assertSelection(options: DevelopmentOptions) {
+export function assertSelection(
+	options: DevelopmentOptions,
+	purpose: "build" | "dependencies" = "dependencies",
+) {
 	const root = workspaceRoot(options);
 	const selection = readSelection(root);
 	if (selection.mode === "switching")
@@ -85,18 +94,36 @@ export function assertSelection(options: DevelopmentOptions) {
 			throw new Error("Dependencies changed. Run core:use-local again.");
 		return loadLocalSelection(options, root, checkout);
 	}
-	assertReleasedPackages(root);
-	return { mode: "release" } as const;
+	// Release status must still work when fixing an invalid development manifest.
+	const manifest = compositionPath(options);
+	const input =
+		purpose === "build" && (options.compositionPath !== undefined || existsSync(manifest))
+			? loadWorkspaceComposition(manifest)
+			: undefined;
+	const packages = standalonePackages(input?.packages ?? workspacePackages(root));
+	assertReleasedPackages(root, input?.workspaceRoot, packages);
+	return { mode: "release", input, packages } as const;
 }
 
-function assertReleasedPackages(root: string) {
-	for (const consumer of [root, ...workspacePackages(root).map((entry) => entry.dir)]) {
+function consumerDirectories(root: string, workspace: string, packages: WorkspacePackage[]) {
+	const consumers = new Set([root, workspace, ...packages.map((entry) => entry.dir)]);
+	if (workspace !== root) for (const entry of workspacePackages(root)) consumers.add(entry.dir);
+	return consumers;
+}
+
+function assertReleasedPackages(
+	root: string,
+	workspace = root,
+	packages = workspacePackages(root),
+) {
+	for (const consumer of consumerDirectories(root, workspace, packages)) {
 		const manifest = readJson(path.join(consumer, "package.json"));
 		for (const name of Object.keys({ ...manifest.dependencies, ...manifest.devDependencies })) {
 			if (!name.startsWith(`${scope}/`)) continue;
 			const installed = packageDirectory(name, consumer);
 			if (
 				!isInside(path.join(root, "node_modules"), installed) &&
+				!isInside(path.join(workspace, "node_modules"), installed) &&
 				!isInside(path.join(consumer, "node_modules"), installed)
 			)
 				throw new Error(`${name} is linked to source in release mode. Run core:use-release.`);
@@ -115,11 +142,8 @@ function loadLocalSelection(
 	if (!sources.length || sources.some(({ name }) => !name.startsWith(`${scope}/`)))
 		throw new Error(`Expected core workspaces under ${scope} in ${checkout}`);
 	const entries = new Set(released);
-	const consumers = new Set([root, input.workspaceRoot, checkout]);
-	for (const { dir } of [...input.packages, ...sources]) consumers.add(dir);
-	if (input.workspaceRoot !== root) {
-		for (const { dir } of workspacePackages(root)) consumers.add(dir);
-	}
+	const consumers = consumerDirectories(root, input.workspaceRoot, [...input.packages, ...sources]);
+	consumers.add(checkout);
 	for (const consumer of consumers) {
 		const installed = path.join(consumer, "node_modules", scope);
 		if (existsSync(installed)) {

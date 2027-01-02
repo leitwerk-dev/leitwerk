@@ -119,8 +119,11 @@ function createCoordinatorHarness(
 				profiles: [],
 			}),
 		},
-		launchPipeline: createLaunchPipeline({ launchRuns: repos.launchRuns, broadcaster }),
-		createProcessFromLaunchPlan: createProcess,
+		launchPipeline: createLaunchPipeline({
+			launchRuns: repos.launchRuns,
+			broadcaster,
+			execute: (plan, opts) => createProcess(plan, opts),
+		}),
 	});
 	const request = {
 		launcherId: "demo.ui",
@@ -204,8 +207,11 @@ function createWatcherHarness(
 				profiles: [],
 			}),
 		},
-		launchPipeline: createLaunchPipeline({ launchRuns: repos.launchRuns, broadcaster }),
-		createProcessFromLaunchPlan: launchExecutor(processLaunches),
+		launchPipeline: createLaunchPipeline({
+			launchRuns: repos.launchRuns,
+			broadcaster,
+			execute: (plan, opts) => launchExecutor(processLaunches)(plan, opts),
+		}),
 	});
 	const run = () => repos.launchRuns.getById(created.id) as LaunchRun;
 	return { broadcaster, coordinator, process, repos, run, processModelPolicy, processLaunches };
@@ -440,12 +446,15 @@ describe("LaunchCoordinator programmatic admission", () => {
 				list: () => ({}),
 				record: (launcherId, launcherInput) => recorded.push({ launcherId, launcherInput }),
 			},
-			launchPipeline: createLaunchPipeline({ launchRuns: repos.launchRuns, broadcaster }),
-			createProcessFromLaunchPlan: createProcessFromLaunchPlan.bind(null, {
-				...repos,
+			launchPipeline: createLaunchPipeline({
+				launchRuns: repos.launchRuns,
 				broadcaster,
-				commands,
-				extensionHost,
+				execute: createProcessFromLaunchPlan.bind(null, {
+					...repos,
+					broadcaster,
+					commands,
+					extensionHost,
+				}),
 			}),
 		});
 
@@ -871,7 +880,12 @@ describe("LaunchCoordinator reconciliation", () => {
 		onTestFinished(() => vi.useRealTimers());
 		vi.setSystemTime("2026-01-01T00:00:00.000Z");
 		const { coordinator, process, repos } = createWatcherHarness();
-		const retry = await coordinator.retryStartup(process.id, SYSTEM_ACTOR);
+		const retry = repos.launchRuns.create({
+			launcherId: null,
+			origin: "startup_retry",
+			steps: initialLaunchSteps("startup_retry"),
+			retry: { id: "retry", instanceId: process.id },
+		});
 		vi.setSystemTime("2026-01-01T00:00:01.000Z");
 		const newer = repos.launchRuns.create({
 			launcherId: "demo.ui",
@@ -886,11 +900,11 @@ describe("LaunchCoordinator reconciliation", () => {
 
 		await coordinator.reconcileIncomplete();
 
-		expect(repos.launchRuns.getById(retry.launchRunId)).toMatchObject({
+		expect(repos.launchRuns.getById(retry.id)).toMatchObject({
 			createdAt: "2026-01-01T00:00:00.000Z",
 		});
 		expect(newer.createdAt).toBe("2026-01-01T00:00:01.000Z");
-		expect(repos.launchRuns.getById(retry.launchRunId)?.status).not.toBe("cancelled");
+		expect(repos.launchRuns.getById(retry.id)?.status).not.toBe("cancelled");
 		expect(repos.launchRuns.getById(newer.id)?.status).toBe("cancelled");
 	});
 

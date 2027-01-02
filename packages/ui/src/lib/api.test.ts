@@ -1,17 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	ApiResponseError,
+	deleteFutureExecution,
+	evaluateLauncherDraft,
 	fetchAuthMeWithRetry,
 	fetchFutureExecution,
 	fetchSkills,
 	launchLauncher,
 	logout,
+	postProcessAction,
 	postProcessRetry,
 	postProcessTurnContinue,
 	registerSkill,
 	submitQuestionAnswers,
+	updateScheduledAction,
 	updateScheduledLaunch,
-	validateLauncher,
 } from "./api.js";
 
 const CONFIG_KEY = Symbol.for("leitwerk.uiRuntimeTransportConfig");
@@ -85,6 +88,45 @@ it("retains the response status when a scheduled launch is missing from a succes
 		status: 202,
 		error: "Couldn't update this scheduled launch: 202",
 	});
+});
+
+it("returns the committed object and its warning across launch and schedule changes", async () => {
+	const warning = "Saved. Live updates may be incomplete.";
+	const process = { id: "proc" };
+	const futureExecution = { id: "scheduled" };
+	const scheduledAction = { id: "action" };
+	const responses = [
+		{ kind: "scheduled", futureExecution },
+		{ process },
+		{ kind: "scheduled", scheduledAction },
+		{ process },
+		{ ok: true },
+	];
+	const fetchImpl = vi.fn(async () =>
+		Response.json({ ...responses.shift(), error: warning, code: "broadcast_failed" }),
+	);
+	(globalThis as GlobalWithConfig)[CONFIG_KEY] = { fetchImpl: fetchImpl as typeof fetch };
+	const schedule = { mode: "once", runAt: "2030-01-01T10:00:00Z" } as const;
+	await expect(launchLauncher("plan", null, {}, {}, schedule)).resolves.toEqual({
+		kind: "scheduled",
+		futureExecution,
+		warning,
+	});
+	await expect(updateScheduledLaunch("future", null, {}, {}, { mode: "now" })).resolves.toEqual({
+		kind: "success",
+		process,
+		projects: [],
+		warning,
+	});
+	await expect(postProcessAction("proc", "approve", {}, { schedule })).resolves.toEqual({
+		kind: "scheduled",
+		scheduledAction,
+		warning,
+	});
+	await expect(updateScheduledAction("action", {}, { schedule: { mode: "now" } })).resolves.toEqual(
+		{ kind: "success", warning },
+	);
+	await expect(deleteFutureExecution("future")).resolves.toBe(warning);
 });
 
 describe("logout", () => {
@@ -209,7 +251,7 @@ describe("API errors", () => {
 	});
 });
 
-describe("validateLauncher", () => {
+describe("evaluateLauncherDraft", () => {
 	const request = {
 		title: null,
 		launcherInput: { prompt: "Draft" },
@@ -218,24 +260,24 @@ describe("validateLauncher", () => {
 		skillIds: [],
 	};
 	it("passes schedule context separately from launch inputs", async () => {
-		const fetchImpl = vi.fn(async () => Response.json({ errors: [] }));
+		const fetchImpl = vi.fn(async () => Response.json({ errors: [], preview: null }));
 		(globalThis as GlobalWithConfig)[CONFIG_KEY] = { fetchImpl: fetchImpl as typeof fetch };
-		await validateLauncher("test", { ...request, futureExecutionId: "schedule/id" });
+		await evaluateLauncherDraft("test", { ...request, futureExecutionId: "schedule/id" });
 		expect(fetchImpl).toHaveBeenCalledWith(
-			"/api/launchers/test/validate?futureExecutionId=schedule%2Fid",
+			"/api/launchers/test/draft?futureExecutionId=schedule%2Fid",
 			expect.objectContaining({ method: "POST", body: JSON.stringify(request) }),
 		);
 	});
 	it.each([200, 400])("preserves structured validation errors from HTTP %s", async (status) => {
 		const errors = [{ code: "required", fieldId: "repo", message: "Choose a repository" }];
-		const fetchImpl = vi.fn(async () => Response.json({ errors }, { status }));
+		const fetchImpl = vi.fn(async () => Response.json({ errors, preview: null }, { status }));
 		(globalThis as GlobalWithConfig)[CONFIG_KEY] = { fetchImpl: fetchImpl as typeof fetch };
 		const controller = new AbortController();
-		await expect(validateLauncher("test/launcher", request, controller.signal)).resolves.toEqual(
-			errors,
-		);
+		await expect(
+			evaluateLauncherDraft("test/launcher", request, controller.signal),
+		).resolves.toEqual({ errors, preview: null });
 		expect(fetchImpl).toHaveBeenCalledWith(
-			"/api/launchers/test%2Flauncher/validate",
+			"/api/launchers/test%2Flauncher/draft",
 			expect.objectContaining({
 				method: "POST",
 				body: JSON.stringify(request),
@@ -246,13 +288,14 @@ describe("validateLauncher", () => {
 	it.each([
 		{ status: 503, body: { error: "Validation unavailable" } },
 		{ status: 200, body: {} },
-		{ status: 200, body: { errors: [{}] } },
+		{ status: 200, body: { errors: [{}], preview: null } },
+		{ status: 200, body: { errors: [], preview: {} } },
 	])("rejects unavailable or malformed validation results: $status $body", async ({
 		status,
 		body,
 	}) => {
 		const fetchImpl = vi.fn(async () => Response.json(body, { status }));
 		(globalThis as GlobalWithConfig)[CONFIG_KEY] = { fetchImpl: fetchImpl as typeof fetch };
-		await expect(validateLauncher("test", request)).rejects.toThrow();
+		await expect(evaluateLauncherDraft("test", request)).rejects.toThrow();
 	});
 });

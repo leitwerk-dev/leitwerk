@@ -32,7 +32,9 @@ import {
 	type TurnTraceToolCallSnapshot,
 	truncateTextPreview,
 } from "@leitwerk-dev/protocol";
+import type { TraceInspectionCapture } from "./db/execution-inspection-repo.js";
 import type { ReadonlyPiSessionTree } from "./pi-session-tree.js";
+import { indexTurnActivity } from "./turn-activity.js";
 
 const MULTI_PART_PI_INPUT_SEPARATOR =
 	"\n\n--- UI-added separator between Pi input messages ---\n\n";
@@ -218,6 +220,7 @@ function ensureSortedTraceItems(
 function buildTurnTraceFromSlice(input: {
 	turnRecordId: string;
 	turnSlice: readonly PiSessionEntry[];
+	activity?: ReturnType<typeof indexTurnActivity>;
 	events?: readonly ProcessEvent[];
 }): TurnTraceSnapshot | undefined {
 	const { turnSlice } = input;
@@ -283,7 +286,9 @@ function buildTurnTraceFromSlice(input: {
 			continue;
 		}
 		if (role === "assistant") {
-			for (const block of normalizeContentBlocks(message.content)) {
+			const blocks = normalizeContentBlocks(message.content);
+			input.activity?.retained(entry.id, role, blocks);
+			for (const block of blocks) {
 				if (block.type === "thinking" && typeof block.thinking === "string") {
 					if (block.thinking.length > 0) {
 						assistant.thinking += block.thinking;
@@ -322,6 +327,7 @@ function buildTurnTraceFromSlice(input: {
 		if (!toolCallId) {
 			continue;
 		}
+		input.activity?.retained(entry.id, role, [], toolCallId);
 		const toolCall = ensureToolCall({
 			toolCallId,
 			toolName,
@@ -374,58 +380,105 @@ function buildTurnTraceFromSlice(input: {
 	};
 }
 
+function turnSlice(tree: ReadonlyPiSessionTree, record: TraceTurnRecord) {
+	return createTurnContinuationIndex(traceSessionEntries(tree)).buildSlice(record, {
+		endedAt: record.endedAt,
+	});
+}
+
+/** Unassigned messages can rule out raw event fallback. They never establish ownership or aliases. @internal */
+export function protectUnassignedTurnActivity(
+	tree: ReadonlyPiSessionTree,
+	record: TraceTurnRecord,
+	owner: (entryId: string) => string | null,
+	activity: ReturnType<typeof indexTurnActivity>,
+) {
+	if (record.turnType !== "llm") return;
+	// Use the same fork, time and failure bounds as committed reasoning, even
+	// when the worker saved a partial session but never reported a result.
+	for (const entry of turnSlice(tree, record)) {
+		if (!isPiSessionMessageEntryWithRecord(entry) || owner(entry.id) !== null) continue;
+		const message = entry.message as PiSessionMessageRecord;
+		const role = trimToNull(message.role);
+		if (role === "assistant")
+			activity.retained(entry.id, role, normalizeContentBlocks(message.content));
+		if (role === "toolResult")
+			activity.retained(entry.id, role, [], trimToNull(message.toolCallId));
+	}
+}
+
 export function buildTurnTraceFromSession(input: {
 	tree: ReadonlyPiSessionTree;
 	turnRecord: TraceTurnRecord;
+	activity?: ReturnType<typeof indexTurnActivity>;
 	events?: readonly ProcessEvent[];
 }): TurnTraceSnapshot | undefined {
 	if (input.turnRecord.turnType !== "llm") {
 		return undefined;
 	}
-	const continuationIndex = createTurnContinuationIndex(traceSessionEntries(input.tree));
 	return buildTurnTraceFromSlice({
 		turnRecordId: input.turnRecord.id,
-		turnSlice: continuationIndex.buildSlice(input.turnRecord, {
-			endedAt: input.turnRecord.endedAt,
-		}),
+		activity: input.activity,
+		turnSlice: turnSlice(input.tree, input.turnRecord),
 		events: input.events,
 	});
 }
 
-function hasAdditionalRecordedActivity(recorded: TurnTraceSnapshot, session: TurnTraceSnapshot) {
-	if (
-		!session.assistant.text.includes(recorded.assistant.text) ||
-		!session.assistant.thinking.includes(recorded.assistant.thinking)
-	)
-		return true;
-	const sessionTools = new Map(session.toolCalls.map((tool) => [tool.toolCallId, tool]));
-	return recorded.toolCalls.some((tool) => {
-		const saved = sessionTools.get(tool.toolCallId);
-		return (
-			!saved ||
-			(tool.status === "completed" && saved.status !== "completed") ||
-			(tool.resultText !== null && !saved.resultText?.includes(tool.resultText))
-		);
-	});
-}
-
-/** Prefer recorded activity when the retained session omits part of the turn. */
+/** Complete a retained turn without replacing unrelated messages or richer tool results. */
 export function buildCommittedTurnTrace(input: {
 	tree: ReadonlyPiSessionTree;
 	turnRecord: TraceTurnRecord;
 	events: readonly ProcessEvent[];
+	links?: readonly TraceInspectionCapture[];
 }): TurnTraceSnapshot {
-	const sessionTrace = buildTurnTraceFromSession(input);
-	const trace = createLiveTurnProjection(
+	const activity = indexTurnActivity(
 		input.events.filter((event) => eventTurnRecordId(event) === input.turnRecord.id),
-	).snapshot(sessionTrace?.piInput ?? null);
-	if (sessionTrace && !hasAdditionalRecordedActivity(trace, sessionTrace)) return sessionTrace;
-	trace.usage ??= sessionTrace?.usage ?? null;
-	for (const item of sessionTrace?.traceItems ?? []) {
-		if (item.kind === "operational_event") appendOperationalTraceItem(trace.traceItems, item);
+		input.links,
+	);
+	const retained = buildTurnTraceFromSession({ ...input, activity });
+	const recorded = createLiveTurnProjection(activity.remaining()).snapshot();
+	if (!retained) return recorded;
+	retained.usage ??= recorded.usage;
+	const tools = new Map(retained.toolCalls.map((tool) => [tool.toolCallId, tool]));
+	for (const tool of recorded.toolCalls) {
+		const saved = tools.get(tool.toolCallId);
+		if (!saved) {
+			retained.toolCalls.push(tool);
+			continue;
+		}
+		if (tool.arguments && !saved.arguments) {
+			saved.arguments = tool.arguments;
+			saved.startedAt = tool.startedAt;
+		}
+		if (saved.status !== "completed" && tool.status === "completed") {
+			saved.status = "completed";
+			saved.completedAt = tool.completedAt;
+			saved.resultText = tool.resultText;
+			saved.truncated = tool.truncated;
+			saved.isError = tool.isError;
+		}
 	}
-	trace.traceItems = ensureSortedTraceItems(trace.traceItems);
-	return trace;
+	// Without positive stream identities, only extend an exact prefix.
+	let thinkingOffset: number | null = null;
+	for (const field of ["text", "thinking"] as const) {
+		const previous = retained.assistant[field];
+		const streamed = recorded.assistant[field];
+		const prefix = activity.isSeparateStream(field) ? "" : previous;
+		if (streamed.length > prefix.length && streamed.startsWith(prefix)) {
+			retained.assistant[field] += streamed.slice(prefix.length);
+			retained.assistant.lastUpdatedAt = recorded.assistant.lastUpdatedAt;
+			if (field === "thinking") thinkingOffset = prefix.length;
+		}
+	}
+	for (const item of recorded.traceItems) {
+		if (item.kind === "tool_call" && !tools.has(item.toolCallId)) retained.traceItems.push(item);
+		if (item.kind === "thinking" && thinkingOffset !== null) {
+			const text = item.text.slice(thinkingOffset);
+			if (text) retained.traceItems.push({ kind: "thinking", text });
+			thinkingOffset = Math.max(0, thinkingOffset - item.text.length);
+		}
+	}
+	return retained;
 }
 
 /** @internal */

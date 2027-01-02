@@ -4,7 +4,7 @@ import {
 	parseTurnAnnotationReferences,
 	type TurnAnnotationReference,
 } from "@leitwerk-dev/domain";
-import { and, asc, eq, getTableColumns, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, or, type SQL, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import type { LeitwerkDb } from "./database.js";
 import { type HistoryWindow, historyWindow } from "./history-window.js";
@@ -51,7 +51,12 @@ function rowToProcessTurnAnnotation(
 
 /** @internal */
 export function createProcessTurnAnnotationRepo(db: LeitwerkDb) {
-	const list = (instanceId: string, window: HistoryWindow | undefined, compact: boolean) =>
+	const referencesTurn = (ids: string[]) => sql`exists (
+		select 1 from json_each(${s.turnAnnotations.referencesJson}) as ref
+		where json_extract(ref.value, '$.kind') = 'turn_record'
+			and ${inArray(sql`json_extract(ref.value, '$.turnRecordId')`, ids)}
+	)`;
+	const list = (instanceId: string, filter: SQL | undefined, compact: boolean) =>
 		db
 			.select({
 				...getTableColumns(s.turnAnnotations),
@@ -64,12 +69,7 @@ export function createProcessTurnAnnotationRepo(db: LeitwerkDb) {
 					: s.turnAnnotations.payloadJson,
 			})
 			.from(s.turnAnnotations)
-			.where(
-				and(
-					eq(s.turnAnnotations.instanceId, instanceId),
-					historyWindow(s.turnAnnotations.createdAt, window),
-				),
-			)
+			.where(and(eq(s.turnAnnotations.instanceId, instanceId), filter))
 			.orderBy(asc(s.turnAnnotations.createdAt))
 			.all()
 			.map(rowToProcessTurnAnnotation);
@@ -120,12 +120,29 @@ export function createProcessTurnAnnotationRepo(db: LeitwerkDb) {
 
 		/** @internal */
 		listByInstance(instanceId: string, window?: HistoryWindow): ProcessTurnAnnotation[] {
-			return list(instanceId, window, false);
+			return list(instanceId, historyWindow(s.turnAnnotations.createdAt, window), false);
 		},
 
-		/** Keep presentation and observation fields without the raw source event. @internal */
-		listForTimeline(instanceId: string, window?: HistoryWindow): ProcessTurnAnnotation[] {
-			return list(instanceId, window, true);
+		/** @internal */
+		listByTurnRecord(instanceId: string, turnRecordId: string): ProcessTurnAnnotation[] {
+			return list(instanceId, referencesTurn([turnRecordId]), false);
+		},
+
+		/** Actions can initiate a turn on the following page. Omit the raw source event. @internal */
+		listForTimeline(instanceId: string, turnRecordIds?: string[]): ProcessTurnAnnotation[] {
+			const filter =
+				turnRecordIds &&
+				or(
+					referencesTurn(turnRecordIds),
+					and(
+						inArray(s.turnAnnotations.annotationType, ["acceptance_state", "external_trigger"]),
+						inArray(
+							sql`json_extract(${s.turnAnnotations.payloadJson}, '$.targetTurnRecordId')`,
+							turnRecordIds,
+						),
+					),
+				);
+			return list(instanceId, filter, true);
 		},
 
 		/** @internal */

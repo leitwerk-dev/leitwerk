@@ -30,8 +30,6 @@ function renderBooleanField(marker: "launcher" | "action") {
 			field,
 			id: `${marker}-confirmed`,
 			value: false,
-			descriptionId: `${marker}-confirmed-description`,
-			describedBy: `${marker}-confirmed-description`,
 			marker,
 			onValueChange,
 		},
@@ -46,6 +44,9 @@ describe("FormFieldRenderer", () => {
 		const input = document.querySelector<HTMLInputElement>("input[data-launcher-form-field]");
 		expect(input).not.toBeNull();
 		expect(input?.type).toBe("checkbox");
+		expect(
+			document.getElementById(input?.getAttribute("aria-describedby") ?? "")?.textContent,
+		).toBe("Confirm before continuing.");
 		expect(input?.closest(".checkbox-row")).not.toBeNull();
 		expect(document.querySelector("label.checkbox-label")?.textContent).toContain("Confirmed");
 
@@ -59,6 +60,9 @@ describe("FormFieldRenderer", () => {
 		const input = document.querySelector<HTMLInputElement>("input[data-action-form-field]");
 		expect(input).not.toBeNull();
 		expect(input?.type).toBe("checkbox");
+		expect(
+			document.getElementById(input?.getAttribute("aria-describedby") ?? "")?.textContent,
+		).toBe("Confirm before continuing.");
 		expect(input?.hasAttribute("data-launcher-form-field")).toBe(false);
 	});
 });

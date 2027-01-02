@@ -2,12 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 import {
 	type Actor,
 	areSemanticEntryRefsEqual,
+	FAILED_TURN_RECOVERY_METADATA_KEY,
 	type FutureExecution,
 	type ProcessInput,
 	type ProcessInstance,
 	type ProcessTurnRecord,
 	parseSemanticEntryRefsFromStateJsonLenient,
-	TURN_CONTINUATION_METADATA_KEYS,
 	type TurnStartRecord,
 } from "@leitwerk-dev/domain";
 import type {
@@ -66,11 +66,6 @@ export function createDeferredExtensionEvent<K extends ServerExtensionEventName>
 ) {
 	return { type, payload: { instanceId, ...payload } as ServerExtensionEventMap[K] };
 }
-
-const metadataKeys = {
-	retry: ["retryForkPiEntryId", "retryFromTurnRecordId"],
-	continuation: TURN_CONTINUATION_METADATA_KEYS,
-} as const;
 
 /** A single candidate under the process lock. Only the patch and reserved start need model preflight. @internal */
 export class Mutation {
@@ -133,14 +128,24 @@ export class Mutation {
 			this.broadcasts.push({ ...frame, instanceId: this.before.id } as DurableWsFrameInput);
 	}
 
-	updateMetadata(
-		clear: (keyof typeof metadataKeys)[],
-		update?: (metadata: Record<string, unknown>) => void,
-	) {
+	updateMetadata(update: (metadata: Record<string, unknown>) => void) {
 		const metadata = { ...this.process.metadata };
-		for (const group of clear) for (const key of metadataKeys[group]) delete metadata[key];
-		update?.(metadata);
+		update(metadata);
 		this.patch.metadata = Object.keys(metadata).length ? metadata : null;
+	}
+
+	resetTurnRecovery(update?: (metadata: Record<string, unknown>) => void) {
+		this.updateMetadata((metadata) => {
+			delete metadata[FAILED_TURN_RECOVERY_METADATA_KEY];
+			// Remove transport fields left by older servers. Worker execution never reads these.
+			delete metadata.retryForkPiEntryId;
+			delete metadata.retryFromTurnRecordId;
+			delete metadata.continueFromPiEntryId;
+			delete metadata.continueFromTurnRecordId;
+			delete metadata.continueSavedPrimaryLeafEntryId;
+			delete metadata.continuePrompt;
+			update?.(metadata);
+		});
 	}
 
 	apply(tx: MutationContext) {

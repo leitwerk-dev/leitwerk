@@ -12,6 +12,10 @@ export interface WorkerProtocolFact<T extends WorkerMessageType = WorkerMessageT
 	payload: Payload<T>;
 }
 
+export type TurnTerminal =
+	| WorkerProtocolFact<"worker.turn_outcome">
+	| WorkerProtocolFact<"worker.turn_failed">;
+
 export interface WorkerIpcReporter {
 	project(fact: WorkerProtocolFact): void;
 	workerEvent(

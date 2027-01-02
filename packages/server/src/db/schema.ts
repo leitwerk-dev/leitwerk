@@ -115,7 +115,8 @@ export const inspectionContents = sqliteTable("inspection_contents", {
 export const executionInspections = sqliteTable(
 	"execution_inspections",
 	{
-		sequence: integer("sequence").primaryKey({ autoIncrement: true }),
+		// SQLite assigns the rowid. Retained inspections need ordering within a turn.
+		sequence: integer("sequence").primaryKey(),
 		id: text("id").notNull(),
 		instanceId: text("instance_id")
 			.notNull()
@@ -173,7 +174,7 @@ export const launchRuns = sqliteTable(
 	"launch_runs",
 	{
 		id: text("id").primaryKey(),
-		idempotencyKey: text("idempotency_key").unique(),
+		idempotencyKey: text("idempotency_key"),
 		launcherId: text("launcher_id"),
 		origin: text("origin").notNull(),
 		instanceId: text("instance_id").references(() => processInstances.id, {
@@ -187,6 +188,7 @@ export const launchRuns = sqliteTable(
 		revision: integer("revision").notNull().default(0),
 	},
 	(t) => [
+		uniqueIndex("uq_launch_runs_idempotency_key").on(t.idempotencyKey),
 		index("idx_launch_runs_instance").on(t.instanceId),
 		index("idx_launch_runs_status").on(t.status),
 	],

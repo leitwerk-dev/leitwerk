@@ -12,16 +12,11 @@ interface Props {
 	id: string;
 	value: FieldValue;
 	errors?: readonly string[];
-	descriptionId?: string;
-	errorId?: string;
-	describedBy?: string;
 	marker?: FieldMarker;
 	textareaRows?: number;
 	maxLength?: number;
 	options?: readonly FormFieldOptionDefinition[];
 	optionDetails?: Readonly<Record<string, string>>;
-	selectedOptionDescription?: string | null;
-	selectedOptionDescriptionId?: string;
 	recentValues?: readonly string[];
 	layout?: "stacked" | "split";
 	onValueChange: (field: FormFieldDefinition, value: FieldValue) => void;
@@ -34,16 +29,11 @@ let {
 	id,
 	value,
 	errors = [],
-	descriptionId = undefined,
-	errorId = undefined,
-	describedBy = undefined,
 	marker = "launcher",
 	textareaRows = 4,
 	maxLength,
 	options = [],
 	optionDetails = undefined,
-	selectedOptionDescription = null,
-	selectedOptionDescriptionId = undefined,
 	recentValues = [],
 	layout = "stacked",
 	onValueChange,
@@ -55,6 +45,23 @@ const markerAttrs = $derived(
 	marker === "action" ? { "data-action-form-field": true } : { "data-launcher-form-field": true },
 );
 const invalid = $derived(errors.length > 0);
+const descriptionId = $derived(`${id}-description`);
+const errorId = $derived(`${id}-errors`);
+const selectedOptionDescriptionId = $derived(`${id}-option-description`);
+const selectedOptionDescription = $derived(
+	field.kind === "select" && !field.multiple && typeof value === "string" && value.trim()
+		? options.find((option) => option.value === value.trim())?.description
+		: null,
+);
+const describedBy = $derived(
+	[
+		field.description && descriptionId,
+		selectedOptionDescription && selectedOptionDescriptionId,
+		invalid && errorId,
+	]
+		.filter(Boolean)
+		.join(" ") || undefined,
+);
 const controlAttrs = $derived({
 	id,
 	...markerAttrs,

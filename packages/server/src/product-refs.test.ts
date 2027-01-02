@@ -241,7 +241,7 @@ describe("product refs", () => {
 				},
 			}),
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_impl_1",
 			instanceId: process.id,
 			turnId: "implement",
@@ -293,7 +293,7 @@ describe("product refs", () => {
 			selectedTurnId: "consumer",
 			lifecycleStatus: "active",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_other",
 			instanceId: otherProcess.id,
 			turnId: "implement",
@@ -353,7 +353,7 @@ describe("product refs", () => {
 			lifecycleStatus: "active",
 			stateJson: JSON.stringify(createEmptyStructuralProcessState()),
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_publish_1",
 			instanceId: process.id,
 			turnId: "publish",
@@ -436,7 +436,7 @@ describe("product refs", () => {
 			lifecycleStatus: "active",
 			stateJson: JSON.stringify(createEmptyStructuralProcessState()),
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_review_1",
 			instanceId: process.id,
 			turnId: "review",
@@ -503,7 +503,7 @@ describe("product refs", () => {
 			lifecycleStatus: "active",
 			stateJson: JSON.stringify(createEmptyStructuralProcessState()),
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_auto_1",
 			instanceId: process.id,
 			turnId: "produce",
@@ -620,7 +620,7 @@ describe("product refs", () => {
 			baseBranch: "main",
 			workBranch: "feature/test",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_message",
 			instanceId: process.id,
 			turnId: "human_review",
@@ -630,7 +630,7 @@ describe("product refs", () => {
 			startedAt: "2024-01-01T00:00:00.000Z",
 			endedAt: "2024-01-01T00:00:01.000Z",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_plan",
 			instanceId: process.id,
 			turnId: "generate_plan",
@@ -727,7 +727,7 @@ describe("product refs", () => {
 			baseBranch: "main",
 			workBranch: "feature/test",
 		});
-		deps.turnRecords.create({
+		deps.seedAcceptedTurn({
 			id: "trn_message",
 			instanceId: process.id,
 			turnId: "llm_review",

@@ -17,7 +17,7 @@ function createGateFixture() {
 		selectedTurnId: "run",
 		lifecycleStatus: "active",
 	});
-	const turn = repos.turnRecords.create({
+	const turn = repos.seedAcceptedTurn({
 		instanceId: process.id,
 		turnId: "run",
 		status: "running",
@@ -206,7 +206,7 @@ describe("tool approval gate", () => {
 		if (!request) throw new Error("Expected approval request");
 		// Persisted requests from before terminal cancellation was enforced can remain open.
 		repos.turnRecords.update(original.id, { status: "failed" });
-		const replacement = repos.turnRecords.create({
+		const replacement = repos.seedAcceptedTurn({
 			instanceId: process.id,
 			turnId: "run",
 			status: "running",

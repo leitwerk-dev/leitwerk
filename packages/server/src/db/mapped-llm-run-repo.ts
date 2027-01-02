@@ -1,5 +1,6 @@
 import type { MappedItem, MappedRun, MappedRunStatus, TurnId } from "@leitwerk-dev/domain";
-import { and, asc, eq } from "drizzle-orm";
+import type { ProcessTimelineIteration } from "@leitwerk-dev/protocol";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { LeitwerkDb } from "./database.js";
 import { now } from "./repo-helpers.js";
 import * as s from "./schema.js";
@@ -88,13 +89,68 @@ export function createMappedLlmRunRepo(db: LeitwerkDb) {
 				.orderBy(asc(s.mappedLlmItems.itemIndex))
 				.all();
 		},
-		/** @internal */
-		listItemsByInstance(instanceId: string): MappedItem[] {
-			return db
-				.select()
-				.from(s.mappedLlmItems)
-				.where(eq(s.mappedLlmItems.instanceId, instanceId))
+		/** Read frozen labels by recorded position, including failed attempts without a result. @internal */
+		listTimelineIterations(instanceId: string, recordIds: string[]) {
+			const iterations = new Map<string, ProcessTimelineIteration>();
+			if (!recordIds.length) return iterations;
+			const { turnRecords: turns, mappedLlmRuns: runs, mappedLlmItems: items } = s;
+			const rows = db
+				.select({
+					id: turns.id,
+					runId: runs.id,
+					itemKey: turns.mappedItemKey,
+					index: turns.mappedItemIndex,
+					count: runs.itemCount,
+					label: items.label,
+				})
+				.from(turns)
+				.innerJoin(runs, and(eq(runs.id, turns.mappedRunId), eq(runs.instanceId, turns.instanceId)))
+				.leftJoin(
+					items,
+					and(
+						eq(items.runId, runs.id),
+						eq(items.itemIndex, turns.mappedItemIndex),
+						eq(items.instanceId, turns.instanceId),
+					),
+				)
+				.where(and(eq(turns.instanceId, instanceId), inArray(turns.id, recordIds)))
 				.all();
+			for (const { id, runId, itemKey, index, count, label } of rows) {
+				if (itemKey === null || index === null) continue;
+				iterations.set(id, { runId, itemKey, index, count, label: label ?? itemKey });
+			}
+			return iterations;
+		},
+		/** The cursor identifies the current item, even before its first accepted turn. @internal */
+		nextTimelineIteration(instanceId: string, turnId: TurnId): ProcessTimelineIteration | null {
+			const { mappedLlmRuns: runs, mappedLlmItems: items } = s;
+			return (
+				db
+					.select({
+						runId: runs.id,
+						itemKey: items.itemKey,
+						index: items.itemIndex,
+						count: runs.itemCount,
+						label: items.label,
+					})
+					.from(runs)
+					.innerJoin(
+						items,
+						and(
+							eq(items.runId, runs.id),
+							eq(items.instanceId, runs.instanceId),
+							eq(items.itemIndex, sql`${runs.nextIndex} + 1`),
+						),
+					)
+					.where(
+						and(
+							eq(runs.instanceId, instanceId),
+							eq(runs.status, "active"),
+							eq(runs.turnId, turnId),
+						),
+					)
+					.get() ?? null
+			);
 		},
 		/** @internal */
 		getItem(runId: string, itemIndex: number): MappedItem | null {

@@ -10,6 +10,7 @@ import {
 } from "../lib/api.js";
 import { formatLocalDateTime24Hour, formatUtcDateTime24Hour } from "../lib/format.js";
 import { buildFutureLaunchDetailSections } from "../lib/future-launch-detail.js";
+import { queueProcessLaunchNotice } from "../lib/process-launch-notices.svelte.js";
 import { refreshProcessSidebar } from "../lib/processes.svelte";
 import {
 	buildCreateProcessPath,
@@ -18,6 +19,7 @@ import {
 	buildProcessPath,
 	navigate,
 } from "../lib/router.svelte";
+import { showCommittedWarning } from "../lib/toasts.svelte.js";
 
 interface Props {
 	futureExecutionId: string;
@@ -154,7 +156,8 @@ function handleScheduled(updated: FutureLaunchSummary) {
 	navigate(buildFutureLaunchPath(updated.id), { replace: true });
 }
 
-function handleLaunched(instanceId: string) {
+function handleLaunched(instanceId: string, warning?: string | null) {
+	if (warning) queueProcessLaunchNotice({ instanceId, message: warning });
 	void refreshProcessSidebar();
 	navigate(buildProcessPath(instanceId));
 }
@@ -166,7 +169,10 @@ async function confirmCancel() {
 	cancelBusy = true;
 	cancelError = null;
 	try {
-		await deleteFutureExecution(futureLaunch.id);
+		const id = futureLaunch.id;
+		const warning = await deleteFutureExecution(id);
+		showCommittedWarning(warning);
+		if (futureExecutionId !== id) return;
 		void refreshProcessSidebar();
 		navigate(homePath);
 	} catch (error) {
@@ -228,7 +234,11 @@ async function confirmCancel() {
 			{#if futureLaunch.status === "blocked" && futureLaunch.blockedReason}
 				<div class="detail-warning" role="alert" data-section="model-policy-block">
 					<strong>Blocked</strong> — {futureLaunch.blockedReason.summary}
-					<p>Edit the model selection or restore model availability.</p>
+					{#if futureLaunch.blockedReason.code === "repository_credentials_unavailable"}
+						<p>After access is restored, edit this schedule to save a new time or run it now.</p>
+					{:else}
+						<p>Edit the model selection or restore model availability.</p>
+					{/if}
 				</div>
 			{/if}
 

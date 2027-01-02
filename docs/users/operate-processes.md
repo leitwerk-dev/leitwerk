@@ -44,9 +44,13 @@ In the process overview, **Deliverables and evidence** lists recorded links from
 2. If a form opens, fill in the requested details. When **Next-turn model** is available, you can choose the model for the step this action starts.
 3. Submit the form to run the action. To delay an action that offers **When to run**, choose **Run later**, set **Run at**, and click **Schedule action**. Use **Edit** or **Cancel** on the **Scheduled action** card if plans change.
 
+If the page refreshes and the decision has changed, reopen the action and check its saved values. A warning that says **Action recorded**, **Schedule saved**, **Schedule canceled** or **Process created** means the change went through. Refresh and review the current status before taking another action.
+
 Before approving a plan, check the repositories and base branches shown beside the action. Remote repositories include their namespace. When two names match, the project key distinguishes them.
 
 Actions that need no input and cannot abort the process run with one click. If an action has an options caret, such as **Options for Approve plan**, the main button runs it immediately with the default settings. Open the caret to change the model or schedule the action, when available. Check which model is selected for the next turn. Choose **Run with settings** to run now, or **Cancel** to discard those changes without running the action. Actions that can abort the process open a form for confirmation.
+
+If the Chronicle reports that a saved action can no longer be scheduled, choose **Cancel** to unlock the process and review its current actions. A saved model choice applies only when the action still leads to a model turn.
 
 ## Review issue drafts
 
@@ -81,7 +85,7 @@ For a walkthrough of an immediate run, see [Run your first process](index.md#run
 
 Choose the process type under **Processes** in the sidebar, then open the scheduled start or cron job. You can also find unblocked launches by filtering **All processes** by **Scheduled**. Choose **Edit** to change the inputs, model, or time, then click **Save schedule**. Use **Cancel scheduled launch** to remove the schedule.
 
-If the schedule is marked **Blocked**, read the reason on the schedule page and fix it before the run can start.
+If the schedule is marked **Blocked**, read the reason on the schedule page. If repository credentials could not be verified, ask an administrator to restore access. Then choose **Edit** and save a new time or run the process now. A blocked cron job skips missed runs.
 
 ## Check why an event hasn't started a process
 

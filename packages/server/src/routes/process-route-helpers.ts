@@ -52,6 +52,7 @@ import type {
 	ModelProviderRegistry,
 	ModelStatusCache,
 } from "../model-providers/index.js";
+import { committedWarning } from "../post-commit.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessDeletionService } from "../process-deletion-service.js";
 import {
@@ -71,6 +72,7 @@ import type { SessionTransferService } from "../session-transfer-service.js";
 import type { SkillCatalogService } from "../skills/catalog-service.js";
 import type { WorkerSupervisor } from "../supervisor/worker-supervisor.js";
 import type { ToolApprovalGate } from "../tool-approval-gate.js";
+import { buildWorkerPiConfig } from "../worker-config.js";
 import type { Broadcaster } from "../ws/broadcast.js";
 
 export const PRIMARY_PATH_ACTIVE_TURN_EVENT_LIMIT = 500;
@@ -267,10 +269,9 @@ export function buildProcessRunDetailsView(
 		projects,
 	});
 	const resolvedPiConfig = resolveProcessPiConfig({
-		processId: process.processId,
 		processPiConfig: processDef?.piConfig,
 		turns: processDef?.turns.values(),
-		configSnapshot: config,
+		promptTemplates: buildWorkerPiConfig(config, process.processId),
 		templateContext,
 	});
 	const contract = getProcessGraph(deps.processGraphs, process.processId);
@@ -592,7 +593,7 @@ export function sendLauncherMutationResponse(
 			kind: "scheduled",
 			futureExecution: summary?.kind === "launch" ? summary : null,
 			...(outcome.kind === "committed_with_reaction_error"
-				? { error: outcome.error, code: outcome.code }
+				? { error: committedWarning("schedule", outcome.code), code: outcome.code }
 				: {}),
 		} satisfies LauncherMutationResponseBody;
 		return reply
@@ -608,7 +609,7 @@ export function sendLauncherMutationResponse(
 			return reply.code(200).send({
 				process: outcome.process,
 				projects: outcome.projects,
-				error: outcome.error,
+				error: committedWarning("launch", outcome.code),
 				...(outcome.code ? { code: outcome.code } : {}),
 			});
 		case "invalid":
@@ -635,7 +636,7 @@ export function sendScheduledActionMutationResponse(
 				? getScheduledActionDetailForProcess(deps, lockedProcess)
 				: null,
 			...(outcome.kind === "committed_with_reaction_error"
-				? { error: outcome.error, code: outcome.code }
+				? { error: committedWarning("schedule", outcome.code), code: outcome.code }
 				: {}),
 		} satisfies ScheduledActionMutationResponseBody;
 		return reply
@@ -644,13 +645,17 @@ export function sendScheduledActionMutationResponse(
 	}
 	switch (outcome.kind) {
 		case "executed":
-			return reply
-				.code(200)
-				.send({ process: outcome.process, ...(outcome.data ? { data: outcome.data } : {}) });
+			return reply.code(200).send({
+				process: outcome.process,
+				...(outcome.data ? { data: outcome.data } : {}),
+				...(outcome.warningCode
+					? { error: committedWarning("action", outcome.warningCode), code: outcome.warningCode }
+					: {}),
+			});
 		case "committed_with_reaction_error":
 			return reply.code(200).send({
 				process: outcome.process,
-				error: outcome.error,
+				error: committedWarning("action", outcome.code),
 				...(outcome.code ? { code: outcome.code } : {}),
 			});
 		case "invalid": {

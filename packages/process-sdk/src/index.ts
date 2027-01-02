@@ -93,6 +93,7 @@ export type {
 	CatalogExtensionAPI,
 	Codec,
 	CompiledProcess,
+	CompiledTurnAction,
 	ExtensionProcessDefinition,
 	ExternalActionSource,
 	ExternalEventDescription,
@@ -144,8 +145,6 @@ export type {
 	WorkerCompleteInput,
 	WorkerExtensionAPI,
 	WorkerProcessContext,
-	WorkerRunHandle,
-	WorkerTurnHandler,
 } from "./extension-api.js";
 export {
 	emptyParamsCodec,
@@ -311,7 +310,6 @@ export {
 	validateToolCallRendererDefinition,
 } from "./tool-renderers.js";
 export {
-	assertValidLlmTurnDefinition,
 	isAutomaticTurnDefinition,
 	isExternalTurnDefinition,
 	isHumanTurnDefinition,
@@ -370,8 +368,6 @@ export type {
 	ProcessPiConfig,
 	ResolvedProcessPiConfig,
 	TurnAcceptanceState,
-	TurnOptions,
-	TurnResult,
 	TurnResultMarkdownBehavior,
 } from "./types.js";
 export { RESERVED_INTEGRATION_TOOL_NAMES } from "./types.js";
