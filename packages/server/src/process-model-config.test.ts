@@ -292,7 +292,9 @@ it("refreshes blocked inherited schedules and preserves one-time selections, pay
 		entry: "review",
 		turns: {
 			review: createFixtureHumanTurn({
-				actions: { approve: { label: "Approve", acceptanceState: "accepted", to: "run" } },
+				actions: {
+					approve: { label: "Approve", acceptanceState: "accepted", schedulable: true, to: "run" },
+				},
 			}),
 			run: createFixtureLlmTurn("Run", { context: "fresh" }),
 		},
