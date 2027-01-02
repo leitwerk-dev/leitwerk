@@ -10,13 +10,7 @@ import {
 	useRelease,
 	workspaceRoot,
 } from "./selection.js";
-import {
-	orderedPackages,
-	packageDirectory,
-	readJson,
-	type WorkspacePackage,
-	workspacePackages,
-} from "./workspace.js";
+import { orderedPackages, packageDirectory, readJson, type WorkspacePackage } from "./workspace.js";
 
 /** @internal */
 export type DevelopmentCommand =
@@ -27,11 +21,6 @@ export type DevelopmentCommand =
 	| "core:use-local"
 	| "core:use-release"
 	| "core:status";
-
-/** @internal */
-export function build(root: string): Promise<void> {
-	return buildPackages(workspacePackages(root));
-}
 
 /** @internal */
 export async function buildPackages(packages: WorkspacePackage[]): Promise<void> {
@@ -63,7 +52,10 @@ export async function runDevelopment(
 	if (command === "core:use-local") return useLocal(options);
 	if (command === "core:use-release") return useRelease(options);
 	const root = workspaceRoot(options);
-	const selection = assertSelection(options);
+	const selection = assertSelection(
+		options,
+		command === "core:status" || command === "typecheck" ? "dependencies" : "build",
+	);
 	if (command === "core:status") {
 		console.info(coreStatus(root, selection.mode === "local" ? selection.checkout : undefined));
 		return;
@@ -80,11 +72,10 @@ export async function runDevelopment(
 			env: { ...coreEnvironment(), LEITWERK_COMPOSITION_PATH: localComposition(root, selection) },
 		});
 	} else if (command === "dev") {
-		await (await import("./dev.js")).develop(options);
-	} else if (command === "build") {
-		await build(root);
+		await (await import("./dev.js")).develop(options, selection);
 	} else {
-		if (command === "test:full") await build(root);
+		if (command !== "typecheck") await buildPackages(selection.packages);
+		if (command === "build") return;
 		await tool(root, "typescript", "tsc", ["-b", "--force"]);
 		if (command === "test:full") {
 			await tool(root, "vitest", "vitest", ["run"]);

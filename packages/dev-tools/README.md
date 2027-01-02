@@ -46,8 +46,20 @@ major bump from `1.0`. Members retain individual classifications.
 the check, and `stripInternal` is never enabled.
 
 The default mode uses installed packages and requires no core checkout.
-`build` orders workspace packages by dependency and runs their `build` and
-`build:ext-ui` scripts. `typecheck` runs the installed TypeScript project build.
+`build`, `dev`, `dev:test` and the build step of `test:full` use the same editable
+packages. They include every npm workspace member under the composition's
+`workspace_root` (defaulting to the manifest directory) and any extra extensions
+listed in the composition. They run `build` and `build:ext-ui` in dependency
+order and skip packages already installed under `node_modules`. Without a
+manifest, `build` and `test:full` use the command workspace. An explicit
+`--composition` must resolve.
+
+An unselected workspace extension still builds. Only the composition's
+`extensions` and the runtime configuration's `extension_loading.sources`
+select extensions to load. Remote uploads include selected sources and their
+runtime dependencies.
+
+`typecheck` runs the installed TypeScript project build.
 `test:full` runs the workspace's installed Biome, builds, type checks, Vitest and,
 when a Playwright configuration exists, Playwright. Install the corresponding
 test tools in the workspace; commands never download missing tools through npx.

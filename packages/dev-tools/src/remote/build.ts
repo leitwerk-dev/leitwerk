@@ -20,20 +20,24 @@ export function remoteWorkspace(options: DevelopmentOptions) {
 	const core =
 		existsSync(path.join(root, "packages/server/package.json")) &&
 		existsSync(path.join(root, "scripts/build-composed.ts"));
-	const selection = core ? undefined : assertSelection(options);
+	const selection = core ? undefined : assertSelection(options, "build");
 	const manifest =
 		core && !options.compositionPath && !existsSync(compositionPath(options))
 			? path.join(root, "deploy/kubernetes/dev/leitwerk.composition.yaml")
 			: compositionPath(options);
-	const input = loadWorkspaceComposition(manifest);
+	const input = selection?.input ?? loadWorkspaceComposition(manifest);
 	const checkout = core ? root : selection?.mode === "local" ? selection.checkout : undefined;
-	const packages = standalonePackages(input.packages, checkout);
+	const packages =
+		selection?.mode === "release"
+			? selection.packages
+			: standalonePackages(input.packages, checkout);
 	return {
 		base: process.env.LEITWERK_DEV_BASE ?? dependencyBase(root),
 		watchPaths: [
 			manifest,
 			input.runtimeConfigPath,
 			path.join(root, "package.json"),
+			path.join(input.workspaceRoot, "package.json"),
 			path.join(root, "package-lock.json"),
 			...devWatchPaths(),
 			...packages.map((p) => p.dir),

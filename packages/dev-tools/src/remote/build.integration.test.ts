@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { testWorkspace } from "../../test-workspace.js";
 import { loadDevelopmentComposition } from "../composition.js";
-import { buildPackages } from "../development.js";
+import { buildPackages, runDevelopment } from "../development.js";
 import { packageDirectory } from "../workspace.js";
 import { remoteWorkspace } from "./build.js";
 
@@ -12,32 +12,57 @@ beforeEach(() =>
 );
 afterEach(() => vi.unstubAllEnvs());
 
-it("builds present optional dependencies before release consumers and ignores missing ones", async () => {
+it.each([
+	"build",
+	"dev:test",
+])("%s builds the same workspace and standalone packages in dependency order", async (command) => {
 	const { root, json } = testWorkspace();
-	json("package.json", { workspaces: ["consumer", "shared"] });
+	json("package.json", { workspaces: ["other"] });
+	json("other/package.json", { name: "other", scripts: { build: "exit 1" } });
+	json("selected/package.json", { workspaces: ["shared", "unselected"] });
 	json("node_modules/@leitwerk-dev/server/package.json", { version: "1.0.0" });
-	json("leitwerk.composition.yaml", {
+	json("custom.yaml", {
 		version: 1,
+		workspace_root: "./selected",
 		runtime_config: "./config.yaml",
-		extensions: ["./consumer"],
+		extensions: ["./selected/consumer", "installed"],
 	});
 	json("config.yaml", {});
-	json("consumer/package.json", {
+	json("node_modules/installed/package.json", { name: "installed", scripts: { build: "exit 1" } });
+	json("node_modules/installed/dist/index.js", "installed");
+	json("selected/unselected/package.json", {
+		name: "unselected",
+		leitwerk: { extension: { source: "./index.js", import: "./dist/index.js" } },
+		scripts: { build: "mkdir dist && cp index.js dist/index.js" },
+	});
+	json("selected/unselected/index.js", "workspace only");
+	json("selected/consumer/package.json", {
 		name: "consumer",
 		optionalDependencies: { shared: "*", missing: "*" },
-		scripts: { build: "mkdir -p dist && cp ../shared/dist/index.js dist/index.js" },
+		scripts: {
+			build: "mkdir dist && cp ../shared/dist/index.js dist/index.js",
+			"build:ext-ui": "cp dist/index.js dist/ui.js",
+		},
 	});
-	json("shared/package.json", {
+	json("selected/shared/package.json", {
 		name: "shared",
 		scripts: { build: "mkdir -p dist && cp index.js dist/index.js" },
 	});
-	json("shared/index.js", "shared code");
-	symlinkSync(path.join(root, "shared"), path.join(root, "node_modules/shared"));
+	json("selected/shared/index.js", "shared code");
+	symlinkSync(path.join(root, "selected/shared"), path.join(root, "node_modules/shared"));
 
-	const revision = await remoteWorkspace({ workspaceRoot: root }).build();
-	expect(revision.manifest.files.map((file) => file.path)).toContain(
-		"node_modules/consumer/dist/index.js",
-	);
+	const options = { workspaceRoot: root, compositionPath: "custom.yaml" };
+	if (command === "build") {
+		await runDevelopment("build", options);
+	} else {
+		const revision = await remoteWorkspace(options).build();
+		expect(revision.manifest.sources).toEqual(["consumer", "installed"]);
+		const files = revision.manifest.files.map((file) => file.path);
+		expect(files).toContain("node_modules/consumer/dist/ui.js");
+		expect(files.some((file) => file.startsWith("node_modules/unselected/"))).toBe(false);
+	}
+	expect(existsSync(path.join(root, "selected/consumer/dist/ui.js"))).toBe(true);
+	expect(existsSync(path.join(root, "selected/unselected/dist/index.js"))).toBe(true);
 });
 
 it("builds in-checkout extensions once outside Turbo and skips installed packages", async () => {

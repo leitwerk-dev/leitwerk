@@ -94,6 +94,8 @@ extensions:
   - ./extensions/first-process
 ```
 
+With released packages, `npm run build`, `npm run dev` and `npm run dev:test` build every npm workspace package and any additional local extension listed in the composition. An unlisted workspace extension still builds, but it runs only if the runtime configuration selects it. Installed packages under `node_modules` keep their published builds.
+
 ## Use a prepared test workspace
 
 Ask the operator of a [development session](../admin/remote-development.md) for the matching release, upload URL and grant file. Keep the grant outside your checkout and readable only by you. It authorizes code execution with the session's permissions. You can work without a provider key, SSH or Kubernetes access.

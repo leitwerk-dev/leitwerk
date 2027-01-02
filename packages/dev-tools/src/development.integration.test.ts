@@ -117,6 +117,36 @@ function withRelease(name: string) {
 }
 
 describe("extension development commands", () => {
+	it("falls back to workspace builds only when no composition was specified or found", async () => {
+		const { root, json } = testWorkspace();
+		json("package.json", { workspaces: ["example"] });
+		json("example/package.json", { name: "example", scripts: { build: "mkdir dist" } });
+		await expect(
+			runDevelopment("build", { workspaceRoot: root, compositionPath: "missing.yaml" }),
+		).rejects.toThrow("missing.yaml");
+		await runDevelopment("build", { workspaceRoot: root });
+		expect(existsSync(path.join(root, "example/dist"))).toBe(true);
+	});
+
+	it("checks release dependencies of composition-only extensions before running their scripts", async () => {
+		const { root, json, options } = fixture();
+		json("extra/package.json", {
+			name: "extra",
+			dependencies: { "@leitwerk-dev/example-sdk": "1.0.0" },
+			scripts: { build: "mkdir dist" },
+		});
+		json("linked/package.json", { name: "@leitwerk-dev/example-sdk" });
+		mkdirSync(path.join(root, "extra/node_modules/@leitwerk-dev"), { recursive: true });
+		symlinkSync(
+			path.join(root, "linked"),
+			path.join(root, "extra/node_modules/@leitwerk-dev/example-sdk"),
+		);
+		await expect(runDevelopment("build", options)).rejects.toThrow(
+			"linked to source in release mode",
+		);
+		expect(existsSync(path.join(root, "extra/dist"))).toBe(false);
+	});
+
 	it.each([
 		".",
 		"..",

@@ -7,12 +7,20 @@ import chokidar, { type FSWatcher } from "chokidar";
 import { createServer, type ViteDevServer } from "vite";
 import { stopAttached, waitForBackendReady, waitForSuccess } from "./child-process.js";
 import { createCoalescedRunner } from "./coalesced-runner.js";
-import { devWatchPaths, loadWorkspaceComposition } from "./composition.js";
-import { build } from "./development.js";
-import { compositionPath, type DevelopmentOptions, workspaceRoot } from "./selection.js";
-import { packageDirectory, workspacePackages } from "./workspace.js";
+import { devWatchPaths } from "./composition.js";
+import { buildPackages } from "./development.js";
+import {
+	assertSelection,
+	compositionPath,
+	type DevelopmentOptions,
+	workspaceRoot,
+} from "./selection.js";
+import { packageDirectory } from "./workspace.js";
 
-export async function develop(options: DevelopmentOptions): Promise<void> {
+export async function develop(
+	options: DevelopmentOptions,
+	initial: ReturnType<typeof assertSelection>,
+): Promise<void> {
 	const root = workspaceRoot(options);
 	const manifestPath = compositionPath(options);
 	const backendEntry =
@@ -31,8 +39,11 @@ export async function develop(options: DevelopmentOptions): Promise<void> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let stopping = false;
 	let shutdownPromise: Promise<void> | undefined;
-	const settings = () => {
-		const input = loadWorkspaceComposition(manifestPath);
+	const settings = (selection = assertSelection(options, "build")) => {
+		if (selection.mode !== "release")
+			throw new Error("Restart dev after selecting a local core checkout");
+		const { input, packages } = selection;
+		if (!input) throw new Error(`Missing development composition at ${manifestPath}`);
 		const configPath = process.env.LEITWERK_CONFIG_PATH ?? input.runtimeConfigPath;
 		const loaded = loadConfig(configPath);
 		if (!loaded.ok) throw new Error(loaded.error);
@@ -44,6 +55,15 @@ export async function develop(options: DevelopmentOptions): Promise<void> {
 		if (port === uiPort) throw new Error("Backend and UI ports must differ");
 		const proxyHost = ["0.0.0.0", "::"].includes(host) ? "127.0.0.1" : host;
 		return {
+			packages,
+			watchPaths: [
+				manifestPath,
+				configPath,
+				path.join(root, "package.json"),
+				path.join(input.workspaceRoot, "package.json"),
+				...extraWatchPaths,
+				...packages.flatMap(({ dir }) => [path.join(dir, "src"), path.join(dir, "package.json")]),
+			],
 			configPath,
 			host,
 			port,
@@ -52,14 +72,6 @@ export async function develop(options: DevelopmentOptions): Promise<void> {
 			backendUrl: `http://${proxyHost.includes(":") ? `[${proxyHost}]` : proxyHost}:${port}`,
 		};
 	};
-	const watchPaths = (configPath: string) => [
-		configPath,
-		...extraWatchPaths,
-		...workspacePackages(root).flatMap((entry) => [
-			path.join(entry.dir, "src"),
-			path.join(entry.dir, "package.json"),
-		]),
-	];
 	async function stopBackend() {
 		const child = backend;
 		if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -137,7 +149,6 @@ export async function develop(options: DevelopmentOptions): Promise<void> {
 			return;
 		}
 		ui.printUrls();
-		await watcher?.add(watchPaths(input.configPath));
 	}
 	const restart = createCoalescedRunner(
 		async () => {
@@ -145,7 +156,8 @@ export async function develop(options: DevelopmentOptions): Promise<void> {
 				let input: ReturnType<typeof settings>;
 				try {
 					input = settings();
-					await build(root);
+					watcher?.add(input.watchPaths);
+					await buildPackages(input.packages);
 					if (stopping) return;
 					candidate = spawnServer(input, true);
 					const ok = await waitForSuccess(candidate, AbortSignal.timeout(30_000));
@@ -172,17 +184,14 @@ export async function develop(options: DevelopmentOptions): Promise<void> {
 	process.once("SIGINT", interrupt);
 	process.once("SIGTERM", terminate);
 	try {
-		const input = settings();
-		await build(root);
+		const input = settings(initial);
+		await buildPackages(input.packages);
 		if (stopping) return;
-		watcher = chokidar.watch(
-			[manifestPath, path.join(root, "package.json"), ...watchPaths(input.configPath)],
-			{
-				ignoreInitial: true,
-				ignored: /(?:^|\/)node_modules\/|\.(?:test|spec)\.[cm]?[jt]s$/,
-				awaitWriteFinish: { stabilityThreshold: 100, pollInterval: 25 },
-			},
-		);
+		watcher = chokidar.watch(input.watchPaths, {
+			ignoreInitial: true,
+			ignored: /(?:^|\/)node_modules\/|\.(?:test|spec)\.[cm]?[jt]s$/,
+			awaitWriteFinish: { stabilityThreshold: 100, pollInterval: 25 },
+		});
 		watcher.on("all", () => {
 			clearTimeout(timer);
 			timer = setTimeout(restart.run, 200);
