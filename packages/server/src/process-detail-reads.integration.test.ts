@@ -538,7 +538,7 @@ it("keeps unmatched recorded tools alongside retained answers and redacted resul
 		{
 			role: "assistant",
 			content: [
-				{ type: "thinking", thinking: "", redacted: true },
+				{ type: "thinking", thinking: "[Reasoning redacted]", redacted: true },
 				{ type: "toolCall", id: "kept", name: "read", arguments: { path: "README" } },
 				{ type: "toolCall", id: "partial", name: "read", arguments: { path: "LICENSE" } },
 			],
@@ -648,6 +648,94 @@ it("keeps unmatched recorded tools alongside retained answers and redacted resul
 	const linked = await reader.trace(instanceId, turn.id);
 	expect(linked?.reasoning.assistant.thinking).toBe("separate stream");
 	expect(JSON.stringify(linked)).not.toContain("unredacted delta");
+	const linkedReasoning = await reader.reasoning(instanceId, turn.id);
+	expect(linkedReasoning?.reasoning.assistant.thinking).toBe("[Reasoning redacted]separate stream");
+	expect(JSON.stringify(linkedReasoning)).not.toContain("unredacted delta");
+});
+
+it.each([
+	"succeeded",
+	"failed",
+] as const)("protects unassigned legacy results in a %s execution", async (status) => {
+	const { deps, source } = fixture;
+	const { process, turn } = createRunningTurn();
+	const instanceId = process.id;
+	deps.turnRecords.update(turn.id, {
+		status,
+		resultPiEntryId: status === "succeeded" ? "answer" : null,
+		endedAt: turn.startedAt,
+	});
+	const timestamp = turn.startedAt;
+	await source.writeSnapshot(
+		instanceId,
+		[
+			{ type: "session", version: 3, id: "session", timestamp, cwd: "/tmp" },
+			{
+				type: "message",
+				id: "attempt",
+				parentId: null,
+				timestamp,
+				message: {
+					role: "assistant",
+					content: [{ type: "thinking", thinking: "", redacted: true }],
+				},
+			},
+			{
+				type: "message",
+				id: "protected",
+				parentId: "attempt",
+				timestamp,
+				message: {
+					role: "toolResult",
+					toolCallId: "protected",
+					toolName: "read",
+					content: "[REDACTED]",
+					details: { truncated: true },
+				},
+			},
+			{
+				type: "message",
+				id: "answer",
+				parentId: "protected",
+				timestamp,
+				message: { role: "assistant", content: "Answer" },
+			},
+		]
+			.map((entry) => JSON.stringify(entry))
+			.join("\n"),
+	);
+	deps.events.create({
+		instanceId,
+		eventType: "pi.stream.delta",
+		data: { turnRecordId: turn.id, streamType: "thinking", text: "sensitive delta" },
+	});
+	const result = (toolCallId: string, value: string) =>
+		deps.events.create({
+			instanceId,
+			eventType: "pi.tool.result",
+			data: { turnRecordId: turn.id, toolName: "read", toolCallId, result: value },
+		});
+	const hidden = result("protected", "sensitive result");
+	const visible = result("different", "Public result");
+	const reader = new ProcessInspectionReader(deps);
+	const trace = await reader.trace(instanceId, turn.id, {
+		itemId: `event:${hidden.eventSequence}`,
+	});
+	expect(trace?.target?.state).toBe("unavailable");
+	expect(trace?.messages.map((message) => message.id)).toEqual(
+		status === "succeeded" ? ["entry:answer"] : [],
+	);
+	expect(trace?.unassignedMessages).toMatchObject(
+		status === "succeeded"
+			? [
+					{ id: "entry:attempt", aliases: [] },
+					{ id: "entry:protected", aliases: [], truncated: true },
+				]
+			: [],
+	);
+	expect(trace?.events.map((event) => event.id)).toEqual([visible.id]);
+	expect(trace?.reasoning.toolCalls.map((tool) => tool.resultText)).toEqual(["Public result"]);
+	expect(JSON.stringify(trace)).not.toContain("sensitive");
 });
 
 it("opens inspection summary without reading sessions or immutable content", async () => {

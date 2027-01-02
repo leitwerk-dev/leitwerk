@@ -72,7 +72,7 @@ Process detail preserves three regions on desktop (Turn Rail + Chronicle inside 
 
 When the initial tree is partial, opening **Context map** reads `GET /api/processes/:instanceId/context-map`. The map and list share the process-wide conversation and product links, including links to executions outside the loaded Chronicle.
 
-**Trace** matches tool calls and results separately by execution and tool call ID. A retained answer can coexist with a recorded tool result missing from the session. Retained redaction and truncation take precedence. Stream deltas link to a retained assistant entry only through its worker lease and Pi turn.
+**Trace** matches tool calls and results separately by execution and tool call ID. A retained answer can coexist with a recorded tool result missing from the session. Retained redaction and truncation take precedence. Stream deltas link to a retained assistant entry only through its worker lease and Pi turn. For older entries without a reliable link, redacted reasoning suppresses ambiguous deltas in that execution. A retained tool result suppresses raw output for its tool call ID even when the entry has no recorded owner.
 
 The **Workflow** tab renders `ProcessFlowView` using `@leitwerk-dev/workflow-graph`, the same package used by `npm run dev:workflow-graph`. The primary shortest path to `Completed` forms the main spine; side paths and cycles attach via distinct ports, and mapped LLM turns render as enclosed single activities with an internal collect junction.
 

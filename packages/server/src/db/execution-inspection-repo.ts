@@ -157,11 +157,17 @@ export function createExecutionInspectionRepo(db: LeitwerkDb) {
 			return hydrate(listCaptures(instanceId, turnRecordId));
 		},
 		/** Trace evidence: entry links and user prompt fallbacks only, without unpacking prompts, tools, or non-user messages. @internal */
-		listForTrace(instanceId: string, turnRecordId: string): TraceInspectionCapture[] {
+		listForTrace(
+			instanceId: string,
+			turnRecordId: string,
+			scope: "trace" | "links" = "trace",
+		): TraceInspectionCapture[] {
 			const projected = listCaptures(
 				instanceId,
 				turnRecordId,
-				sql`${factKind} IN ('entry_link', 'model_input')`,
+				scope === "links"
+					? sql`${factKind} = 'entry_link'`
+					: sql`${factKind} IN ('entry_link', 'model_input')`,
 			).flatMap<TraceInspectionCapture>(({ fact, ...capture }) => {
 				if (fact.kind === "entry_link") return [{ ...capture, fact }];
 				if (fact.kind !== "model_input" || !Array.isArray(fact.messages)) return [];

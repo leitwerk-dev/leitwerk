@@ -17,7 +17,7 @@ import { getProcessGraph } from "./process-graph.js";
 import { createInspectionLineage } from "./process-inspection.js";
 import { buildInspectionTraceMessages } from "./process-inspection-trace.js";
 import { presentProcessInstanceTree } from "./process-instance-tree-presenter.js";
-import { buildCommittedTurnTrace } from "./process-turn-trace.js";
+import { buildCommittedTurnTrace, protectUnassignedTurnActivity } from "./process-turn-trace.js";
 import type { ProcessUiSnapshotAssembler } from "./process-ui-snapshot-presenter.js";
 import { indexTurnActivity } from "./turn-activity.js";
 
@@ -237,9 +237,12 @@ export class ProcessInspectionReader {
 		const snapshot = this.reasoningSnapshot(instanceId, turnRecordId);
 		if (!snapshot) return null;
 		const { record, events, header, live, liveSignature } = snapshot;
+		const links = live
+			? []
+			: this.deps.executionInspections.listForTrace(instanceId, turnRecordId, "links");
 		const session = live ? null : await this.deps.sessionReader.readSessionTree(instanceId);
 		const reasoning = session
-			? buildCommittedTurnTrace({ tree: session.piTree, turnRecord: record, events })
+			? buildCommittedTurnTrace({ tree: session.piTree, turnRecord: record, events, links })
 			: createLiveTurnProjection(events).snapshot();
 		if (!live) reasoning.usage ??= buildUsageSnapshotsByTurnRecordId(events)[record.id] ?? null;
 		return {
@@ -271,6 +274,15 @@ export class ProcessInspectionReader {
 			activity,
 			owner: lineage.owner,
 		});
+		const unassignedMessages = buildInspectionTraceMessages({
+			tree: session.piTree,
+			record,
+			scope: "unassigned_branch",
+			captures: [],
+			owner: lineage.owner,
+		});
+		if (events.length && (unassignedMessages.length || record.status === "failed"))
+			protectUnassignedTurnActivity(session.piTree, record, lineage.owner, activity);
 		const remaining = activity.remaining();
 		const reasoning = createLiveTurnProjection(remaining).snapshot();
 		if (!live)
@@ -288,7 +300,7 @@ export class ProcessInspectionReader {
 				messages.find((message) => message.role === "user" || message.role === "system")?.id ??
 				itemId;
 		if (itemId === "reasoning") {
-			const delta = events.find(
+			const delta = remaining.find(
 				(event) => event.eventType === "pi.stream.delta" && event.data.streamType === "thinking",
 			);
 			itemId =
@@ -304,7 +316,7 @@ export class ProcessInspectionReader {
 					message.aliases.includes(itemId) ||
 					message.blocks.some((block) => block.id === itemId),
 			);
-			const event = events.find((event) => `event:${event.eventSequence}` === itemId);
+			const event = remaining.find((event) => `event:${event.eventSequence}` === itemId);
 			targetState =
 				message || event
 					? { state: "available", itemId: message?.aliases.includes(itemId) ? message.id : itemId }
@@ -332,13 +344,7 @@ export class ProcessInspectionReader {
 			sessionSignature: live ? liveSignature : (session.signature ?? null),
 			reasoning,
 			messages,
-			unassignedMessages: buildInspectionTraceMessages({
-				tree: session.piTree,
-				record,
-				scope: "unassigned_branch",
-				captures: [],
-				owner: lineage.owner,
-			}),
+			unassignedMessages,
 			events: remaining,
 			annotations,
 			questionRequests,
