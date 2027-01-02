@@ -34,7 +34,7 @@ import type { ProcessActionRegistry } from "./process-action-registry.js";
 import { accept, type OperationSpec, reject } from "./process-engine/decision.js";
 import { createDeferredExtensionEvent, Mutation } from "./process-engine/mutation.js";
 import { applyTransition, transitionStartReferences } from "./process-engine/transitions.js";
-import type { EngineFailure, ProcessEngine } from "./process-engine/types.js";
+import type { DecideContext, EngineFailure, ProcessEngine } from "./process-engine/types.js";
 import { mergeProductRefPatchIntoStateJson } from "./product-ref-state.js";
 
 type ExternalTransitionRuntime = ExternalSourceTransition &
@@ -43,11 +43,6 @@ type ExternalTransitionRuntime = ExternalSourceTransition &
 interface SourceFire extends ExternalSourceFireInput {
 	input: Record<string, unknown>;
 	event: Record<string, unknown>;
-}
-
-interface ImmediateFire extends SourceFire {
-	queuedCount?: number;
-	pending?: readonly PendingExternalSourceFire[];
 }
 
 interface ResolvedExternalSourceArming extends ExternalSourceArmingLike {
@@ -371,11 +366,13 @@ function coalesceByInstance(
 export function createExternalSourceService(
 	deps: ExternalSourceServiceDeps,
 ): ExternalSourceService {
-	const armedIdsByInstance = new Map<string, ReadonlySet<string>>();
-	// Providers may poll every 50ms. Startup and after-success reconciliation keep
-	// this cache current so polling does not repeatedly decode every process row.
-	const currentArmingsByInstance = new Map<string, readonly ResolvedExternalSourceArming[]>();
-	const invalidatedArmingInstances = new Set<string>();
+	// Provider reads (potentially every 50ms) use the latest resolved snapshot. Registrations
+	// advance only after commit. An invalidation expires the snapshot, never the registration.
+	interface ArmingState {
+		current?: ResolvedExternalSourceArming[];
+		registered: ReadonlySet<string>;
+	}
+	const armingsByInstance = new Map<string, ArmingState>();
 	let allArmingsReconciled = false;
 
 	function listArmingsForProcess(process: ProcessInstance): ResolvedExternalSourceArming[] {
@@ -411,35 +408,28 @@ export function createExternalSourceService(
 		return armed;
 	}
 
-	function cacheCurrentArmings(
-		instanceId: string,
-		currentArmings: readonly ResolvedExternalSourceArming[],
-	): void {
-		invalidatedArmingInstances.delete(instanceId);
-		if (currentArmings.length === 0) {
-			currentArmingsByInstance.delete(instanceId);
-		} else {
-			currentArmingsByInstance.set(instanceId, currentArmings);
-		}
+	function armingsFor(instanceId: string): ArmingState {
+		const state = armingsByInstance.get(instanceId);
+		if (state) return state;
+		const fresh = { registered: new Set<string>() };
+		armingsByInstance.set(instanceId, fresh);
+		return fresh;
 	}
-
-	function refreshInvalidatedArmings(): void {
-		for (const instanceId of [...invalidatedArmingInstances]) {
-			const process = deps.processes.getById(instanceId);
-			cacheCurrentArmings(instanceId, process ? listArmingsForProcess(process) : []);
-		}
+	function refresh(instanceId: string, state: ArmingState) {
+		const process = deps.processes.getById(instanceId);
+		state.current = process ? listArmingsForProcess(process) : [];
+		if (!state.current.length && !state.registered.size) armingsByInstance.delete(instanceId);
+		return state.current;
 	}
-
 	function listAllArmed(): ResolvedExternalSourceArming[] {
-		if (!allArmingsReconciled) {
-			return deps.processes.listAll().flatMap((process) => listArmingsForProcess(process));
-		}
-		refreshInvalidatedArmings();
-		return [...currentArmingsByInstance.values()].flat();
+		if (!allArmingsReconciled) return deps.processes.listAll().flatMap(listArmingsForProcess);
+		return [...armingsByInstance].flatMap(([id, state]) => state.current ?? refresh(id, state));
 	}
+	// Arming records live for one reconciliation. Locked commands always resolve fresh records.
 
 	function generationFor(arming: ResolvedExternalSourceArming): string {
-		return createHash("sha256")
+		if (arming.generation) return arming.generation;
+		const generation = createHash("sha256")
 			.update(
 				JSON.stringify({
 					instanceId: arming.instanceId,
@@ -453,17 +443,8 @@ export function createExternalSourceService(
 				}),
 			)
 			.digest("hex");
-	}
-
-	function resolveArming(
-		instanceId: string,
-		armingId: string,
-	): ResolvedExternalSourceArming | null {
-		const process = deps.processes.getById(instanceId);
-		if (!process) {
-			return null;
-		}
-		return listArmingsForProcess(process).find((entry) => entry.id === armingId) ?? null;
+		arming.generation = generation;
+		return generation;
 	}
 
 	function findKnownArming(processId: string, armingId: string): KnownExternalArming | null {
@@ -480,19 +461,15 @@ export function createExternalSourceService(
 		return null;
 	}
 
-	function setRegisteredArmings(instanceId: string, armingIds: ReadonlySet<string>): void {
-		if (armingIds.size === 0) {
-			armedIdsByInstance.delete(instanceId);
-			return;
-		}
-		armedIdsByInstance.set(instanceId, armingIds);
-	}
-
 	const RecordExternalSourceArmings: OperationSpec<
 		{ instanceId: string; registeredArmingIds: ReadonlySet<string> },
 		ReadonlySet<string>
 	> = {
 		kind: "record_external_source_armings",
+		afterRecord({ instanceId }, registered) {
+			if (registered) armingsFor(instanceId).registered = registered;
+		},
+
 		decide(ctx, input) {
 			const currentArmings = listArmingsForProcess(ctx.process);
 			const mutation = new Mutation(ctx.process);
@@ -519,24 +496,21 @@ export function createExternalSourceService(
 	};
 
 	const reconcileArmings = coalesceByInstance(async (instanceId) => {
-		const process = deps.processes.getById(instanceId);
-		const currentArmings = process ? listArmingsForProcess(process) : [];
-		cacheCurrentArmings(instanceId, currentArmings);
-
-		const registeredArmingIds = armedIdsByInstance.get(instanceId) ?? new Set<string>();
-		if (currentArmings.every((entry) => registeredArmingIds.has(entry.id))) {
-			setRegisteredArmings(instanceId, new Set(currentArmings.map((entry) => entry.id)));
+		const state = armingsFor(instanceId);
+		const current = refresh(instanceId, state);
+		if (!current.length) {
+			armingsByInstance.delete(instanceId);
 			return;
 		}
-
+		if (current.every((arming) => state.registered.has(arming.id))) {
+			state.registered = new Set(current.map((arming) => arming.id));
+			return;
+		}
 		// Nested reconciliation defers to the next pass. Publish only ids committed under the lock.
 		const result = await deps.commands.run(RecordExternalSourceArmings, {
 			instanceId,
-			registeredArmingIds,
+			registeredArmingIds: state.registered,
 		});
-		if (result.data && (result.ok || result.stage === "post_commit")) {
-			setRegisteredArmings(instanceId, result.data);
-		}
 		if (!result.ok) throw new Error(result.message);
 	});
 
@@ -546,231 +520,191 @@ export function createExternalSourceService(
 		for (const process of currentProcesses) {
 			await reconcileArmings(process.id);
 		}
-		for (const instanceId of [...armedIdsByInstance.keys()]) {
-			if (!currentInstanceIds.has(instanceId)) {
-				armedIdsByInstance.delete(instanceId);
-			}
-		}
-		for (const instanceId of [...currentArmingsByInstance.keys()]) {
-			if (!currentInstanceIds.has(instanceId)) {
-				currentArmingsByInstance.delete(instanceId);
-			}
-		}
-		for (const instanceId of [...invalidatedArmingInstances]) {
-			if (!currentInstanceIds.has(instanceId)) {
-				invalidatedArmingInstances.delete(instanceId);
-			}
-		}
+
+		for (const id of armingsByInstance.keys())
+			if (!currentInstanceIds.has(id)) armingsByInstance.delete(id);
 		allArmingsReconciled = true;
 	}
 
-	function queuedGroup(
+	function drop(
+		mutation: Mutation,
 		rows: readonly PendingExternalSourceFire[],
-		fire: PendingExternalSourceFire,
+		code: string,
+		message: string,
 	) {
-		return rows.filter((row) => row.armingId === fire.armingId && row.mergeKey === fire.mergeKey);
-	}
-
-	// Keyed fires update one row. Unkeyed fires append rows to the same group.
-	function groupChanged(group: readonly PendingExternalSourceFire[]) {
-		const fire = group[0];
-		if (!fire) return false;
-		if (!fire.mergeKey) {
-			const current = queuedGroup(
-				deps.pendingExternalSourceFires.listByInstance(fire.instanceId),
-				fire,
-			);
-			return current.length !== group.length || current.some((row, i) => row.id !== group[i]?.id);
+		for (const fire of rows) {
+			mutation.write(({ repos }) => {
+				repos.pendingExternalSourceFires.delete(fire.id);
+			});
+			appendExternalSourceEvent(mutation, "dropped", { ...unarmedEventData(fire), code, message });
 		}
-		const current = deps.pendingExternalSourceFires.getByMergeKey(
-			fire.instanceId,
-			fire.armingId,
-			fire.mergeKey,
-		);
-		return current?.id !== fire.id || current.queuedCount !== fire.queuedCount;
 	}
 
-	const FireExternalSource: OperationSpec<ImmediateFire, Record<string, unknown>> = {
-		kind: "fire_external_source",
-		async decide(ctx, input) {
-			if (input.pending && groupChanged(input.pending))
-				return reject("external_source_superseded", "Queued events changed before consumption");
-			const arming = resolveArming(input.instanceId, input.armingId);
-			if (input.generation && (!arming || generationFor(arming) !== input.generation)) {
-				return reject("external_source_superseded", "External source subscription was superseded");
-			}
-			if (!arming) {
-				return reject(
-					"external_source_not_armed",
-					`External source '${input.armingId}' is not armed for this process`,
-				);
-			}
-			if (
-				ctx.process.selectedTurnId !== arming.turnId ||
-				ctx.process.lifecycleStatus !== "waiting"
-			) {
-				return reject(
-					"external_source_stale",
-					`External source '${input.armingId}' is stale for selected turn '${String(ctx.process.selectedTurnId)}'`,
-				);
-			}
+	async function consume(
+		ctx: DecideContext,
+		arming: ResolvedExternalSourceArming,
+		pending: readonly PendingExternalSourceFire[],
+		incoming?: SourceFire,
+	) {
+		const input =
+			incoming && !pending.length
+				? { ...incoming, queuedCount: undefined }
+				: mergePendingFires(incoming ? [...pending, { ...incoming, queuedCount: 1 }] : pending);
 
-			const sourceEvent = {
-				...armingEventData(arming),
-				provider: input.event,
-				fireInput: input.input,
-			};
-			const failedDecision = ({ code, message }: { code: string; message: string }) => {
-				// Failed validation must never persist partially queued inputs or effect state.
-				const mutation = new Mutation(ctx.process);
-				appendExternalSourceEvent(mutation, "failed", { ...sourceEvent, code, message });
-				return accept({ mutation, data: { ok: false, code } });
-			};
-			const targetTurn = arming.transition.to
-				? ctx.deps.processGraphs.get(ctx.process.processId)?.turns.get(arming.transition.to)
-						?.definition
-				: undefined;
-			const wakesWorker = targetTurn?.kind === "llm" || targetTurn?.kind === "automatic";
-			if (wakesWorker && !targetTurn.waitFor)
-				return reject(
-					"external_readiness_required",
-					"External worker targets must declare waitFor",
-				);
-
-			let effect: ProcessEffectPlan | undefined;
-			try {
-				effect = await arming.transition.effect?.({
-					process: arming.process,
-					projects: arming.projects,
-					params: arming.params,
-					state: arming.state,
-					event: input.event,
-					input: input.input,
-				});
-			} catch (error) {
-				return failedDecision({
-					code: "external_source_effect_failed",
-					message: error instanceof Error ? error.message : String(error),
-				});
-			}
-
+		const sourceEvent = {
+			...armingEventData(arming),
+			provider: input.event,
+			fireInput: input.input,
+		};
+		const failedDecision = ({ code, message }: { code: string; message: string }) => {
+			// Failed validation must never persist partially queued inputs or effect state.
 			const mutation = new Mutation(ctx.process);
-			const invalid = mutation.queue(effect?.queueInput ?? []);
-			if (invalid)
-				return failedDecision({ code: "invalid_process_state", message: invalid.message });
-			const publishedInput = readPublishedInput({ arming, fireInput: input.input });
-			if (publishedInput && "ok" in publishedInput) return failedDecision(publishedInput);
+			appendExternalSourceEvent(mutation, "failed", { ...sourceEvent, code, message });
+			drop(mutation, pending, code, "External source failed");
+			return accept({ mutation, data: { ok: false, code } });
+		};
+		const targetTurn = arming.transition.to
+			? ctx.deps.processGraphs.get(ctx.process.processId)?.turns.get(arming.transition.to)
+					?.definition
+			: undefined;
+		const wakesWorker = targetTurn?.kind === "llm" || targetTurn?.kind === "automatic";
+		if (wakesWorker && !targetTurn.waitFor)
+			return reject("external_readiness_required", "External worker targets must declare waitFor");
 
-			const { instanceId, turnId } = arming;
-			if (effect) {
-				if (effect.state !== undefined) mutation.patch.stateJson = JSON.stringify(effect.state);
-				mutation.effects(effect);
-				for (const emitted of effect.emit ?? []) {
-					const data = normalizeRecord(emitted.data);
-					mutation.write(({ repos }) => {
-						repos.events.create({ instanceId, eventType: emitted.type, data });
-					});
-					mutation.extensionEvents.push(
-						createDeferredExtensionEvent(instanceId, emitted.type, data as never),
-					);
-				}
-			}
+		let effect: ProcessEffectPlan | undefined;
+		try {
+			effect = await arming.transition.effect?.({
+				process: arming.process,
+				projects: arming.projects,
+				params: arming.params,
+				state: arming.state,
+				event: input.event,
+				input: input.input,
+			});
+		} catch (error) {
+			return failedDecision({
+				code: "external_source_effect_failed",
+				message: error instanceof Error ? error.message : String(error),
+			});
+		}
 
-			const turnRecordId = generateId("trn");
-			let resultPiEntryId: string | null = null;
-			if (publishedInput) {
-				resultPiEntryId = `external:${turnRecordId}:${publishedInput.productName}`;
-				const state = mergeProductRefPatchIntoStateJson(
-					mutation.process.stateJson,
-					{ [publishedInput.productName]: { entryId: resultPiEntryId, turnRecordId } },
-					{ fallbackStateJson: ctx.process.stateJson },
-				);
-				if (state !== null) mutation.patch.stateJson = state;
-			}
+		const mutation = new Mutation(ctx.process);
+		const invalid = mutation.queue(effect?.queueInput ?? []);
+		if (invalid) return failedDecision({ code: "invalid_process_state", message: invalid.message });
+		const publishedInput = readPublishedInput({ arming, fireInput: input.input });
+		if (publishedInput && "ok" in publishedInput) return failedDecision(publishedInput);
 
-			for (const { id } of input.pending ?? []) {
+		const { instanceId, turnId } = arming;
+		if (effect) {
+			if (effect.state !== undefined) mutation.patch.stateJson = JSON.stringify(effect.state);
+			mutation.effects(effect);
+			for (const emitted of effect.emit ?? []) {
+				const data = normalizeRecord(emitted.data);
 				mutation.write(({ repos }) => {
-					repos.pendingExternalSourceFires.delete(id);
+					repos.events.create({ instanceId, eventType: emitted.type, data });
 				});
+				mutation.extensionEvents.push(
+					createDeferredExtensionEvent(instanceId, emitted.type, data as never),
+				);
 			}
-			appendExternalSourceEvent(mutation, "consumed", {
-				...sourceEvent,
-				resolved: arming.resolved,
-				queuedCount: input.queuedCount,
-				publishedProduct: publishedInput?.productName,
-			});
-			const failure = applyTransition(
-				mutation,
-				ctx.deps.processGraphs,
-				transitionTarget({ transition: arming.transition, trigger: arming.transitionTrigger }),
+		}
+
+		const turnRecordId = generateId("trn");
+		let resultPiEntryId: string | null = null;
+		if (publishedInput) {
+			resultPiEntryId = `external:${turnRecordId}:${publishedInput.productName}`;
+			const state = mergeProductRefPatchIntoStateJson(
+				mutation.process.stateJson,
+				{ [publishedInput.productName]: { entryId: resultPiEntryId, turnRecordId } },
+				{ fallbackStateJson: ctx.process.stateJson },
 			);
-			if (failure) return failure;
+			if (state !== null) mutation.patch.stateJson = state;
+		}
 
-			// Readiness alone wakes the worker. Published input also needs a durable product record.
-			if (!wakesWorker || publishedInput) {
-				const recordedAt = now();
-				let eventDescription: ReturnType<typeof normalizeExternalEventDescription> = null;
-				try {
-					eventDescription = normalizeExternalEventDescription(
-						arming.source.describeEvent?.(input.event ?? {}),
-					);
-				} catch {
-					// Optional reporting must not change event consumption or process routing.
-				}
-				mutation.write((tx) => {
-					const selected = mutation.process.selectedTurnId;
-					tx.createTurn({
-						id: turnRecordId,
-						instanceId,
-						turnId,
-						turnType: "external",
-						status: "succeeded",
-						pathType: "primary",
-						resultPiEntryId,
-						turnResultMarkdown: publishedInput?.markdown,
-						startedAt: recordedAt,
-						endedAt: recordedAt,
-					});
-					tx.createAnnotation({
-						instanceId,
-						annotationType: "external_trigger",
-						annotationKey: `external_source:${turnRecordId}`,
-						references: [{ kind: "turn_record", turnRecordId, role: "subject" }],
-						payload: {
-							turnId,
-							externalActionId: arming.externalActionId,
-							armingId: arming.id,
-							sourceKind: arming.source.kind,
-							label: arming.label,
-							description: arming.description,
-							...(eventDescription ? { eventDescription } : {}),
-							actionSource: "external",
-							event: input.event,
-							...(publishedInput ? { publishedProduct: publishedInput.productName } : {}),
-							selectedTurnIdAfter: selected === turnId ? null : selected,
-							...transitionStartReferences(mutation),
-						},
-						createdAt: recordedAt,
-					});
-				});
-			}
-
-			return accept({
-				mutation,
-				data: {
-					armingId: arming.id,
-					turnId: arming.turnId,
-					externalActionId: arming.externalActionId,
-					sourceKind: arming.source.kind,
-				},
+		for (const { id } of pending) {
+			mutation.write(({ repos }) => {
+				repos.pendingExternalSourceFires.delete(id);
 			});
-		},
-	};
+		}
+		appendExternalSourceEvent(mutation, "consumed", {
+			...sourceEvent,
+			resolved: arming.resolved,
+			queuedCount: input.queuedCount,
+			publishedProduct: publishedInput?.productName,
+		});
+		const failure = applyTransition(
+			mutation,
+			ctx.deps.processGraphs,
+			transitionTarget({ transition: arming.transition, trigger: arming.transitionTrigger }),
+		);
+		if (failure) return failure;
+
+		// Readiness alone wakes the worker. Published input also needs a durable product record.
+		if (!wakesWorker || publishedInput) {
+			const recordedAt = now();
+			let eventDescription: ReturnType<typeof normalizeExternalEventDescription> = null;
+			try {
+				eventDescription = normalizeExternalEventDescription(
+					arming.source.describeEvent?.(input.event ?? {}),
+				);
+			} catch {
+				// Optional reporting must not change event consumption or process routing.
+			}
+			mutation.write((tx) => {
+				const selected = mutation.process.selectedTurnId;
+				tx.createTurn({
+					id: turnRecordId,
+					instanceId,
+					turnId,
+					turnType: "external",
+					status: "succeeded",
+					pathType: "primary",
+					resultPiEntryId,
+					turnResultMarkdown: publishedInput?.markdown,
+					startedAt: recordedAt,
+					endedAt: recordedAt,
+				});
+				tx.createAnnotation({
+					instanceId,
+					annotationType: "external_trigger",
+					annotationKey: `external_source:${turnRecordId}`,
+					references: [{ kind: "turn_record", turnRecordId, role: "subject" }],
+					payload: {
+						turnId,
+						externalActionId: arming.externalActionId,
+						armingId: arming.id,
+						sourceKind: arming.source.kind,
+						label: arming.label,
+						description: arming.description,
+						...(eventDescription ? { eventDescription } : {}),
+						actionSource: "external",
+						event: input.event,
+						...(publishedInput ? { publishedProduct: publishedInput.productName } : {}),
+						selectedTurnIdAfter: selected === turnId ? null : selected,
+						...transitionStartReferences(mutation),
+					},
+					createdAt: recordedAt,
+				});
+			});
+		}
+
+		return accept({
+			mutation,
+			data: {
+				armingId: arming.id,
+				turnId: arming.turnId,
+				externalActionId: arming.externalActionId,
+				sourceKind: arming.source.kind,
+			},
+		});
+	}
 
 	const ObserveExternalSource: OperationSpec<ExternalObservationInput> = {
 		kind: "observe_external_source",
 		decide(ctx, input) {
-			const arming = resolveArming(input.instanceId, input.armingId);
+			const arming = listArmingsForProcess(ctx.process).find(
+				(entry) => entry.id === input.armingId,
+			);
 			if (!arming || generationFor(arming) !== input.generation)
 				return reject("external_observation_stale", "Subscription generation is no longer current");
 			if (!input.observation && !input.refreshError)
@@ -822,16 +756,46 @@ export function createExternalSourceService(
 		},
 	};
 
-	const QueueExternalSourceFire: OperationSpec<
-		KnownFire,
-		{ queued: true; armingId: string; queuedCount: number }
-	> = {
-		kind: "queue_external_source_fire",
-		decide(ctx, fire) {
-			if (terminal(ctx.process)) {
-				return reject("external_source_terminal", TERMINAL_FIRE_MESSAGE);
+	const FireExternalSource: OperationSpec<SourceFire, Record<string, unknown>> = {
+		kind: "fire_external_source",
+		decide(ctx, incoming) {
+			const arming = listArmingsForProcess(ctx.process).find(
+				(entry) => entry.id === incoming.armingId,
+			);
+			if (incoming.generation && (!arming || generationFor(arming) !== incoming.generation))
+				return reject("external_source_superseded", "External source subscription was superseded");
+			if (arming) {
+				// Include earlier matching fires if the turn rearmed while this delivery waited for the lock.
+				const pending = incoming.generation
+					? []
+					: ctx.deps.pendingExternalSourceFires
+							.listByInstance(ctx.instanceId)
+							.filter(
+								(row) =>
+									row.armingId === incoming.armingId &&
+									row.mergeKey === trimToNull(incoming.mergeKey),
+							);
+				return consume(ctx, arming, pending, incoming);
 			}
+			const known = findKnownArming(ctx.process.processId, incoming.armingId);
+			if (!known)
+				return reject(
+					"external_source_not_armed",
+					`External source '${incoming.armingId}' is not armed for this process`,
+				);
+			const fire = { ...incoming, ...known };
 			const mutation = new Mutation(ctx.process);
+			if (terminal(ctx.process)) {
+				appendExternalSourceEvent(mutation, "dropped", {
+					...unarmedEventData(fire),
+					code: "external_source_terminal",
+					message: TERMINAL_FIRE_MESSAGE,
+				});
+				return accept({
+					mutation,
+					data: { ok: false, code: "external_source_not_armed", error: TERMINAL_FIRE_MESSAGE },
+				});
+			}
 			const { instanceId, armingId, input, event } = fire;
 			const mergeKey = trimToNull(fire.mergeKey);
 			const existing = mergeKey
@@ -849,121 +813,75 @@ export function createExternalSourceService(
 		},
 	};
 
-	const DropExternalSourceFire: OperationSpec<
-		KnownFire & { code: string; message: string; pending?: PendingExternalSourceFire }
-	> = {
-		kind: "drop_external_source_fire",
-		decide(ctx, fire) {
-			const mutation = new Mutation(ctx.process);
-			const { pending, code, message } = fire;
-			if (pending?.mergeKey && groupChanged([pending]))
-				return reject("external_source_superseded", "Queued events changed before removal");
-			if (pending)
-				mutation.write(({ repos }) => {
-					repos.pendingExternalSourceFires.delete(pending.id);
-				});
-			appendExternalSourceEvent(mutation, "dropped", { ...unarmedEventData(fire), code, message });
-			return accept({ mutation });
-		},
-	};
-
-	async function fireImmediate(input: ImmediateFire): Promise<ActionExecutionResultLike> {
-		const result = await deps.commands.run(FireExternalSource, input);
-		// A diagnostic can commit even though the fire itself was rejected.
-		if (result.data?.ok === false) {
-			return {
-				ok: false,
-				stage: "pre_commit",
-				code: String(result.data.code ?? "external_source_failed"),
-				error: "External source failed",
-			};
-		}
-		if (!result.ok) return externalSourceFailure(result);
-		return { ok: true, process: result.process, data: normalizeRecord(result.data) };
-	}
-
-	function notArmed(error: string): ActionExecutionResultLike {
-		return { ok: false, stage: "pre_commit", code: "external_source_not_armed", error };
-	}
-
-	async function queueOrDrop(input: SourceFire): Promise<ActionExecutionResultLike> {
-		const process = deps.processes.getById(input.instanceId);
-		if (!process) return notArmed(`External source '${input.armingId}' is not armed`);
-		const known = findKnownArming(process.processId, input.armingId);
-		if (!known)
-			return notArmed(`External source '${input.armingId}' is not armed for this process`);
-		const fire = { ...input, ...known };
-		if (terminal(process)) {
-			await deps.commands.run(DropExternalSourceFire, {
-				...fire,
-				code: "external_source_terminal",
-				message: TERMINAL_FIRE_MESSAGE,
-			});
-			return notArmed(TERMINAL_FIRE_MESSAGE);
-		}
-		const result = await deps.commands.run(QueueExternalSourceFire, fire);
-		if (!result.ok) return externalSourceFailure(result);
-		return { ok: true, process: result.process, data: normalizeRecord(result.data) };
-	}
-
-	async function dropQueuedFires(
-		fires: readonly PendingExternalSourceFire[],
-		code: string,
-		message: string,
-	) {
-		let outcome: "progress" | "again" | undefined;
-		for (const fire of fires) {
-			const result = await deps.commands.run(DropExternalSourceFire, {
-				...fire,
-				code,
-				message,
-				pending: fire,
-			});
-			if (result.ok || result.stage === "post_commit") outcome = "progress";
-			else if (result.code === "external_source_superseded") outcome ??= "again";
-		}
-		return outcome;
-	}
-
 	const drainQueued = coalesceByInstance(async (instanceId) => {
-		const process = deps.processes.getById(instanceId);
-		const pending = deps.pendingExternalSourceFires.listByInstance(instanceId);
-		if (!process || pending.length === 0) {
-			return;
-		}
-		if (terminal(process)) {
-			return dropQueuedFires(
-				pending,
-				"external_source_terminal",
-				"Queued external source was dropped because the process is terminal",
-			);
-		}
+		if (!deps.pendingExternalSourceFires.listByInstance(instanceId).length) return;
 		await reconcileArmings(instanceId);
-		const active = listArmingsForProcess(process);
-		const activeIds = new Set(active.map((entry) => entry.id));
-		const drainable = pending.find((entry) => activeIds.has(entry.armingId));
-		if (!drainable) {
-			if (process.lifecycleStatus === "waiting") {
-				return dropQueuedFires(
-					pending,
-					"external_source_no_longer_exposed",
-					"Queued external source was dropped because the selected turn no longer exposes that external action",
-				);
-			}
-			return;
+		// A failed commit leaves the queue intact. A second command may discard the
+		// failed group only if it is still current and has not acquired new input.
+		let failed: { key: string; code: string; message: string } | undefined;
+		for (;;) {
+			let attempted: string | undefined;
+			const drain: OperationSpec<{ instanceId: string }, Record<string, unknown>> = {
+				kind: "drain_external_source",
+				decide(ctx) {
+					const rows = ctx.deps.pendingExternalSourceFires.listByInstance(instanceId);
+					if (!rows.length || (!terminal(ctx.process) && ctx.process.lifecycleStatus !== "waiting"))
+						return reject("external_source_not_armed", "No pending delivery is ready");
+					const mutation = new Mutation(ctx.process);
+					const active = new Map(
+						listArmingsForProcess(ctx.process).map((arming) => [arming.id, arming]),
+					);
+					const first = rows.find((row) => active.has(row.armingId));
+					const arming = first && active.get(first.armingId);
+					if (!first || !arming) {
+						if (terminal(ctx.process))
+							drop(
+								mutation,
+								rows,
+								"external_source_terminal",
+								"Queued external source was dropped because the process is terminal",
+							);
+						else
+							drop(
+								mutation,
+								rows,
+								"external_source_no_longer_exposed",
+								"Queued external source was dropped because the selected turn no longer exposes that external action",
+							);
+						return accept({ mutation, data: {} });
+					}
+					// A concurrent observation exposed this action after the prior reconciliation.
+					if (!armingsByInstance.get(instanceId)?.registered.has(arming.id))
+						return reject(
+							"external_source_superseded",
+							"Reconcile the newly armed subscription first",
+						);
+					const pending = rows.filter(
+						(row) => row.armingId === first.armingId && row.mergeKey === first.mergeKey,
+					);
+					const key = JSON.stringify([
+						generationFor(arming),
+						...pending.map((row) => [row.id, row.queuedCount]),
+					]);
+					if (failed) {
+						if (failed.key !== key)
+							return reject(
+								"external_source_superseded",
+								"Queued group changed after failed commit",
+							);
+						drop(mutation, pending, failed.code, failed.message);
+						return accept({ mutation, data: {} });
+					}
+					attempted = key;
+					return consume(ctx, arming, pending);
+				},
+			};
+			const result = await deps.commands.run(drain, { instanceId });
+			if (result.ok || result.stage === "post_commit") return "progress";
+			if (result.code === "external_source_superseded") return "again";
+			if (!attempted) return;
+			failed = { key: attempted, code: result.code, message: result.message };
 		}
-		const group = queuedGroup(pending, drainable);
-
-		const result = await fireImmediate({
-			instanceId,
-			armingId: drainable.armingId,
-			...mergePendingFires(group),
-			pending: group,
-		});
-		// The committed fire removed its rows even if a hook failed before requesting a drain.
-		if (result.stage !== "pre_commit") return "progress";
-		if (result.code === "external_source_superseded") return "again";
-		return dropQueuedFires(group, result.code ?? "external_source_failed", result.error);
 	});
 
 	return {
@@ -1003,21 +921,31 @@ export function createExternalSourceService(
 				event: normalizeRecord(input.event),
 				mergeKey: input.mergeKey,
 			};
-			if (fire.generation) return fireImmediate(fire);
-			if (!resolveArming(fire.instanceId, fire.armingId)) return queueOrDrop(fire);
-			const result = await fireImmediate(fire);
-			if (
-				!result.ok &&
-				(result.code === "external_source_stale" || result.code === "external_source_not_armed")
-			) {
-				return queueOrDrop(fire);
+
+			const result = await deps.commands.run(FireExternalSource, fire);
+			if (result.data?.ok === false)
+				return {
+					ok: false,
+					stage: "pre_commit",
+					code: String(result.data.code),
+					error: String(result.data.error ?? "External source failed"),
+				};
+			if (!result.ok) {
+				if (result.code === "process_not_found" && !fire.generation)
+					return {
+						ok: false,
+						stage: "pre_commit",
+						code: "external_source_not_armed",
+						error: `External source '${fire.armingId}' is not armed`,
+					};
+				return externalSourceFailure(result);
 			}
-			if (result.ok) await drainQueued(fire.instanceId);
-			return result;
+			if (!fire.generation && !result.data?.queued) await drainQueued(fire.instanceId);
+			return { ok: true, process: result.process, data: normalizeRecord(result.data) };
 		},
 		drainQueued,
 		invalidateArmings(instanceId: string) {
-			if (allArmingsReconciled) invalidatedArmingInstances.add(instanceId);
+			if (allArmingsReconciled) armingsFor(instanceId).current = undefined;
 		},
 		reconcileArmings,
 		reconcileAllArmings,
