@@ -50,17 +50,17 @@ function buildProcessDefinition() {
 						trigger: "impure",
 						to: "plan_review",
 					},
-					hidden: {
-						label: "Hidden",
-						acceptanceState: "neutral",
-						trigger: "hidden",
-						to: "plan_review",
-					},
 				},
 			}),
 			other_human: createFixtureHumanTurn({
 				description: "Other",
 				actions: {
+					hidden: {
+						label: "Hidden",
+						acceptanceState: "neutral",
+						to: "other_human",
+						schedulable: true,
+					},
 					finish: {
 						label: "Finish",
 						acceptanceState: "accepted",
@@ -115,14 +115,11 @@ function createProcess(overrides: Partial<ProcessInstance> = {}): ProcessInstanc
 
 const processGraphs = new Map([[processId, buildProcessDefinition()]]);
 const generatedRegistry = buildProcessActionRegistry({ processes: processGraphs });
-const hiddenAction = action("hidden", { plan: async () => {} });
 const processActionRegistry = {
 	...generatedRegistry,
 	resolveAction(...args: Parameters<typeof generatedRegistry.resolveAction>) {
 		const resolved = generatedRegistry.resolveAction(...args);
-		return resolved && args[1] === hiddenAction.id
-			? { ...resolved, action: hiddenAction }
-			: resolved;
+		return resolved && args[1] === "hidden" ? { ...resolved, visible: false } : resolved;
 	},
 };
 const config = getDefaultConfig();
@@ -139,6 +136,7 @@ const processModelPolicy = createServerProcessModelPolicy({
 	processGraphs,
 	processActionRegistry,
 });
+const fixtureTime = Date.now();
 const record = createTestTurnRecord({
 	id: "trn_previous",
 	instanceId: "agt_selection",
@@ -148,8 +146,8 @@ const record = createTestTurnRecord({
 	forkPiEntryId: "root",
 	resultPiEntryId: "previous-leaf",
 	modelProfileId: "fast",
-	startedAt: new Date(Date.now() - 120_000).toISOString(),
-	endedAt: new Date(Date.now() - 60_000).toISOString(),
+	startedAt: new Date(fixtureTime - 120_000).toISOString(),
+	endedAt: new Date(fixtureTime - 60_000).toISOString(),
 });
 const turnStart = createTestTurnStart({
 	id: "tsr_previous",
@@ -253,7 +251,7 @@ describe("process model selection", () => {
 	});
 
 	it("returns llm_turn, not_applicable, and unavailable semantic previews", async () => {
-		const { service } = createHarness({});
+		const { service } = createHarness({ scheduledActionId: "another_action" });
 
 		await expect(service.preview("agt_selection", "approve", {})).resolves.toMatchObject({
 			kind: "llm_turn",
@@ -291,7 +289,7 @@ describe("process model selection", () => {
 	});
 
 	it("uses current tree entry existence for warm-cache projection", async () => {
-		const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(record.endedAt!) + 60_000);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(fixtureTime);
 		onTestFinished(() => clock.mockRestore());
 		const state = createEmptyStructuralProcessState();
 		state.semanticEntryRefs.rootEntry = { entryId: "root", turnRecordId: null };

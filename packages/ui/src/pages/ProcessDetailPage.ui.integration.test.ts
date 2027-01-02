@@ -3297,6 +3297,41 @@ describe("ProcessDetailPage", () => {
 		expect(detail?.textContent).toContain("Implement the next revision");
 	});
 
+	it("closes the editor and keeps Cancel when the action stops supporting scheduling", async () => {
+		const { target } = await mountSubject(createScheduledActionRailDetail());
+		await flushUi();
+		const button = (label: string) =>
+			Array.from(
+				target.querySelectorAll<HTMLButtonElement>('[data-section="scheduled-action"] button'),
+			).find((item) => item.textContent?.trim() === label);
+		button("Edit")?.click();
+		await flushUi();
+		const editor = 'form[data-action-form-id="approve_patch"]';
+		expect(target.querySelector(editor)).toBeTruthy();
+
+		const refreshed = createScheduledActionRailDetail();
+		if (!refreshed.scheduledAction) throw new Error("Expected a schedule");
+		refreshed.scheduledAction.action = {
+			...refreshed.scheduledAction.action,
+			preview: null,
+			supportsScheduling: false,
+			supportsNextTurnModelOverride: false,
+		};
+		mockFetchProcessDetail.mockResolvedValue(refreshed);
+		mockWs.set({ status: "connected", serverVersion: null, reconnectCount: 1 });
+		await flushUi();
+		expect(target.querySelector(editor)).toBeNull();
+		expect(button("Edit")).toBeUndefined();
+		expect(target.querySelector('[data-section="scheduled-action"]')?.textContent).toContain(
+			"This action can no longer be scheduled.",
+		);
+		mockDeleteFutureExecution.mockResolvedValueOnce(undefined);
+		button("Cancel")?.click();
+		await flushUi();
+		expect(mockDeleteFutureExecution).toHaveBeenCalledWith("fut_1");
+		expect(mockUpdateScheduledAction).not.toHaveBeenCalled();
+	});
+
 	it("shows the policy block and lock copy for a blocked scheduled action", async () => {
 		const { target } = await mountSubject(createBlockedScheduledActionRailDetail());
 		await flushUi();

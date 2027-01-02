@@ -81,7 +81,8 @@ export function createProcessModelSelection(
 				turnRecords: deps.turnRecords,
 				actionId,
 				actionInput,
-				purpose: scheduledAction?.actionId === actionId ? "scheduled_preview" : "preview",
+				purpose: "preview",
+				actionSource: scheduledAction?.actionId === actionId ? "scheduled" : "ui",
 			});
 			if (!planned.ok) {
 				return {

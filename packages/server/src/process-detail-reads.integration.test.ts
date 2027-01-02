@@ -374,8 +374,9 @@ it("captures action availability before scheduling changes during session loadin
 	expect(after?.scheduledAction?.action).toMatchObject({
 		id: "plan_approved",
 		label: "Approve plan",
-		preview: before?.actions.find((action) => action.id === "plan_approved")?.preview,
-		supportsScheduling: true,
+		preview: null,
+		supportsScheduling: false,
+		supportsNextTurnModelOverride: false,
 	});
 });
 

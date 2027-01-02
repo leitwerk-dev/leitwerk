@@ -91,6 +91,7 @@ export function createProcessDetailActions(args: {
 			decisionKey,
 			scheduledActionDetail?.id,
 			scheduledActionDetail?.actionId,
+			scheduledActionDetail?.action.supportsScheduling,
 			scheduledActionDetail?.nextRunAt,
 			scheduledActionDetail?.input,
 			scheduledActionDetail?.nextTurnModelProfileId,
@@ -262,7 +263,7 @@ export function createProcessDetailActions(args: {
 		selectAction(actionId, true);
 	}
 	function editScheduledAction() {
-		if (!scheduledActionDetail || pending) return;
+		if (!scheduledActionDetail?.action.supportsScheduling || pending) return;
 		failures = {};
 		selection = { actionId: scheduledActionDetail.action.id, expanded: true };
 		commitActionPreview(selection.actionId);

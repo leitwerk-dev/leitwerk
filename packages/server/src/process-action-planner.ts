@@ -46,13 +46,17 @@ interface ActionPlanInput {
 	actionInput: Record<string, unknown>;
 	actionSource?: ProcessActionExecutionSource;
 	actor?: Actor;
-	purpose?: "execute" | "preview" | "scheduled_preview";
+	purpose?: "execute" | "preview";
 	nextTurnModelProfileId?: string | null;
 }
 export async function preflightScheduledActionRequest(
 	input: Omit<ActionPlanInput, "purpose" | "actionSource">,
 ) {
-	const resolved = input.processActionRegistry.resolveAction(input.process, input.actionId);
+	const resolved = input.processActionRegistry.resolveAction(
+		input.process,
+		input.actionId,
+		"scheduled",
+	);
 	if (resolved && !resolved.summary.supportsScheduling) {
 		return {
 			ok: false,
@@ -85,7 +89,11 @@ async function planResolvedAction(
 		};
 	}
 
-	if (!resolved.visible && purpose !== "scheduled_preview") {
+	const available =
+		purpose === "preview" && input.actionSource === "scheduled"
+			? resolved.summary.supportsScheduling
+			: resolved.visible;
+	if (!available) {
 		return {
 			ok: false,
 			code: "action_not_visible",
@@ -131,10 +139,15 @@ async function planResolvedAction(
 		const target = turnId
 			? input.processActionRegistry.getTurnDefinition(input.process.processId, turnId)
 			: undefined;
-		if (!target || !isLlmTurnDefinition(target))
-			return failed(
-				"Next-turn model override is only available when the action selects an LLM turn",
-			);
+		if (!target || !isLlmTurnDefinition(target)) {
+			// A saved action can change destination. Its old override is no longer
+			// executable, so the scheduler must not retry it as a transient hook failure.
+			return {
+				ok: false,
+				code: input.actionSource === "scheduled" ? "action_not_visible" : "action_failed",
+				error: "Next-turn model override is only available when the action selects an LLM turn",
+			};
+		}
 	}
 	return {
 		ok: true,

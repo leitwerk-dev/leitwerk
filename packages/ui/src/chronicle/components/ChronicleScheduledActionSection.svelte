@@ -43,16 +43,22 @@ let {
 			</p>
 		</div>
 		<div class="scheduled-actions">
-			<button type="button" class="secondary-button" data-pressable="true" disabled={busy} onclick={onEdit}>
-				Edit
-			</button>
+			{#if scheduledAction.action.supportsScheduling}
+				<button type="button" class="secondary-button" data-pressable="true" disabled={busy} onclick={onEdit}>
+					Edit
+				</button>
+			{/if}
 			<button type="button" class="secondary-button" data-pressable="true" disabled={busy} onclick={onCancel}>
 				{busy ? "Canceling…" : "Cancel"}
 			</button>
 		</div>
 	</div>
 
-	{#if scheduledAction.status === "blocked" && scheduledAction.blockedReason}
+	{#if !scheduledAction.action.supportsScheduling}
+		<p class="scheduled-error" role="alert">
+			This action can no longer be scheduled. Cancel the schedule to review the available actions.
+		</p>
+	{:else if scheduledAction.status === "blocked" && scheduledAction.blockedReason}
 		<p class="scheduled-error" role="alert">
 			Blocked — {scheduledAction.blockedReason.summary}. Edit the model selection or restore model
 			availability.
@@ -69,12 +75,14 @@ let {
 	{#if scheduledAction.nextTurnModelProfileId}
 		<p class="scheduled-meta">Model · {scheduledAction.nextTurnModelProfileId}</p>
 	{/if}
-	<p class="scheduled-lock-copy">
-		{scheduledAction.status === "blocked"
-			? "This process remains locked while the scheduled action is blocked or until it is canceled."
-			: "This process is locked until the scheduled action runs or is canceled."}
-		Retry and abort are still available from the top bar.
-	</p>
+	{#if scheduledAction.action.supportsScheduling}
+		<p class="scheduled-lock-copy">
+			{scheduledAction.status === "blocked"
+				? "This process remains locked while the scheduled action is blocked or until it is canceled."
+				: "This process is locked until the scheduled action runs or is canceled."}
+			Retry and abort are still available from the top bar.
+		</p>
+	{/if}
 
 	{#if error}
 		<p class="scheduled-error" role="alert">{error}</p>

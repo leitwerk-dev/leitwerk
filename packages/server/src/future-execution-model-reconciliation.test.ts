@@ -3,10 +3,13 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createFutureExecutionLifecycle } from "./future-execution/lifecycle.js";
 import { projectLaunchPlanModelState } from "./future-execution/model-projection.js";
 import { reconcileFutureExecutionModelBlocks } from "./future-execution/reconciliation.js";
+import { getScheduledActionDetailForProcess } from "./future-execution-presenter.js";
 import { createLaunchPipeline } from "./launch-pipeline.js";
+import { createEmptyReadonlyPiSessionTree } from "./pi-session-tree.js";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessEngine } from "./process-engine/engine.js";
 import { createServerProcessModelPolicy } from "./process-model-policy/index.js";
+import { createProcessModelSelection } from "./process-model-selection.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
 import {
@@ -48,6 +51,13 @@ function scheduleLaunch(deps: ReturnType<typeof createTestDeps>) {
 
 describe("future execution lifecycle model reconciliation", () => {
 	const due = "2099-01-01T00:00:00.000Z";
+	const runNow = {
+		input: {},
+		inputProvided: false,
+		nextTurnModelProfileIdProvided: false,
+		scheduleProvided: true,
+		schedule: { mode: "now" },
+	} as const;
 	async function scheduleApproval(override?: string) {
 		const { config } = createTestModelPolicy();
 		const deps = createTestDeps();
@@ -60,10 +70,20 @@ describe("future execution lifecycle model reconciliation", () => {
 					other: createFixtureHumanTurn({
 						actions: {
 							proceed: {
-								label: "Finish",
+								label: "Run as operator",
 								acceptanceState: "accepted",
-								complete: true,
+								to: "run",
 								effect: operatorEffect,
+							},
+						},
+					}),
+					handoff: createFixtureHumanTurn({
+						actions: {
+							proceed: {
+								label: "Hand off",
+								acceptanceState: "accepted",
+								schedulable: true,
+								to: "other",
 							},
 						},
 					}),
@@ -128,18 +148,20 @@ describe("future execution lifecycle model reconciliation", () => {
 			lifecycleStatus: "waiting",
 			defaultModelProfileId: "first",
 		});
-		const result = await lifecycle.scheduleAction(process, "proceed", {
+		const request = {
 			input: {},
 			inputProvided: true,
 			nextTurnModelProfileId: override,
 			nextTurnModelProfileIdProvided: override !== undefined,
 			schedule: { mode: "once", runAt: due },
 			scheduleProvided: true,
-		});
+		} as const;
+		const result = await lifecycle.scheduleAction(process, "proceed", request);
 		if (result.kind !== "scheduled") throw new Error(JSON.stringify(result));
 		return {
 			result,
-			deps,
+			request,
+			deps: context,
 			process,
 			operatorEffect,
 			lifecycle,
@@ -171,6 +193,11 @@ describe("future execution lifecycle model reconciliation", () => {
 			},
 		});
 		expect(deps.processes.getById(process.id)).toEqual(process);
+		expect(getScheduledActionDetailForProcess(deps, process)?.action).toMatchObject({
+			supportsScheduling: true,
+			supportsNextTurnModelOverride: true,
+			preview: { kind: "turn", turnId: "run" },
+		});
 		expect(await lifecycle.reconcileModelAvailability({ availability })).toMatchObject({
 			kind: "reconciled",
 			changed: 0,
@@ -192,18 +219,29 @@ describe("future execution lifecycle model reconciliation", () => {
 	] as const)("never runs an operator-only action when %s reuses a scheduled ID", async (selectedTurnId, lifecycleStatus) => {
 		const { result, deps, process, lifecycle, operatorEffect, availability } =
 			await scheduleApproval();
-		deps.processes.update(process.id, { selectedTurnId, lifecycleStatus });
-		const before = deps.processes.getById(process.id);
+		const before = deps.processes.update(process.id, { selectedTurnId, lifecycleStatus });
+		if (!before) throw new Error("Missing scheduled process");
+		expect(getScheduledActionDetailForProcess(deps, before)?.action).toMatchObject({
+			label: "Run",
+			supportsScheduling: false,
+			supportsNextTurnModelOverride: false,
+			preview: null,
+		});
+		const models = createProcessModelSelection({
+			...deps,
+			scheduledActions: deps.futureExecutions,
+			modelStatusCache: { snapshot: () => availability },
+			instanceTrees: { readPiSessionTree: async () => createEmptyReadonlyPiSessionTree("test") },
+		});
+		expect(await models.preview(process.id, "proceed", {})).toMatchObject({
+			kind: "unavailable",
+			unavailableReason: "action_not_visible",
+		});
 		const id = result.execution.id;
-		expect(
-			await lifecycle.reviseScheduledAction(id, {
-				input: {},
-				inputProvided: false,
-				nextTurnModelProfileIdProvided: false,
-				scheduleProvided: true,
-				schedule: { mode: "now" },
-			}),
-		).toMatchObject({ kind: "conflict", issue: { code: "action_not_visible" } });
+		expect(await lifecycle.reviseScheduledAction(id, runNow)).toMatchObject({
+			kind: "conflict",
+			issue: { code: "action_not_visible" },
+		});
 		expect(deps.futureExecutions.getById(id)).toEqual(result.execution);
 		await lifecycle.reconcileModelAvailability({ availability });
 		expect(await lifecycle.runDueWork(due)).toMatchObject({
@@ -212,6 +250,39 @@ describe("future execution lifecycle model reconciliation", () => {
 		expect(deps.futureExecutions.getById(id)).toBeNull();
 		expect(deps.processes.getById(process.id)).toEqual(before);
 		expect(operatorEffect).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		"first",
+		"second",
+	])("removes a schedule when the action with override %s now leads to a human turn", async (override) => {
+		const { result, request, deps, process, lifecycle, availability } =
+			await scheduleApproval(override);
+		const before = deps.processes.update(process.id, { selectedTurnId: "handoff" });
+		if (!before) throw new Error("Missing scheduled process");
+		const id = result.execution.id;
+		expect(await lifecycle.reviseScheduledAction(id, request)).toMatchObject({ kind: "invalid" });
+		expect(await lifecycle.reviseScheduledAction(id, runNow)).toMatchObject({
+			kind: "conflict",
+			issue: { code: "action_not_visible" },
+		});
+		expect(deps.futureExecutions.getById(id)).toEqual(result.execution);
+		await lifecycle.reconcileModelAvailability({ availability });
+		expect(await lifecycle.runDueWork(due)).toMatchObject({
+			items: [{ kind: "terminal_invalid_removed" }],
+		});
+		expect(deps.processes.getById(process.id)).toEqual(before);
+		expect(deps.turnRecords.listByInstance(process.id)).toEqual([]);
+		expect(deps.futureExecutions.getById(id)).toBeNull();
+		expect(await lifecycle.scheduleAction(before, "proceed", request)).toMatchObject({
+			kind: "invalid",
+		});
+		expect(
+			await lifecycle.scheduleAction(before, "proceed", {
+				...request,
+				nextTurnModelProfileId: null,
+			}),
+		).toMatchObject({ kind: "scheduled", execution: { modelSelection: null } });
 	});
 
 	it("strictly blocks malformed launch model configuration without a synthetic availability revision", () => {

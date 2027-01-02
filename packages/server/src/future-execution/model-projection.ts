@@ -147,6 +147,7 @@ export async function projectFutureExecutionModelState(
 		turnRecords: deps.turnRecords,
 		actionId: execution.actionId,
 		actionInput: parsed.value.input,
+		nextTurnModelProfileId: parsed.value.nextTurnModelProfileId ?? undefined,
 	});
 	if (!preflight.ok) {
 		return { modelSelection: null, blockedReason: null };

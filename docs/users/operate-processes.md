@@ -50,6 +50,8 @@ Before approving a plan, check the repositories and base branches shown beside t
 
 Actions that need no input and cannot abort the process run with one click. If an action has an options caret, such as **Options for Approve plan**, the main button runs it immediately with the default settings. Open the caret to change the model or schedule the action, when available. Check which model is selected for the next turn. Choose **Run with settings** to run now, or **Cancel** to discard those changes without running the action. Actions that can abort the process open a form for confirmation.
 
+If the Chronicle reports that a saved action can no longer be scheduled, choose **Cancel** to unlock the process and review its current actions. A saved model choice applies only when the action still leads to a model turn.
+
 ## Review issue drafts
 
 When the Chronicle shows **Review issue**, check where the issue will be filed and expand **All issue fields** to see the details.

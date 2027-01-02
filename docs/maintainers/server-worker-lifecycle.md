@@ -192,7 +192,7 @@ A completed mutation can still have a failed follow-up step. For launches, actio
 
 An operator startup retry adds its checklist in the same transaction as the new start reservation. A stale or rejected request creates no checklist. The server publishes the update after commit and retains the original attempt count until acceptance. Each retry checklist follows its own reservation. Aborting before acceptance cancels that checklist. Historical retries without a reservation link retain the original startup view.
 
-The server rechecks the selected turn and its scheduling permission before executing a saved action. If an ID now names an operator-only action, **Run Now** returns a conflict and leaves the schedule available for review. A due sweep removes the invalid schedule without invoking that action.
+The server rechecks the selected turn and its scheduling permission before previewing or executing a saved action. If an ID now names an operator-only action, the scheduler never invokes its hooks. An explicit next-turn model also requires the planned destination to be an LLM turn. If either condition stops holding, **Run Now** returns a conflict and leaves the schedule available for review. A due sweep removes the invalid schedule without applying its plan or retrying it.
 
 The scheduler identifies each occurrence by execution ID, kind, and next run time.
 The database checks all three when consuming, advancing, retrying, or blocking it.

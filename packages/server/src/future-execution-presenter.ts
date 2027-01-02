@@ -128,26 +128,32 @@ export function getScheduledActionDetailForProcess(
 	const action = deps.processActionRegistry.resolveAction(
 		process,
 		scheduledAction.actionId,
+		"scheduled",
 	)?.summary;
-	if (!action) {
-		return null;
-	}
 	const parsedPayload = parseFutureActionPayloadJson(scheduledAction.payloadJson);
 	if (!parsedPayload.ok) {
 		return null;
 	}
 	const payload = parsedPayload.value;
-	const actionLabel = futureActionLabel(payload.actionLabel, action.label);
+	const actionLabel = futureActionLabel(
+		payload.actionLabel,
+		action?.supportsScheduling ? action.label : scheduledAction.actionId,
+	);
 	return {
 		...futureSummaryState(scheduledAction),
 		actionId: scheduledAction.actionId,
 		actionLabel,
 		input: payload.input,
 		nextTurnModelProfileId: payload.nextTurnModelProfileId,
-		action: buildActionSummaryForProcess(deps, process, {
-			...action,
-			label: actionLabel,
-			supportsScheduling: true,
-		}),
+		action: action?.supportsScheduling
+			? buildActionSummaryForProcess(deps, process, { ...action, label: actionLabel })
+			: {
+					id: scheduledAction.actionId,
+					label: actionLabel,
+					description: null,
+					preview: null,
+					supportsScheduling: false,
+					supportsNextTurnModelOverride: false,
+				},
 	};
 }
