@@ -144,7 +144,7 @@ export function registerProcessDetailRoutes(app: FastifyInstance, deps: RouteDep
 			offset: integer(req.query.offset, 0),
 			launcherTitles: Object.fromEntries(
 				deps.launcherService
-					.listUiLaunchers()
+					.listUiLaunchers({ readiness: false })
 					.map(({ id, label, card }) => [id, card.title ?? label]),
 			),
 		});

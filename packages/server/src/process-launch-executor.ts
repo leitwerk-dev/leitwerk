@@ -36,6 +36,7 @@ import {
 	presentLaunchPlanPreparationIssues,
 	type ServerProcessModelPolicy,
 } from "./process-model-policy/index.js";
+import type { LauncherModelProjection } from "./process-model-selection.js";
 import type { ProcessTitleGenerator } from "./process-title-generator.js";
 import { projectUpdatedFrame } from "./project-mutation-service.js";
 import { type LaunchSkillDefaults, resolveLaunchSkills } from "./skills/launch-skills.js";
@@ -152,10 +153,15 @@ export function prepareResolvedLaunch(
 		resourceSelections?: readonly SkillSelection[];
 	},
 ):
-	| { ok: true; prepared: PreparedResolvedLaunch }
-	| { ok: false; issues: readonly LauncherValidationError[] } {
-	let resourceSelections = input.resourceSelections;
-	if (resourceSelections === undefined) {
+	| { ok: true; prepared: PreparedResolvedLaunch; projection: LauncherModelProjection }
+	| {
+			ok: false;
+			issues: readonly LauncherValidationError[];
+			projection?: LauncherModelProjection;
+	  } {
+	let resourceSelections = input.resourceSelections ?? [];
+	let skillIssue: LauncherValidationError | undefined;
+	if (input.resourceSelections === undefined) {
 		try {
 			resourceSelections = resolveLaunchSkills(
 				deps,
@@ -163,15 +169,12 @@ export function prepareResolvedLaunch(
 				input.request.skillIds ?? [],
 			);
 		} catch (error) {
-			return {
-				ok: false,
-				issues: [
-					{
-						code: "invalid_skill_selection",
-						message: error instanceof Error ? error.message : "Invalid skill selection",
-					},
-				],
+			skillIssue = {
+				code: "invalid_skill_selection",
+				message: error instanceof Error ? error.message : "Invalid skill selection",
 			};
+			// A draft can still show the effective models while skills are being edited.
+			if (!input.resolvedLauncher.launchPlan.preview) return { ok: false, issues: [skillIssue] };
 		}
 	}
 
@@ -189,7 +192,10 @@ export function prepareResolvedLaunch(
 		invalidModelConfig: "reject",
 	});
 	if (!preparedPlan.ok) {
-		return { ok: false, issues: presentLaunchPlanPreparationIssues(preparedPlan.errors) };
+		return {
+			ok: false,
+			issues: skillIssue ? [skillIssue] : presentLaunchPlanPreparationIssues(preparedPlan.errors),
+		};
 	}
 
 	const launchPlan = applySubmittedProcessTitleToLaunchPlan(preparedPlan.launchPlan, input.request);
@@ -201,6 +207,8 @@ export function prepareResolvedLaunch(
 		modelConfig: preparedPlan.modelConfig,
 		availability,
 	});
+	const projection = { preview, plan: launchPlan };
+	if (skillIssue) return { ok: false, issues: [skillIssue], projection };
 	const modelIssues = preview.turns
 		.filter((turn) => turn.effective.error)
 		.map((turn) => ({
@@ -208,11 +216,12 @@ export function prepareResolvedLaunch(
 			message: `${turn.turnId}: ${turn.effective.error}`,
 		}));
 	if (modelIssues.length > 0) {
-		return { ok: false, issues: modelIssues };
+		return { ok: false, issues: modelIssues, projection };
 	}
 
 	return {
 		ok: true,
+		projection,
 		prepared: {
 			processId: input.resolvedLauncher.processId,
 			launcherId: input.resolvedLauncher.launcherId,

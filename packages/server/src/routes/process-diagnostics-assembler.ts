@@ -76,7 +76,7 @@ export class ProcessDiagnosticsAssembler {
 				? findUiLauncherById(this.deps.launcherService, preferredLauncherId)
 				: null) ??
 			this.deps.launcherService
-				.listUiLaunchers()
+				.listUiLaunchers({ readiness: false })
 				.find((candidate) => candidate.processId === process.processId);
 		if (!launcher) {
 			return null;

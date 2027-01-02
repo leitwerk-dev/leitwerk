@@ -1399,6 +1399,12 @@ export interface LauncherValidationResponseBody {
 }
 
 /** @internal */
+export interface LauncherDraftResponseBody extends LauncherValidationResponseBody {
+	/** Field errors can still yield a model preview. @internal */
+	preview: LauncherModelConfigPreview | null;
+}
+
+/** @internal */
 export type LauncherModelConfigPreviewResponseBody = {
 	preview: LauncherModelConfigPreview;
 };

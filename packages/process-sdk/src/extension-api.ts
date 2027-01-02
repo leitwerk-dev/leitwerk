@@ -362,7 +362,10 @@ export interface UiLauncherSummary extends UiLauncherSummaryBase {}
 
 /** @internal */
 export interface ProcessLauncherService {
-	listUiLaunchers(): readonly UiLauncherSummary[];
+	/** Gallery reads include live readiness by default. @internal */
+	listUiLaunchers(options?: { readiness?: boolean }): readonly UiLauncherSummary[];
+	/** Static metadata lookup without running extension hooks. @internal */
+	getUiLauncherMetadata?(launcherId: string): UiLauncherSummary | null;
 	/** Same local check used by the gallery, form and launch preparation. @internal */
 	resolveUiReadiness?(launcherId: string, input: Record<string, unknown>): LauncherReadiness;
 	resolveUiDefaults(launcherId: string, ctx?: LauncherContext): Promise<Record<string, unknown>>;
@@ -394,12 +397,18 @@ export interface ProcessLauncherService {
 	): Promise<UiLauncherResolutionResult>;
 }
 
-/** Resolve a UI launcher summary by id, returning `null` when it is unknown. @internal */
+/** Resolve static metadata by id, returning `null` when it is unknown. @internal */
 export function findUiLauncherById(
-	launcherService: Pick<ProcessLauncherService, "listUiLaunchers">,
+	launcherService: Pick<ProcessLauncherService, "listUiLaunchers" | "getUiLauncherMetadata">,
 	launcherId: string,
 ): UiLauncherSummary | null {
-	return launcherService.listUiLaunchers().find((launcher) => launcher.id === launcherId) ?? null;
+	if (launcherService.getUiLauncherMetadata)
+		return launcherService.getUiLauncherMetadata(launcherId);
+	return (
+		launcherService
+			.listUiLaunchers({ readiness: false })
+			.find((launcher) => launcher.id === launcherId) ?? null
+	);
 }
 
 /** @public */

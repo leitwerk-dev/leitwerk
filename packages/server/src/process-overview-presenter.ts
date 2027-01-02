@@ -132,7 +132,7 @@ function boundedNonNegativeInteger(value: number | undefined, fallback: number):
 }
 
 function launcherBrowseMetadata(deps: OverviewDeps, query: string | undefined) {
-	const launchers = deps.launcherService.listUiLaunchers();
+	const launchers = deps.launcherService.listUiLaunchers({ readiness: false });
 	const terms = query?.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean) ?? [];
 	return {
 		matchingIdsByTerm: terms.map((term) =>

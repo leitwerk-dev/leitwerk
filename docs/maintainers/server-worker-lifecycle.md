@@ -167,11 +167,16 @@ Every launch attempt creates a durable `LaunchRun` for checklist projection with
 
 | Operation | Route | Accepted schedule mode |
 | --- | --- | --- |
+| Check a draft and preview models | `POST /api/launchers/:launcherId/draft` | `now`, `once`, `cron` |
 | Validate form/model/skills/schedule | `POST /api/launchers/:launcherId/validate` | `now`, `once`, `cron` |
 | Immediate launch | `POST /api/launchers/:launcherId/launch-runs` | `now` |
 | Save future launch | `POST /api/launchers/:launcherId/future-launches` | `once` or `cron` |
 
 An immediate launch with a nonempty `Idempotency-Key` reuses the run already stored under that key. SQLite enforces uniqueness across runs. Requests with an omitted or empty header start independent attempts.
+
+The launcher gallery requests current readiness. Browse results, saved schedules and process details use static labels. The selected launcher runs its own readiness check against the current input.
+
+The draft endpoint resolves the form once for both field errors and a model preview. An incomplete draft can still have a preview. If model resolution fails, the response can contain `preview: null`. For a schedule edit, `?futureExecutionId=` applies the draft to the saved launch and preserves unchanged skill pins. Older clients can still request validation and model previews separately.
 
 Validation uses optional `resolvePreviewConfig` (falling back to `resolveLaunchConfig`) without creating runs, processes, titles, or preparation checks. Revising a scheduled launch to `now` runs preparation checks and creates a `LaunchRun`.
 

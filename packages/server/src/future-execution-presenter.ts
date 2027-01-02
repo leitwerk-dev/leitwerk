@@ -1,5 +1,5 @@
 import type { FutureExecution, ProcessInstance } from "@leitwerk-dev/domain";
-import type { ProcessLauncherService } from "@leitwerk-dev/process-sdk";
+import { findUiLauncherById, type ProcessLauncherService } from "@leitwerk-dev/process-sdk";
 import { parseFutureActionPayloadJson, parseFutureLaunchPayloadJson } from "@leitwerk-dev/protocol";
 import type {
 	FutureActionSummary,
@@ -13,7 +13,7 @@ import type { ProcessOperatorAttentionDeps } from "./process-operator-attention.
 
 export interface FutureExecutionPresenterDeps
 	extends Pick<RepositoryBundle, "futureExecutions" | "processes"> {
-	launcherService: Pick<ProcessLauncherService, "listUiLaunchers">;
+	launcherService: Pick<ProcessLauncherService, "listUiLaunchers" | "getUiLauncherMetadata">;
 }
 
 function futureSummaryState(execution: FutureExecution) {
@@ -41,9 +41,9 @@ export function buildFutureExecutionListView(
 		cronExpression: execution.cronExpression,
 	};
 	if (execution.kind === "launch") {
-		const launcher = deps.launcherService
-			.listUiLaunchers()
-			.find((candidate) => candidate.id === execution.launcherId);
+		const launcher = execution.launcherId
+			? findUiLauncherById(deps.launcherService, execution.launcherId)
+			: null;
 		const parsedPayload = parseFutureLaunchPayloadJson(execution.payloadJson);
 		if (!parsedPayload.ok) {
 			const launcherLabel = launcher?.label ?? execution.launcherId ?? execution.processId;

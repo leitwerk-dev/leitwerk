@@ -18,6 +18,7 @@ import { buildProcessLaunchPlan, validateLaunchPreparationChecks } from "./proce
 interface RegisteredProcessLauncher {
 	processDef: CompiledProcess;
 	definition: ProcessLauncherDefinition;
+	summary: UiLauncherSummary;
 }
 
 interface ProcessLauncherRegistryOptions {
@@ -59,7 +60,19 @@ export function buildProcessLauncherRegistry(
 			if (launchers.has(launcherId)) {
 				throw new Error(`Launcher '${launcherId}' is already registered`);
 			}
-			launchers.set(launcherId, { processDef, definition });
+			launchers.set(launcherId, {
+				processDef,
+				definition,
+				summary: {
+					id: definition.id,
+					processId: processDef.id,
+					displayName: processDef.displayName,
+					label: definition.label,
+					description: definition.description,
+					card: definition.ui.card,
+					launchConfigSchema: definition.ui.launchConfigSchema,
+				},
+			});
 		}
 	}
 
@@ -133,26 +146,21 @@ export function buildProcessLauncherRegistry(
 		}
 	}
 
-	const uiLaunchers = [...launchers.values()]
-		.map(
-			(launcher): UiLauncherSummary => ({
-				id: launcher.definition.id,
-				processId: launcher.processDef.id,
-				displayName: launcher.processDef.displayName,
-				label: launcher.definition.label,
-				description: launcher.definition.description,
-				card: launcher.definition.ui.card,
-				launchConfigSchema: launcher.definition.ui.launchConfigSchema,
-			}),
-		)
-		.sort((a, b) => a.label.localeCompare(b.label));
+	const uiLaunchers = [...launchers.values()].sort((a, b) =>
+		a.summary.label.localeCompare(b.summary.label),
+	);
 
 	return {
-		listUiLaunchers() {
-			return uiLaunchers.map((launcher) => ({
-				...launcher,
-				...(requireUiLauncher(launcher.id).ui.readiness
-					? { readiness: resolveUiReadiness(launcher.id, {}) }
+		getUiLauncherMetadata(launcherId) {
+			const launcher = launchers.get(launcherId);
+			return launcher ? { ...launcher.summary } : null;
+		},
+
+		listUiLaunchers({ readiness = true } = {}) {
+			return uiLaunchers.map(({ summary, definition }) => ({
+				...summary,
+				...(readiness && definition.ui.readiness
+					? { readiness: resolveUiReadiness(summary.id, {}) }
 					: {}),
 			}));
 		},

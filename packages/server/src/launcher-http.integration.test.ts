@@ -100,6 +100,8 @@ function parseLauncherTestInput(input: Record<string, unknown>) {
 	return { ok: true as const, repoPath, prompt };
 }
 
+const readinessChecks = vi.fn();
+
 const launcherTestProcess = defineProcess<LauncherTestParams, LauncherTestState>({
 	id: "launcher_test_process",
 	displayName: "Launcher Test Process",
@@ -120,6 +122,7 @@ const launcherTestProcess = defineProcess<LauncherTestParams, LauncherTestState>
 				card: {},
 				launchConfigSchema: { id: "readiness", title: "Readiness", fields: [] },
 				readiness(input) {
+					readinessChecks(input);
 					return input.prompt === "usable"
 						? { status: "ready", issues: [] }
 						: {
@@ -672,6 +675,13 @@ describe("launcher HTTP routes", () => {
 				],
 			});
 		}
+		const draft = await fetch(`${base}/draft`, json({ launcherInput }));
+		expect(await draft.json()).toMatchObject({
+			errors: [{ code: "model_not_ready" }],
+			preview: {
+				turns: [{ turnId: "launcher_plan_turn", effective: { error: expect.any(String) } }],
+			},
+		});
 		const response = await fetch(
 			`${base}/future-launches`,
 			json({ launcherInput, schedule: { mode: "once", runAt: futureIso() } }),
@@ -700,6 +710,7 @@ describe("launcher HTTP routes", () => {
 		const base = `${skillHarness.address}/api/launchers/launcher_test_process.local_repo_ui`;
 		const body = {
 			launcherInput: { repoPath: "/tmp/skill-launch", prompt: "Review changes" },
+			modelConfig: { defaultModelProfileId: "local_qwen" },
 			skillIds: [],
 			schedule: { mode: "once", runAt: futureIso() },
 		};
@@ -714,6 +725,23 @@ describe("launcher HTTP routes", () => {
 		const preview = await fetch(`${base}/validate?futureExecutionId=${execution.id}`, json(body));
 		expect(preview.status).toBe(200);
 		expect(await preview.json()).toEqual({ errors: [] });
+		const draftUrl = `${base}/draft?futureExecutionId=${execution.id}`;
+		const draft = await fetch(draftUrl, json({ title: "Only the title changed" }));
+		expect(await draft.json()).toMatchObject({
+			errors: [],
+			preview: { defaultModel: { source: "instance_default", profile: { id: "local_qwen" } } },
+		});
+		const cleared = await fetch(draftUrl, json({ modelConfig: {} }));
+		expect(await cleared.json()).toMatchObject({
+			errors: [],
+			preview: { defaultModel: { source: "catalog_default", profile: { id: "claude_fast" } } },
+		});
+		const changed = await fetch(draftUrl, json({ skillIds: ["missing"] }));
+		expect(await changed.json()).toMatchObject({
+			errors: [{ code: "invalid_skill_selection" }],
+			preview: { defaultModel: { profile: { id: "local_qwen" } } },
+		});
+		expect(deps.futureExecutions.getById(execution.id)).toEqual(execution);
 		const updated = await fetch(
 			`${skillHarness.address}/api/future-executions/${execution.id}/launch`,
 			{ ...json({ ...body, title: "Updated title" }), method: "PUT" },
@@ -733,6 +761,8 @@ describe("launcher HTTP routes", () => {
 		expect(deps.futureExecutions.listAll()).toHaveLength(1);
 		const malformed = await fetch(`${base}/validate?futureExecutionId=`, json(body));
 		expect(malformed.status).toBe(400);
+		expect((await fetch(`${base}/draft?futureExecutionId=`, json(body))).status).toBe(400);
+		expect((await fetch(`${base}/draft?futureExecutionId=missing`, json(body))).status).toBe(404);
 		const wrongLauncher = await fetch(
 			`${skillHarness.address}/api/launchers/launcher_test_process.prefilled_model_ui/validate?futureExecutionId=${execution.id}`,
 			json(body),
@@ -932,6 +962,49 @@ describe("launcher HTTP routes", () => {
 		);
 	});
 
+	it("reads launcher metadata and schedule labels without running readiness hooks", async () => {
+		const { app } = harness.ctx;
+		const base = "/api/launchers/launcher_test_process.readiness_ui";
+		const launcherInput = { prompt: "usable" };
+		const schedule = await app.inject({
+			url: `${base}/future-launches`,
+			method: "POST",
+			payload: {
+				launcherInput,
+				title: "Future review",
+				schedule: { mode: "once", runAt: futureIso() },
+			},
+		});
+		expect(schedule.statusCode).toBe(201);
+		const detail = `/api/future-executions/${schedule.json().futureExecution.id}`;
+		onTestFinished(async () => {
+			await app.inject({ url: detail, method: "DELETE" });
+		});
+		readinessChecks.mockClear();
+		for (const url of [
+			`${base}/defaults`,
+			`${base}/recent-values`,
+			"/api/processes/overview",
+			"/api/processes/browse?status=scheduled&query=readiness",
+			"/api/processes/sidebar/launcher_test_process",
+		]) {
+			expect((await app.inject({ url })).statusCode, url).toBe(200);
+		}
+		expect((await app.inject({ url: detail })).json().launcherLabel).toBe("Readiness");
+		for (const path of ["model-config-preview", "draft"]) {
+			const response = await app.inject({
+				url: `${base}/${path}`,
+				method: "POST",
+				payload: { launcherInput },
+			});
+			expect(response.statusCode).toBe(200);
+		}
+		expect(readinessChecks).not.toHaveBeenCalled();
+		await app.inject({ url: "/api/launchers" });
+		await app.inject({ url: `${base}/readiness`, method: "POST", payload: { launcherInput } });
+		expect(readinessChecks.mock.calls).toEqual([[{}], [launcherInput]]);
+	});
+
 	it("shares local readiness between the gallery, selected input endpoint and launch admission", async () => {
 		const base = `${harness.address}/api/launchers/launcher_test_process.readiness_ui`;
 		const overview = await (await fetch(`${harness.address}/api/launchers`)).json();
@@ -1088,6 +1161,60 @@ describe("launcher HTTP routes", () => {
 		expect(body.process).toMatchObject({
 			defaultModelProfileId: null,
 			turnConfigsJson: null,
+		});
+	});
+
+	it("resolves one non-executable draft for validation, model choices and settings", async () => {
+		const { app, deps } = harness.ctx;
+		const preview = vi.spyOn(deps.launcherService, "resolveUiLauncherPreview");
+		const launch = vi.spyOn(deps.launcherService, "resolveUiLauncher");
+		onTestFinished(() => {
+			preview.mockRestore();
+			launch.mockRestore();
+		});
+		const url = "/api/launchers/launcher_test_process.local_repo_ui/draft";
+		const launcherInput = {
+			repoPath: "/tmp/draft",
+			prompt: "Review",
+			initialModelProfileId: "local_qwen",
+		};
+		const draft = async (payload: Record<string, unknown>) => {
+			preview.mockClear();
+			const response = await app.inject({ url, method: "POST", payload });
+			expect(response.statusCode).toBe(200);
+			expect(preview).toHaveBeenCalledTimes(1);
+			expect(launch).not.toHaveBeenCalled();
+			return response.json();
+		};
+		expect(await draft({ launcherInput })).toMatchObject({
+			errors: [],
+			preview: {
+				defaultModel: { source: "instance_default", profile: { id: "local_qwen" } },
+				settingsSubjectId: expect.any(String),
+				settingsExplanations: expect.any(Array),
+			},
+		});
+		expect(await draft({ launcherInput, modelConfig: {} })).toMatchObject({
+			errors: [],
+			preview: { defaultModel: { source: "catalog_default", profile: { id: "claude_fast" } } },
+		});
+		expect(
+			await draft({ launcherInput: {}, modelConfig: { defaultModelProfileId: "local_qwen" } }),
+		).toMatchObject({
+			errors: [{ code: "required", fieldId: "repoPath" }],
+			preview: { defaultModel: { profile: { id: "local_qwen" } } },
+		});
+		expect(
+			await draft({ launcherInput, schedule: { mode: "cron", cronExpression: "invalid" } }),
+		).toMatchObject({
+			errors: [{ code: "invalid_schedule" }],
+			preview: { defaultModel: { profile: { id: "local_qwen" } } },
+		});
+		expect(
+			await draft({ launcherInput, modelConfig: { defaultModelProfileId: "missing" } }),
+		).toMatchObject({
+			errors: [{ code: "invalid_model_config" }],
+			preview: null,
 		});
 	});
 

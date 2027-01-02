@@ -5,10 +5,11 @@ import {
 	type ProcessProject,
 	SYSTEM_ACTOR,
 } from "@leitwerk-dev/domain";
-import type {
-	ProcessLauncherService,
-	ProcessLaunchPlan,
-	ResolvedProcessLauncher,
+import {
+	findUiLauncherById,
+	type ProcessLauncherService,
+	type ProcessLaunchPlan,
+	type ResolvedProcessLauncher,
 } from "@leitwerk-dev/process-sdk";
 import {
 	type FutureLaunchPayload,
@@ -33,6 +34,7 @@ import {
 } from "../process-launch-executor.js";
 import { normalizeProcessTitleInput } from "../process-launch-plan.js";
 import type { ServerProcessModelPolicy } from "../process-model-policy/index.js";
+import type { LauncherModelProjection } from "../process-model-selection.js";
 import type { ProcessOperationCoordinator } from "../process-operation-coordinator.js";
 import { projectLaunchPlanModelState } from "./model-projection.js";
 import {
@@ -145,12 +147,16 @@ export type PreparedLaunchResult =
 			ok: true;
 			/** @internal */
 			prepared: PreparedLaunch;
+			/** @internal */
+			projection: LauncherModelProjection;
 	  }
 	| {
 			/** @internal */
 			ok: false;
 			/** @internal */
 			outcome: LaunchMutationOutcome;
+			/** @internal */
+			projection?: LauncherModelProjection;
 	  };
 
 /** @internal */
@@ -332,6 +338,7 @@ export function createFutureLaunchLifecycle(
 		resourceSelections?: readonly SkillSelection[];
 		operationTime?: Date;
 		resolvedLauncher?: ResolvedProcessLauncher;
+		preview?: boolean;
 	}): Promise<PreparedLaunchResult> {
 		if (!deps.launcherService)
 			return {
@@ -340,13 +347,33 @@ export function createFutureLaunchLifecycle(
 			};
 		const resolved = input.resolvedLauncher
 			? { ok: true as const, launcher: input.resolvedLauncher }
-			: await deps.launcherService.resolveUiLauncher(input.launcherId, input.request.launcherInput);
-		if (!resolved.ok) return { ok: false, outcome: launcherResolutionFailure(resolved) };
+			: input.preview
+				? await deps.launcherService.resolveUiLauncherPreview(
+						input.launcherId,
+						input.request.launcherInput,
+					)
+				: await deps.launcherService.resolveUiLauncher(
+						input.launcherId,
+						input.request.launcherInput,
+					);
+		if (!resolved.ok) {
+			const outcome = launcherResolutionFailure(resolved);
+			// Incomplete fields can prevent a plan without invalidating the model choices.
+			const launcher = input.preview && findUiLauncherById(deps.launcherService, input.launcherId);
+			if (!launcher) return { ok: false, outcome };
+			const preview = deps.processModelPolicy.project({
+				kind: "launcher_preview",
+				processId: launcher.processId,
+				modelConfig: input.request.modelConfig,
+				availability: deps.modelStatusCache.snapshot(),
+			});
+			return { ok: false, outcome, projection: { preview } };
+		}
 		const operationTime = input.operationTime ?? now();
 		const schedule = validateScheduleRequestInput(input.request.schedule, ["now", "once", "cron"], {
 			resolveCronNextRunAt: (expression) => nextCronOccurrenceUtc(expression, operationTime),
 		});
-		if (!schedule.ok)
+		if (!schedule.ok && !input.preview)
 			return { ok: false, outcome: invalidOutcome("invalid_schedule", schedule.error) };
 		const result = prepareResolvedLaunch(deps, {
 			resolvedLauncher: resolved.launcher,
@@ -354,11 +381,14 @@ export function createFutureLaunchLifecycle(
 			baseLaunchPlan: input.baseLaunchPlan,
 			resourceSelections: input.resourceSelections,
 		});
-		if (!result.ok) {
-			return { ok: false, outcome: { kind: "invalid", issues: result.issues } };
-		}
+		const { projection } = result;
+		if (!schedule.ok)
+			return { ok: false, outcome: invalidOutcome("invalid_schedule", schedule.error), projection };
+		if (!result.ok)
+			return { ok: false, outcome: { kind: "invalid", issues: result.issues }, projection };
 		return {
 			ok: true,
+			projection: result.projection,
 			prepared: {
 				...result.prepared,
 				schedule: schedule.value,
@@ -502,8 +532,8 @@ export function createFutureLaunchLifecycle(
 			launcherId: string,
 			request: NormalizedScheduledLaunchInput,
 			opts?: {
-				/** @internal */
-				resolvedLauncher?: ResolvedProcessLauncher;
+				/** Resolve a non-committable draft after overlaying any saved values. @internal */
+				preview?: boolean;
 				/** Existing schedule being previewed; pins survive unchanged skill selections. @internal */
 				futureExecutionId?: string;
 			},
@@ -515,13 +545,9 @@ export function createFutureLaunchLifecycle(
 				}
 				const update = normalizeScheduledLaunchUpdate(existing, request, launcherId);
 				if (!update.ok) return update;
-				return prepareLaunchInternal({ ...update.value, resolvedLauncher: opts.resolvedLauncher });
+				return prepareLaunchInternal({ ...update.value, preview: opts.preview });
 			}
-			return prepareLaunchInternal({
-				launcherId,
-				request,
-				...(opts?.resolvedLauncher ? { resolvedLauncher: opts.resolvedLauncher } : {}),
-			});
+			return prepareLaunchInternal({ launcherId, request, preview: opts?.preview });
 		},
 		/** @internal */
 		async commitPreparedLaunch(
