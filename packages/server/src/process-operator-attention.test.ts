@@ -1,3 +1,4 @@
+import { constants } from "node:sqlite";
 import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import {
 	compileProcess,
@@ -6,6 +7,7 @@ import {
 	humanTurn,
 	llmTurn,
 } from "@leitwerk-dev/process-sdk";
+import { serializeFutureLaunchPayload } from "@leitwerk-dev/protocol";
 import { createTestQuestion } from "@leitwerk-dev/test-support/fixtures";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildProcessActionRegistry } from "./process-action-registry.js";
@@ -276,6 +278,103 @@ describe("server-owned process attention", () => {
 			(offset) => buildProcessBrowse(deps, { ...query, offset, limit: 1 }).items[0].item.title,
 		);
 		expect(pages.toSorted()).toEqual(["Zulu", "apple"]);
+	});
+
+	it("pages tied processes and scheduled launches together without loading process state", () => {
+		const deps = browseDeps();
+		const processId = testProcess.id;
+		const timestamp = "2026-04-25T10:00:00.000Z";
+		vi.useFakeTimers({ toFake: ["Date"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		vi.setSystemTime(new Date(timestamp));
+		for (let i = 0; i < 500; i++) {
+			deps.processes.create({ processId, title: `000-${i}`, lifecycleStatus: "completed" });
+		}
+		deps.processes.create({ processId, title: "Zulu", lifecycleStatus: "error" });
+		const { id } = deps.processes.create({
+			processId,
+			title: "apple",
+			lifecycleStatus: "active",
+			paramsJson: JSON.stringify({ prompt: "Current request" }),
+		});
+		deps.projects.create({
+			instanceId: id,
+			key: "app",
+			baseBranch: "main",
+			repoLocator: "https://example.org/app.git",
+			externalId: "PR-1",
+		});
+		deps.processes.create({ processId, title: "Éclair", lifecycleStatus: "error" });
+		// The two tables can have the same ID. The process wins an exact tie.
+		const launcherId = "test.ui";
+		deps.futureExecutions.create({
+			id,
+			kind: "launch",
+			scheduleKind: "once",
+			processId,
+			launcherId,
+			nextRunAt: timestamp,
+			payloadJson: serializeFutureLaunchPayload({
+				launcherInput: { prompt: "Future request" },
+				modelConfig: {},
+				launchPlan: {
+					launcherId,
+					processId,
+					processInput: {
+						processId,
+						title: "apple",
+						selectedTurnId: "generate_plan",
+						lifecycleStatus: "active",
+					},
+					projectInputs: [],
+					startTurnId: null,
+				},
+			}),
+		});
+		deps.db.$client.setAuthorizer((action, table, column) =>
+			action === constants.SQLITE_READ && table === "process_instances" && column === "state_json"
+				? constants.SQLITE_DENY
+				: constants.SQLITE_OK,
+		);
+		const first = buildProcessBrowse(deps, { limit: 2, offset: 500 });
+		expect(first.items).toMatchObject([
+			{ kind: "process", item: { title: "Zulu" } },
+			{
+				kind: "process",
+				item: {
+					instanceId: id,
+					title: "apple",
+					projectCount: 1,
+					externalLinkCount: 1,
+					initialPromptPreview: "Current request",
+				},
+			},
+		]);
+		expect(first.pagination).toMatchObject({
+			total: 504,
+			processTotal: 503,
+			futureExecutionTotal: 1,
+			hasMore: true,
+		});
+		const last = buildProcessBrowse(deps, { limit: 2, offset: 502 });
+		expect(last.items).toMatchObject([
+			{ kind: "future", item: { id, title: "apple", initialPromptPreview: "Future request" } },
+			{ kind: "process", item: { title: "Éclair" } },
+		]);
+		expect(last.pagination.hasMore).toBe(false);
+		const byStatus = buildProcessBrowse(deps, {
+			offset: 500,
+			sortKey: "status",
+			sortDirection: "desc",
+		});
+		expect(byStatus.items.map(({ kind, item }) => [kind, item.title])).toEqual([
+			["future", "apple"],
+			["process", "apple"],
+			["process", "Zulu"],
+			["process", "Éclair"],
+		]);
 	});
 
 	it("orders recent requests and newly blocked schedules before limiting each source", () => {

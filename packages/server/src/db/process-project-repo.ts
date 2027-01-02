@@ -104,17 +104,21 @@ export function createProcessProjectRepo(db: LeitwerkDb) {
 				.map(rowToProcessProject);
 		},
 
-		/** @internal */
-		listByInstances(instanceIds: readonly string[]): ProcessProject[] {
+		/** Only the component and external-link counts are shown in process lists. @internal */
+		listByInstances(
+			instanceIds: readonly string[],
+		): Pick<ProcessProject, "instanceId" | "externalId">[] {
 			if (instanceIds.length === 0) {
 				return [];
 			}
 			return db
-				.select()
+				.select({
+					instanceId: s.processProjects.instanceId,
+					externalId: s.processProjects.externalId,
+				})
 				.from(s.processProjects)
 				.where(inArray(s.processProjects.instanceId, [...instanceIds]))
-				.all()
-				.map(rowToProcessProject);
+				.all();
 		},
 
 		/** @internal */
