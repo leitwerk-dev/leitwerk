@@ -17,7 +17,6 @@ import {
 	WORKER_IPC_SERVER_URL_ENV,
 	WORKER_SERVER_EPOCH_ENV,
 	WORKER_SNAPSHOT_TOKEN_ENV,
-	type WorkerHelloPayload,
 	type WorkerQuestionResponsePayload,
 } from "@leitwerk-dev/worker-protocol";
 import type { LeitwerkConfig } from "../config/config-types.js";
@@ -433,16 +432,13 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 			}
 			return;
 		}
-		deps.ipcHandler.handleMessage(envelope);
-		if (envelope.type === "worker.hello") {
+		const accepted = deps.ipcHandler.handleMessage(envelope);
+		if (!accepted) return;
+		if (accepted.type === "worker.hello") {
 			const handle = workers.get(instanceId);
-			const compatibility = checkWorkerApiCompatibility(
-				envelope.payload as WorkerHelloPayload,
-				undefined,
-				{
-					requireApiVersion: deps.config.workers.runner !== "local",
-				},
-			);
+			const compatibility = checkWorkerApiCompatibility(accepted.payload, undefined, {
+				requireApiVersion: deps.config.workers.runner !== "local",
+			});
 			if (!compatibility.ok) {
 				if (handle) {
 					emitServerObservedWorkerFailure(instanceId, handle.workerId, {
@@ -457,9 +453,9 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 			const lease = deps.leases.getByInstance(instanceId);
 			if (
 				handle &&
-				handle.workerId === envelope.workerId &&
+				handle.workerId === accepted.workerId &&
 				lease &&
-				lease.workerId === envelope.workerId &&
+				lease.workerId === accepted.workerId &&
 				lease.state === "bootstrapping"
 			) {
 				try {
@@ -472,35 +468,27 @@ export function createWorkerSupervisor(deps: SupervisorDeps): WorkerSupervisor {
 				}
 			}
 		}
-		if (envelope.type === "worker.heartbeat") {
-			adoptionCoordinator.onHeartbeat(instanceId, envelope.workerId, envelope.payload);
-			const reportedState =
-				typeof envelope.payload === "object" &&
-				envelope.payload !== null &&
-				"state" in envelope.payload
-					? envelope.payload.state
-					: null;
+		if (accepted.type === "worker.heartbeat") {
+			adoptionCoordinator.onHeartbeat(instanceId, accepted.workerId, accepted.payload);
+			const reportedState = accepted.payload.state;
 			if (reportedState === "idle") {
-				reconcileAcceptedTurnStart(instanceId, envelope.workerId);
+				reconcileAcceptedTurnStart(instanceId, accepted.workerId);
 			}
 		}
-		if (envelope.type === "worker.ready") {
+		if (accepted.type === "worker.ready") {
 			adoptionCoordinator.onWorkerReady(instanceId);
 			clearStartupTimer(instanceId);
-			scheduleIdleStopIfEligible(instanceId, envelope.workerId);
+			scheduleIdleStopIfEligible(instanceId, accepted.workerId);
 		}
-		if (envelope.type === "worker.state") {
-			const nextState =
-				typeof envelope.payload === "object" && envelope.payload !== null
-					? (envelope.payload as { to?: unknown }).to
-					: null;
+		if (accepted.type === "worker.state") {
+			const nextState = accepted.payload.to;
 			if (nextState === "idle") {
-				scheduleIdleStopIfEligible(instanceId, envelope.workerId);
+				scheduleIdleStopIfEligible(instanceId, accepted.workerId);
 			} else if (nextState === "busy" || nextState === "draining") {
 				clearIdleStopTimer(instanceId);
 			}
 		}
-		if (envelope.type === "worker.cleanup_completed") {
+		if (accepted.type === "worker.cleanup_completed") {
 			const resolve = pendingCleanup.get(instanceId);
 			if (resolve) {
 				pendingCleanup.delete(instanceId);
