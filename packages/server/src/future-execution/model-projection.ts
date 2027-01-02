@@ -7,7 +7,7 @@ import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
 import { parseFutureActionPayloadJson, parseFutureLaunchPayloadJson } from "@leitwerk-dev/protocol";
 import type { RepositoryBundle } from "../db/repositories.js";
 import type { ModelStatusCacheSnapshot } from "../model-providers/model-status-cache.js";
-import { planProcessAction } from "../process-action-planner.js";
+import { preflightScheduledActionRequest } from "../process-action-planner.js";
 import type { ProcessActionRegistry } from "../process-action-registry.js";
 import type { ProcessGraphRegistry } from "../process-graph.js";
 import {
@@ -139,7 +139,7 @@ export async function projectFutureExecutionModelState(
 	if (!parsed.ok) return null;
 	const process = deps.processes.getById(execution.instanceId);
 	if (!process) return null;
-	const preflight = await planProcessAction({
+	const preflight = await preflightScheduledActionRequest({
 		processGraphs: deps.processGraphs,
 		processActionRegistry: deps.processActionRegistry,
 		process,
@@ -147,7 +147,6 @@ export async function projectFutureExecutionModelState(
 		turnRecords: deps.turnRecords,
 		actionId: execution.actionId,
 		actionInput: parsed.value.input,
-		purpose: "preview",
 	});
 	if (!preflight.ok) {
 		return { modelSelection: null, blockedReason: null };

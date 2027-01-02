@@ -299,6 +299,10 @@ export function buildProcessActionRegistry({
 			const binding = activeTurnActions(turn, process.lifecycleStatus)?.get(actionId);
 			const action = binding ?? definition?.server.actions.get(actionId);
 			if (!action) return;
+			const summary = describeAction(action, turn, process.lifecycleStatus);
+			// A persisted ID may now refer to an operator-only action on another turn.
+			if (source === "scheduled" && !summary.supportsScheduling)
+				return { action, summary, visible: false, resolvedTurnAction: null };
 			const trigger =
 				source === "external" && turn?.definition.kind === "human"
 					? binding?.externalTrigger
@@ -317,7 +321,7 @@ export function buildProcessActionRegistry({
 					: null;
 			return {
 				action,
-				summary: describeAction(action, turn, process.lifecycleStatus),
+				summary,
 				resolvedTurnAction,
 				visible: binding ? !!resolvedTurnAction : !("firstTurnId" in action),
 			};

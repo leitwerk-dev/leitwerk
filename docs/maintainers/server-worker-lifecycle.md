@@ -190,6 +190,8 @@ A completed mutation can still have a failed follow-up step. For launches, actio
 
 An operator startup retry adds its checklist in the same transaction as the new start reservation. A stale or rejected request creates no checklist. The server publishes the update after commit and retains the original attempt count until acceptance.
 
+The server rechecks the selected turn and its scheduling permission before executing a saved action. If an ID now names an operator-only action, **Run Now** returns a conflict and leaves the schedule available for review. A due sweep removes the invalid schedule without invoking that action.
+
 The scheduler identifies each occurrence by execution ID, kind, and next run time.
 The database checks all three when consuming, advancing, retrying, or blocking it.
 A stale sweep leaves the row alone, even if the new time is also due. A blocked

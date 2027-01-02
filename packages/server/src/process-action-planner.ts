@@ -85,9 +85,6 @@ async function planResolvedAction(
 		};
 	}
 
-	const { action, resolvedTurnAction } = resolved;
-	const parsed = parseProcessActionInput(action, input.actionInput);
-	if (!parsed.ok) return parsed;
 	if (!resolved.visible && purpose !== "scheduled_preview") {
 		return {
 			ok: false,
@@ -95,6 +92,9 @@ async function planResolvedAction(
 			error: `Action '${input.actionId}' is not available in the current state`,
 		};
 	}
+	const { action, resolvedTurnAction } = resolved;
+	const parsed = parseProcessActionInput(action, input.actionInput);
+	if (!parsed.ok) return parsed;
 
 	const failed = (error: string) => ({ ok: false, code: "action_failed", error }) as const;
 	if (!action.plan && input.nextTurnModelProfileId !== undefined)

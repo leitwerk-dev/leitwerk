@@ -1412,6 +1412,7 @@ describe("createProcessEngine future action cleanup", () => {
 								send_to_implementation_review: {
 									label: "Send to implementation review",
 									acceptanceState: "accepted",
+									schedulable: true,
 									trigger: "scheduled_review",
 									to: "implementation_review",
 								},

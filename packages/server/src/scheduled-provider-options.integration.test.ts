@@ -12,7 +12,12 @@ import { createProcessOperationCoordinator } from "./process-operation-coordinat
 import { createFakeWorkerSupervisor } from "./test-helpers/fake-worker-supervisor.js";
 import { ownedProviderSet } from "./test-helpers/model-provider-fixtures.js";
 import { createOwnedTestDeps as createTestDeps } from "./test-helpers/owned-test-deps.js";
-import { createDefaultTestProcessGraphRegistry } from "./test-helpers/process-fixtures.js";
+import {
+	createFixtureHumanTurn,
+	createFixtureLlmTurn,
+	createFixtureProcess,
+	createProcessGraphRegistry,
+} from "./test-helpers/process-fixtures.js";
 
 function setup(options: { defaultAccount?: () => string | undefined } = {}) {
 	const deps = createTestDeps();
@@ -49,7 +54,25 @@ function setup(options: { defaultAccount?: () => string | undefined } = {}) {
 		modelProfiles: config.pi.model_profiles,
 		credentialStatus: () => ({ available: true, revision: null }),
 	});
-	const processGraphs = createDefaultTestProcessGraphRegistry();
+	const processGraphs = createProcessGraphRegistry([
+		createFixtureProcess({
+			id: "ticket_issue_process",
+			entry: "plan_review",
+			turns: {
+				plan_review: createFixtureHumanTurn({
+					actions: {
+						plan_approved: {
+							label: "Approve plan",
+							acceptanceState: "accepted",
+							to: "implement",
+							schedulable: true,
+						},
+					},
+				}),
+				implement: createFixtureLlmTurn("Implement"),
+			},
+		}),
+	]);
 	const processActionRegistry = buildProcessActionRegistry({ processes: processGraphs });
 	const supervisor = createFakeWorkerSupervisor();
 	const processModelPolicy = createServerProcessModelPolicy({
