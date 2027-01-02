@@ -118,28 +118,37 @@ function observeChronicleLayoutInvalidation(
 	onInvalidate: () => void,
 ): () => void {
 	const cleanups: Array<() => void> = [];
-	const anchors = () => viewport.querySelectorAll<HTMLElement>("[data-anchor-id]");
+	// Observe the rows and containers that position anchors, including banners
+	// and retry disclosures. A streamed text update inside a row only matters
+	// if it changes the row's size.
+	const layoutElements = new Set<Element>([viewport, ...viewport.children]);
+	for (const anchor of viewport.querySelectorAll<HTMLElement>("[data-anchor-id]")) {
+		let element: HTMLElement | null = anchor;
+		while (element && !layoutElements.has(element)) {
+			layoutElements.add(element);
+			element = element.parentElement;
+		}
+	}
 
 	if (typeof ResizeObserver !== "undefined") {
 		const observer = new ResizeObserver(onInvalidate);
-		observer.observe(viewport);
 		if (viewport.parentElement instanceof HTMLElement) {
 			observer.observe(viewport.parentElement);
 		}
-		for (const anchor of anchors()) {
-			observer.observe(anchor);
+		for (const element of layoutElements) {
+			observer.observe(element);
 		}
 		cleanups.push(() => observer.disconnect());
 	}
 
 	if (typeof MutationObserver !== "undefined") {
 		const observer = new MutationObserver(onInvalidate);
-		observer.observe(viewport, {
-			childList: true,
-			subtree: true,
-			attributes: true,
-			attributeFilter: ["hidden", "open", "data-anchor-id"],
-		});
+		for (const element of layoutElements) {
+			observer.observe(element, {
+				childList: true,
+				attributeFilter: ["hidden", "open", "data-anchor-id"],
+			});
+		}
 		cleanups.push(() => observer.disconnect());
 	}
 

@@ -301,6 +301,59 @@ describe("ProcessesPage", () => {
 		}
 	});
 
+	it("keeps the mobile reading position when the focused row is hidden by the sticky header", async () => {
+		const rows = Array.from({ length: 12 }, (_, instanceId) =>
+			makeRow({ instanceId: String(instanceId) }),
+		);
+		mocks.browseItemsStore.set(rows);
+		const target = mountSubject();
+		await flush();
+		const table = target.querySelector<HTMLElement>("[data-section=process-browser-results]");
+		const link = target.querySelector<HTMLAnchorElement>('[data-item-id="0"] a');
+		const visible = target.querySelector('[data-item-id="4"]');
+		if (!table || !link || !visible) throw new Error("Missing browser rows");
+		const bar = document.createElement("header");
+		bar.className = "mobile-shell-bar";
+		bar.getBoundingClientRect = () => new DOMRect(0, 0, 400, 56);
+		document.body.prepend(bar);
+		const scroller = document.documentElement;
+		const original = Object.getOwnPropertyDescriptor(document, "scrollingElement");
+		const elementFromPoint = document.elementFromPoint;
+		try {
+			Object.defineProperty(document, "scrollingElement", { value: scroller, configurable: true });
+			table.getBoundingClientRect = () => new DOMRect(0, 100 - scroller.scrollTop, 400, 1200);
+			for (const row of table.children) {
+				row.getBoundingClientRect = () =>
+					new DOMRect(
+						0,
+						100 + Array.from(table.children).indexOf(row) * 100 - scroller.scrollTop,
+						400,
+						100,
+					);
+			}
+			document.elementFromPoint = (_, y) =>
+				y < bar.getBoundingClientRect().bottom
+					? bar
+					: (Array.from(table.children).find((row) => row.getBoundingClientRect().bottom > y) ??
+						null);
+			link.focus();
+			scroller.scrollTop = 170;
+			expect(link.parentElement?.getBoundingClientRect().bottom).toBe(30);
+			expect(visible.getBoundingClientRect().top).toBe(330);
+			mocks.browseItemsStore.set([...rows.slice(1), rows[0]]);
+			await flush();
+			await flush();
+			expect(visible.getBoundingClientRect().top).toBe(330);
+			expect(document.activeElement).toBe(link);
+		} finally {
+			bar.remove();
+			scroller.scrollTop = 0;
+			document.elementFromPoint = elementFromPoint;
+			if (original) Object.defineProperty(document, "scrollingElement", original);
+			else Reflect.deleteProperty(document, "scrollingElement");
+		}
+	});
+
 	it("refreshes on reconnect and leaves focus in the search field if the results change", async () => {
 		const target = mountSubject();
 		await vi.waitFor(() => expect(mocks.loadProcessBrowse).toHaveBeenCalledOnce());

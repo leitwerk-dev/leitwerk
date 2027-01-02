@@ -109,13 +109,12 @@ function chronicleItemKey(item: ChronicleTimelineItem, index: number): string {
 		case "prompt":
 			return `prompt-${item.anchorId}`;
 		case "turn_cluster":
+		case "live_tail":
 			return `turn-${item.turnRecordId}`;
 		case "operator_input":
 			return `input-${item.inputId}`;
 		case "leaf_outcome":
 			return `leaf-${item.snapshotId}`;
-		case "live_tail":
-			return `live-${item.turnRecordId}`;
 		case "leaf_outcome_placeholder":
 			return `leaf-placeholder-${item.latestTurnTitle ?? index}`;
 		default:
@@ -310,8 +309,9 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 	{#if actionsController.actionConfirmation && (recovery || startupRecovery || processError)}
 		<ActionConfirmation confirmation={actionsController.actionConfirmation} />
 	{/if}
-	{#each retryGroups as group, groupIndex (chronicleItemKey(group[0], groupIndex))}
-		{#if group.length > 1 && group[0].kind === "turn_cluster"}
+	<!-- Prepending failed parents must leave the latest attempt and its drafts mounted. -->
+	{#each retryGroups as group, groupIndex (chronicleItemKey(group[group.length - 1], groupIndex))}
+		{#if group.length > 1}
 			<details data-section="retry-history">
 				<summary>{group.length - 1} earlier {group.length === 2 ? "attempt" : "attempts"}</summary>
 				{#each group.slice(0, -1) as historical, index (chronicleItemKey(historical, index))}
@@ -319,10 +319,8 @@ function shouldRenderActionSection(item: ChronicleTimelineItem): boolean {
 					{@render timelineItem(historical, 1)}
 				{/each}
 			</details>
-			{@render timelineItem(group[group.length - 1], group.length)}
-		{:else}
-			{@render timelineItem(group[0], 1)}
 		{/if}
+		{@render timelineItem(group[group.length - 1], group.length)}
 	{/each}
 
 	{#each (detail.toolApprovalRequests ?? []).filter((request) => request.status === "open") as request (request.id)}

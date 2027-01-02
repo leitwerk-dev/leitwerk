@@ -15,6 +15,7 @@ import {
 	formatTurnId,
 } from "../lib/format.js";
 import { dismissPopoverOnClickOrEscape } from "../lib/keyboard.js";
+import { processListRowKey } from "../lib/process-lists.js";
 import {
 	loadMoreProcessSidebarInstances,
 	loadProcessSidebarSummary,
@@ -420,7 +421,7 @@ async function toggleSidebar() {
 {/snippet}
 
 {#snippet instanceList()}
-	{#each $sidebarInstances.items as item (`${item.kind}:${item.id}`)}
+	{#each $sidebarInstances.items as item (processListRowKey(item))}
 		{@const href = instancePath(item)}
 		{@const selected = isSelected(item)}
 		{@const turn = item.selectedTurnId ? formatTurnId(item.selectedTurnId) : null}

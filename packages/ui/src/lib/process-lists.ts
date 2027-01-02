@@ -46,18 +46,21 @@ function batchRefresh(refresh: () => void) {
 	};
 }
 
+type ListRow = ProcessBrowseItem | { kind: string; id: string };
+
+/** Match HTTP rows, rendered lists and saved positions by kind and ID. @internal */
+export function processListRowKey(row: ListRow) {
+	const id = "id" in row ? row.id : row.kind === "process" ? row.item.instanceId : row.item.id;
+	return `${row.kind}:${id}`;
+}
+
 // A refresh replaces the entire requested window in server order. Keep the
 // existing objects for unchanged rows so Svelte can skip their projections.
-function reconcileRows<T>(
-	current: T[],
-	incoming: T[],
-	key: (row: T) => string,
-	append: boolean,
-): T[] {
-	const previous = new Map(current.map((row) => [key(row), row]));
+function reconcileRows<T extends ListRow>(current: T[], incoming: T[], append: boolean): T[] {
+	const previous = new Map(current.map((row) => [processListRowKey(row), row]));
 	const next = append ? previous : new Map<string, T>();
 	for (const row of incoming) {
-		const id = key(row);
+		const id = processListRowKey(row);
 		const old = previous.get(id);
 		next.set(id, old && JSON.stringify(old) === JSON.stringify(row) ? old : row);
 	}
@@ -67,6 +70,7 @@ function reconcileRows<T>(
 		: rows;
 }
 
+/** @internal */
 export const sidebarSummary = writable({
 	types: [] as ProcessSidebarType[],
 	loading: true,
@@ -79,6 +83,7 @@ const emptySidebarPage = {
 	loading: false,
 	error: null as string | null,
 };
+/** @internal */
 export const sidebarInstances = writable(emptySidebarPage);
 
 let summaryLoading = false;
@@ -142,8 +147,6 @@ export function setProcessSidebarQuery(query: ProcessSidebarQuery | null) {
 	else void loadSidebarPage(0);
 }
 
-const sidebarInstanceKey = (item: ProcessSidebarInstance) => `${item.kind}:${item.id}`;
-
 async function loadSidebarPage(offset: number, windowEnd = 0): Promise<boolean> {
 	const query = activeSidebarQuery;
 	if (!query) return false;
@@ -165,7 +168,7 @@ async function loadSidebarPage(offset: number, windowEnd = 0): Promise<boolean> 
 		} while (nextOffset !== null && nextOffset < windowEnd);
 		failedSidebarRequest = null;
 		sidebarInstances.update((state) => ({
-			items: reconcileRows(state.items, incoming, sidebarInstanceKey, offset > 0),
+			items: reconcileRows(state.items, incoming, offset > 0),
 			nextOffset,
 			loading: false,
 			error: null,
@@ -216,7 +219,9 @@ export async function refreshProcessSidebar() {
 	await Promise.all([loadProcessSidebarSummary(), refreshSidebarInstances()]);
 }
 
+/** @internal */
 export const browseItems = writable<ProcessBrowseItem[]>([]);
+/** @internal */
 export const browseState = writable({
 	request: null as ProcessBrowseRequest | null,
 	loading: false,
@@ -253,9 +258,6 @@ export function setProcessBrowseActive(active: boolean) {
 	browseActive = active;
 	if (!active) cancelProcessBrowse();
 }
-
-const browseKey = (entry: ProcessBrowseItem) =>
-	entry.kind === "process" ? `process:${entry.item.instanceId}` : `future:${entry.item.id}`;
 
 /** @internal */
 export async function loadProcessBrowse(
@@ -302,7 +304,7 @@ export async function loadProcessBrowse(
 			if (signal.aborted) return;
 			incoming.push(...page.items);
 		}
-		const rows = reconcileRows(previous, incoming, browseKey, append);
+		const rows = reconcileRows(previous, incoming, append);
 		// OFFSET follows the server's page, even if a concurrent reorder
 		// repeated a row the operator already saw.
 		active.end = page.pagination.offset + page.items.length;

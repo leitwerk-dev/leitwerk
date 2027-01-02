@@ -56,14 +56,14 @@ export function buildChronicleRailRows(
 				...item,
 				retry: { index: index + 1, total: group.length },
 			}));
+			const latest = attempts[attempts.length - 1];
 			rows.push({
 				kind: "repeated",
-				id: attempts[0].anchorId,
+				id: `retry-${latest.turnRecordId}`,
 				retryCount: attempts.length,
 				sequence: attempts[0].title,
 				items: attempts.slice(0, -1),
 			});
-			const latest = attempts[attempts.length - 1];
 			rows.push({ kind: "item", id: latest.anchorId, item: latest });
 		}
 		return [...rows, ...buildChronicleRailRows(pending)];

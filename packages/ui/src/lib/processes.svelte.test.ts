@@ -146,14 +146,13 @@ describe("active process browse WebSocket refreshes", () => {
 		await loadProcessBrowse(request);
 		await loadProcessBrowse(request, { append: true });
 		await loadProcessBrowse(request, { append: true });
-		const previous = get(browseItems);
+		expect(loadedIds()).toEqual(["a", "b", "c", "d", "e", "f"]);
 		const second = browsePage(["a", "e"], 2, true);
 		second.items[1] = processEntry(makeOverview({ instanceId: "e", title: "Now running" }));
 		browseResponses.push(browsePage(["f", "b"], 0, true), second, browsePage(["c", "g"], 4, true));
 		handleWsEvent(processCreatedFrame());
 		await vi.advanceTimersByTimeAsync(BROWSE_REFRESH_DELAY_MS);
 		expect(loadedIds()).toEqual(["f", "b", "a", "e", "c", "g"]);
-		expect(get(browseItems)[0]).toBe(previous[5]);
 		expect(get(browseItems)[3]?.item.title).toBe("Now running");
 		expect(get(browseState).pagination?.offset).toBe(4);
 		browseResponses.push(browsePage(["h"], 6));

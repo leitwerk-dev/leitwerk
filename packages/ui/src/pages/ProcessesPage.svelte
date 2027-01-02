@@ -24,6 +24,7 @@ import {
 	restoreBrowserPosition,
 	saveBrowserVisit,
 } from "../lib/process-browser-position.js";
+import { processListRowKey } from "../lib/process-lists.js";
 import {
 	browseItems,
 	browseState,
@@ -91,7 +92,7 @@ const allItems = $derived.by(() => {
 	const fromCache = cached && loadedRequest === cached;
 	if (fromCache && !restoreCache) return [];
 	const items = buildProcessBrowserItems($browseItems);
-	if (fromCache && visit && !items.some((item) => `${item.kind}:${item.id}` === visit.position.key))
+	if (fromCache && visit && !items.some((item) => processListRowKey(item) === visit.position.key))
 		return [];
 	return items;
 });
@@ -387,12 +388,12 @@ function handleWindowKeydown(event: KeyboardEvent) {
 				</div>
 			{:else}
 				<div bind:this={table} class="process-table" data-section="process-browser-results">
-					{#each allItems as item (`${item.kind}:${item.id}`)}
+					{#each allItems as item (processListRowKey(item))}
 						{@const href = item.href}
 						{@const timestamp = timestampLabel(item)}
 						<article
 							class="process-browser-row"
-							data-process-browser-row=""
+							data-process-browser-row={processListRowKey(item)}
 							data-item-id={item.id}
 							data-item-kind={item.kind}
 							data-status-filter={item.statusFilter}

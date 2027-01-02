@@ -18,7 +18,7 @@ const visitSchema = v.object({
 type BrowserPosition = v.InferOutput<typeof visitSchema>["position"];
 
 function rowKey(row: HTMLElement) {
-	return `${row.dataset.itemKind}:${row.dataset.itemId}`;
+	return row.dataset.processBrowserRow ?? "";
 }
 
 // On narrow screens the document scrolls; desktop has a dedicated table scroller.
@@ -40,17 +40,18 @@ export function captureBrowserPosition(
 	// Wheel and touch scrolling can leave keyboard focus far from the visible rows.
 	const focusRow = focused?.closest<HTMLElement>("[data-process-browser-row]");
 	const bounds = focusRow?.getBoundingClientRect();
-	const offscreen = bounds?.height && (bounds.bottom <= top || bounds.top >= bottom);
-	// On mobile the sticky shell bar covers the top of the document.
-	const visible = () =>
-		document.elementFromPoint?.(
-			rect.left + rect.width / 2,
-			scroller === table ? top + 1 : window.innerHeight / 2,
-		);
-	const row =
-		focusRow && !offscreen
-			? focusRow
-			: visible()?.closest<HTMLElement>("[data-process-browser-row]");
+	const rowAt = (y: number) =>
+		document
+			.elementFromPoint?.(rect.left + rect.width / 2, y)
+			?.closest<HTMLElement>("[data-process-browser-row]");
+	// On mobile even the last pixel of a focused row can sit behind the
+	// sticky header. Hit testing accounts for its height and the safe area.
+	const offscreen =
+		bounds?.height &&
+		(bounds.bottom <= top ||
+			bounds.top >= bottom ||
+			(scroller !== table && rowAt(Math.min(bottom, bounds.bottom) - 1) !== focusRow));
+	const row = focusRow && !offscreen ? focusRow : rowAt(scroller === table ? top + 1 : bottom / 2);
 	if (!row || row.parentElement !== table) return null;
 	return {
 		key: rowKey(row),

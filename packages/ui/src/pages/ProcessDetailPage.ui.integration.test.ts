@@ -1712,6 +1712,7 @@ function installAnchorLayoutMetrics(
 			throw new Error(`Expected anchor layout element for ${anchorId}`);
 		}
 		installElementLayoutMetrics(element, layout);
+		FakeResizeObserver.triggerFor(element);
 	}
 }
 
@@ -3256,6 +3257,65 @@ describe("ProcessDetailPage", () => {
 		expect(recovery?.querySelector('[data-section="continue-unavailable"]')).toBeTruthy();
 		expect(queryRecoveryAction(target, "continue-failed-turn")).toBeNull();
 		expect(queryRecoveryAction(target, "retry-failed-turn")).toBeTruthy();
+	});
+
+	it("keeps a continuation draft and open retry history when earlier attempts arrive", async () => {
+		const detail = compactTestDetail(createContinuableFailedDetail());
+		const failed = detail.timeline.turns.find((turn) => turn.id === "trn_2");
+		if (!failed) throw new Error("Expected failed turn");
+		const page = (index: number) => {
+			const id = `trn_${index}`;
+			const timestamp = `2026-01-01T00:03:0${index}Z`;
+			return {
+				...detail,
+				timeline: {
+					...detail.timeline,
+					inputs: [],
+					history: { beforeTurnRecordId: index ? id : null },
+					turns: [
+						{
+							...failed,
+							id,
+							parentTurnRecordId: index ? `trn_${index - 1}` : null,
+							attemptNumber: index + 1,
+							createdAt: timestamp,
+							startedAt: timestamp,
+							endedAt: timestamp,
+						},
+					],
+				},
+			};
+		};
+		const { target } = await mountSubject(page(2));
+		await flushUi();
+		editContinuePrompt(target, "Resume after checking the deployment.");
+		target.querySelector<HTMLButtonElement>('[data-action="toggle-retry-options"]')?.click();
+		const loadEarlier = async (index: number) => {
+			mockFetchProcessDetail.mockResolvedValueOnce(page(index));
+			target.querySelector<HTMLButtonElement>(".history-loader button")?.click();
+			await flushUi();
+			expect(requireContinuePromptField(target).value).toBe(
+				"Resume after checking the deployment.",
+			);
+			expect(target.querySelector<HTMLElement>(".retry-options")?.hidden).toBe(false);
+		};
+		await loadEarlier(1);
+		const history = target.querySelector<HTMLDetailsElement>('[data-section="retry-history"]');
+		if (!history) throw new Error("Expected retry history");
+		expect(history.open).toBe(false);
+		history.open = true;
+		target.querySelector<HTMLButtonElement>('[data-section="repeated-turns"] button')?.click();
+		await flushUi();
+		expect(
+			target.querySelector('[data-rail-kind="turn"][data-turn-record-id="trn_1"]'),
+		).toBeTruthy();
+		await loadEarlier(0);
+		expect(
+			target.querySelector('[data-rail-kind="turn"][data-turn-record-id="trn_0"]'),
+		).toBeTruthy();
+		expect(
+			target.querySelector('[data-section="retry-history"][open] summary')?.textContent,
+		).toContain("2 earlier attempts");
 	});
 
 	it("keeps five historical failures collapsed until selected and allows closing selected history", async () => {
@@ -5226,10 +5286,13 @@ describe("ProcessDetailPage", () => {
 		expect(firstTurnButton?.dataset.active).toBe("true");
 		expect(secondTurnButton?.dataset.active).toBe("false");
 
-		layouts["chronicle-turn-trn_2"].top = 1_000;
 		const querySelectorAllSpy = vi.spyOn(viewport, "querySelectorAll");
-		querySelectorAllSpy.mockClear();
+		viewport.scrollTop = 475;
+		viewport.dispatchEvent(new Event("scroll"));
+		await flushUi();
+		expect(querySelectorAllSpy).not.toHaveBeenCalled();
 
+		layouts["chronicle-turn-trn_2"].top = 1_000;
 		FakeMutationObserver.triggerAll();
 		FakeMutationObserver.triggerAll();
 		FakeResizeObserver.triggerAll();
