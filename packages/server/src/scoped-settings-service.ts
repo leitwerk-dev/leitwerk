@@ -205,8 +205,22 @@ export function createScopedSettingsService(input: {
 
 	const choiceValues = settingSelectionValues;
 
-	function requireSubject(id: string): SettingsSubject {
-		const subject = repos.scopedSettings.getSubject(id);
+	type SettingsRows = {
+		getSubject(id: string): SettingsSubject | null;
+		listOverrides(id: string): SettingsOverride[];
+		getOverride(id: string, key: string): SettingsOverride | null;
+	};
+
+	function previewRead(rows: SettingsRows = repos.scopedSettings) {
+		let profiles: SettingFieldView["choices"] | undefined;
+		return {
+			rows,
+			modelChoices: () => (profiles ??= input.modelChoices?.() ?? []),
+		};
+	}
+
+	function requireSubject(id: string, rows: SettingsRows = repos.scopedSettings): SettingsSubject {
+		const subject = rows.getSubject(id);
 		if (!subject) throw new SettingsError("Settings scope was not found", 404);
 		return subject;
 	}
@@ -243,8 +257,15 @@ export function createScopedSettingsService(input: {
 	function resolveDefinition<T>(
 		definition: SettingDefinition<T>,
 		context: SettingsContext,
-		draft?: SettingsDraft,
-		omitSubject?: string,
+		{
+			rows = repos.scopedSettings,
+			draft,
+			omitSubject,
+		}: {
+			rows?: SettingsRows;
+			draft?: SettingsDraft;
+			omitSubject?: string;
+		} = {},
 	): ResolvedSetting<T> {
 		let value: unknown = definition.schema.parse(definition.defaultValue);
 		let sources: ResolvedSetting["sources"] = [
@@ -260,7 +281,7 @@ export function createScopedSettingsService(input: {
 		for (const scopeType of definition.scopes) {
 			const contextId = scopeType === "instance" ? instance.id : context[scopeType];
 			if (!contextId) continue;
-			const subject = requireSubject(contextId);
+			const subject = requireSubject(contextId, rows);
 			const subjectId = subject.id;
 			if (subjectId === omitSubject) continue;
 			if (subject.scopeType !== scopeType)
@@ -268,7 +289,7 @@ export function createScopedSettingsService(input: {
 			const row =
 				draft?.subjectId === subjectId && draft.key === definition.key
 					? draft
-					: repos.scopedSettings.getOverride(subjectId, definition.key);
+					: rows.getOverride(subjectId, definition.key);
 			if (!row || row.reset) continue;
 			if (row.schemaVersion !== definition.schemaVersion)
 				throw new SettingsError(
@@ -468,8 +489,11 @@ export function createScopedSettingsService(input: {
 		const { key, schemaVersion, scopes, merge, form } = definition;
 		return { key, owner, schemaVersion, scopes, merge, form };
 	}
-	async function preview(subjectId: string, draft?: SettingsDraft): Promise<SettingsPreview> {
-		const subject = requireSubject(subjectId);
+	function previewSubject(
+		subject: SettingsSubject,
+		{ rows, modelChoices }: ReturnType<typeof previewRead>,
+		draft?: SettingsDraft,
+	): SettingsPreview {
 		const context = contextForSubject(subject);
 		const fields: SettingFieldView[] = [];
 		for (const { owner, definition } of definitions.values()) {
@@ -479,9 +503,9 @@ export function createScopedSettingsService(input: {
 			let error: string | null = null;
 			let choices: SettingFieldView["choices"] = [];
 			try {
-				inherited = resolveDefinition(definition, context, undefined, subject.id);
-				effective = resolveDefinition(definition, context, draft);
-				if (definition.form.control === "model") choices = input.modelChoices?.() ?? [];
+				inherited = resolveDefinition(definition, context, { rows, omitSubject: subject.id });
+				effective = resolveDefinition(definition, context, { rows, draft });
+				if (definition.form.control === "model") choices = modelChoices();
 				else if (definition.choiceLabel) {
 					const label = definition.choiceLabel;
 					choices = choiceValues(effective.value).map((value) => ({ value, label: label(value) }));
@@ -502,17 +526,22 @@ export function createScopedSettingsService(input: {
 					: {}),
 				inherited,
 				effective,
-				override: repos.scopedSettings.getOverride(subject.id, definition.key),
+				override: rows.getOverride(subject.id, definition.key),
 				error,
 			});
 		}
 		return {
 			subject,
 			fields,
-			inactive: repos.scopedSettings
-				.listOverrides(subjectId)
-				.filter((row) => !row.reset && !definitions.has(row.key)),
+			inactive: rows
+				.listOverrides(subject.id)
+				.filter((row) => !row.reset && !definitions.has(row.key))
+				// Match SQLite key order for both point reads and bulk reads.
+				.sort((a, b) => Buffer.from(a.key).compare(Buffer.from(b.key))),
 		};
+	}
+	async function preview(subjectId: string, draft?: SettingsDraft) {
+		return previewSubject(requireSubject(subjectId), previewRead(), draft);
 	}
 	async function choices(subjectId: string, key: string, search = "") {
 		const subject = requireSubject(subjectId);
@@ -553,20 +582,20 @@ export function createScopedSettingsService(input: {
 			);
 		return updated;
 	}
-	function listScopes(): SettingsScopesResponse {
+	function scopeCatalog() {
 		discoverLocal();
 		const scopesWithFields = new Set(
 			[...definitions.values()].flatMap(({ definition }) => definition.scopes),
 		);
+		const overrides = repos.scopedSettings.listOverrides();
 		const subjectsWithInactiveOverrides = new Set(
-			repos.scopedSettings
-				.listOverrides()
+			overrides
 				.filter((row) => !row.reset && !definitions.has(row.key))
 				.map((row) => row.subjectId),
 		);
 		const subjects = repos.scopedSettings.listSubjects();
 		const byId = new Map(subjects.map((subject) => [subject.id, subject]));
-		return {
+		const view: SettingsScopesResponse = {
 			scopes: [...scopes.values()],
 			subjects: subjects
 				.filter((subject) => {
@@ -590,7 +619,39 @@ export function createScopedSettingsService(input: {
 						subjectsWithInactiveOverrides.has(subject.id),
 				})),
 		};
+
+		return { view, byId, overrides };
 	}
+
+	function listScopes() {
+		return scopeCatalog().view;
+	}
+
+	function overviewRead({ byId, overrides }: ReturnType<typeof scopeCatalog>) {
+		const grouped = new Map<string, Map<string, SettingsOverride>>();
+		for (const row of overrides) {
+			const fields = grouped.get(row.subjectId) ?? new Map<string, SettingsOverride>();
+			fields.set(row.key, row);
+			grouped.set(row.subjectId, fields);
+		}
+		return previewRead({
+			getSubject(id) {
+				// Retained ancestry may refer to a locator merged into a verified repository.
+				const known = byId.get(id);
+				if (known) return known;
+				const canonical = repos.scopedSettings.getSubject(id);
+				if (canonical) byId.set(id, canonical);
+				return canonical;
+			},
+			listOverrides: (id) => [...(grouped.get(id)?.values() ?? [])],
+			getOverride(id, key) {
+				const row = grouped.get(id)?.get(key);
+				// Extension parsers must receive independent JSON values, as with a point read.
+				return row ? structuredClone(row) : null;
+			},
+		});
+	}
+
 	function discoverLocal() {
 		for (const [key, component] of Object.entries(input.config.components))
 			repository({ key, repoLocator: component.repo });
@@ -653,41 +714,41 @@ export function createScopedSettingsService(input: {
 			return references;
 		},
 		async overview(scopeType) {
-			const subjects = listScopes().subjects.filter(
+			const catalog = scopeCatalog();
+			const read = overviewRead(catalog);
+			const subjects = catalog.view.subjects.filter(
 				(subject) => subject.scopeType === scopeType && subject.hasSettings,
 			);
 			return {
-				items: await Promise.all(
-					subjects.map(async (subject) => {
-						const result = await preview(subject.id);
-						const mappingFields = result.fields.filter(
-							(field) => field.form.overview === "repository-mapping",
-						);
-						return {
-							subjectId: subject.id,
-							customized: [
-								...result.fields
-									.filter((field) => field.override && !field.override.reset)
-									.map((field) => field.form.label),
-								...result.inactive.map((field) => field.key),
-							],
-							...(mappingFields.length
-								? {
-										mapping: mappingFields.flatMap((field) =>
-											settingSelectionValues(field.effective?.value).map(
-												(value) =>
-													field.choices.find((choice) => choice.value === value) ?? {
-														value,
-														label: "Unavailable repository",
-													},
-											),
+				items: subjects.map((subject) => {
+					const result = previewSubject(subject, read);
+					const mappingFields = result.fields.filter(
+						(field) => field.form.overview === "repository-mapping",
+					);
+					return {
+						subjectId: subject.id,
+						customized: [
+							...result.fields
+								.filter((field) => field.override && !field.override.reset)
+								.map((field) => field.form.label),
+							...result.inactive.map((field) => field.key),
+						],
+						...(mappingFields.length
+							? {
+									mapping: mappingFields.flatMap((field) =>
+										settingSelectionValues(field.effective?.value).map(
+											(value) =>
+												field.choices.find((choice) => choice.value === value) ?? {
+													value,
+													label: "Unavailable repository",
+												},
 										),
-									}
-								: {}),
-							errors: result.fields.flatMap((field) => (field.error ? [field.error] : [])),
-						};
-					}),
-				),
+									),
+								}
+							: {}),
+						errors: result.fields.flatMap((field) => (field.error ? [field.error] : [])),
+					};
+				}),
 			};
 		},
 		resolve: (definition, context) =>

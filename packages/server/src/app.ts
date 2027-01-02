@@ -526,11 +526,12 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 			repos,
 			catalog: extensionCatalog,
 			config,
-			modelChoices: () =>
-				config.pi.model_profiles.map((profile) => {
-					const status = modelStatusCache
-						.snapshot()
-						.profiles.find((entry) => entry.profileId === profile.id);
+			modelChoices: () => {
+				const byId = new Map(
+					modelStatusCache.snapshot().profiles.map((entry) => [entry.profileId, entry]),
+				);
+				return config.pi.model_profiles.map((profile) => {
+					const status = byId.get(profile.id);
 					return {
 						value: profile.id,
 						labels: [...new Set(profile.labels ?? [])],
@@ -539,7 +540,8 @@ export async function createAppContext(opts: AppOptions = {}): Promise<AppContex
 							? {}
 							: { disabledReason: status?.safeReason ?? "Model unavailable" }),
 					};
-				}),
+				});
+			},
 		});
 		const processModelPolicy = createServerProcessModelPolicy({
 			capabilities: (providerId, modelId) => {

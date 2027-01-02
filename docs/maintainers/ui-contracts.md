@@ -69,7 +69,7 @@ The **Workflow** tab renders `ProcessFlowView` using `@leitwerk-dev/workflow-gra
 
 ## Extension UI and settings boundaries
 
-- **Settings:** Collection tabs use searchable overviews and side-panel editors; overrides use revision-checked `PUT /api/settings/overrides` and preserve drafts on validation errors and 409 conflicts.
+- **Settings:** Collection tabs use searchable overviews and side-panel editors. The page refreshes its current collection once per settings notification. Each overview uses one snapshot of subjects, overrides and model availability after discovery. Overrides use revision-checked `PUT /api/settings/overrides` and preserve drafts on validation errors and 409 conflicts.
 - **Extension UI:** Custom leaf-outcome renderers (`leitwerk.ui`) and `BrowserUiExtensionModule` (`registerShortcut`, `registerShellIndicator`, `onWsFrame`) operate only within declared Chronicle and shell slots. Extension UI bundles must not replace navigation or import unresolved bare specifiers (see [UI renderers](../extensions/ui-renderers.md)).
 
 ## Accessibility and layout

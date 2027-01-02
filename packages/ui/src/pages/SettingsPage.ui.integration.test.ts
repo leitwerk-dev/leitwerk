@@ -197,3 +197,30 @@ it("reloads scopes and effective values after reconnect without replacing an ope
 	await tick();
 	expect(document.querySelector("table")?.textContent).toContain("new-repository");
 });
+
+it("refreshes the open collection once per settings change and preserves the search", async () => {
+	await render();
+	button("Repositories").click();
+	await vi.waitFor(() => expect(fetchSettingsOverview).toHaveBeenCalledTimes(1));
+	const search = document.querySelector<HTMLInputElement>("#settings-search");
+	if (!search) throw new Error("Missing settings search");
+	search.value = "repo-b";
+	search.dispatchEvent(new Event("input", { bubbles: true }));
+	await tick();
+	button("repo-b").click();
+	await vi.waitFor(() =>
+		expect(document.querySelector(".effective")?.textContent).toContain("repo-b saved"),
+	);
+	await edit("Edit override", "New title");
+	button("Save override").click();
+	await vi.waitFor(() => expect(fetchSettingsOverview).toHaveBeenCalledTimes(2));
+	vi.mocked(fetchSettingsOverview).mockResolvedValue({
+		items: [{ subjectId: "repo-b", customized: [], errors: [] }],
+	});
+	window.dispatchEvent(new Event("leitwerk:settings-changed"));
+	await vi.waitFor(() =>
+		expect(document.querySelector("tbody")?.textContent).toContain("Inherited settings"),
+	);
+	expect(fetchSettingsOverview).toHaveBeenCalledTimes(3);
+	expect(search.value).toBe("repo-b");
+});

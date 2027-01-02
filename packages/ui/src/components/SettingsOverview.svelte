@@ -5,9 +5,9 @@ import type {
 	SettingsScopeOverview,
 	SettingsScopesResponse,
 } from "@leitwerk-dev/protocol/http-contracts";
-import { onMount, type Snippet, tick } from "svelte";
+import { type Snippet, tick } from "svelte";
 import { locationStore, navigate } from "../lib/router.svelte.js";
-import { fetchSettingsOverview, onSettingsChanged } from "../lib/settings.js";
+import { fetchSettingsOverview } from "../lib/settings.js";
 import ExternalLink from "./ExternalLink.svelte";
 
 let {
@@ -135,14 +135,8 @@ $effect(() => {
 	if (!type) return;
 	loading = true;
 	void reload();
-});
-onMount(() => {
-	const unsubscribe = onSettingsChanged(() => {
-		void reload();
-	});
 	return () => {
 		loadId++;
-		unsubscribe();
 	};
 });
 function repositoryHref(choice: SettingChoice): string | undefined {

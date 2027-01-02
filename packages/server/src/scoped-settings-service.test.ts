@@ -44,6 +44,28 @@ function locatorSubjects(settings: ScopedSettingsService) {
 }
 
 describe("scoped settings", () => {
+	it("shows one availability decision for inherited profiles across an overview and refreshes it on the next read", async () => {
+		const { repos, catalog, config } = await createSettingsFixture();
+		let recovered = false;
+		const settings = createScopedSettingsService({
+			repos,
+			catalog,
+			config,
+			modelChoices() {
+				const disabledReason = recovered ? undefined : "Provider offline";
+				recovered = true;
+				return [{ value: "first", label: "First", disabledReason }];
+			},
+		});
+		locatorSubjects(settings);
+		write(settings, { subjectId: "instance", key: model.key, value: "first" });
+		const errors = async () =>
+			(await settings.overview("repository")).items.map((item) => item.errors);
+		const unavailable = expect.stringContaining("Provider offline");
+		expect(await errors()).toEqual([[unavailable], [unavailable]]);
+		expect(await errors()).toEqual([[], []]);
+	});
+
 	it("distinguishes discovered subjects from settings content and retains inactive overrides", async () => {
 		const { settings, repos } = await createSettingsFixture(undefined, [
 			settingsExtension,
