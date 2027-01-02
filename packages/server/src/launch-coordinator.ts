@@ -111,7 +111,7 @@ export interface LaunchCoordinator extends LaunchRunService {
 }
 
 interface LaunchCoordinatorDeps extends PrepareResolvedLaunchDeps {
-	events?: RepositoryBundle["events"];
+	events: RepositoryBundle["events"];
 	launchRuns: RepositoryBundle["launchRuns"];
 	processes: RepositoryBundle["processes"];
 	leases: RepositoryBundle["leases"];
@@ -156,6 +156,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 	}
 
 	function titleState(run: LaunchRun, process: ProcessInstance) {
+		if (run.origin === "startup_retry") return { status: "skipped" as const };
 		if (process.title) return { status: "completed" as const };
 		const status = deps.getProcessTitleStatus?.(process.id, run.id);
 		if (!status) {
@@ -180,17 +181,38 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 		if (!run.instanceId) return run;
 		const process = deps.processes.getById(run.instanceId);
 		if (!process) return run;
-		return projectLaunchRunStartup(
-			run,
-			buildStartupEvidence({
-				events: deps.events?.listByInstance(process.id),
-				process,
-				turnStarts: deps.turnStarts.listByInstance(process.id),
-				leases: deps.leases.listByInstance(process.id),
-				turnRecords: deps.turnRecords.listByInstance(process.id),
-			}),
-			titleState(run, process),
+		const events = deps.events.listByInstanceEventTypes(
+			process.id,
+			["startup_retry_scheduled", "worker_capacity_queued"],
+			-1,
 		);
+		// The initial launch and legacy unlinked retries follow the first accepted turn.
+		// A later operator retry has its own reservation, even after the process moves on.
+		const retryId =
+			run.origin === "startup_retry"
+				? events.find(
+						(event) =>
+							event.eventType === "startup_retry_scheduled" && event.data.launchRunId === run.id,
+					)?.data.startRecordId
+				: undefined;
+		const retry = typeof retryId === "string" ? deps.turnStarts.getById(retryId) : null;
+		if (retryId && (retry?.instanceId !== process.id || retry.startKind !== "startup_retry"))
+			return run;
+		const turnStarts = retry ? [retry] : deps.turnStarts.listStartup(process.id);
+		const evidence = buildStartupEvidence({
+			events,
+			process,
+			turnStarts,
+			leases: deps.leases.listByInstance(process.id),
+			turnRecords: turnStarts.flatMap(({ state }) => {
+				if (state.kind !== "accepted") return [];
+				const turn = deps.turnRecords.getById(state.turnRecordId);
+				return turn?.instanceId === process.id ? [turn] : [];
+			}),
+		});
+		if (retry && evidence.currentAttempt?.status === "superseded")
+			return finishLaunchRun(run, "cancelled");
+		return projectLaunchRunStartup(run, evidence, titleState(run, process));
 	}
 
 	function persistProjection(run: LaunchRun): LaunchRun {

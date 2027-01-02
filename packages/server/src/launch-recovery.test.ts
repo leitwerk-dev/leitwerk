@@ -1,11 +1,12 @@
 import { SYSTEM_ACTOR } from "@leitwerk-dev/domain";
 import type { ProcessLaunchPlan } from "@leitwerk-dev/process-sdk";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
 import { createLaunchCoordinator } from "./launch-coordinator.js";
 import { createLaunchPipeline, initialLaunchSteps } from "./launch-pipeline.js";
 import { createProcessEngine } from "./process-engine/engine.js";
 import { StartProcess } from "./process-engine/ops/lifecycle-ops.js";
+import { RetryStartup } from "./process-engine/ops/retry-startup.js";
 import { commitProcessLaunch } from "./process-launch-executor.js";
 import { createServerProcessModelPolicy } from "./process-model-policy/index.js";
 import { createProcessOperationCoordinator } from "./process-operation-coordinator.js";
@@ -97,6 +98,105 @@ function setup(startTurnId: string | null = "requested_start") {
 		supervisor,
 	};
 }
+
+async function setupRetry() {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	onTestFinished(() => vi.useRealTimers());
+	const { deps, commands, coordinator, process } = setup();
+	const instanceId = process.id;
+	const earlier = deps.seedAcceptedTurn({
+		instanceId,
+		turnId: "default_start",
+		turnType: "automatic",
+		status: "succeeded",
+	});
+	deps.leases.update(earlier.acceptedWorkerLeaseId, {
+		connectedAt: earlier.startedAt,
+		readyAt: earlier.startedAt,
+	});
+	vi.setSystemTime(Date.now() + 1000);
+	await commands.startProcess(instanceId, "requested_start");
+	async function failAndRetry() {
+		const failed = await commands.recordWorkerFailure(instanceId, {
+			errorCode: "startup_timeout",
+			message: "Worker timed out",
+		});
+		if (!failed.ok || failed.process.currentExecution?.kind !== "worker_start")
+			throw new Error("Missing failed worker start");
+		const result = await commands.run(RetryStartup, {
+			instanceId,
+			startRecordId: failed.process.currentExecution.id,
+			checklist: true,
+		});
+		if (!result.ok || !result.data.launchRunId) throw new Error("Retry was not scheduled");
+		const start = deps.turnStarts.getById(result.data.startRecordId);
+		if (!start) throw new Error("Missing retry start");
+		return { start, runId: result.data.launchRunId };
+	}
+	return { deps, commands, coordinator, instanceId, failAndRetry };
+}
+
+describe("startup retry checklists", () => {
+	it("tracks each reservation independently after an earlier turn has already started", async () => {
+		const { deps, commands, coordinator, instanceId, failAndRetry } = await setupRetry();
+		const first = await failAndRetry();
+		for (let i = 0; i < 101; i++) deps.events.create({ instanceId, eventType: "unrelated" });
+		const pending = coordinator.refresh(instanceId);
+		expect(pending).toMatchObject({ id: first.runId, status: "starting" });
+		expect(pending?.steps.slice(-4).map((step) => step.status)).toEqual([
+			"in_progress",
+			"pending",
+			"pending",
+			"pending",
+		]);
+		expect(JSON.stringify(pending)).not.toContain(first.start.id);
+
+		const { start, runId } = await failAndRetry();
+		expect(coordinator.get(first.runId)).toMatchObject({ status: "failed" });
+		const lease = deps.leases.create({
+			instanceId,
+			turnStartRecordId: start.id,
+			workerId: "second-worker",
+			state: "busy",
+		});
+		deps.leases.compareAndSetBootstrapReceipt(lease.id, {
+			kind: "automatic",
+			startRecordId: start.id,
+			workerLeaseId: lease.id,
+			receiptEpoch: "epoch",
+			readyAt: lease.startedAt,
+		});
+		expect(coordinator.get(runId)?.steps.at(-1)?.status).toBe("in_progress");
+		expect(
+			await commands.acceptWorkerTurnStart(instanceId, {
+				startRecordId: start.id,
+				proposedTurnRecordId: start.proposedTurnRecordId,
+				workerLeaseId: lease.id,
+			}),
+		).toMatchObject({ ok: true });
+		expect(coordinator.get(runId)).toMatchObject({ status: "completed" });
+		expect(coordinator.get(first.runId)).toMatchObject({ status: "failed" });
+	});
+
+	it("cancels the retry checklist if the process is aborted before acceptance", async () => {
+		const { commands, coordinator, instanceId, failAndRetry } = await setupRetry();
+		const { runId } = await failAndRetry();
+		await commands.abortProcess(instanceId);
+		await coordinator.reconcileIncomplete();
+		expect(coordinator.get(runId)).toMatchObject({ status: "cancelled" });
+	});
+
+	it("retains process startup evidence for historical retries without a reservation link", async () => {
+		const { deps, coordinator, instanceId } = await setupRetry();
+		const run = deps.launchRuns.create({
+			launcherId: null,
+			origin: "startup_retry",
+			retry: { id: "legacy", instanceId },
+			steps: initialLaunchSteps("startup_retry"),
+		});
+		expect(coordinator.get(run.id)).toMatchObject({ status: "completed" });
+	});
+});
 
 describe("committed launch recovery", () => {
 	it("starts the committed process at its explicit entry without repeating process creation", async () => {

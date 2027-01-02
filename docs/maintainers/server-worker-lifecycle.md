@@ -188,7 +188,7 @@ Immediate launches, **Run Now** and due occurrences share one executor. It check
 
 A completed mutation can still have a failed follow-up step. For launches, actions and schedule changes, HTTP 200 preserves the committed result and can include a safe warning in `error` with its `code`. Clients must treat the change as committed. For an asynchronous launch the completed `create_process` step carries the warning in `safeSummary`. A startup failure still marks the startup step as failed.
 
-An operator startup retry adds its checklist in the same transaction as the new start reservation. A stale or rejected request creates no checklist. The server publishes the update after commit and retains the original attempt count until acceptance.
+An operator startup retry adds its checklist in the same transaction as the new start reservation. A stale or rejected request creates no checklist. The server publishes the update after commit and retains the original attempt count until acceptance. Each retry checklist follows its own reservation. Aborting before acceptance cancels that checklist. Historical retries without a reservation link retain the original startup view.
 
 The server rechecks the selected turn and its scheduling permission before executing a saved action. If an ID now names an operator-only action, **Run Now** returns a conflict and leaves the schedule available for review. A due sweep removes the invalid schedule without invoking that action.
 
