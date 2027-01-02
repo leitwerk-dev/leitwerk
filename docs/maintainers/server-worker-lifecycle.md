@@ -62,7 +62,9 @@ LLM workers upload the JSONL tree via `PUT /internal/workers/:instanceId/session
 - Mandatory (correlated to `turnRecordId`) before `worker.turn_outcome` or `worker.turn_failed`.
 - Mandatory before `worker.cleanup_completed` when Pi is initialized.
 
-Mandatory upload failures become infrastructure failures. Automatic turns do not upload snapshots. If restoring the saved leaf fails during activation, the worker closes the provisional Pi handle before reporting the failure. Shutdown waits only for work still in progress.
+Mandatory upload failures become infrastructure failures. Automatic turns do not upload snapshots. If restoring the saved leaf fails during activation, the worker closes the provisional Pi handle before reporting the failure.
+
+Graceful shutdown waits for active work and terminal acknowledgements. On fatal transport loss the worker stops publishing, requests cancellation of active work and removes temporary Git and Docker credentials. It allows up to one second for Pi and the transport to close before exiting with an error.
 
 ## AppContext lifecycle
 

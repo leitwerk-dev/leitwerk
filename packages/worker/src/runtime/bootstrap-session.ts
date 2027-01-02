@@ -18,11 +18,11 @@ import type { InputItem } from "../input-consumer.js";
 import type { PiTreeHandle, PiTreeHandleFactory } from "../pi-adapter.js";
 import type { WorkerSessionSnapshotExchange } from "../session-snapshot-exchange.js";
 import { transportErrorDetails } from "../transport-error.js";
+import { restorePrimaryPathLeaf } from "../turn-tree-planning.js";
 import { isLlmWorkerStartPayload } from "../worker-start-payload.js";
 import type { RunRootGitOps } from "../workspace/run-root.js";
 import type { WorkerRuntimeScheduler } from "./adapters.js";
 import {
-	activatePreparedStart,
 	type BootstrapWorkerRuntimeResult,
 	bootstrapWorkerRuntime,
 	type PreparedStartActivation,
@@ -169,7 +169,10 @@ export class WorkerLiveResources {
 	#piHandle: PiTreeHandle | null = null;
 	#dockerCredentials = new DockerRegistryCredentials();
 	#activeTurnAbort: AbortController | null = null;
-	#toolPreparationAbort: AbortController | null = null;
+	readonly #lifetime = new AbortController();
+	#bootstrapping = false;
+	#credentialsReleased = false;
+	#closingPi?: Promise<void>;
 	#provisional: PreparedStartActivation | null = null;
 
 	constructor(private readonly deps: WorkerLiveResourcesDeps) {}
@@ -194,14 +197,13 @@ export class WorkerLiveResources {
 			(state.kind === "accepted" && state.turnRecordId !== proposedTurnRecordId)
 		)
 			throw new Error("Worker start does not identify the selected turn and its reserved record");
-		if (this.#provisional || this.#piHandle || this.#toolPreparationAbort) {
+		this.#lifetime.signal.throwIfAborted();
+		if (this.#provisional || this.#piHandle || this.#bootstrapping) {
 			throw new Error("Worker already owns a prepared or active session");
 		}
-		const toolPreparationAbort = new AbortController();
-		this.#toolPreparationAbort = toolPreparationAbort;
-		let bootstrapped: BootstrapWorkerRuntimeResult | undefined;
+		this.#bootstrapping = true;
 		try {
-			bootstrapped = await bootstrapWorkerRuntime({
+			const bootstrapped = await bootstrapWorkerRuntime({
 				instanceId: this.deps.instanceId,
 				payload,
 				piFactory: this.deps.piFactory,
@@ -209,7 +211,7 @@ export class WorkerLiveResources {
 				developmentTools: this.deps.developmentTools,
 				configureDockerCredentials: (credentials, enabled) =>
 					this.#dockerCredentials.install(credentials, enabled),
-				toolPreparationSignal: toolPreparationAbort.signal,
+				signal: this.#lifetime.signal,
 				scheduler: this.deps.scheduler,
 				onToolPreparationProgress: (repositoryKey, phase) =>
 					this.deps.progress({
@@ -221,8 +223,10 @@ export class WorkerLiveResources {
 				onToolDiagnosticTrace: this.deps.diagnosticTrace,
 				resolveWorkerProcess: this.deps.resolveWorkerProcess,
 			});
-			const session = prepareSession(payload, bootstrapped, settings);
 			this.#provisional = bootstrapped.activation;
+			// A factory can finish after a fatal disconnect has released our resources.
+			this.#lifetime.signal.throwIfAborted();
+			const session = prepareSession(payload, bootstrapped, settings);
 			return {
 				session,
 				pendingInputs: bootstrapped.pendingInputs,
@@ -233,11 +237,10 @@ export class WorkerLiveResources {
 				diagnostics: bootstrapped.diagnostics,
 			};
 		} catch (error) {
-			this.#dockerCredentials.dispose();
-			await bootstrapped?.activation.preparedPi?.dispose();
+			await this.cleanup();
 			throw error;
 		} finally {
-			if (this.#toolPreparationAbort === toolPreparationAbort) this.#toolPreparationAbort = null;
+			this.#bootstrapping = false;
 		}
 	}
 
@@ -253,9 +256,21 @@ export class WorkerLiveResources {
 			throw new Error("Prepared worker start activation is unavailable");
 		}
 		this.#provisional = null;
-		const activated = await activatePreparedStart(activation);
-		this.#piHandle = activated.piHandle;
-		return { diagnostics: activated.diagnostics };
+		if (!activation.preparedPi) return { diagnostics: [] };
+		this.#piHandle = await activation.preparedPi.open();
+		try {
+			this.#lifetime.signal.throwIfAborted();
+			const diagnostics = await restorePrimaryPathLeaf(
+				this.#piHandle,
+				activation.processSnapshot,
+				activation,
+			);
+			this.#lifetime.signal.throwIfAborted();
+			return { diagnostics };
+		} catch (error) {
+			await this.#releasePi();
+			throw error;
+		}
 	}
 
 	async uploadSnapshot(
@@ -266,6 +281,7 @@ export class WorkerLiveResources {
 		if (!this.deps.sessionSnapshots) throw new Error("Session snapshot exchange is unavailable");
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= 3; attempt++) {
+			this.#lifetime.signal.throwIfAborted();
 			try {
 				const result = await this.deps.sessionSnapshots.uploadSnapshot(treeFile, reason, {
 					turnRecordId: metadata.turnRecordId,
@@ -274,6 +290,7 @@ export class WorkerLiveResources {
 				if (!metadata.required) return;
 				throw new Error(`Session snapshot upload returned ${result.kind}`);
 			} catch (error) {
+				this.#lifetime.signal.throwIfAborted();
 				lastError = error;
 				this.deps.progress({
 					level: "warn",
@@ -302,10 +319,8 @@ export class WorkerLiveResources {
 		}
 	}
 
-	abortToolPreparation(): boolean {
-		if (!this.#toolPreparationAbort) return false;
-		this.#toolPreparationAbort.abort();
-		return true;
+	abortBootstrap(): void {
+		if (this.#bootstrapping) this.#lifetime.abort();
 	}
 
 	abortActiveTurn(): boolean {
@@ -318,18 +333,39 @@ export class WorkerLiveResources {
 		await this.#piHandle?.abortTurn();
 	}
 
+	shutdown(): Promise<void> {
+		this.#lifetime.abort();
+		this.abortActiveTurn();
+		return this.cleanup();
+	}
+
 	async cleanup(): Promise<void> {
-		this.#dockerCredentials.dispose();
+		try {
+			// Remove secrets synchronously even if Pi never finishes closing.
+			this.#releaseCredentials();
+		} finally {
+			await this.#releasePi();
+		}
+	}
+
+	#releaseCredentials(): void {
+		if (this.#credentialsReleased) return;
+		this.#credentialsReleased = true;
+		try {
+			this.#dockerCredentials.dispose();
+		} finally {
+			this.deps.gitOps.cleanupRepositoryCredentials?.();
+		}
+	}
+
+	#releasePi(): Promise<void> | undefined {
 		const pending = this.#provisional?.preparedPi;
 		const active = this.#piHandle;
 		this.#provisional = null;
 		this.#piHandle = null;
-		try {
-			if (active) await active.close();
-			else await pending?.dispose();
-		} finally {
-			this.deps.gitOps.cleanupRepositoryCredentials?.();
-		}
+		if (active) this.#closingPi = active.close();
+		else if (pending) this.#closingPi = pending.dispose();
+		return this.#closingPi;
 	}
 }
 

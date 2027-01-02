@@ -25,17 +25,13 @@ import {
 	buildManagedPiCredentialFiles,
 	readAndValidateManagedPiResourceManifest,
 } from "../managed-pi-bootstrap.js";
-import type { PiManagedBootstrapResult, PiTreeHandle, PiTreeHandleFactory } from "../pi-adapter.js";
+import type { PiManagedBootstrapResult, PiTreeHandleFactory } from "../pi-adapter.js";
 import {
 	materializeCanonicalPiResourceBundle,
 	persistPiResourceBundleForStart,
 	verifyCanonicalPiResourceBundle,
 } from "../pi-resource-bundle.js";
-import {
-	prepareFreshLlmTurnStart,
-	restorePrimaryPathLeaf,
-	type TreePositionInput,
-} from "../turn-tree-planning.js";
+import { prepareFreshLlmTurnStart, type TreePositionInput } from "../turn-tree-planning.js";
 import {
 	buildProcessSnapshotSeed,
 	inputDeliveryToItem,
@@ -62,18 +58,13 @@ export interface BootstrapWorkerRuntimeDeps {
 		credentials: NonNullable<WorkerStartPayload["dockerRegistryCredentials"]>,
 		enabled: boolean,
 	): void;
-	toolPreparationSignal?: AbortSignal;
+	signal?: AbortSignal;
 	onToolPreparationProgress?(repositoryKey: string, phase: "installing" | "verifying"): void;
 	onToolDiagnosticTrace?(text: string): void;
 	resolveWorkerProcess?: (
 		processId: string,
 		opts?: { paramsJson?: string | null; stateJson?: string | null },
 	) => ResolvedWorkerProcess | Promise<ResolvedWorkerProcess | undefined> | undefined;
-}
-
-export interface AcceptedStartActivationResult {
-	piHandle: PiTreeHandle | null;
-	diagnostics: string[];
 }
 
 /** @internal */
@@ -147,20 +138,6 @@ export function validateRepositoryCredentials(input: {
 	}
 }
 
-export async function activatePreparedStart(
-	prepared: PreparedStartActivation,
-): Promise<AcceptedStartActivationResult> {
-	if (!prepared.preparedPi) return { piHandle: null, diagnostics: [] };
-	const piHandle = await prepared.preparedPi.open();
-	try {
-		const diagnostics = await restorePrimaryPathLeaf(piHandle, prepared.processSnapshot, prepared);
-		return { piHandle, diagnostics };
-	} catch (error) {
-		await piHandle.close();
-		throw error;
-	}
-}
-
 export async function bootstrapWorkerRuntime(
 	deps: BootstrapWorkerRuntimeDeps,
 ): Promise<BootstrapWorkerRuntimeResult> {
@@ -173,6 +150,7 @@ export async function bootstrapWorkerRuntime(
 		? await deps.resolveWorkerProcess(processId, { paramsJson, stateJson })
 		: undefined;
 
+	deps.signal?.throwIfAborted();
 	const dockerCredentials = deps.payload.dockerRegistryCredentials ?? [];
 	if (dockerCredentials.length && !deps.configureDockerCredentials)
 		throw new Error("Docker credential delivery is unavailable");
@@ -214,7 +192,7 @@ export async function bootstrapWorkerRuntime(
 		deps.instanceId,
 		runRootProjects,
 		resolvedWorkerProcess?.runtime?.repositorySubmodules === "best_effort"
-			? { signal: deps.toolPreparationSignal }
+			? { signal: deps.signal }
 			: undefined,
 	);
 
@@ -251,6 +229,7 @@ export async function bootstrapWorkerRuntime(
 	let credentialRefresh: BootstrapWorkerRuntimeResult["credentialRefresh"];
 	let receipt: WorkerBootstrapReceipt;
 	const runRoot = await prepareRunRoot();
+	deps.signal?.throwIfAborted();
 	if ("submoduleWarnings" in runRoot) diagnostics.push(...(runRoot.submoduleWarnings ?? []));
 	let preparedTools: PreparedToolEnvironment | undefined;
 	if (resolvedWorkerProcess?.runtime?.developmentTools) {
@@ -263,10 +242,11 @@ export async function bootstrapWorkerRuntime(
 				repositoryKey: project.key,
 				workingDirectory: path.join(workspaceRoot, project.key),
 			})),
-			signal: deps.toolPreparationSignal,
+			signal: deps.signal,
 			onProgress: deps.onToolPreparationProgress,
 			onDiagnosticTrace: deps.onToolDiagnosticTrace,
 		});
+		deps.signal?.throwIfAborted();
 		for (const [key, value] of Object.entries(preparedTools.commandEnvironment)) {
 			if (key === "PATH" || key.startsWith("MISE_")) process.env[key] = value;
 		}
@@ -338,6 +318,7 @@ export async function bootstrapWorkerRuntime(
 			resourceDigest: llmPayload.bootstrap.resourceBundle.digest,
 			start,
 		});
+		deps.signal?.throwIfAborted();
 		const deliveredCredential = llmPayload.bootstrap.credential;
 		await writeManagedPiCredentialFiles(
 			managedAgentDir,
@@ -366,6 +347,7 @@ export async function bootstrapWorkerRuntime(
 		if (!preparedStart) {
 			throw new Error("Accepted LLM worker start lacks its original prepared tree start");
 		}
+		deps.signal?.throwIfAborted();
 		preparedPi = await deps.piFactory.prepareManagedBootstrap({
 			instanceId: deps.instanceId,
 			treeFile: llmPayload.treePaths.primaryTreeFile,

@@ -24,7 +24,7 @@ import { createCanonicalPiResourceBundle, sha256Digest } from "../pi-resource-bu
 import { workerProcess } from "../test-helpers/worker-process.js";
 import type { RunRootGitOps } from "../workspace/run-root.js";
 import { nodeWorkerRuntimeScheduler } from "./adapters.js";
-import { activatePreparedStart, bootstrapWorkerRuntime } from "./bootstrap.js";
+import { bootstrapWorkerRuntime } from "./bootstrap.js";
 
 const tempDirs: string[] = [];
 const originalPiAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -281,7 +281,7 @@ describe("bootstrapWorkerRuntime", () => {
 				forkPiEntryId: null,
 			},
 		});
-		const { piHandle } = await activatePreparedStart(bootstrapped.activation);
+		const piHandle = await bootstrapped.activation.preparedPi?.open();
 		await piHandle?.close();
 		expect(piFactory.options[0]).toMatchObject({
 			workspaceRoot,
