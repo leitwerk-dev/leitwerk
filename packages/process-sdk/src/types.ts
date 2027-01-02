@@ -6,17 +6,6 @@ import type {
 } from "@leitwerk-dev/domain";
 import type { UsageCostSnapshot, UsageTokenCounts } from "@leitwerk-dev/protocol";
 
-/** @internal */
-export interface TurnOptions {
-	reset?: boolean;
-}
-
-/** @internal */
-export interface TurnResult<T extends string = string> {
-	outcome: T;
-	params: Record<string, unknown>;
-}
-
 /** @public */
 export const PI_BUILT_IN_TOOL_NAMES = [
 	"read",

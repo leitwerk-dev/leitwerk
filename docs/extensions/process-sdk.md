@@ -260,6 +260,8 @@ const decide = llmTurn<Params, State>({
 
 ### Automatic turns
 
+Declare worker behavior on the turn itself. The compiler rejects the retired internal `worker.turns` override. Use `run` for an automatic turn and `prompt` for an LLM turn. The worker resolves the selected definition at startup and executes it after the server acknowledges the start.
+
 An automatic turn's `run` returns `{ outcome, params?, markdown?, resultSummary? }`. Declare every possible outcome. Use `ctx.repo.get(key)` for a required project, `ctx.repo.optional(key)` for an optional one, and `ctx.repo.all()` to list projects. Each lookup supplies `fsPath`, `baseBranch`, and `workBranch`.
 
 ```ts

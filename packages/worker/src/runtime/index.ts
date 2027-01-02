@@ -262,16 +262,14 @@ export function createWorkerRuntime(options: WorkerRuntimeOptions): WorkerRuntim
 									command.session.integrationTools,
 									command.turnRecordId,
 								),
-								...(command.session.resolvedWorkerProcess.runtime?.repositoryCheckout ===
-								"on_demand"
+								...(command.session.runtime.repositoryCheckout === "on_demand"
 									? [
 											createCheckoutTool(
 												command.session.workspaceRoot,
 												command.session.processSnapshot.id,
 												command.session.projectSnapshots,
 												adapters.gitOps,
-												command.session.resolvedWorkerProcess.runtime?.repositorySubmodules ===
-													"best_effort"
+												command.session.runtime.repositorySubmodules === "best_effort"
 													? { signal }
 													: undefined,
 											),

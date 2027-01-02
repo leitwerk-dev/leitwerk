@@ -6,7 +6,7 @@ import {
 } from "@leitwerk-dev/worker-protocol";
 import type { WorkerDiagnosticPayload } from "../diagnostics.js";
 import type { DeliveredInput, InputItem, TargetedInputItem } from "../input-consumer.js";
-import type { WorkerProtocolFact } from "../worker-ipc-reporter.js";
+import type { TurnTerminal, WorkerProtocolFact } from "../worker-ipc-reporter.js";
 import { inputDeliveryToItem } from "../worker-payloads.js";
 import type {
 	CredentialRefreshDescriptor,
@@ -61,10 +61,6 @@ interface CredentialState {
 	enabled: boolean;
 }
 
-type PendingTerminal =
-	| WorkerProtocolFact<"worker.turn_outcome">
-	| WorkerProtocolFact<"worker.turn_failed">;
-
 interface PendingFatal {
 	payload: Extract<WorkerToServerMessage, { type: "worker.failed" }>["payload"];
 	exitCode?: number;
@@ -72,7 +68,7 @@ interface PendingFatal {
 
 type SnapshotPublication =
 	| { kind: "after_worker_ready" }
-	| { kind: "before_turn_outcome" | "before_turn_failed"; terminal: PendingTerminal }
+	| { kind: "before_turn_outcome" | "before_turn_failed"; terminal: TurnTerminal }
 	| { kind: "before_cleanup_completed" }
 	| { kind: "before_worker_failed"; fatal: PendingFatal; afterSnapshot: "exit" | "cleanup" };
 
@@ -81,7 +77,7 @@ export type WorkerSnapshotPoint = SnapshotPublication["kind"];
 type PublicationState =
 	| { kind: "none" }
 	| SnapshotPublication
-	| { kind: "terminal_pending_ack"; terminal: PendingTerminal }
+	| { kind: "terminal_pending_ack"; terminal: TurnTerminal }
 	| { kind: "fatal_pending_cleanup"; fatal: PendingFatal };
 
 interface ActiveWork {
@@ -361,7 +357,7 @@ const TERMINAL_ACK_RETRY_MS = 5_000;
 
 function publishTerminalAndAwaitAcknowledgement(
 	state: WorkerRuntimeStateMachine,
-	terminal: PendingTerminal,
+	terminal: TurnTerminal,
 	outputs: WorkerRuntimeOutput[],
 ): WorkerRuntimeStateMachine {
 	outputs.push(terminal);
@@ -1058,52 +1054,23 @@ export function reduceWorkerRuntime(
 			break;
 		case "turn_completed": {
 			if (!matchesTurn(state, event.turnRecordId)) break;
+			const { turnRecordId, turnId, turnType } = event.result.terminal.payload;
+			if (
+				turnRecordId !== event.turnRecordId ||
+				turnId !== state.session?.selectedTurnId ||
+				turnType !== state.session.kind
+			)
+				return reduceWorkerRuntime(state, {
+					kind: "turn_defect",
+					turnRecordId: event.turnRecordId,
+					error: new Error("Turn completion did not match the accepted turn record"),
+				});
 			next = removeAppliedTargeted(
 				finishDrainingOperation(state),
 				event.result.appliedTargetedInputs,
 				outputs,
 			);
-			if (event.result.kind === "parked") {
-				outputs.push(
-					protocol("worker.lifecycle_parked", {
-						selectedTurnId: state.session?.selectedTurnId ?? null,
-						reason: event.result.reason,
-					}),
-				);
-				next = {
-					...next,
-					phase:
-						state.phase.kind === "active"
-							? { ...state.phase, turnStatus: "completed" }
-							: next.phase,
-				};
-				break;
-			}
-			let pending: PendingTerminal;
-			if (event.result.kind === "outcome") {
-				pending = protocol("worker.turn_outcome", {
-					turnRecordId: event.result.meta.turnRecordId,
-					turnId: event.result.turnId,
-					turnType: event.result.meta.turnType ?? "llm",
-					outcome: event.result.outcome,
-					params: event.result.params,
-					pathType: event.result.meta.pathType,
-					forkPiEntryId: event.result.meta.forkPiEntryId ?? null,
-					resultPiEntryId: event.result.meta.resultPiEntryId ?? null,
-					turnResultMarkdown: event.result.meta.turnResultMarkdown ?? null,
-					resultSummary: event.result.meta.resultSummary,
-					rootEntryId: event.result.meta.rootEntryId ?? null,
-				});
-			} else {
-				const disposition = normalizeWorkerFailure({
-					kind: "turn",
-					error: event.result.failure.failure,
-					correlation: event.result.failure,
-				});
-				if (disposition.terminal.kind !== "turn_failed")
-					throw new Error("Turn failure policy did not produce a turn failure");
-				pending = protocol("worker.turn_failed", disposition.terminal.payload);
-			}
+			const pending = event.result.terminal;
 			next = {
 				...next,
 				phase:

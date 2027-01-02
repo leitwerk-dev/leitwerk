@@ -181,7 +181,7 @@ describe("compileProcess", () => {
 		).toThrow("primary prompt must be a text or textarea field");
 	});
 
-	it("compiles process-owned turns, the graph, and worker handlers", () => {
+	it("compiles process-owned turns and the graph", () => {
 		const process = createBasicProcess();
 
 		expect(process.entryTurnId).toBe("draft");
@@ -196,8 +196,6 @@ describe("compileProcess", () => {
 			{ lifecycleStatus: "completed", outcome: "done" },
 		]);
 		expect([...process.turns.keys()]).toEqual(["draft", "review", "finalize"]);
-
-		expect([...process.workerTurns.keys()]).toEqual(["draft", "finalize"]);
 	});
 
 	it("compiles and validates alternate entry turns", () => {
@@ -431,34 +429,9 @@ describe("compileProcess", () => {
 		]);
 	});
 
-	it("allows custom worker overrides for compiled turns", async () => {
-		let overrideCalled = false;
-		const process = compileTestProcess({
-			id: "worker_override_process",
-			turns: {
-				draft: draftTurn({
-					turnEnd: { outcome: "ready", params: {}, to: "finalize" },
-				}),
-				finalize: automaticTurn({
-					description: "Finalize",
-					run: () => ({ outcome: "done", params: {} }),
-					outcomes: {
-						done: { description: "done", parameters: {}, complete: true },
-					},
-				}),
-			},
-			worker: {
-				turns: {
-					draft: async () => {
-						overrideCalled = true;
-					},
-				},
-			},
-		});
-
-		expect([...process.workerTurns.keys()]).toEqual(["draft", "finalize"]);
-		await process.workerTurns.get("draft")?.({} as never);
-		expect(overrideCalled).toBe(true);
+	it("rejects retired worker overrides instead of silently running different behavior", () => {
+		const input = { turns: basicTurns(), worker: { turns: { draft: async () => {} } } };
+		expect(() => compileTestProcess(input)).toThrow(/Replace worker overrides/);
 	});
 
 	it("dispatches a shared action id according to the selected human turn", async () => {
@@ -674,8 +647,6 @@ describe("compileProcess", () => {
 			{ nextTurnId: "await_completion", outcome: "completed" },
 		]);
 		expect(process.turns.get("await_completion")?.definition.kind).toBe("external");
-
-		expect([...process.workerTurns.keys()]).toEqual(["draft"]);
 
 		expect(process.server.actions.size).toBe(0);
 		expect(transitionsFor(process, "await_completion")).toEqual([

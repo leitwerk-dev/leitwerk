@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { ProviderStartupFailure } from "../provider-startup-failure.js";
-import { TurnExecutionError } from "../turn-execution-error.js";
 import {
 	extractSecretValuesFromPayload,
 	normalizeWorkerFailure,
@@ -32,23 +31,6 @@ describe("worker runtime", () => {
 		const message = "Failed to authenticate with token secret-token-123 and apiKey sk-proj-abc456";
 		const redacted = redactSecrets(message, secrets);
 		expect(redacted).toBe("Failed to authenticate with token <redacted> and apiKey <redacted>");
-	});
-
-	it("normalizes accepted turn failures to one correlated failure", () => {
-		const disposition = normalizeWorkerFailure({
-			kind: "turn",
-			error: new TurnExecutionError("review", "model", "model unavailable"),
-			correlation: { turnRecordId: "trn_3", turnId: "review" },
-		});
-		expect(disposition.terminal).toMatchObject({
-			kind: "turn_failed",
-			payload: {
-				turnRecordId: "trn_3",
-				turnId: "review",
-				errorClass: "model",
-				errorSummary: "model unavailable",
-			},
-		});
 	});
 
 	it("reserves provider retry metadata for validated managed bootstrap diagnostics", () => {

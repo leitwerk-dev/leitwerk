@@ -11,8 +11,13 @@ vi.mock("./llm-turn-execution.js", () => ({ executeLlmTurn }));
 const { executeSelectedTurn } = await import("./turn-execution.js");
 
 function session(process: ResolvedWorkerProcess, checkpoint?: unknown): PreparedLlmSession {
+	const definition = process.turns.get("analyze")?.definition;
+	if (definition?.kind !== "llm") throw new Error("Missing test turn");
 	return {
-		resolvedWorkerProcess: process,
+		definition,
+		params: process.params,
+		state: process.state,
+		runtime: process.runtime,
 		processSnapshot: createTestProcessInstance({
 			id: "proc_1",
 			processId: "test_process",
@@ -79,8 +84,16 @@ describe("LLM turn preparation execution", () => {
 	beforeEach(() => {
 		executeLlmTurn.mockReset();
 		executeLlmTurn.mockResolvedValue({
-			turnResult: { outcome: "done", params: {} },
-			meta: { turnRecordId: "turn_1", turnType: "llm", pathType: "primary" },
+			kind: "protocol",
+			type: "worker.turn_outcome",
+			payload: {
+				outcome: "done",
+				params: {},
+				turnId: "analyze",
+				turnRecordId: "turn_1",
+				turnType: "llm",
+				pathType: "primary",
+			},
 		});
 	});
 
@@ -106,7 +119,10 @@ describe("LLM turn preparation execution", () => {
 		expect(executeLlmTurn).toHaveBeenCalledWith(
 			expect.objectContaining({ prepared: { snapshotDir: "/tmp/snapshot" } }),
 		);
-		expect(result).toMatchObject({ kind: "outcome", outcome: "done" });
+		expect(result.terminal).toMatchObject({
+			type: "worker.turn_outcome",
+			payload: { outcome: "done" },
+		});
 	});
 
 	it("reuses a durable checkpoint without running preparation again", async () => {
@@ -164,13 +180,12 @@ describe("LLM turn preparation execution", () => {
 				timestamp: expect.any(String),
 			},
 		});
-		expect(result).toMatchObject({
-			kind: "failed",
-			failure: {
-				failure: {
-					errorClass: "infrastructure",
-					message: expect.stringContaining("snapshot unavailable"),
-				},
+		expect(result.terminal).toMatchObject({
+			type: "worker.turn_failed",
+			payload: {
+				turnRecordId: "turn_1",
+				errorClass: "infrastructure",
+				errorSummary: expect.stringContaining("snapshot unavailable"),
 			},
 		});
 	});
@@ -194,15 +209,14 @@ describe("LLM turn preparation execution", () => {
 
 		expect(executeLlmTurn).not.toHaveBeenCalled();
 		expect(emissions.some((e) => (e as { kind?: string }).kind === "prepared")).toBe(false);
-		expect(result).toMatchObject({
-			kind: "failed",
-			failure: {
-				failure: {
-					errorClass: "infrastructure",
-					failureCode: "preparation_superseded",
-					message: "Turn 'analyze' preparation failed: CI failure is no longer current",
-					failureDetails: { reason: "pipeline_not_failed", pipelineId: 42 },
-				},
+		expect(result.terminal).toMatchObject({
+			type: "worker.turn_failed",
+			payload: {
+				turnRecordId: "turn_1",
+				errorClass: "infrastructure",
+				failureCode: "preparation_superseded",
+				errorSummary: "Turn 'analyze' preparation failed: CI failure is no longer current",
+				failureDetails: { reason: "pipeline_not_failed", pipelineId: 42 },
 			},
 		});
 	});

@@ -8,6 +8,7 @@ import type {
 	ProcessSemanticEntryRefKey,
 } from "@leitwerk-dev/domain";
 import type { ResolvedWorkerProcess } from "@leitwerk-dev/extension-runtime";
+import type { AutomaticTurnDefinition, LlmTurnDefinition } from "@leitwerk-dev/process-sdk";
 import type { WorkerReadyPayload, WorkerStartPayload } from "@leitwerk-dev/worker-protocol";
 import type { DevelopmentToolEnvironment } from "../development-tool-environment.js";
 import type { WorkerDiagnosticPayload } from "../diagnostics.js";
@@ -31,7 +32,9 @@ interface PreparedSessionBase {
 	scopedSettings?: import("@leitwerk-dev/domain").ScopedSettingsSnapshot;
 	processSnapshot: ProcessInstance;
 	projectSnapshots: ProcessProject[];
-	resolvedWorkerProcess: ResolvedWorkerProcess;
+	params: unknown;
+	state: unknown;
+	runtime: ResolvedWorkerProcess["runtime"];
 	selectedTurnId: string;
 	startRecordId: string;
 	proposedTurnRecordId: string;
@@ -49,11 +52,13 @@ interface PreparedSessionBase {
 
 export interface PreparedAutomaticSession extends PreparedSessionBase {
 	kind: "automatic";
+	definition: AutomaticTurnDefinition;
 	piAvailable: false;
 }
 
 export interface PreparedLlmSession extends PreparedSessionBase {
 	kind: "llm";
+	definition: LlmTurnDefinition;
 	preparedTurnStart: PreparedTurnStart;
 	piAvailable: boolean;
 }
@@ -81,18 +86,18 @@ function prepareSession(
 	if (!process)
 		throw new Error(`Worker process '${bootstrapped.processSnapshot.processId}' is unavailable`);
 	const selectedTurnId = payload.turnStart.turnId;
-	const binding = process.turns.get(selectedTurnId);
-	const handler = process.workerTurns.get(selectedTurnId);
-	if (!binding || !handler) throw new Error(`Selected turn '${selectedTurnId}' is unavailable`);
+	const definition = process.turns.get(selectedTurnId)?.definition;
+	if (definition?.kind !== "automatic" && definition?.kind !== "llm")
+		throw new Error(`Selected turn '${selectedTurnId}' is unavailable`);
 	const turnStartState = payload.turnStart.state;
 	if (turnStartState.kind !== "starting" && turnStartState.kind !== "accepted") {
 		throw new Error(`Worker start '${payload.turnStart.id}' has no prepared turn`);
 	}
 	const preparedKind =
 		turnStartState.kind === "starting" ? turnStartState.start.kind : payload.turnStart.turnType;
-	if (binding.definition.kind !== preparedKind) {
+	if (definition.kind !== preparedKind) {
 		throw new Error(
-			`Prepared ${preparedKind} start does not match selected ${binding.definition.kind} turn`,
+			`Prepared ${preparedKind} start does not match selected ${definition.kind} turn`,
 		);
 	}
 	const base = {
@@ -100,7 +105,9 @@ function prepareSession(
 			turnStartState.start?.kind === "llm" ? turnStartState.start.outcomeContract : undefined,
 		processSnapshot: bootstrapped.processSnapshot,
 		projectSnapshots: bootstrapped.projectSnapshots,
-		resolvedWorkerProcess: process,
+		params: process.params,
+		state: process.state,
+		runtime: process.runtime,
 		selectedTurnId,
 		startRecordId: payload.turnStart.id,
 		scopedSettings:
@@ -117,8 +124,8 @@ function prepareSession(
 		integrationTools: payload.integrationTools ?? [],
 		...(payload.iteration ? { iteration: payload.iteration } : {}),
 	};
-	if (binding.definition.kind === "automatic") {
-		return { ...base, kind: "automatic", piAvailable: false };
+	if (definition.kind === "automatic") {
+		return { ...base, kind: "automatic", definition, piAvailable: false };
 	}
 	if (!isLlmWorkerStartPayload(payload) || bootstrapped.readyPayload.receipt.kind !== "llm") {
 		throw new Error(`Selected LLM turn '${selectedTurnId}' lacks LLM bootstrap resources`);
@@ -129,6 +136,7 @@ function prepareSession(
 	return {
 		...base,
 		kind: "llm",
+		definition,
 		preparedTurnStart,
 		piAvailable: false,
 	};

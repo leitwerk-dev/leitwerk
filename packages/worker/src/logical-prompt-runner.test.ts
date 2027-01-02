@@ -50,9 +50,6 @@ describe("executeLogicalPromptPlan terminal acknowledgement", () => {
 			toolSession,
 			scheduler: createManualWorkerRuntimeScheduler(),
 			emit: (emission) => emissions.push(emission),
-			reportFailedTurn: async () => {
-				throw new Error("unexpected failed turn");
-			},
 		});
 
 		expect(result.resolvedOutcome).toEqual({ outcome: "plan_saved", params: {} });
@@ -109,9 +106,6 @@ it("carries Pi argument-validation errors into outcome recovery without executin
 		turnDef,
 		toolSession,
 		scheduler: createManualWorkerRuntimeScheduler(),
-		reportFailedTurn: async () => {
-			throw new Error("Unexpected turn failure");
-		},
 	});
 	const recovery = toolSession.resolveMissingToolRecovery(result.completionState);
 	expect(recovery?.failureCode).toBe("outcome_rejected");

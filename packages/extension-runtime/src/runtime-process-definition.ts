@@ -10,12 +10,7 @@ interface StoredProcessData {
 export interface ResolvedWorkerProcess<TParams = unknown, TState = unknown>
 	extends Pick<
 		CompiledProcess<TParams, TState>,
-		| "entryTurnId"
-		| "turns"
-		| "workerTurns"
-		| "repositoryCredentials"
-		| "pinnedRepositoryCheckout"
-		| "piConfig"
+		"entryTurnId" | "turns" | "repositoryCredentials" | "pinnedRepositoryCheckout" | "piConfig"
 	> {
 	processId: string;
 	runtime: ProcessRuntimeCapabilities &
@@ -51,7 +46,6 @@ export function buildWorkerRuntimeDefinition<TParams = unknown, TState = unknown
 		processId: extensionProcess.id,
 		entryTurnId: extensionProcess.entryTurnId,
 		turns: extensionProcess.turns,
-		workerTurns: extensionProcess.workerTurns,
 		repositoryCredentials: extensionProcess.repositoryCredentials,
 		pinnedRepositoryCheckout: extensionProcess.pinnedRepositoryCheckout,
 		runtime: {

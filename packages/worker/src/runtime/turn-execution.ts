@@ -1,15 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { TurnProgressReport } from "@leitwerk-dev/domain";
-import type {
-	LlmTurnDefinition,
-	TurnOptions,
-	TurnResult,
-	WorkerProcessContext,
-	WorkerRunHandle,
-} from "@leitwerk-dev/process-sdk";
+import type { WorkerProcessContext } from "@leitwerk-dev/process-sdk";
 import {
 	applyOutcomeContract,
-	assertValidLlmTurnDefinition,
 	isTurnPreparationSupersededError,
 	resolveOutcomeContract,
 } from "@leitwerk-dev/process-sdk";
@@ -21,8 +14,8 @@ import type {
 } from "../pre-turn-targeted-inputs.js";
 import type { WorkerQuestionRequest } from "../question-tool.js";
 import { classifyRuntimeError, TurnExecutionError } from "../turn-execution-error.js";
-import { TurnExecutionFailure, type TurnExecutionMeta } from "../turn-execution-result.js";
 import { resolveRootEntryIdFromHandle } from "../turn-tree-planning.js";
+import type { TurnTerminal } from "../worker-ipc-reporter.js";
 import { readProcessSemanticEntryRefs } from "../worker-payloads.js";
 import type { ResultImageToolFactory, WorkerRuntimeScheduler } from "./adapters.js";
 import type { PreparedWorkerSession } from "./bootstrap-session.js";
@@ -34,21 +27,10 @@ export interface AppliedTargetedInput {
 	meta?: AppliedTargetedInputMetadata;
 }
 
-export type SelectedTurnExecutionResult =
-	| {
-			kind: "outcome";
-			turnId: string;
-			outcome: string;
-			params: Record<string, unknown>;
-			meta: TurnExecutionMeta;
-			appliedTargetedInputs: readonly AppliedTargetedInput[];
-	  }
-	| {
-			kind: "failed";
-			failure: TurnExecutionFailure;
-			appliedTargetedInputs: readonly AppliedTargetedInput[];
-	  }
-	| { kind: "parked"; reason?: string; appliedTargetedInputs: readonly AppliedTargetedInput[] };
+export interface SelectedTurnExecutionResult {
+	terminal: TurnTerminal;
+	appliedTargetedInputs: readonly AppliedTargetedInput[];
+}
 
 export interface SelectedTurnExecutionInput {
 	session: PreparedWorkerSession;
@@ -61,13 +43,6 @@ export interface SelectedTurnExecutionInput {
 	integrationTools?: readonly import("@leitwerk-dev/process-sdk").PiCustomTool[];
 	signal: AbortSignal;
 	emit: WorkerOperationEmitter;
-}
-
-function failedResult(
-	failure: TurnExecutionFailure,
-	appliedTargetedInputs: readonly AppliedTargetedInput[],
-): SelectedTurnExecutionResult {
-	return { kind: "failed", failure, appliedTargetedInputs };
 }
 
 function normalizePreparedData(value: unknown): unknown {
@@ -90,19 +65,8 @@ function normalizePreparedData(value: unknown): unknown {
 export async function executeSelectedTurn(
 	input: SelectedTurnExecutionInput,
 ): Promise<SelectedTurnExecutionResult> {
-	const { resolvedWorkerProcess, processSnapshot, projectSnapshots } = input.session;
-	const { piHandle, turnRecordId } = input;
-	const currentTurnId = input.session.selectedTurnId;
-	const selectedTurnType = input.session.kind;
-	if (selectedTurnType === "llm" && !piHandle) {
-		throw new TurnExecutionError(
-			currentTurnId,
-			"infrastructure",
-			`Turn '${currentTurnId}' requires a Pi handle`,
-		);
-	}
-	const handler = resolvedWorkerProcess.workerTurns.get(currentTurnId);
-	if (!handler) throw new Error(`Validated turn handler '${currentTurnId}' is unavailable`);
+	const { session, piHandle, turnRecordId } = input;
+	const { processSnapshot, projectSnapshots, selectedTurnId: turnId } = session;
 	const supplyId = randomUUID();
 	input.emit({
 		kind: "inspection",
@@ -113,12 +77,12 @@ export async function executeSelectedTurn(
 			timestamp: input.scheduler.now().toISOString(),
 			fact: {
 				kind: "supplied_context",
-				origin: input.session.kind === "llm" ? input.session.preparedTurnStart : null,
-				products: input.session.inspectionProducts ?? [],
+				origin: session.kind === "llm" ? session.preparedTurnStart : null,
+				products: session.inspectionProducts ?? [],
 			},
 		},
 	});
-	const products = input.session.turnResultMarkdownByProduct;
+	const products = session.turnResultMarkdownByProduct;
 	const observedProducts = products
 		? Object.fromEntries(Object.keys(products).map((name) => [name, products[name]]))
 		: undefined;
@@ -144,247 +108,186 @@ export async function executeSelectedTurn(
 		});
 	}
 	let automaticIntegrationCallIndex = 0;
-	let latestProgressReport: TurnProgressReport | null = null;
+	const progress: { latest?: TurnProgressReport } = {};
 	const reportProgress = (report: TurnProgressReport) => {
-		latestProgressReport = report;
+		progress.latest = report;
 		input.emit({ kind: "progress", turnRecordId, report });
 	};
 	const callIntegrationTool = async (name: string, args: Record<string, unknown>) => {
 		const tool = input.integrationTools?.find((candidate) => candidate.name === name);
 		if (!tool) {
-			throw new Error(`Integration tool '${name}' is not authorized for turn '${currentTurnId}'`);
+			throw new Error(`Integration tool '${name}' is not authorized for turn '${turnId}'`);
 		}
 		automaticIntegrationCallIndex += 1;
 		return tool.execute(args, {
 			toolCallId:
-				selectedTurnType === "automatic"
+				session.kind === "automatic"
 					? `${turnRecordId}:${automaticIntegrationCallIndex}:${name}`
 					: `${turnRecordId}:prepare:${automaticIntegrationCallIndex}:${name}`,
 			signal: input.signal,
 		});
 	};
 
-	const ctx = {
+	const ctx: WorkerProcessContext = {
 		reportDiagnostic(report) {
 			input.emit({
 				kind: "trace",
 				payload: {
 					...report,
 					turnRecordId,
-					turnId: currentTurnId,
+					turnId,
 					timestamp: input.scheduler.now().toISOString(),
 				},
 			});
 		},
-		scopedSettings: input.session.scopedSettings,
+		scopedSettings: session.scopedSettings,
 		process: processSnapshot,
 		projects: projectSnapshots,
-		params: resolvedWorkerProcess.params,
-		state: resolvedWorkerProcess.state,
-		turnResultMarkdownBySemanticRef: input.session.turnResultMarkdownBySemanticRef,
+		params: session.params,
+		state: session.state,
+		turnResultMarkdownBySemanticRef: session.turnResultMarkdownBySemanticRef,
 		turnResultMarkdownByProduct: observedProducts,
-		workspaceRoot: input.session.workspaceRoot,
-		...(input.session.iteration ? { iteration: input.session.iteration } : {}),
-		...(selectedTurnType === "automatic"
-			? {
-					reportProgress,
-					callIntegrationTool,
-				}
-			: {}),
-	} as WorkerProcessContext;
-	let terminal: SelectedTurnExecutionResult | null = null;
+		workspaceRoot: session.workspaceRoot,
+		...(session.iteration ? { iteration: session.iteration } : {}),
+	};
 	const appliedTargetedInputs: AppliedTargetedInput[] = [];
-	let parked = false;
-	let parkReason: string | undefined;
-	const run: WorkerRunHandle = {
-		ctx,
-		async turn<TOutcome extends string>(
-			turnDef: LlmTurnDefinition<TOutcome, unknown, unknown>,
-			_options?: TurnOptions,
-		): Promise<TurnResult<TOutcome>> {
-			if (input.session.kind !== "llm") {
-				throw new TurnExecutionError(
-					currentTurnId,
-					"protocol_error",
-					`Selected turn '${currentTurnId}' of type '${selectedTurnType}' cannot call run.turn()`,
-				);
-			}
-			// Custom worker handlers may supply a different definition from the compiled turn.
-			const custom = turnDef !== resolvedWorkerProcess.turns.get(currentTurnId)?.definition;
-			const llmSession = input.session;
-			turnDef = applyOutcomeContract(
-				turnDef,
-				llmSession.outcomeContract ??
-					resolveOutcomeContract(
-						turnDef,
-						{ params: ctx.params, state: ctx.state },
-						llmSession.iteration,
-					),
-			);
-			if (custom) assertValidLlmTurnDefinition(currentTurnId, turnDef);
-			if (!piHandle) {
-				throw new TurnExecutionError(
-					currentTurnId,
-					"infrastructure",
-					`Turn '${currentTurnId}' requires a Pi handle`,
-				);
-			}
-			let prepared = llmSession.llmPreparation?.data;
-			if (turnDef.prepare && !llmSession.llmPreparation) {
-				try {
-					prepared = normalizePreparedData(
-						await turnDef.prepare({
-							...ctx,
-							reportProgress,
-							callIntegrationTool,
-						}),
-					);
-					input.emit({ kind: "prepared", turnRecordId, data: prepared });
-				} catch (error) {
-					const message = error instanceof Error ? error.message : String(error);
-					const superseded = isTurnPreparationSupersededError(error);
-					throw new TurnExecutionFailure({
-						turnRecordId,
-						turnId: currentTurnId,
-						turnType: "llm",
-						pathType: turnDef.branchType,
-						failure: new TurnExecutionError(
-							currentTurnId,
-							"infrastructure",
-							`Turn '${currentTurnId}' preparation failed: ${message}`,
-							superseded
-								? {
-										failureCode: "preparation_superseded",
-										failureDetails: error.details ?? null,
-									}
-								: {},
-						),
-					});
-				}
-			}
-			const completed = await executeLlmTurn({
-				ctx,
-				...(turnDef.prepare ? { prepared } : {}),
-				piHandle,
-				turnDef,
-				turnId: currentTurnId,
-				turnRecordId,
-				turnStartRecordId: llmSession.startRecordId,
-				preparedTurnStart: llmSession.preparedTurnStart,
-				preTurnTargetedInputs: input.targetedInputs,
-				scheduler: input.scheduler,
-				resultImageTools: input.resultImageTools,
-				turnMaxDurationMs: llmSession.settings.turnMaxDurationMs,
-				turnInactivityTimeoutMs: llmSession.settings.turnInactivityTimeoutMs,
-				turnAbortGracePeriodMs: llmSession.settings.turnAbortGracePeriodMs,
-				operatorAbortSignal: input.signal,
-				callbacks: {
-					requestQuestions: input.requestQuestions,
-					integrationTools: input.integrationTools,
-					callIntegrationTool,
+	const execution = {
+		turnId,
+		turnRecordId,
+		turnType: session.kind,
+		forkPiEntryId: null,
+		resultPiEntryId: null,
+	};
+	const run = async (): Promise<TurnTerminal> => {
+		if (session.kind === "automatic") {
+			const correlation = { ...execution, pathType: "primary" as const };
+			try {
+				const completed = await session.definition.run({
+					...ctx,
 					reportProgress,
-					onPreTurnTargetedInputApplied(inputId, sequence, meta) {
-						appliedTargetedInputs.push({ inputId, sequence, ...(meta ? { meta } : {}) });
+					callIntegrationTool,
+				});
+				if (!completed || typeof completed.outcome !== "string")
+					throw new TurnExecutionError(
+						turnId,
+						"protocol_error",
+						`Automatic turn '${turnId}' returned without an outcome`,
+					);
+				return {
+					kind: "protocol",
+					type: "worker.turn_outcome",
+					payload: {
+						...correlation,
+						outcome: completed.outcome,
+						params: completed.params ?? {},
+						turnResultMarkdown: completed.markdown ?? null,
+						resultSummary: completed.resultSummary,
+						rootEntryId: piHandle
+							? resolveRootEntryIdFromHandle(piHandle)
+							: (readProcessSemanticEntryRefs(session.state)?.rootEntry?.entryId ?? null),
 					},
-					emit: input.emit,
-				},
-			});
-			terminal = {
-				kind: "outcome",
-				turnId: currentTurnId,
-				outcome: completed.turnResult.outcome,
-				params: completed.turnResult.params,
-				meta: completed.meta,
-				appliedTargetedInputs,
-			};
-			return completed.turnResult;
-		},
-		async complete({ outcome, params, markdown, resultSummary }) {
-			if (selectedTurnType !== "automatic") {
-				throw new TurnExecutionError(
-					currentTurnId,
-					"protocol_error",
-					`Selected turn '${currentTurnId}' cannot call run.complete()`,
-				);
+				};
+			} catch (error) {
+				const { errorClass, message } = classifyRuntimeError(error);
+				return {
+					kind: "protocol",
+					type: "worker.turn_failed",
+					payload: { ...correlation, errorClass, errorSummary: message },
+				};
 			}
-			if (terminal)
-				throw new TurnExecutionError(
-					currentTurnId,
-					"protocol_error",
-					`Automatic turn '${currentTurnId}' completed more than once`,
+		}
+		if (!piHandle)
+			throw new TurnExecutionError(
+				turnId,
+				"infrastructure",
+				`Turn '${turnId}' requires a Pi handle`,
+			);
+		const turnDef = applyOutcomeContract(
+			session.definition,
+			session.outcomeContract ??
+				resolveOutcomeContract(
+					session.definition,
+					{ params: ctx.params, state: ctx.state },
+					session.iteration,
+				),
+		);
+		let prepared = session.llmPreparation?.data;
+		if (turnDef.prepare && !session.llmPreparation) {
+			try {
+				prepared = normalizePreparedData(
+					await turnDef.prepare({
+						...ctx,
+						reportProgress,
+						callIntegrationTool,
+					}),
 				);
-			terminal = {
-				kind: "outcome",
-				turnId: currentTurnId,
-				outcome,
-				params: params ?? {},
-				appliedTargetedInputs,
-				meta: {
-					turnRecordId,
-					turnType: "automatic",
-					pathType: "primary",
-					forkPiEntryId: null,
-					resultPiEntryId: null,
-					turnResultMarkdown: markdown ?? null,
-					resultSummary,
-					rootEntryId: piHandle
-						? resolveRootEntryIdFromHandle(piHandle)
-						: (readProcessSemanticEntryRefs(resolvedWorkerProcess.state)?.rootEntry?.entryId ??
-							null),
+				input.emit({ kind: "prepared", turnRecordId, data: prepared });
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				const superseded = isTurnPreparationSupersededError(error);
+				return {
+					kind: "protocol",
+					type: "worker.turn_failed",
+					payload: {
+						...execution,
+						pathType: turnDef.branchType,
+						errorClass: "infrastructure",
+						errorSummary: `Turn '${turnId}' preparation failed: ${message}`,
+						...(superseded
+							? {
+									failureCode: "preparation_superseded",
+									...(error.details ? { failureDetails: error.details } : {}),
+								}
+							: {}),
+					},
+				};
+			}
+		}
+		return executeLlmTurn({
+			ctx,
+			...(turnDef.prepare ? { prepared } : {}),
+			piHandle,
+			turnDef,
+			turnId,
+			turnRecordId,
+			turnStartRecordId: session.startRecordId,
+			preparedTurnStart: session.preparedTurnStart,
+			preTurnTargetedInputs: input.targetedInputs,
+			scheduler: input.scheduler,
+			resultImageTools: input.resultImageTools,
+			turnMaxDurationMs: session.settings.turnMaxDurationMs,
+			turnInactivityTimeoutMs: session.settings.turnInactivityTimeoutMs,
+			turnAbortGracePeriodMs: session.settings.turnAbortGracePeriodMs,
+			operatorAbortSignal: input.signal,
+			callbacks: {
+				requestQuestions: input.requestQuestions,
+				integrationTools: input.integrationTools,
+				callIntegrationTool,
+				reportProgress,
+				onPreTurnTargetedInputApplied(inputId, sequence, meta) {
+					appliedTargetedInputs.push({ inputId, sequence, ...(meta ? { meta } : {}) });
 				},
-			};
-		},
-		park(reason?: string) {
-			parked = true;
-			parkReason = reason;
-		},
+				emit: input.emit,
+			},
+		});
 	};
 
-	try {
-		await handler(run);
-		if (parked) return { kind: "parked", reason: parkReason, appliedTargetedInputs };
-		if (!terminal) {
-			throw new TurnExecutionError(
-				currentTurnId,
-				"protocol_error",
-				selectedTurnType === "automatic"
-					? `Automatic turn '${currentTurnId}' returned without calling run.complete()`
-					: `Selected turn '${currentTurnId}' returned without an outcome or park`,
-			);
-		}
-		return terminal;
-	} catch (error) {
-		const failedProgressReport = latestProgressReport as TurnProgressReport | null;
-		if (failedProgressReport) {
-			const message = error instanceof Error ? error.message : String(error);
-			const steps = failedProgressReport.steps.map((step) =>
-				step.status === "in_progress"
-					? { ...step, status: "failed" as const, detail: message }
-					: step,
-			);
-			const report: TurnProgressReport = { ...failedProgressReport, steps };
-			latestProgressReport = report;
-			input.emit({
-				kind: "progress",
-				turnRecordId,
-				report,
-			});
-		}
-		if (error instanceof TurnExecutionFailure) return failedResult(error, appliedTargetedInputs);
-		if (selectedTurnType !== "automatic") throw error;
-		const { errorClass, message } = classifyRuntimeError(error);
-		return failedResult(
-			new TurnExecutionFailure({
-				turnRecordId,
-				turnId: currentTurnId,
-				turnType: "automatic",
-				pathType: "primary",
-				failure:
-					error instanceof TurnExecutionError
-						? error
-						: new TurnExecutionError(currentTurnId, errorClass, message),
-			}),
-			appliedTargetedInputs,
+	function reportFailure(message: string) {
+		if (!progress.latest) return;
+		const steps = progress.latest.steps.map((step) =>
+			step.status === "in_progress"
+				? { ...step, status: "failed" as const, detail: message }
+				: step,
 		);
+		reportProgress({ ...progress.latest, steps });
+	}
+
+	try {
+		const terminal = await run();
+		if (terminal.type === "worker.turn_failed") reportFailure(terminal.payload.errorSummary);
+		return { terminal, appliedTargetedInputs };
+	} catch (error) {
+		reportFailure(error instanceof Error ? error.message : String(error));
+		throw error;
 	}
 }

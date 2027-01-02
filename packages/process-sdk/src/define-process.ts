@@ -26,7 +26,6 @@ import type {
 	ServerTurnOutcomeHandler,
 	WorkerCompleteInput,
 	WorkerProcessContext,
-	WorkerTurnHandler,
 } from "./extension-api.js";
 import { validateProcessLeafOutcomeDefinition } from "./leaf-outcomes.js";
 import { type MappedLlmTurnSpec, mappedCollectTrigger } from "./mapped-turn.js";
@@ -1172,13 +1171,17 @@ function indexDefinitions<T extends { id: string }>(
 export function compileProcess<TParams = unknown, TState = unknown>(
 	input: ExtensionProcessDefinition<TParams, TState>,
 ): CompiledProcess<TParams, TState> {
-	const { entry, alternateEntries = [], turns: turnDefinitionsById, server, worker } = input;
+	const { entry, alternateEntries = [], turns: turnDefinitionsById, server } = input;
 	const diagnostics = new DefinitionDiagnostics(input.id);
 	if (!input.id?.trim()) diagnostics.add("must declare a non-empty id");
 	if (!input.displayName?.trim()) diagnostics.add("must declare a display name");
 	if (!input.paramsCodec || !input.stateCodec || typeof input.initialState !== "function")
 		diagnostics.add("must declare paramsCodec, stateCodec, and initialState");
-	for (const key of ["server", "worker", "ui", "launchers", "watchers"] as const) {
+	if ("worker" in input && input.worker !== undefined)
+		diagnostics.add(
+			"Turns must be declarative data. Replace worker overrides with run or prompt on the selected turn",
+		);
+	for (const key of ["server", "ui", "launchers", "watchers"] as const) {
 		const value = input[key];
 		if (value === undefined) continue;
 		const list = key === "launchers" || key === "watchers";
@@ -1231,9 +1234,6 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 		turnEntries.map(([turnId, definition]) => [turnId, { definition, transitions: [] }]),
 	);
 	const actionUses = new Map<string, CompiledActionUse<TParams, TState>[]>();
-	const workerTurns = new Map<TurnId, WorkerTurnHandler<TParams, TState>>(
-		Object.entries(worker?.turns ?? {}),
-	);
 	const turnOutcomeHandlers = new Map<string, ServerTurnOutcomeHandler<TParams, TState>[]>();
 	let validTurns = true;
 
@@ -1338,12 +1338,6 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 					? { errorActions: compiledErrorActions.actions }
 					: {}),
 			});
-			if (!workerTurns.has(turnId)) {
-				workerTurns.set(turnId, async (run) => {
-					if (turnSpec.kind === "llm") await run.turn(turnSpec);
-					else await run.complete(await turnSpec.run(run.ctx));
-				});
-			}
 		} catch (error) {
 			validTurns = false;
 			diagnostics.record(error, turnId);
@@ -1406,7 +1400,6 @@ export function compileProcess<TParams = unknown, TState = unknown>(
 		piConfig: input.piConfig,
 		ui: input.ui,
 		graph,
-		workerTurns,
 		server: { actions, turnOutcomeHandlers, cleanupHandlers: [...(server?.cleanupHandlers ?? [])] },
 		launchers: indexDefinitions("Launcher", input.launchers ?? [], validateLauncherDefinition),
 		watchers: indexDefinitions("Process watcher", input.watchers ?? [], validateWatcherDefinition),

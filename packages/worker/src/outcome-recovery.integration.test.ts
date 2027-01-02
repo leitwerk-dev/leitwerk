@@ -43,11 +43,6 @@ async function fixture(
 				: ["Use a captured citation"],
 	);
 	const toolSession = createTurnOutcomeToolSession({ turnId: "plan", turnDef, validateOutcome });
-	const reportFailedTurn = vi.fn(
-		async (_errorClass: string, message: string, _entryId: string | null) => {
-			throw new Error(message);
-		},
-	);
 	const execute = (
 		plan: LogicalTurnPromptPlan,
 		options?: { baseState?: ToolCompletionSnapshot<"plan_saved"> },
@@ -61,7 +56,6 @@ async function fixture(
 			turnDef,
 			toolSession,
 			scheduler: createManualWorkerRuntimeScheduler(),
-			reportFailedTurn,
 		});
 	const run = async () => {
 		const initialAttempt = await execute({
@@ -77,7 +71,7 @@ async function fixture(
 			executeLogicalPromptPlan: execute,
 		});
 	};
-	return { run, piHandle, toolSession, validateOutcome, reportFailedTurn };
+	return { run, piHandle, toolSession, validateOutcome };
 }
 
 it("aborts in the real Pi loop without acknowledgement, further tools, or outcome recovery", async () => {
@@ -97,14 +91,13 @@ it("aborts in the real Pi loop without acknowledgement, further tools, or outcom
 				},
 	);
 	const f = await fixture(llm);
-	await expect(f.run()).rejects.toThrow(
-		"Turn aborted by LLM: Pinned dependency cannot be downloaded",
-	);
-	const [errorClass, reason, entryId] = f.reportFailedTurn.mock.calls[0];
-	expect(errorClass).toBe("llm_error");
-	expect(reason).toContain("Pinned dependency cannot be downloaded");
-	expect(f.piHandle.getEntry(entryId ?? "")).toBeDefined();
-	expect(f.reportFailedTurn).toHaveBeenCalledOnce();
+	const error = await f.run().catch((cause: unknown) => cause);
+	expect(error).toMatchObject({
+		errorClass: "llm_error",
+		message: "Turn aborted by LLM: Pinned dependency cannot be downloaded",
+		resultPiEntryId: expect.any(String),
+	});
+	expect(f.piHandle.getEntry((error as { resultPiEntryId: string }).resultPiEntryId)).toBeDefined();
 	expect(f.validateOutcome).not.toHaveBeenCalled();
 	expect(f.toolSession.getCompletionState().selectedOutcome).toBeNull();
 	expect(f.toolSession.getCompletionState().markdownState.publicationCount).toBe(0);

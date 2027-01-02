@@ -27,7 +27,6 @@ import type {
 } from "@leitwerk-dev/protocol/launcher-contract";
 import type { CapabilityToken } from "./capabilities.js";
 import type {
-	LlmTurnDefinition,
 	ProcessEffectPlan,
 	ProcessLifecycleEffects,
 	TurnDefinition,
@@ -50,7 +49,6 @@ import type {
 	ProcessActionPreviewDefinition,
 	ProcessActionSchedulingDefinition,
 	ProcessPiConfig,
-	TurnOptions,
 } from "./types.js";
 
 export type {
@@ -734,27 +732,6 @@ export interface WorkerCompleteInput<TOutcome extends string = string> {
 }
 
 /** @internal */
-export interface WorkerRunHandle<TParams = unknown, TState = unknown> {
-	readonly ctx: WorkerProcessContext<TParams, TState>;
-	turn<TOutcome extends string>(
-		def: LlmTurnDefinition<TOutcome, TParams, TState>,
-		options?: TurnOptions,
-	): Promise<{
-		/** @internal */
-		outcome: TOutcome;
-		/** @internal */
-		params: Record<string, unknown>;
-	}>;
-	complete<TOutcome extends string>(input: WorkerCompleteInput<TOutcome>): Promise<void>;
-	park(reason?: string): void;
-}
-
-/** @internal */
-export type WorkerTurnHandler<TParams = unknown, TState = unknown> = (
-	run: WorkerRunHandle<TParams, TState>,
-) => Promise<void>;
-
-/** @internal */
 export type ServerTurnOutcomeHandler<TParams = unknown, TState = unknown> = (
 	event: ProcessTurnOutcomeEvent,
 	ctx: ServerProcessContext<TParams, TState>,
@@ -925,11 +902,6 @@ export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown>
 		/** @internal */
 		cleanupHandlers?: readonly ProcessCleanupHandler<TParams, TState>[];
 	};
-	/** @internal */
-	worker?: {
-		/** @internal */
-		turns?: Readonly<Record<TurnId, WorkerTurnHandler<TParams, TState>>>;
-	};
 	/** @public */
 	ui?: {
 		/** @internal */
@@ -943,7 +915,7 @@ export interface ExtensionProcessDefinition<TParams = unknown, TState = unknown>
 export interface CompiledProcess<TParams = unknown, TState = unknown>
 	extends Omit<
 		ExtensionProcessDefinition<TParams, TState>,
-		"entry" | "alternateEntries" | "turns" | "server" | "worker" | "launchers" | "watchers"
+		"entry" | "alternateEntries" | "turns" | "server" | "launchers" | "watchers"
 	> {
 	/** @internal */
 	readonly graph: ProcessGraphView;
@@ -952,8 +924,6 @@ export interface CompiledProcess<TParams = unknown, TState = unknown>
 	readonly turns: ReadonlyMap<TurnId, ProcessTurnBinding<TurnDefinition<TParams, TState>>>;
 	/** @internal */
 	readonly server: BuiltServerProcessDefinition<TParams, TState>;
-	/** @internal */
-	readonly workerTurns: ReadonlyMap<TurnId, WorkerTurnHandler<TParams, TState>>;
 	readonly launchers: ReadonlyMap<string, ProcessLauncherDefinition<TParams>>;
 	readonly watchers: ReadonlyMap<string, ProcessWatcherDefinition<TParams, unknown, unknown>>;
 }

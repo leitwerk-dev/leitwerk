@@ -53,7 +53,7 @@ describe("process definition validation", () => {
 			...declaration(mergeTurns({ [id]: draft }, { draft })),
 			server: { turnOutcomeHandlers: { [id]: handler } },
 		});
-		expect(process.workerTurns.has(id)).toBe(true);
+		expect(process.turns.get(id)?.definition.kind).toBe("llm");
 		expect(process.server.turnOutcomeHandlers.get(id)).toContain(handler);
 	});
 
@@ -274,7 +274,6 @@ describe("process definition validation", () => {
 		input.paramsCodec = input.stateCodec = { parse: unexpected, serialize: unexpected };
 		input.initialState = unexpected;
 		input.server = { turnOutcomeHandlers: { mapped: unexpected }, cleanupHandlers: [unexpected] };
-		input.worker = { turns: { mapped: unexpected } };
 		expect(() => compileProcess(input)).not.toThrow();
 	});
 });
