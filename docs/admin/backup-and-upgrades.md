@@ -46,6 +46,12 @@ The server checks index column order and the exact text of quoted defaults.
 Unrecognized views and triggers also stop startup. Preserve the database and
 review the differences before applying an explicit migration.
 
+On older databases, startup moves each saved launch intent into its process.
+If a process is missing or already holds a conflicting intent, the migration
+rolls back. Compare the rows in `process_launch_intents` with
+`process_instances.launch_intent_json` on a copy of the backup before
+reconciling them. Keep both versions until you can verify the original input.
+
 Upgrading from a release with a SQLite title queue removes `process_title_jobs`
 after backup. Pending title requests and retries expire. Existing titles,
 processes, and launch history survive the upgrade.

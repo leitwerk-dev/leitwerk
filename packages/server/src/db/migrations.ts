@@ -56,6 +56,28 @@ function createTableWithIndexes(sqlite: DatabaseSync, table: SQLiteTable): void 
 	for (const statement of indexes.values()) sqlite.exec(statement);
 }
 
+// Only use after validating the legacy table and its indexes. Project every
+// destination column by name so an older rebuild preserves newer data too.
+function rebuildTable(
+	sqlite: DatabaseSync,
+	table: SQLiteTable,
+	convert?: (staged: string) => void,
+): void {
+	const name = getTableName(table);
+	const staged = `staged_${name}`;
+	const columns = Object.values(getTableColumns(table))
+		.map((column) => column.name)
+		.join(", ");
+	sqlite.exec(`CREATE TEMP TABLE ${staged} AS SELECT rowid AS old_rowid, ${columns} FROM ${name}`);
+	convert?.(staged);
+	sqlite.exec(`DROP TABLE ${name}`);
+	createTableWithIndexes(sqlite, table);
+	sqlite.exec(`
+		INSERT INTO ${name} (rowid, ${columns}) SELECT old_rowid, ${columns} FROM ${staged};
+		DROP TABLE ${staged};
+	`);
+}
+
 function existingTableSql(sqlite: DatabaseSync, tableName: string): string | null {
 	const row = sqlite
 		.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
@@ -451,30 +473,7 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 			);
 		},
 		apply(sqlite) {
-			for (const index of [
-				"uq_session_transfer_active_instance",
-				"idx_session_transfer_attempts_grant",
-				"idx_session_transfer_attempts_instance",
-				"idx_session_transfer_attempts_deadlines",
-			]) {
-				sqlite.exec(`DROP INDEX IF EXISTS ${index}`);
-			}
-			sqlite.exec(
-				"ALTER TABLE session_transfer_attempts RENAME TO session_transfer_attempts_legacy",
-			);
-			createTableWithIndexes(sqlite, schema.sessionTransferAttempts);
-			sqlite.exec(`
-				INSERT INTO session_transfer_attempts (
-					id, grant_id, instance_id, phase, created_at, lease_until, hard_deadline,
-					entries_total, logical_bytes_total, compressed_bytes, stream_sha256,
-					failure_code, completed_at
-				)
-				SELECT id, grant_id, instance_id, phase, created_at, lease_until, hard_deadline,
-					entries_total, logical_bytes_total, compressed_bytes, stream_sha256,
-					failure_code, completed_at
-				FROM session_transfer_attempts_legacy
-			`);
-			sqlite.exec("DROP TABLE session_transfer_attempts_legacy");
+			rebuildTable(sqlite, schema.sessionTransferAttempts);
 		},
 	},
 	{
@@ -540,30 +539,22 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 			normalizeSchemaSql(existingTableSql(sqlite, "process_question_requests") ?? "") ===
 			normalizeSchemaSql(PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL),
 		validateSource(sqlite, sqlitePath) {
-			for (const [name, sql] of definitionFor(schema.processQuestionRequests).indexes)
-				assertIndexIfPresent(sqlite, sqlitePath, name, sql);
-			assertIndexIfPresent(
-				sqlite,
-				sqlitePath,
+			// Development databases can have a subset of these indexes.
+			const allowed = new Map(definitionFor(schema.processQuestionRequests).indexes);
+			allowed.set(
 				"idx_question_requests_turn",
 				"CREATE INDEX idx_question_requests_turn ON process_question_requests(turn_record_id)",
 			);
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"process_question_requests",
+				PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL,
+				[...allowed].filter(([name]) => hasIndex(sqlite, name)).map(([, sql]) => sql),
+			);
 		},
 		apply(sqlite) {
-			sqlite.exec(
-				"ALTER TABLE process_question_requests RENAME TO process_question_requests_before_20260727",
-			);
-			sqlite.exec(definitionFor(schema.processQuestionRequests).sql);
-			sqlite.exec(`INSERT INTO process_question_requests
-				(id, instance_id, turn_record_id, tool_call_id, questions_json, status,
-				 answers_json, asked_at, answered_at, answered_by_json, cancelled_at)
-			SELECT id, instance_id, turn_record_id, tool_call_id, questions_json, status,
-				answers_json, asked_at, answered_at, answered_by_json, cancelled_at
-			FROM process_question_requests_before_20260727`);
-			sqlite.exec("DROP TABLE process_question_requests_before_20260727");
-			for (const statement of definitionFor(schema.processQuestionRequests).indexes.values()) {
-				sqlite.exec(statement);
-			}
+			rebuildTable(sqlite, schema.processQuestionRequests);
 		},
 	},
 	addTablesMigration(
@@ -583,6 +574,24 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 			!tableHasColumn(sqlite, "skill_catalog_entries", "available") ||
 			tableHasColumn(sqlite, "skill_catalog_entries", "skill_markdown") ||
 			existingTableSql(sqlite, "skill_invocations") === null,
+		validateSource(sqlite, sqlitePath) {
+			if (!tableHasColumn(sqlite, "skill_catalog_entries", "skill_markdown")) return;
+			const { sql, indexes } = definitionFor(schema.skillCatalogEntries);
+			const available = "available integer NOT NULL DEFAULT true";
+			const legacy = "skill_markdown text NOT NULL DEFAULT ''";
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"skill_catalog_entries",
+				sql.replace(
+					available,
+					tableHasColumn(sqlite, "skill_catalog_entries", "available")
+						? `${available}, ${legacy}`
+						: legacy,
+				),
+				[...indexes.values()],
+			);
+		},
 		apply(sqlite) {
 			if (!tableHasColumn(sqlite, "skills", "registration_kind")) {
 				sqlite.exec(
@@ -666,27 +675,45 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 		matches: (sqlite) =>
 			!tableHasColumn(sqlite, "process_instances", "launch_intent_json") ||
 			existingTableSql(sqlite, "process_launch_intents") !== null,
+		validateSource(sqlite, sqlitePath) {
+			if (!existingTableSql(sqlite, "process_launch_intents")) return;
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"process_launch_intents",
+				`CREATE TABLE process_launch_intents (
+					instance_id text PRIMARY KEY NOT NULL REFERENCES process_instances(id) ON DELETE CASCADE,
+					launcher_id text NOT NULL,
+					launcher_input_json text NOT NULL,
+					selected_skill_ids_json text NOT NULL
+				)`,
+				[],
+			);
+		},
 		apply(sqlite) {
 			if (!tableHasColumn(sqlite, "process_instances", "launch_intent_json")) {
 				sqlite.exec("ALTER TABLE process_instances ADD COLUMN launch_intent_json text");
 			}
-			if (existingTableSql(sqlite, "process_launch_intents") !== null) {
-				sqlite.exec(`
-					UPDATE process_instances
-					SET launch_intent_json = (
-						SELECT json_object(
-							'launcherId', launcher_id,
-							'launcherInput', json(launcher_input_json),
-							'selectedSkillIds', json(selected_skill_ids_json)
-						)
-						FROM process_launch_intents
-						WHERE instance_id = process_instances.id
-					)
-					WHERE launch_intent_json IS NULL
-						AND id IN (SELECT instance_id FROM process_launch_intents);
-					DROP TABLE process_launch_intents;
-				`);
-			}
+			if (!existingTableSql(sqlite, "process_launch_intents")) return;
+			const { changes } = sqlite
+				.prepare(`
+				UPDATE process_instances SET launch_intent_json = intent
+				FROM (
+					SELECT instance_id, json_object(
+						'launcherId', launcher_id,
+						'launcherInput', json(launcher_input_json),
+						'selectedSkillIds', json(selected_skill_ids_json)
+					) AS intent FROM process_launch_intents
+				)
+				WHERE id = instance_id AND (launch_intent_json IS NULL OR json(launch_intent_json) = intent)
+			`)
+				.run();
+			const total = sqlite.prepare("SELECT count(*) AS n FROM process_launch_intents").get();
+			if (changes !== total?.n)
+				throw new Error(
+					"Conflicting or orphaned launch intents require operator review before migration.",
+				);
+			sqlite.exec("DROP TABLE process_launch_intents");
 		},
 	},
 	{
@@ -711,16 +738,17 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 		matches: (sqlite) =>
 			normalizeSchemaSql(existingTableSql(sqlite, "provider_credentials") ?? "") ===
 			normalizeSchemaSql(PROVIDER_CREDENTIALS_WITH_SCHEMA_VERSION_SQL),
-		apply(sqlite) {
-			sqlite.exec(
-				"ALTER TABLE provider_credentials RENAME TO provider_credentials_before_20260724",
+		validateSource(sqlite, sqlitePath) {
+			assertMigrationSource(
+				sqlite,
+				sqlitePath,
+				"provider_credentials",
+				PROVIDER_CREDENTIALS_WITH_SCHEMA_VERSION_SQL,
+				[],
 			);
-			sqlite.exec(definitionFor(schema.providerCredentials).sql);
-			sqlite.exec(`INSERT INTO provider_credentials
-				(provider_id, revision, encrypted_payload, created_at, updated_at)
-			SELECT provider_id, revision, encrypted_payload, created_at, updated_at
-			FROM provider_credentials_before_20260724`);
-			sqlite.exec("DROP TABLE provider_credentials_before_20260724");
+		},
+		apply(sqlite) {
+			rebuildTable(sqlite, schema.providerCredentials);
 		},
 	},
 	{
@@ -823,62 +851,14 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 					started_at, coalesce(ended_at, ?)
 				FROM turn_records WHERE turn_type = 'server_automatic'`)
 				.run(endedAt, endedAt);
-			const stagedProcesses = "staged_process_instances_20260821";
-			const stagedTurns = "staged_turn_records_20260821";
-			sqlite.exec(`
-				CREATE TEMP TABLE ${stagedProcesses} AS
-				SELECT id, process_id, selected_turn_id, lifecycle_status, current_worker_start_id,
-					plan_revision, title, external_id, external_url, metadata, default_model_profile_id,
-					turn_configs_json, selected_turn_model_profile_id, params_json, state_json,
-					created_at, updated_at, closed_at, initial_default_model_profile_id,
-					selected_turn_model_source, selected_turn_model_kind, launch_intent_json
-				FROM process_instances;
-
-				CREATE TEMP TABLE ${stagedTurns} AS
-				SELECT id, instance_id, turn_id,
-					CASE turn_type WHEN 'server_automatic' THEN 'automatic' ELSE turn_type END AS turn_type,
-					status, attempt_number, parent_turn_record_id,
-					CASE turn_type
-						WHEN 'server_automatic' THEN 'tsr_migrated_20260821_' || id
-						ELSE turn_start_record_id
-					END AS turn_start_record_id,
-					CASE turn_type
-						WHEN 'server_automatic' THEN 'wkr_migrated_20260821_' || id
-						ELSE accepted_worker_lease_id
-					END AS accepted_worker_lease_id,
-					path_type, fork_pi_entry_id, result_pi_entry_id,
-					model_profile_id, turn_result_markdown, error_summary, error_class, started_at,
-					ended_at, model_selection_kind, model_selection_source
-				FROM turn_records;
-
-				DROP TABLE turn_records;
-				DROP TABLE process_instances;
-			`);
-			sqlite.exec(definitionFor(schema.processInstances).sql);
-			sqlite.exec(definitionFor(schema.turnRecords).sql);
-			sqlite.exec(`
-				INSERT INTO process_instances (
-					id, process_id, selected_turn_id, lifecycle_status, current_worker_start_id,
-					plan_revision, title, external_id, external_url, metadata, default_model_profile_id,
-					turn_configs_json, selected_turn_model_profile_id, params_json, state_json,
-					created_at, updated_at, closed_at, initial_default_model_profile_id,
-					selected_turn_model_source, selected_turn_model_kind, launch_intent_json
-				)
-				SELECT * FROM ${stagedProcesses};
-
-				INSERT INTO turn_records (
-					id, instance_id, turn_id, turn_type, status, attempt_number, parent_turn_record_id,
-					turn_start_record_id, accepted_worker_lease_id, path_type, fork_pi_entry_id,
-					result_pi_entry_id, model_profile_id, turn_result_markdown, error_summary,
-					error_class, started_at, ended_at, model_selection_kind, model_selection_source
-				)
-				SELECT * FROM ${stagedTurns};
-				DROP TABLE ${stagedProcesses};
-				DROP TABLE ${stagedTurns};
-			`);
-			for (const table of [schema.processInstances, schema.turnRecords]) {
-				for (const statement of definitionFor(table).indexes.values()) sqlite.exec(statement);
-			}
+			rebuildTable(sqlite, schema.processInstances);
+			rebuildTable(sqlite, schema.turnRecords, (staged) => {
+				sqlite.exec(`UPDATE ${staged} SET
+					turn_type = 'automatic',
+					turn_start_record_id = 'tsr_migrated_20260821_' || id,
+					accepted_worker_lease_id = 'wkr_migrated_20260821_' || id
+					WHERE turn_type = 'server_automatic'`);
+			});
 		},
 	},
 	{
@@ -990,18 +970,7 @@ const KNOWN_MIGRATIONS: readonly KnownMigration[] = [
 			);
 		},
 		apply(sqlite) {
-			const columns = Object.values(getTableColumns(schema.launchRuns))
-				.map((column) => column.name)
-				.join(", ");
-			sqlite.exec(`
-				CREATE TEMP TABLE staged_launch_runs AS SELECT rowid AS old_rowid, ${columns} FROM launch_runs;
-				DROP TABLE launch_runs;
-			`);
-			createTableWithIndexes(sqlite, schema.launchRuns);
-			sqlite.exec(`
-				INSERT INTO launch_runs (rowid, ${columns}) SELECT old_rowid, ${columns} FROM staged_launch_runs;
-				DROP TABLE staged_launch_runs;
-			`);
+			rebuildTable(sqlite, schema.launchRuns);
 		},
 	},
 ];

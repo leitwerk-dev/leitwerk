@@ -336,6 +336,27 @@ describe("SQL-backed skill migration", () => {
 		closeDatabase(db);
 	});
 
+	it("preserves an unrecognized skill_markdown column instead of discarding it", () => {
+		const root = createTempRoot(path.join(tmpdir(), "leitwerk-catalog-drift-"));
+		const sqlitePath = path.join(root, "state.sqlite");
+		const seed = createDatabase({ sqlitePath }).$client;
+		seed.exec(`
+			ALTER TABLE skill_catalog_entries ADD COLUMN skill_markdown blob;
+			INSERT INTO skill_catalog_entries
+				(repository_id, skill_id, label, source_path, source_revision, bundle_digest,
+				 bundle_bytes, discovered_at, skill_markdown)
+			VALUES ('shared', 'review', 'Review', 'skills/review', 'abc', 'digest',
+				 X'00', '2026-07-29', X'010203');
+		`);
+		seed.close();
+
+		expect(() => createDatabase({ sqlitePath })).toThrow(DatabaseSchemaMismatchError);
+		const unchanged = openOwnedSqlite(sqlitePath, { readOnly: true });
+		expect(
+			unchanged.prepare("SELECT hex(skill_markdown) AS bytes FROM skill_catalog_entries").get(),
+		).toEqual({ bytes: "010203" });
+	});
+
 	it("normalizes an already-created development catalog without losing entries", () => {
 		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-catalog-migration-"));
 		const sqlitePath = path.join(tempRoot, "leitwerk.sqlite");
@@ -419,7 +440,7 @@ describe("extension skill provenance migration", () => {
 });
 
 describe("process launch intent migration", () => {
-	it("backs up a file-backed database and preserves existing processes", () => {
+	function seedLegacyIntent() {
 		const tempRoot = createTempRoot(path.join(tmpdir(), "leitwerk-launch-intent-migration-"));
 		const sqlitePath = path.join(tempRoot, "leitwerk.sqlite");
 		const seed = openOwnedSqlite(sqlitePath);
@@ -439,6 +460,49 @@ describe("process launch intent migration", () => {
 				(instance_id, launcher_id, launcher_input_json, selected_skill_ids_json)
 			VALUES ('preserved-launch', 'test-launcher', '{"repository":"org/repo"}', '["review"]');
 		`);
+		return { tempRoot, sqlitePath, seed };
+	}
+
+	it.each([
+		"ALTER TABLE process_launch_intents ADD COLUMN operator_notes text DEFAULT 'keep me'",
+		"ALTER TABLE process_instances ADD COLUMN launch_intent_json text; UPDATE process_instances SET launch_intent_json = '{}'",
+		"DELETE FROM process_instances",
+	])("keeps the original intent when it cannot migrate safely — %s", (drift) => {
+		const { sqlitePath, seed } = seedLegacyIntent();
+		seed.exec(drift);
+		const intents = seed.prepare("SELECT * FROM process_launch_intents").all();
+		const processes = seed.prepare("SELECT * FROM process_instances").all();
+		seed.close();
+
+		expect(() => createDatabase({ sqlitePath })).toThrow(/launch.intent/i);
+		const unchanged = openOwnedSqlite(sqlitePath, { readOnly: true });
+		expect(unchanged.prepare("SELECT * FROM process_launch_intents").all()).toEqual(intents);
+		expect(unchanged.prepare("SELECT * FROM process_instances").all()).toEqual(processes);
+	});
+
+	it("accepts a legacy launch intent already copied into its own process", () => {
+		const { sqlitePath, seed } = seedLegacyIntent();
+		seed.exec(`
+			ALTER TABLE process_instances ADD COLUMN launch_intent_json text;
+			UPDATE process_instances SET launch_intent_json =
+				'{"launcherId":"test-launcher", "launcherInput":{"repository":"org/repo"}, "selectedSkillIds":["review"]}';
+		`);
+		seed.close();
+
+		const db = createDatabase({ sqlitePath });
+		expect(tableNames(db.$client)).not.toContain("process_launch_intents");
+		expect(
+			db.$client
+				.prepare(
+					"SELECT json_extract(launch_intent_json, '$.launcherInput.repository') AS repository FROM process_instances",
+				)
+				.get(),
+		).toEqual({ repository: "org/repo" });
+		closeDatabase(db);
+	});
+
+	it("backs up a file-backed database and preserves existing processes", () => {
+		const { tempRoot, sqlitePath, seed } = seedLegacyIntent();
 		seed.close();
 
 		const db = createDatabase({ sqlitePath, enableWAL: false });
@@ -904,6 +968,8 @@ describe("unknown schema rejection", () => {
 	it.each([
 		"CREATE INDEX idx_leaf_outcomes_anchored ON process_leaf_outcome_snapshots(anchored_at, instance_id)",
 		"CREATE UNIQUE INDEX idx_leaf_outcomes_anchored ON process_instances(title)",
+		"CREATE INDEX idx_leaf_outcomes_anchored ON process_question_requests(id)",
+		"CREATE INDEX idx_leaf_outcomes_anchored ON provider_credentials(provider_id)",
 		"CREATE INDEX idx_question_requests_turn ON process_question_requests(tool_call_id)",
 		"CREATE INDEX idx_question_requests_instance_status ON process_question_requests(status, instance_id)",
 		"CREATE INDEX uq_question_requests_turn_tool ON process_question_requests(instance_id, turn_record_id, tool_call_id)",
@@ -917,6 +983,8 @@ describe("unknown schema rejection", () => {
 			legacy.exec("DROP TABLE process_question_requests");
 			legacy.exec(PROCESS_QUESTION_REQUESTS_WITH_DRAFT_STATE_SQL);
 		}
+		if (index.includes("provider_credentials"))
+			replaceProviderCredentialsWithPreviousSchema(legacy);
 		legacy.exec(index);
 		const objects = "SELECT type, name, sql FROM sqlite_master ORDER BY type, name";
 		const before = legacy.prepare(objects).all();
@@ -1046,7 +1114,26 @@ describe("server-automatic removal migration", () => {
 		}
 		insertProcess(legacy, "active-server-process");
 		insertProcess(legacy, "unrelated-process");
+		insertLease(legacy, "mapped-lease", "unrelated-process");
 		legacy.exec(`
+			INSERT INTO mapped_llm_runs
+				(id, instance_id, turn_id, status, item_count, next_index, created_at, updated_at)
+			VALUES ('run', 'unrelated-process', 'plan', 'completed', 1, 1, '2026-09-25', '2026-09-25');
+			INSERT INTO mapped_llm_items
+				(run_id, instance_id, item_index, item_key, label, item_json, status, result_json, turn_record_id)
+			VALUES ('run', 'unrelated-process', 0, 'item', 'Review', '{}', 'completed', '{}', 'mapped-turn');
+			INSERT INTO turn_start_records
+				(id, instance_id, turn_id, turn_type, proposed_turn_record_id, start_kind, state_json,
+				 created_at, updated_at, mapped_run_id, mapped_item_key, mapped_item_index)
+			VALUES ('mapped-start', 'unrelated-process', 'plan', 'llm', 'mapped-turn', 'selected_turn',
+				'{"kind":"accepted","turnRecordId":"mapped-turn","acceptedWorkerLeaseId":"mapped-lease"}',
+				'2026-09-25', '2026-09-25', 'run', 'item', 0);
+			INSERT INTO turn_records
+				(id, instance_id, turn_id, turn_type, status, started_at, turn_start_record_id,
+				 accepted_worker_lease_id, mapped_run_id, mapped_item_key, mapped_item_index)
+			VALUES ('mapped-turn', 'unrelated-process', 'plan', 'llm', 'succeeded', '2026-09-25',
+				'mapped-start', 'mapped-lease', 'run', 'item', 0);
+
 			INSERT INTO turn_records
 				(id, instance_id, turn_id, turn_type, status, started_at)
 			VALUES
@@ -1062,6 +1149,13 @@ describe("server-automatic removal migration", () => {
 		closeDatabase(migrated);
 		const sqlite = openOwnedSqlite(sqlitePath);
 		expect(columnNames(sqlite, "process_instances")).not.toContain("current_server_turn_record_id");
+		expect(
+			sqlite
+				.prepare(
+					"SELECT mapped_run_id, mapped_item_key, mapped_item_index FROM turn_records WHERE id = 'mapped-turn'",
+				)
+				.get(),
+		).toEqual({ mapped_run_id: "run", mapped_item_key: "item", mapped_item_index: 0 });
 		expect(sqlite.prepare("PRAGMA index_info(idx_turn_records_page)").all()).toMatchObject([
 			{ name: "instance_id" },
 			{ name: "started_at" },
