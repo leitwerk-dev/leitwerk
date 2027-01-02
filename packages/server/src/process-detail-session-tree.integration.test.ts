@@ -334,6 +334,7 @@ describe("process detail HTTP route", () => {
 		expect(processWindowSpy).toHaveBeenCalledWith(
 			expect.objectContaining({
 				limit: 5,
+				offset: 100,
 				sortKey: "title",
 				sortDirection: "asc",
 			}),

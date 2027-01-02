@@ -121,6 +121,39 @@ afterEach(() => {
 });
 
 describe("active process browse WebSocket refreshes", () => {
+	it("refreshes the entire loaded range and advances by the number returned before deduplication", async () => {
+		const page = (offset: number, ids: string[], hasMore = true) =>
+			makeBrowseResponse({
+				items: ids.map((instanceId) => processEntry(makeOverview({ instanceId }))),
+				pagination: {
+					limit: 2,
+					offset,
+					total: 5,
+					processTotal: 5,
+					futureExecutionTotal: 0,
+					hasMore,
+				},
+			});
+		const query = { limit: 2 };
+		browseResponses.push(page(0, ["a", "b"]), page(2, ["b", "c"]));
+		await loadProcessBrowse(query);
+		await loadProcessBrowse(query, { append: true });
+		expect(get(browseItems)).toHaveLength(3);
+		browseResponses.push(page(0, ["d", "a"]), page(2, ["b", "c"]), page(4, ["e"], false));
+		handleWsEvent(processCreatedFrame());
+		await vi.advanceTimersByTimeAsync(BROWSE_REFRESH_DELAY_MS);
+		expect(get(browseItems).map((row) => row.kind === "process" && row.item.instanceId)).toEqual([
+			"d",
+			"a",
+			"b",
+			"c",
+		]);
+		await loadProcessBrowse(query, { append: true });
+		expect(browseFetches().at(-1)).toContain("offset=4");
+		expect(get(browseItems)).toHaveLength(5);
+		expect(get(browseState).pagination?.hasMore).toBe(false);
+	});
+
 	it("does not append to a previous filter during or after a failed replacement", async () => {
 		const previous = makeBrowseResponse({ items: [processEntry()] });
 		previous.pagination.hasMore = true;

@@ -150,12 +150,6 @@ function launcherBrowseMetadata(deps: OverviewDeps, query: string | undefined) {
 	};
 }
 
-// Match SQLite's binary text order even for accented and mixed-case titles.
-// Using localeCompare here can repeat or omit a row at a page boundary.
-function compareText(left: string, right: string) {
-	return Buffer.from(left).compare(Buffer.from(right));
-}
-
 export function buildProcessBrowse(
 	deps: OverviewDeps,
 	input: ProcessBrowseQuery,
@@ -174,25 +168,17 @@ export function buildProcessBrowse(
 	const processCounts = deps.processes.countOverviewByStatus({ ...processFilter, processType });
 	const status = input.status && Object.hasOwn(processCounts, input.status) ? input.status : "all";
 	const futureFilter = { query, matchingLauncherIdsByTerm: launcherMetadata.matchingIdsByTerm };
-	// The first offset + limit rows of each source suffice for the merged window.
-	const window = { processType, status, limit: offset + limit, sortKey, sortDirection };
-	const processWindow = deps.processes.listOverviewWindow({ ...processFilter, ...window });
-	const futureExecutionWindow = deps.futureExecutions.listOverviewWindow({
+	const page = deps.processes.listOverviewWindow({
+		...processFilter,
 		...futureFilter,
-		...window,
+		processType,
+		status,
+		limit,
+		offset,
+		sortKey,
+		sortDirection,
 		launcherFallbackTitles: launcherMetadata.fallbackTitles,
 	});
-	const page = [...processWindow, ...futureExecutionWindow]
-		.sort((a, b) => {
-			const primary =
-				sortKey === "status" ? a.status - b.status : compareText(a[sortKey], b[sortKey]);
-			return (
-				(sortDirection === "desc" ? -primary : primary) ||
-				compareText(a.title, b.title) ||
-				compareText(a.value.id, b.value.id)
-			);
-		})
-		.slice(offset, offset + limit);
 	const processOverviewById = new Map(
 		buildOverviewItems(
 			deps,
