@@ -65,3 +65,32 @@ export interface ActionSectionController {
 		mode?: "defaults" | "settings",
 	) => Promise<void> | void;
 }
+
+export function awaitingModelPreview(
+	controller: ActionSectionController,
+	action: ProcessActionSummary,
+): boolean {
+	return Boolean(
+		!controller.editingScheduledActionId &&
+			controller.selectedActionId === action.id &&
+			controller.getActionModelOverrideValue(action.id) &&
+			controller.openActionModelPreviewLoading,
+	);
+}
+
+export function requiredFieldErrors(
+	action: ProcessActionSummary,
+	valueFor: ActionSectionController["getActionFieldValue"],
+): Record<string, string[]> {
+	const errors: Record<string, string[]> = {};
+	for (const field of action.form?.fields ?? []) {
+		if (!field.required) continue;
+		const value = valueFor(action.id, field);
+		if (field.kind === "boolean") {
+			if (value !== true) errors[field.id] = [`Select "${field.label}" to continue.`];
+		} else if (String(value).trim() === "") {
+			errors[field.id] = [`${field.label} is required.`];
+		}
+	}
+	return errors;
+}

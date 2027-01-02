@@ -2,6 +2,7 @@ import type {
 	ProcessActionModelPreview,
 	ProcessActionSummary,
 } from "@leitwerk-dev/protocol/http-contracts";
+import { untrack } from "svelte";
 import {
 	type ActionConfirmation,
 	actionPresentation,
@@ -19,54 +20,24 @@ import {
 	postProcessTurnContinue,
 	updateScheduledAction,
 } from "../../lib/api.js";
+import { LatestRequest } from "../../lib/latest-request.svelte.js";
 import { onSettingsChanged } from "../../lib/settings.js";
 import { createProcessDetailActionDrafts } from "./process-detail-action-drafts.svelte.js";
-import {
-	createProcessDetailMutations,
-	type ProcessDetailMutationKey,
-} from "./process-detail-mutations.svelte.js";
 
-interface KeyedActionModelPreview {
-	requestKey: string;
-	preview: ProcessActionModelPreview;
-}
-
-interface ActionModelPreviewInput {
-	actionId: string;
-	input: Record<string, unknown>;
-}
+type ProviderOptions = Readonly<Record<string, string>>;
+type Mode = "defaults" | "settings";
+type Command =
+	| { kind: "action"; actionId: string; mode?: Mode }
+	| { kind: "continue"; turnRecordId: string }
+	| { kind: "retry" | "startup" | "abort" | "cancel" };
 
 interface ActionRunOptions {
 	nextTurnModelProfileId?: string | null;
 	schedule?: { mode: "now" | "once"; runAt?: string | null };
 }
-
-interface ActionFormState {
-	actionId: string;
-	presentation: "collapsed" | "expanded";
-	editingScheduledActionId: string | null;
-}
-
-function selectedActionFormState(
-	actionId: string,
-	presentation: "collapsed" | "expanded" = "collapsed",
-	editingScheduledActionId: string | null = null,
-): ActionFormState {
-	return { actionId, presentation, editingScheduledActionId };
-}
-
 function preferredActionId(actions: readonly ProcessActionSummary[]): string | null {
 	return actions.find((action) => findQuickActionField(action))?.id ?? actions[0]?.id ?? null;
 }
-
-function actionModelPreviewRequestKey(
-	instanceId: string,
-	action: ProcessActionSummary,
-	input: Record<string, unknown>,
-): string {
-	return JSON.stringify({ instanceId, actionId: action.id, input });
-}
-
 export type ProcessDetailActions = ReturnType<typeof createProcessDetailActions>;
 
 export function createProcessDetailActions(args: {
@@ -74,24 +45,6 @@ export function createProcessDetailActions(args: {
 	get detail(): ProcessDetailData | null;
 	reload: () => Promise<void>;
 }) {
-	const mutations = createProcessDetailMutations();
-	let actionSubmissionMode = $state<"defaults" | "settings" | null>(null);
-	let actionFormState = $state<ActionFormState | null>(null);
-	let observedProcessId = $state<string | null>(null);
-	let openActionModelPreviewState = $state<KeyedActionModelPreview | null>(null);
-	let openActionModelPreviewLoadingKey = $state<string | null>(null);
-	let actionModelPreviewInput = $state<ActionModelPreviewInput | null>(null);
-	let actionModelPreviewLoadToken = 0;
-	$effect(() =>
-		onSettingsChanged(() => {
-			actionModelPreviewLoadToken++;
-			openActionModelPreviewState = null;
-			openActionModelPreviewLoadingKey = null;
-			// The detail loader publishes refresh errors through the shared detail state.
-			void args.reload();
-		}, true),
-	);
-
 	const isTerminalProcess = $derived.by(() => {
 		const lifecycleStatus = args.detail?.process.lifecycleStatus ?? null;
 		return lifecycleStatus === "completed" || lifecycleStatus === "aborted";
@@ -108,12 +61,14 @@ export function createProcessDetailActions(args: {
 		]);
 	});
 	let actionReceipt = $state<{
+		instanceId: string;
 		decisionKey: string;
 		confirmation: ActionConfirmation;
 		leftDecision: boolean;
 	} | null>(null);
 	const actionConfirmation = $derived(
 		actionReceipt &&
+			actionReceipt.instanceId === args.instanceId &&
 			!scheduledActionDetail &&
 			(liveActions.length === 0 ||
 				(!actionReceipt.leftDecision && actionReceipt.decisionKey === decisionKey))
@@ -129,20 +84,31 @@ export function createProcessDetailActions(args: {
 			actionReceipt.leftDecision = true;
 		}
 	});
-	const editingScheduledActionId = $derived(actionFormState?.editingScheduledActionId ?? null);
-	const selectedActionId = $derived(actionFormState?.actionId ?? null);
-	const openActionFormId = $derived(
-		actionFormState?.presentation === "expanded" ? actionFormState.actionId : null,
-	);
-	const actionSectionActions = $derived.by(() => {
-		if (scheduledActionDetail) {
-			return editingScheduledActionId === scheduledActionDetail.id
-				? [scheduledActionDetail.action]
-				: [];
-		}
-		return availableActions;
-	});
 
+	const scope = $derived(
+		JSON.stringify([
+			decisionKey,
+			scheduledActionDetail?.id,
+			scheduledActionDetail?.actionId,
+			scheduledActionDetail?.nextRunAt,
+			scheduledActionDetail?.input,
+			scheduledActionDetail?.nextTurnModelProfileId,
+		]),
+	);
+	let selection = $state<{ actionId: string; expanded: boolean } | null>(null);
+	const editingScheduledActionId = $derived(selection ? (scheduledActionDetail?.id ?? null) : null);
+	const actionSectionActions = $derived(
+		scheduledActionDetail
+			? editingScheduledActionId
+				? [scheduledActionDetail.action]
+				: []
+			: availableActions,
+	);
+	const selectedActionId = $derived(selection?.actionId ?? preferredActionId(actionSectionActions));
+	const openActionFormId = $derived(selection?.expanded ? selection.actionId : null);
+	const selectedAction = $derived(
+		actionSectionActions.find((action) => action.id === selectedActionId),
+	);
 	const drafts = createProcessDetailActionDrafts({
 		get scheduledAction() {
 			return scheduledActionDetail;
@@ -152,139 +118,145 @@ export function createProcessDetailActions(args: {
 		},
 	});
 
-	const openActionForModelPreview = $derived.by(() => {
-		if (!openActionFormId) {
-			return null;
-		}
-		return actionSectionActions.find((action) => action.id === openActionFormId) ?? null;
-	});
-	const openActionModelPreviewRequestInput = $derived.by(() => {
-		const openAction = openActionForModelPreview;
-		return openAction && actionModelPreviewInput?.actionId === openAction.id
-			? actionModelPreviewInput.input
-			: null;
-	});
-	const openActionModelPreviewRequestKey = $derived.by(() => {
-		const detail = args.detail;
-		const openAction = openActionForModelPreview;
-		const input = openActionModelPreviewRequestInput;
-		if (!detail || !openAction?.supportsNextTurnModelOverride || !input) return null;
-		return actionModelPreviewRequestKey(detail.process.id, openAction, input);
-	});
-	const openActionModelPreview = $derived.by(() => {
-		const requestKey = openActionModelPreviewRequestKey;
-		if (!requestKey || openActionModelPreviewState?.requestKey !== requestKey) {
-			return null;
-		}
-		return openActionModelPreviewState.preview;
-	});
-	const openActionModelPreviewLoading = $derived.by(() => {
-		const requestKey = openActionModelPreviewRequestKey;
-		return requestKey !== null && openActionModelPreviewLoadingKey === requestKey;
-	});
+	let pending = $state.raw<Command | null>(null);
+	type Failure = Command & { message: string };
+	let failures = $state.raw<Partial<Record<Command["kind"], Failure>>>({});
 
-	$effect(() => {
-		const processId = args.detail?.process.id ?? null;
-		const actions = actionSectionActions;
-		if (processId !== observedProcessId) {
-			reset();
-			observedProcessId = processId;
-		}
-		if (!processId) return;
-
-		if (actionFormState) {
-			const { actionId, editingScheduledActionId: editingId } = actionFormState;
-			const editIsValid =
-				!editingId ||
-				(scheduledActionDetail?.id === editingId && scheduledActionDetail.action.id === actionId);
-			if (editIsValid && actions.some((action) => action.id === actionId)) return;
-			if (editingId || scheduledActionDetail) {
-				drafts.reset();
-				mutations.clearErrors(["cancel-scheduled-action"]);
-			}
-		}
-
-		const fallbackId = preferredActionId(actions);
-		if (!fallbackId && !actionFormState) return;
-		actionFormState = fallbackId ? selectedActionFormState(fallbackId) : null;
-	});
-
-	$effect(() => {
-		const detail = args.detail;
-		const openAction = openActionForModelPreview;
-		const requestKey = openActionModelPreviewRequestKey;
-		if (!detail || !openAction?.supportsNextTurnModelOverride || !requestKey) {
-			openActionModelPreviewLoadingKey = null;
-			actionModelPreviewLoadToken += 1;
-			return;
-		}
-		if (openActionModelPreviewState?.requestKey === requestKey) {
-			return;
-		}
-		if (openActionModelPreviewLoadingKey === requestKey) {
-			return;
-		}
-		const requestInput = openActionModelPreviewRequestInput;
-		if (!requestInput) return;
-		const token = ++actionModelPreviewLoadToken;
-		openActionModelPreviewLoadingKey = requestKey;
-		void fetchProcessActionModelPreview(detail.process.id, openAction.id, requestInput)
-			.then((preview) => {
-				if (token !== actionModelPreviewLoadToken) {
-					return;
-				}
-				openActionModelPreviewState = { requestKey, preview };
-			})
-			.catch((error) => {
-				if (token !== actionModelPreviewLoadToken) {
-					return;
-				}
-				openActionModelPreviewState = {
-					requestKey,
-					preview: {
-						kind: "unavailable",
-						turnId: null,
-						description: null,
-						unavailableReason: "action_failed",
-						unavailableMessage:
-							error instanceof Error
-								? error.message
-								: "We couldn't refresh the action model preview",
+	async function dispatch<Result>(
+		command: Command,
+		work: () => Promise<Result>,
+		fallback: string,
+		committed?: (result: Result) => void,
+	) {
+		if (pending) return;
+		pending = command;
+		failures = { ...failures, [command.kind]: undefined };
+		if (command.kind === "continue") failures = { ...failures, retry: undefined };
+		try {
+			const result = await work();
+			if (pending !== command) return;
+			committed?.(result);
+			await args.reload();
+		} catch (error) {
+			if (pending === command)
+				failures = {
+					...failures,
+					[command.kind]: {
+						...command,
+						message: error instanceof Error ? error.message : fallback,
 					},
 				};
-			})
-			.finally(() => {
-				if (
-					token === actionModelPreviewLoadToken &&
-					openActionModelPreviewLoadingKey === requestKey
-				) {
-					openActionModelPreviewLoadingKey = null;
-				}
-			});
-	});
-
-	function actionMutationKey(actionId: string): ProcessDetailMutationKey {
-		return `action:${actionId}`;
-	}
-
-	function firstActionError(): string | null {
-		for (const action of actionSectionActions) {
-			const error = mutations.errorFor(actionMutationKey(action.id));
-			if (error) {
-				return error;
-			}
+		} finally {
+			if (pending === command) pending = null;
 		}
-		return null;
 	}
 
-	function snapshotActionModelPreview(action: ProcessActionSummary) {
-		actionModelPreviewInput = { actionId: action.id, input: drafts.buildActionPayload(action) };
-	}
+	const previewRequest = new LatestRequest("We couldn't refresh the action model preview");
+	let preview = $state.raw<ProcessActionModelPreview | null>(null);
+	let previewDraft = $state.raw<{
+		scope: string;
+		actionId: string;
+		input: Record<string, unknown>;
+	} | null>(null);
+	const previewInput = $derived(
+		previewDraft && previewDraft.scope === scope && previewDraft.actionId === selectedAction?.id
+			? previewDraft.input
+			: null,
+	);
+	let settingsVersion = $state(0);
+	$effect(() =>
+		onSettingsChanged(() => {
+			settingsVersion++;
+			void args.reload();
+		}, true),
+	);
 
 	function commitActionPreview(actionId: string) {
-		if (openActionFormId !== actionId) return;
-		const action = actionSectionActions.find((candidate) => candidate.id === actionId);
-		if (action) snapshotActionModelPreview(action);
+		if (selectedAction && selectedAction.id === actionId)
+			previewDraft = { scope, actionId, input: drafts.buildActionPayload(selectedAction) };
+	}
+
+	// A quick action keeps its selected model when the detailed form closes.
+	const previewKey = $derived(
+		selectedAction?.supportsNextTurnModelOverride &&
+			previewInput &&
+			(openActionFormId || drafts.getActionModelOverrideValue(selectedAction.id))
+			? JSON.stringify([scope, settingsVersion, selectedAction.id, previewInput])
+			: null,
+	);
+	$effect(() => {
+		const key = previewKey;
+		if (!key) return;
+		const draft = untrack(() => previewDraft);
+		if (!draft) return;
+		const { actionId: id, input } = draft;
+		const instanceId = args.instanceId;
+		return previewRequest.schedule(key, async (isCurrent) => {
+			const value = await fetchProcessActionModelPreview(instanceId, id, input);
+			if (isCurrent()) preview = value;
+		});
+	});
+	const openActionModelPreviewLoading = $derived(
+		previewKey !== null && (previewKey !== previewRequest.key || previewRequest.loading),
+	);
+	const openActionModelPreview = $derived.by((): ProcessActionModelPreview | null => {
+		if (!previewKey || openActionModelPreviewLoading) return null;
+		if (previewRequest.error)
+			return {
+				kind: "unavailable",
+				turnId: null,
+				description: null,
+				unavailableReason: "action_failed",
+				unavailableMessage: previewRequest.error,
+			};
+		return preview;
+	});
+
+	function resetDecision() {
+		drafts.reset();
+		pending = null;
+		failures = {};
+		selection = null;
+		previewDraft = null;
+		preview = null;
+		previewRequest.invalidate();
+	}
+	function reset() {
+		resetDecision();
+		actionReceipt = null;
+	}
+
+	$effect(() => {
+		scope;
+		untrack(resetDecision);
+	});
+	$effect(() => {
+		if (selection && !actionSectionActions.some((action) => action.id === selection?.actionId)) {
+			selection = null;
+			failures = {};
+		}
+	});
+
+	function selectAction(actionId: string, expanded = false) {
+		if (pending || !actionSectionActions.some((action) => action.id === actionId)) return;
+		failures = {};
+		selection = { actionId, expanded };
+		commitActionPreview(actionId);
+	}
+	function expandActionForm(actionId: string) {
+		selectAction(actionId, true);
+	}
+	function editScheduledAction() {
+		if (!scheduledActionDetail || pending) return;
+		failures = {};
+		selection = { actionId: scheduledActionDetail.action.id, expanded: true };
+		commitActionPreview(selection.actionId);
+	}
+	function collapseActionForm() {
+		if (pending || !openActionFormId || !selectedAction) return;
+		if (actionPresentation(selectedAction, Boolean(editingScheduledActionId)) === "split")
+			drafts.discardActionDraft(selectedAction.id);
+		selectAction(selectedAction.id);
 	}
 
 	function setActionFieldValue(
@@ -296,254 +268,130 @@ export function createProcessDetailActions(args: {
 		if (field.kind !== "text" && field.kind !== "textarea") commitActionPreview(actionId);
 	}
 
-	function reset() {
-		drafts.reset();
-		mutations.reset();
-		actionFormState = null;
-		actionReceipt = null;
-		openActionModelPreviewState = null;
-		openActionModelPreviewLoadingKey = null;
-		actionModelPreviewInput = null;
-		actionModelPreviewLoadToken += 1;
-	}
-
-	function setSelectedAction(actionId: string, presentation: ActionFormState["presentation"]) {
-		const action = actionSectionActions.find((candidate) => candidate.id === actionId);
-		if (!action || mutations.isAnyBusy()) return;
-		mutations.clearErrors();
-		if (presentation === "expanded") snapshotActionModelPreview(action);
-		const editingId =
-			actionFormState?.actionId === actionId ? actionFormState.editingScheduledActionId : null;
-		actionFormState = selectedActionFormState(actionId, presentation, editingId);
-	}
-
-	function selectAction(actionId: string) {
-		setSelectedAction(actionId, "collapsed");
-	}
-
-	function expandActionForm(actionId: string) {
-		setSelectedAction(actionId, "expanded");
-	}
-
-	function collapseActionForm() {
-		if (!actionFormState || mutations.isAnyBusy()) return;
-		const action = openActionForModelPreview;
-		if (action && actionPresentation(action, Boolean(editingScheduledActionId)) === "split") {
-			drafts.discardActionDraft(action.id);
-		}
-		mutations.clearErrors();
-		actionFormState = selectedActionFormState(
-			actionFormState.actionId,
-			"collapsed",
-			actionFormState.editingScheduledActionId,
-		);
-	}
-
-	function previewForCurrentActionInput(
+	function submissionOptions(
 		action: ProcessActionSummary,
-	): ProcessActionModelPreview | null {
-		const detail = args.detail;
-		if (!detail || !action.supportsNextTurnModelOverride) return null;
-		const requestKey = actionModelPreviewRequestKey(
-			detail.process.id,
-			action,
-			drafts.buildActionPayload(action),
-		);
-		return openActionModelPreviewState?.requestKey === requestKey
-			? openActionModelPreviewState.preview
-			: null;
-	}
-
-	function buildActionRunOptions(action: ProcessActionSummary): ActionRunOptions {
-		const preview = previewForCurrentActionInput(action);
-		const nextTurnModelProfileId =
-			preview?.kind === "llm_turn" ||
-			(editingScheduledActionId && preview?.kind !== "not_applicable")
-				? drafts.getActionModelOverrideValue(action.id).trim() || undefined
-				: undefined;
-		const modelOptions = nextTurnModelProfileId ? { nextTurnModelProfileId } : {};
-		if (!action.supportsScheduling) return modelOptions;
-
-		if (drafts.getActionScheduleMode(action.id) === "now") {
-			return { ...modelOptions, schedule: { mode: "now" } };
-		}
-		const scheduledAt = drafts.getActionScheduledAtLocalParts(action.id);
-		return {
-			...modelOptions,
-			schedule: { mode: "once", runAt: scheduleDateTimeToIso(scheduledAt) },
-		};
-	}
-
-	async function submitActionDecision(
-		action: ProcessActionSummary,
-		mode?: "defaults" | "settings",
-	) {
-		if (
-			mutations.isAnyBusy() ||
-			!actionSectionActions.some((candidate) => candidate.id === action.id)
-		)
-			return;
-		const scheduledAction = scheduledActionDetail;
-		const isEditingScheduledAction =
-			scheduledAction !== null && editingScheduledActionId === scheduledAction.id;
-		const isSplitAction = actionPresentation(action, isEditingScheduledAction) === "split";
-		if (mode && !isSplitAction) return;
-		const useDefaults = mode === "defaults";
-		const opts = useDefaults
-			? { schedule: { mode: "now" as const } }
-			: buildActionRunOptions(action);
-		const submittedDecisionKey = decisionKey;
-		const submittedInstanceId = args.instanceId;
-		actionSubmissionMode = mode ?? null;
-		await mutations.runMutation(
-			actionMutationKey(action.id),
-			async () => {
-				if (isEditingScheduledAction) {
-					await updateScheduledAction(scheduledAction.id, drafts.buildActionPayload(action), {
-						nextTurnModelProfileId: opts.nextTurnModelProfileId ?? null,
-						schedule: opts.schedule ?? { mode: "now" },
-					});
-				} else {
-					if (
-						mode === "settings" &&
-						drafts.getActionModelOverrideValue(action.id).trim() &&
-						!opts.nextTurnModelProfileId
-					) {
-						throw new Error("The selected model cannot be used until its preview is available.");
-					}
-					const result = await postProcessAction(
-						submittedInstanceId,
-						action.id,
-						useDefaults ? {} : drafts.buildActionPayload(action),
-						opts,
-					);
-					if (args.instanceId !== submittedInstanceId) return;
-					if (isSplitAction && result.kind === "success") {
-						actionReceipt = {
-							decisionKey: submittedDecisionKey,
-							leftDecision: false,
-							confirmation: {
-								usedDefaults: !opts.nextTurnModelProfileId,
-								warning: result.warning,
-							},
+		input: Record<string, unknown>,
+		mode?: Mode,
+	): ActionRunOptions {
+		if (mode === "defaults") return { schedule: { mode: "now" } };
+		const selected = drafts.getActionModelOverrideValue(action.id).trim();
+		const matches =
+			selectedAction?.id === action.id && JSON.stringify(input) === JSON.stringify(previewInput);
+		const currentPreview = matches ? openActionModelPreview : null;
+		const applicable =
+			currentPreview?.kind === "llm_turn" ||
+			(editingScheduledActionId && currentPreview?.kind !== "not_applicable");
+		if (selected && !applicable && currentPreview?.kind !== "not_applicable")
+			throw new Error("The selected model cannot be used until its preview is available.");
+		const options: ActionRunOptions =
+			selected && applicable ? { nextTurnModelProfileId: selected } : {};
+		if (action.supportsScheduling) {
+			options.schedule =
+				drafts.getActionScheduleMode(action.id) === "now"
+					? { mode: "now" }
+					: {
+							mode: "once",
+							runAt: scheduleDateTimeToIso(drafts.getActionScheduledAtLocalParts(action.id)),
 						};
-					}
-				}
-				actionFormState = null;
-				drafts.reset();
-				await args.reload();
-			},
-			{ fallbackErrorMessage: `Couldn't run "${action.label}"` },
-		);
+		}
+		return options;
 	}
 
-	function editScheduledAction() {
-		const scheduledAction = scheduledActionDetail;
-		if (!scheduledAction || mutations.isAnyBusy()) {
-			return;
-		}
-		mutations.clearErrors();
-		actionFormState = selectedActionFormState(
-			scheduledAction.action.id,
-			"expanded",
-			scheduledAction.id,
-		);
-		snapshotActionModelPreview(scheduledAction.action);
-	}
-
-	async function cancelScheduledAction() {
-		const scheduledAction = scheduledActionDetail;
-		if (!scheduledAction) {
-			return;
-		}
-		await mutations.runMutation(
-			"cancel-scheduled-action",
+	async function submitActionDecision(action: ProcessActionSummary, mode?: Mode) {
+		if (!actionSectionActions.some((candidate) => candidate.id === action.id)) return;
+		const split = actionPresentation(action, Boolean(editingScheduledActionId)) === "split";
+		if (mode && !split) return;
+		await dispatch(
+			{ kind: "action", actionId: action.id, mode },
 			async () => {
-				await deleteFutureExecution(scheduledAction.id);
-				actionFormState = null;
-				drafts.reset();
-				await args.reload();
+				const input = mode === "defaults" ? {} : drafts.buildActionPayload(action);
+				const opts = submissionOptions(action, input, mode);
+				if (editingScheduledActionId) {
+					await updateScheduledAction(editingScheduledActionId, input, {
+						schedule: opts.schedule ?? { mode: "now" },
+						nextTurnModelProfileId: opts.nextTurnModelProfileId ?? null,
+					});
+					return null;
+				}
+				const result = await postProcessAction(args.instanceId, action.id, input, opts);
+				if (split && result.kind === "success")
+					return { usedDefaults: !opts.nextTurnModelProfileId, warning: result.warning };
+				return null;
 			},
-			{ fallbackErrorMessage: "Couldn't cancel this scheduled action" },
+			`Couldn't run "${action.label}"`,
+			(confirmation) => {
+				if (confirmation)
+					actionReceipt = {
+						instanceId: args.instanceId,
+						decisionKey,
+						leftDecision: false,
+						confirmation,
+					};
+				drafts.reset();
+				selection = null;
+			},
 		);
 	}
-
+	async function cancelScheduledAction() {
+		const scheduled = scheduledActionDetail;
+		if (scheduled)
+			await dispatch(
+				{ kind: "cancel" },
+				() => deleteFutureExecution(scheduled.id),
+				"Couldn't cancel this scheduled action",
+			);
+	}
 	async function continueFailedTurn(
 		turnRecordId: string,
 		prompt?: string | null,
-		nextTurnModelProfileId?: string | null,
-		providerOptions?: Readonly<Record<string, string>>,
+		profile?: string | null,
+		options?: ProviderOptions,
 	) {
-		await mutations.runMutation(
-			`continue:${turnRecordId}`,
-			async () => {
-				await postProcessTurnContinue(
+		return dispatch(
+			{ kind: "continue", turnRecordId },
+			() =>
+				postProcessTurnContinue(
 					args.instanceId,
 					turnRecordId,
 					prompt ?? undefined,
-					nextTurnModelProfileId,
-					providerOptions,
-				);
-				await args.reload();
-			},
-			{ fallbackErrorMessage: "Couldn't continue this failed turn", clearErrorKeys: ["retry"] },
+					profile,
+					options,
+				),
+			"Couldn't continue this failed turn",
 		);
 	}
-
-	async function retryFailedTurn(
-		nextTurnModelProfileId?: string | null,
-		providerOptions?: Readonly<Record<string, string>>,
-	) {
-		await mutations.runMutation(
-			"retry",
-			async () => {
-				await postProcessRetry(args.instanceId, nextTurnModelProfileId, providerOptions);
-				await args.reload();
-			},
-			{ fallbackErrorMessage: "Couldn't retry this failed turn" },
+	async function retryFailedTurn(profile?: string | null, options?: ProviderOptions) {
+		return dispatch(
+			{ kind: "retry" },
+			() => postProcessRetry(args.instanceId, profile, options),
+			"Couldn't retry this failed turn",
 		);
 	}
-
 	async function retryStartup(
 		startRecordId: string,
-		nextTurnModelProfileId?: string | null,
-		providerOptions?: Readonly<Record<string, string>>,
+		profile?: string | null,
+		options?: ProviderOptions,
 	) {
-		await mutations.runMutation(
-			"retry-startup",
-			async () => {
-				await postProcessStartupRetry(
-					args.instanceId,
-					startRecordId,
-					nextTurnModelProfileId,
-					providerOptions,
-				);
-				await args.reload();
-			},
-			{ fallbackErrorMessage: "Couldn't retry worker startup" },
+		return dispatch(
+			{ kind: "startup" },
+			() => postProcessStartupRetry(args.instanceId, startRecordId, profile, options),
+			"Couldn't retry worker startup",
 		);
 	}
-
 	async function abortRunningTurn() {
-		await mutations.runMutation(
-			"abort-turn",
-			async () => {
-				await postProcessAbortTurn(args.instanceId);
-				// The worker manufactures the turn failure asynchronously; refresh so the
-				// parked recovery state (continue / go back) appears once it lands.
-				await args.reload();
-			},
-			{ fallbackErrorMessage: "Couldn't stop this turn" },
+		return dispatch(
+			{ kind: "abort" },
+			() => postProcessAbortTurn(args.instanceId),
+			"Couldn't stop this turn",
 		);
 	}
-
 	function actionFieldDomId(actionId: string, fieldId: string): string {
 		return `process-action-${actionId.replace(/[^a-zA-Z0-9_-]/g, "_")}-${fieldId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 	}
 
 	return {
 		get actionSubmissionMode() {
-			return actionSubmissionMode;
+			return pending?.kind === "action" ? (pending.mode ?? null) : null;
 		},
 		get actionConfirmation() {
 			return actionConfirmation;
@@ -570,53 +418,41 @@ export function createProcessDetailActions(args: {
 			return openActionModelPreviewLoading;
 		},
 		get actionBusyId() {
-			const activeKey = mutations.activeMutationKey;
-			if (!activeKey) {
-				return null;
-			}
-			if (activeKey.startsWith("action:")) {
-				return activeKey.slice("action:".length);
-			}
-			return "__global__";
+			if (!pending) return null;
+			return pending.kind === "action" ? pending.actionId : "__global__";
 		},
 		get actionError() {
-			return firstActionError();
+			return failures.action?.message ?? null;
 		},
 		get continueBusyTurnRecordId() {
-			const activeKey = mutations.activeMutationKey;
-			return activeKey?.startsWith("continue:") ? activeKey.slice("continue:".length) : null;
+			return pending?.kind === "continue" ? pending.turnRecordId : null;
 		},
 		get continueError() {
-			for (const [key, message] of Object.entries(mutations.mutationErrors)) {
-				if (key.startsWith("continue:") && message) {
-					return { turnRecordId: key.slice("continue:".length), message };
-				}
-			}
-			return null;
+			return failures.continue?.kind === "continue" ? failures.continue : null;
 		},
 		get retryBusy() {
-			return mutations.isBusy("retry");
+			return pending?.kind === "retry";
 		},
 		get retryError() {
-			return mutations.errorFor("retry");
+			return failures.retry?.message ?? null;
 		},
 		get startupRetryBusy() {
-			return mutations.isBusy("retry-startup");
+			return pending?.kind === "startup";
 		},
 		get startupRetryError() {
-			return mutations.errorFor("retry-startup");
+			return failures.startup?.message ?? null;
 		},
 		get abortTurnBusy() {
-			return mutations.isBusy("abort-turn");
+			return pending?.kind === "abort";
 		},
 		get abortTurnError() {
-			return mutations.errorFor("abort-turn");
+			return failures.abort?.message ?? null;
 		},
 		get scheduledActionBusy() {
-			return mutations.isBusy("cancel-scheduled-action");
+			return pending?.kind === "cancel";
 		},
 		get scheduledActionError() {
-			return mutations.errorFor("cancel-scheduled-action");
+			return failures.cancel?.message ?? null;
 		},
 		...drafts,
 		setActionFieldValue,

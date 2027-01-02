@@ -12,7 +12,12 @@ import { tick, untrack } from "svelte";
 import FormFieldRenderer from "../../components/FormFieldRenderer.svelte";
 import ScheduleDateTimePicker from "../../components/ScheduleDateTimePicker.svelte";
 import { formatLocalDateTime, formatRelativeTime } from "../../lib/format.js";
-import { type ActionSectionController, actionPresentation } from "../lib/action-bindings.js";
+import {
+	type ActionSectionController,
+	actionPresentation,
+	awaitingModelPreview,
+	requiredFieldErrors,
+} from "../lib/action-bindings.js";
 import { buildActionModelDisplay } from "../lib/action-model-display.js";
 import { describeActionPreview as describeSharedActionPreview } from "../lib/chronicle-view-model.js";
 import ActionConfirmation from "./ActionConfirmation.svelte";
@@ -207,85 +212,13 @@ $effect(() => {
 	}
 });
 
-function actionFieldDescriptionId(actionId: string, fieldId: string): string {
-	return `${actionBindings.actionFieldDomId(actionId, fieldId)}-description`;
-}
-
-function actionFieldErrorId(actionId: string, fieldId: string): string {
-	return `${actionBindings.actionFieldDomId(actionId, fieldId)}-errors`;
-}
-
-function fieldErrorKey(actionId: string, fieldId: string): string {
-	return `${actionId}:${fieldId}`;
-}
-
-function getFieldErrors(actionId: string, fieldId: string): string[] {
-	return fieldErrors[fieldErrorKey(actionId, fieldId)] ?? [];
-}
-
-function clearFieldError(actionId: string, fieldId: string) {
-	const errorKey = fieldErrorKey(actionId, fieldId);
-	if (!fieldErrors[errorKey]) {
-		return;
-	}
-	const nextErrors = { ...fieldErrors };
-	delete nextErrors[errorKey];
-	fieldErrors = nextErrors;
-}
-
 function setValidatedFieldValue(
 	actionId: string,
 	field: ProcessActionFieldDefinition,
 	value: string | number | boolean,
 ) {
-	clearFieldError(actionId, field.id);
+	delete fieldErrors[field.id];
 	actionBindings.setActionFieldValue(actionId, field, value);
-}
-
-function getFieldDescribedBy(
-	actionId: string,
-	field: ProcessActionFieldDefinition,
-): string | undefined {
-	const ids: string[] = [];
-	if (field.description) {
-		ids.push(actionFieldDescriptionId(actionId, field.id));
-	}
-	if (getFieldErrors(actionId, field.id).length > 0) {
-		ids.push(actionFieldErrorId(actionId, field.id));
-	}
-	return ids.length > 0 ? ids.join(" ") : undefined;
-}
-
-function isMissingRequiredValue(actionId: string, field: ProcessActionFieldDefinition): boolean {
-	if (!field.required) {
-		return false;
-	}
-	const value = actionBindings.getActionFieldValue(actionId, field);
-	if (field.kind === "boolean") {
-		return value !== true;
-	}
-	return String(value).trim() === "";
-}
-
-function validateOpenActionForm(action: ProcessActionSummary): boolean {
-	if (!action.form) {
-		fieldErrors = {};
-		return true;
-	}
-
-	const nextFieldErrors: Record<string, string[]> = {};
-	for (const field of action.form.fields) {
-		if (!isMissingRequiredValue(action.id, field)) {
-			continue;
-		}
-		nextFieldErrors[fieldErrorKey(action.id, field.id)] = [
-			field.kind === "boolean"
-				? `Select "${field.label}" to continue.`
-				: `${field.label} is required.`,
-		];
-	}
-	fieldErrors = nextFieldErrors;
-	return Object.keys(nextFieldErrors).length === 0;
 }
 
 async function focusFirstInvalidField() {
@@ -304,7 +237,8 @@ async function handleActionFormSubmit(event: SubmitEvent) {
 	if (!openAction) {
 		return;
 	}
-	if (!validateOpenActionForm(openAction)) {
+	fieldErrors = requiredFieldErrors(openAction, actionBindings.getActionFieldValue);
+	if (Object.keys(fieldErrors).length > 0) {
 		await focusFirstInvalidField();
 		return;
 	}
@@ -625,10 +559,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 							{field}
 							id={actionBindings.actionFieldDomId(openAction.id, field.id)}
 							value={actionBindings.getActionFieldValue(openAction.id, field)}
-							errors={getFieldErrors(openAction.id, field.id)}
-							descriptionId={actionFieldDescriptionId(openAction.id, field.id)}
-							errorId={actionFieldErrorId(openAction.id, field.id)}
-							describedBy={getFieldDescribedBy(openAction.id, field)}
+							errors={fieldErrors[field.id] ?? []}
 							marker="action"
 							textareaRows={4}
 							onValueChange={(_, value) => setValidatedFieldValue(openAction.id, field, value)}
@@ -661,7 +592,7 @@ function presentExternalTriggerSignal(signal: ProcessExternalTriggerSignal) {
 				{:else if hasSplitAction}
 					{@render hideFormButton()}
 				{/if}
-				<button type="submit" class="primary-button" data-pressable="true" disabled={actionBindings.actionBusyId !== null || Boolean(split && actionBindings.getActionModelOverrideValue(openAction.id) && actionBindings.openActionModelPreview?.kind !== "llm_turn")}>
+				<button type="submit" class="primary-button" data-pressable="true" disabled={actionBindings.actionBusyId !== null || awaitingModelPreview(actionBindings,openAction) || Boolean(split && actionBindings.getActionModelOverrideValue(openAction.id) && actionBindings.openActionModelPreview?.kind !== "llm_turn")}>
 					{submitLabel}
 				</button>
 			</div>

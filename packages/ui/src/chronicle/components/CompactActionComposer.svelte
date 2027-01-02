@@ -6,7 +6,9 @@ import type {
 import {
 	type ActionSectionController,
 	actionPresentation,
+	awaitingModelPreview,
 	findQuickActionField,
+	requiredFieldErrors,
 } from "../lib/action-bindings.js";
 
 import ActionConfirmation from "./ActionConfirmation.svelte";
@@ -83,25 +85,16 @@ function selectAction(event: Event) {
 	fieldError = null;
 }
 
-function validateQuickField(action: ProcessActionSummary): boolean {
-	if (!quickField?.required) {
-		return true;
-	}
-	if (fieldValue(action, quickField).trim() !== "") {
-		return true;
-	}
-	fieldError = {
-		actionId: action.id,
-		fieldId: quickField.id,
-		message: `${quickField.label} is required.`,
-	};
-	return false;
-}
-
 async function submitSelectedAction(event: SubmitEvent) {
 	event.preventDefault();
-	if (!selectedAction || needsDetailedForm || !validateQuickField(selectedAction)) {
-		return;
+	if (!selectedAction || needsDetailedForm) return;
+	if (quickField) {
+		const errors = requiredFieldErrors(selectedAction, actionBindings.getActionFieldValue);
+		const message = errors[quickField.id]?.[0];
+		if (message) {
+			fieldError = { actionId: selectedAction.id, fieldId: quickField.id, message };
+			return;
+		}
 	}
 	if (split) {
 		await actionBindings.submitActionDecision(selectedAction, "defaults");
@@ -218,7 +211,7 @@ function submitAccessibleLabel(action: ProcessActionSummary): string {
 						class="ui-button submit-button"
 						data-variant="primary"
 						data-pressable="true"
-						disabled={actionBindings.actionBusyId !== null}
+						disabled={actionBindings.actionBusyId !== null || (!split && awaitingModelPreview(actionBindings,selectedAction))}
 						aria-label={actionBindings.actionBusyId === selectedAction.id ? submitLabel(selectedAction) : submitAccessibleLabel(selectedAction)}
 					>
 						{submitLabel(selectedAction)}

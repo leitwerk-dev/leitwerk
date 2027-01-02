@@ -4175,6 +4175,158 @@ describe("ProcessDetailPage", () => {
 		).toBe("Keep this approval-only note");
 	});
 
+	it("drops the previous notes and model when a new decision reuses the action id", async () => {
+		const detail = createActionRequiredDetailWithPromptForms();
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		const open = async () => {
+			target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]')?.click();
+			await flushUi();
+			const notes = target.querySelector<HTMLTextAreaElement>(
+				"#process-action-approve_patch-approvalPrompt",
+			);
+			const model = target.querySelector<HTMLSelectElement>(
+				'select[id$="__next-turn-model-profile"]',
+			);
+			if (!notes || !model) throw new Error("Expected the decision editor");
+			return { notes, model };
+		};
+		const first = await open();
+		first.notes.value = "Only for this review";
+		first.notes.dispatchEvent(new Event("input", { bubbles: true }));
+		first.model.value = "gpt-5-mini";
+		first.model.dispatchEvent(new Event("change", { bubbles: true }));
+		await flushUi();
+		const next = structuredClone(detail);
+		next.process.planRevision++;
+		mockFetchProcessDetail.mockResolvedValue(next);
+		mockFetchProcessActionModelPreview.mockResolvedValue(
+			createActionModelPreview({
+				turnId: "review_from_fallback",
+				resolvedModel: {
+					status: "resolved",
+					modelProfileId: "gpt-5-mini",
+					source: "catalog_default",
+					error: null,
+				},
+			}),
+		);
+		mockWs.set({ status: "connected", serverVersion: null, reconnectCount: 1 });
+		await flushUi();
+		expect(target.querySelector('form[data-action-form-id="approve_patch"]')).toBeNull();
+		const second = await open();
+		expect(second.notes.value).toBe("");
+		expect(second.model.value).toBe("");
+		expect(second.model.options[0]?.textContent).toContain("gpt-5-mini");
+		expect(mockFetchProcessActionModelPreview).toHaveBeenLastCalledWith("agt_1", "approve_patch", {
+			approvalPrompt: "",
+			approvalNote: "",
+		});
+	});
+
+	it("closes a Run now edit when the saved action changes under the same schedule id", async () => {
+		const detail = createScheduledActionRailDetail();
+		const schedule = detail.scheduledAction;
+		if (!schedule) throw new Error("Expected a schedule");
+		setSingleTextareaActionForm(schedule.action, "Message");
+		schedule.input = { message: "Original" };
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		const edit = async () => {
+			target.querySelector<HTMLButtonElement>('[data-section="scheduled-action"] button')?.click();
+			await flushUi();
+			const message = target.querySelector<HTMLTextAreaElement>(
+				'form[data-action-form-id="approve_patch"] textarea',
+			);
+			if (!message) throw new Error("Expected message field");
+			return message;
+		};
+		const message = await edit();
+		message.value = "Local";
+		message.dispatchEvent(new Event("input", { bubbles: true }));
+		target.querySelector<HTMLInputElement>('input[name="schedule-approve_patch"]')?.click();
+		await flushUi();
+		expect(target.querySelector('[data-section="action-schedule-once-picker"]')).toBeNull();
+		mockFetchProcessDetail.mockResolvedValue({
+			...detail,
+			scheduledAction: { ...schedule, input: { message: "Revised" } },
+		});
+		mockWs.set({ status: "connected", serverVersion: null, reconnectCount: 1 });
+		await flushUi();
+		expect(target.querySelector('form[data-action-form-id="approve_patch"]')).toBeNull();
+		expect(mockUpdateScheduledAction).not.toHaveBeenCalled();
+		expect((await edit()).value).toBe("Revised");
+		expect(target.querySelector('[data-section="action-schedule-once-picker"]')).toBeTruthy();
+	});
+
+	it("waits for the edited prompt preview before sending the selected model", async () => {
+		const { target } = await mountSubject(createActionRequiredDetailWithPromptForms());
+		await flushUi();
+		target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]')?.click();
+		await flushUi();
+		const model = target.querySelector<HTMLSelectElement>(
+			'select[id$="__next-turn-model-profile"]',
+		);
+		const prompt = target.querySelector<HTMLTextAreaElement>(
+			"#process-action-approve_patch-approvalPrompt",
+		);
+		const submit = target.querySelector<HTMLButtonElement>(
+			'form[data-action-form-id="approve_patch"] button[type="submit"]',
+		);
+		if (!model || !prompt || !submit) throw new Error("Expected the decision editor");
+		model.value = "gpt-5-mini";
+		model.dispatchEvent(new Event("change", { bubbles: true }));
+		const pending = Promise.withResolvers<ProcessActionModelPreview>();
+		mockFetchProcessActionModelPreview.mockReturnValueOnce(pending.promise);
+		prompt.value = "Edited";
+		prompt.dispatchEvent(new Event("input", { bubbles: true }));
+		prompt.dispatchEvent(new Event("blur"));
+		await flushUi();
+		expect(submit.disabled).toBe(true);
+		submit.click();
+		expect(mockPostProcessAction).not.toHaveBeenCalled();
+		pending.resolve(createActionModelPreview());
+		await flushUi();
+		submit.click();
+		await flushUi();
+		expect(mockPostProcessAction).toHaveBeenCalledWith(
+			"agt_1",
+			"approve_patch",
+			{ approvalPrompt: "Edited", approvalNote: "" },
+			{ schedule: { mode: "now" }, nextTurnModelProfileId: "gpt-5-mini" },
+		);
+	});
+
+	it("leaves the second decision busy when the first request finishes late", async () => {
+		const first = Promise.withResolvers<{ kind: "success" }>();
+		const second = Promise.withResolvers<{ kind: "success" }>();
+		mockPostProcessAction.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+		const detail = createActionRequiredDetail();
+		const { target } = await mountSubject(detail);
+		await flushUi();
+		const approve = () =>
+			target.querySelector<HTMLButtonElement>('[data-action-id="approve_patch"]');
+		approve()?.click();
+		await flushUi();
+		mockFetchProcessDetail.mockResolvedValue({
+			...detail,
+			process: { ...detail.process, planRevision: detail.process.planRevision + 1 },
+		});
+		mockWs.set({ status: "connected", serverVersion: null, reconnectCount: 1 });
+		await flushUi();
+		approve()?.click();
+		await flushUi();
+		expect(mockPostProcessAction).toHaveBeenCalledTimes(2);
+		first.resolve({ kind: "success" });
+		await flushUi();
+		expect(approve()?.disabled).toBe(true);
+		second.resolve({ kind: "success" });
+		await flushUi();
+		expect(target.querySelector('[data-section="action-announcement"]')?.textContent).toContain(
+			"Action submitted",
+		);
+	});
+
 	it("defers action-model preview refresh while a text field is being edited", async () => {
 		const { target } = await mountSubject(createActionRequiredDetailWithPromptForms());
 		await flushUi();

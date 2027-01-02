@@ -463,14 +463,6 @@ function buildFieldDomId(fieldId: string): string {
 	return `${launcher.launchConfigSchema.id}-${fieldId}`;
 }
 
-function fieldDescriptionDomId(fieldId: string): string {
-	return `${buildFieldDomId(fieldId)}-description`;
-}
-
-function fieldOptionDescriptionDomId(fieldId: string): string {
-	return `${buildFieldDomId(fieldId)}-option-description`;
-}
-
 function fieldErrorsDomId(fieldId: string): string {
 	return `${buildFieldDomId(fieldId)}-errors`;
 }
@@ -894,19 +886,6 @@ function getSelectionDetails(field: LauncherFieldDefinition): Record<string, str
 	);
 }
 
-function getSelectedFieldOption(
-	field: LauncherFieldDefinition,
-): LauncherFieldOptionDefinition | null {
-	if (field.kind !== "select") {
-		return null;
-	}
-	const currentValue = getStringValue(field.id).trim();
-	if (currentValue === "") {
-		return null;
-	}
-	return getFieldOptions(field).find((option) => option.value === currentValue) ?? null;
-}
-
 function setFieldValue(
 	field: LauncherFieldDefinition,
 	value: LauncherFieldInputValue,
@@ -1043,20 +1022,6 @@ function applyValidationErrors(errors: readonly LauncherValidationError[], focus
 	if (firstInvalidFieldId) {
 		focusLauncherField(firstInvalidFieldId);
 	}
-}
-
-function getFieldDescribedBy(field: LauncherFieldDefinition): string | undefined {
-	const ids: string[] = [];
-	if (field.description) {
-		ids.push(fieldDescriptionDomId(field.id));
-	}
-	if (field.kind === "select" && getSelectedFieldOption(field)?.description) {
-		ids.push(fieldOptionDescriptionDomId(field.id));
-	}
-	if (getFieldErrors(field.id).length > 0) {
-		ids.push(fieldErrorsDomId(field.id));
-	}
-	return ids.length > 0 ? ids.join(" ") : undefined;
 }
 
 function submitButtonLabel(): string {
@@ -1255,15 +1220,10 @@ async function handleSubmit(event: SubmitEvent) {
 						id={buildFieldDomId(field.id)}
 						value={field.value}
 						errors={getFieldErrors(field.id)}
-						descriptionId={fieldDescriptionDomId(field.id)}
-						errorId={fieldErrorsDomId(field.id)}
-						describedBy={getFieldDescribedBy(field)}
 						marker="launcher"
 						textareaRows={4}
 						options={getFieldOptions(field)}
 						optionDetails={getSelectionDetails(field)}
-						selectedOptionDescription={getSelectedFieldOption(field)?.description ?? null}
-						selectedOptionDescriptionId={fieldOptionDescriptionDomId(field.id)}
 						recentValues={getRememberedRecentValues(field)}
 						layout="split"
 						onValueChange={(_, value) => setFieldValue(field, fieldValue(field, value))}
@@ -1280,9 +1240,6 @@ async function handleSubmit(event: SubmitEvent) {
 						value={titleInputValue}
 						maxLength={MAX_PROCESS_TITLE_LENGTH}
 						errors={getFieldErrors(titleField.id)}
-						descriptionId={fieldDescriptionDomId(titleField.id)}
-						errorId={fieldErrorsDomId(titleField.id)}
-						describedBy={getFieldDescribedBy(titleField)}
 						layout="split"
 						onTextBlur={() => blurField(titleField.id)}
 						onValueChange={(_, value) => {
