@@ -58,6 +58,7 @@ export type FutureExecutionDisposition =
 			reactionError?: Error;
 	  }
 	| { kind: "credential_block" }
+	| { kind: "in_progress" }
 	| { kind: "retry_later"; error: Error }
 	| { kind: "remove"; error?: Error };
 
@@ -127,6 +128,13 @@ async function executeScheduledLaunch(
 		}),
 		origin: "scheduled",
 	});
+	if (opened.existing) {
+		// The occurrence lock covers admission and commit. A retained launch with
+		// an instance has already committed, even if worker startup then failed.
+		return opened.existing.instanceId
+			? { kind: "committed", dispositionApplied: false }
+			: { kind: "in_progress" };
+	}
 	const result = await deps.launchPipeline.run<FutureLaunchPayload, FutureExecutionDisposition>(
 		opened.launchRunId,
 		{
@@ -408,6 +416,7 @@ export function createFutureExecutionExecutor(deps: FutureExecutionExecutorDeps)
 					latest.kind === "launch"
 						? await executeScheduledLaunch(deps, latest)
 						: await executeScheduledAction(deps, latest);
+				if (result.kind === "in_progress") return;
 				if (result.kind === "credential_block") {
 					const changed = changeOccurrence(
 						latest,

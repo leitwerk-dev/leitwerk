@@ -204,7 +204,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 		return { safeSummary, value };
 	}
 
-	function existingLaunchResult(run: LaunchRun) {
+	function existingLaunchResult(run: LaunchRun, pendingError: string | null = null) {
 		return {
 			launchRunId: run.id,
 			process: run.instanceId ? deps.processes.getById(run.instanceId) : null,
@@ -213,7 +213,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 					? "The previous launch attempt failed."
 					: run.instanceId
 						? null
-						: "The launch is still in progress.",
+						: pendingError,
 		};
 	}
 
@@ -397,11 +397,8 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				idempotencyKey,
 				origin: request.origin,
 			});
-			if (opened.existing) {
-				const existing = deps.launchRuns.getById(opened.launchRunId);
-				if (!existing) throw new Error(`Launch run '${opened.launchRunId}' does not exist`);
-				return existingLaunchResult(existing);
-			}
+			if (opened.existing)
+				return existingLaunchResult(opened.existing, "The launch is still in progress.");
 			const result = await deps.launchPipeline.run<ProcessLaunchPlan, unknown>(opened.launchRunId, {
 				async resolve() {
 					return { kind: "resolved", value: request.launchPlan };
@@ -434,14 +431,6 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 			validateProcessMetadata(request.processMetadata);
 			const idempotencyKey = opts.idempotencyKey.trim();
 			if (!idempotencyKey) throw new Error("Programmatic launch idempotency key is required");
-			const existing = deps.launchRuns.getByIdempotencyKey(idempotencyKey);
-			if (existing) {
-				return {
-					launchRunId: existing.id,
-					process: existing.instanceId ? deps.processes.getById(existing.instanceId) : null,
-					error: existing.status === "failed" ? "The previous launch attempt failed." : null,
-				};
-			}
 			const input: StartLaunchRequest = {
 				launcherId: request.launcherId,
 				idempotencyKey,
@@ -464,6 +453,7 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 				idempotencyKey,
 				origin: "programmatic",
 			});
+			if (opened.existing) return existingLaunchResult(opened.existing);
 			deps.launchRuns.saveReplay(opened.launchRunId, input);
 			return execute(opened.launchRunId, input);
 		},
@@ -471,21 +461,13 @@ export function createLaunchCoordinator(deps: LaunchCoordinatorDeps): LaunchCoor
 		async startWatcher(watcher, event, request): Promise<Required<WatcherLaunchResultLike>> {
 			const admissionKey = watcherAdmissionKey(request.idempotencyKey);
 			const actor = request.actor ?? SYSTEM_ACTOR;
-			const existing = deps.launchRuns.getByIdempotencyKey(admissionKey);
-			if (existing && (existing.instanceId || !["failed", "cancelled"].includes(existing.status))) {
-				const presented = existingLaunchResult(existing);
-				return {
-					...presented,
-					committedNewProcess: false,
-					error: existing.status === "failed" ? presented.error : null,
-				};
-			}
-			if (existing) deps.launchRuns.archiveIdempotencyKey(existing.id, admissionKey);
 			const opened = deps.launchPipeline.open({
 				launcherId: `${watcher.processId}.${watcher.watcherId}`,
 				idempotencyKey: admissionKey,
 				origin: "watcher",
 			});
+			if (opened.existing)
+				return { ...existingLaunchResult(opened.existing), committedNewProcess: false };
 			type WatcherAttempt = NonNullable<Awaited<ReturnType<typeof watcher.resolveLaunchAttempt>>>;
 			const result = await deps.launchPipeline.run<WatcherAttempt, unknown>(opened.launchRunId, {
 				async resolve() {

@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { getDefaultConfig } from "./config/config-loader.js";
 import { createExtensionHost } from "./extensions/extension-host.js";
 import { createFutureExecutionLifecycle } from "./future-execution/index.js";
-import { createLaunchPipeline } from "./launch-pipeline.js";
+import { createLaunchPipeline, initialLaunchSteps } from "./launch-pipeline.js";
 import type { ProcessActionRegistry } from "./process-action-registry.js";
 import { createProcessEngine } from "./process-engine/engine.js";
 import type { ProcessEngine } from "./process-engine/types.js";
@@ -376,6 +376,112 @@ function createDueAction(
 }
 
 describe("FutureExecutionLifecycle", () => {
+	it.each([
+		"ui",
+		"scheduled",
+	] as const)("preserves an unrelated %s launch using a due occurrence key", async (origin) => {
+		const { deps, service } = createServiceHarness();
+		const execution = createDueLaunch(deps);
+		const key = `scheduled:${execution.id}:${execution.nextRunAt}`;
+		const original = deps.processes.create({ processId: "ticket_issue_process" });
+		const run = deps.launchRuns.create({
+			launcherId: origin === "ui" ? execution.launcherId : "another.launcher",
+			origin,
+			idempotencyKey: key,
+			steps: initialLaunchSteps(),
+		});
+		const previous = deps.launchRuns.update(run.id, (current) => ({
+			...current,
+			instanceId: original.id,
+			status: "completed",
+		}));
+		deps.launchRuns.saveReplay(run.id, { retained: true });
+
+		await service.runDueWork(execution.nextRunAt);
+
+		expect(deps.launchRuns.getByIdempotencyKey(key)).toEqual(previous);
+		expect(deps.launchRuns.getReplay(run.id)).toEqual({ retained: true });
+		expect(deps.futureExecutions.getById(execution.id)).toBeNull();
+		const processes = deps.processes.listAll();
+		expect(processes).toHaveLength(2);
+		const created = processes.find((process) => process.id !== original.id);
+		if (!created) throw new Error("Missing scheduled process");
+		expect(deps.launchRuns.listByInstance(created.id)).toMatchObject([
+			{ origin: "scheduled", launcherId: execution.launcherId, status: "completed" },
+		]);
+	});
+
+	it.each([
+		"once",
+		"cron",
+	] as const)("consumes a committed %s occurrence without replaying failed startup", async (scheduleKind) => {
+		const { deps, service } = createServiceHarness();
+		const execution = createDueLaunch(deps, {
+			scheduleKind,
+			cronExpression: scheduleKind === "cron" ? "0 9 * * *" : null,
+		});
+		const key = `scheduled:${execution.id}:${execution.nextRunAt}`;
+		const process = deps.processes.create({ processId: "ticket_issue_process" });
+		const run = deps.launchRuns.create({
+			launcherId: execution.launcherId,
+			idempotencyKey: key,
+			origin: "scheduled",
+			steps: initialLaunchSteps(),
+		});
+		const previous = deps.launchRuns.update(run.id, (current) => ({
+			...current,
+			instanceId: process.id,
+			status: "failed",
+		}));
+		deps.launchRuns.saveReplay(run.id, { kind: "committed_start" });
+
+		await service.runDueWork(execution.nextRunAt);
+
+		expect(deps.processes.listAll()).toHaveLength(1);
+		expect(deps.launchRuns.getByIdempotencyKey(key)).toEqual(previous);
+		expect(deps.launchRuns.getReplay(run.id)).toEqual({ kind: "committed_start" });
+		const remaining = deps.futureExecutions.getById(execution.id);
+		if (scheduleKind === "once") expect(remaining).toBeNull();
+		else expect(remaining?.nextRunAt).toBe("2027-04-26T09:00:00.000Z");
+	});
+
+	it("leaves an active occurrence alone and retries an uncommitted failure with a fresh checklist", async () => {
+		const { deps, service } = createServiceHarness();
+		const execution = createDueLaunch(deps);
+		const key = `scheduled:${execution.id}:${execution.nextRunAt}`;
+		const pending = deps.launchRuns.create({
+			launcherId: execution.launcherId,
+			idempotencyKey: key,
+			origin: "scheduled",
+			steps: initialLaunchSteps(),
+		});
+		await service.runDueWork(execution.nextRunAt);
+		expect(deps.processes.listAll()).toHaveLength(0);
+		expect(deps.launchRuns.getByIdempotencyKey(key)).toEqual(pending);
+		expect(deps.futureExecutions.getById(execution.id)?.nextRunAt).toBe(execution.nextRunAt);
+		const failed = deps.launchRuns.update(pending.id, (run) => ({
+			...run,
+			status: "failed",
+			steps: run.steps.map((step) =>
+				step.id === "create_process"
+					? { ...step, status: "failed", safeSummary: "Unavailable" }
+					: step,
+			),
+		}));
+
+		await service.runDueWork(execution.nextRunAt);
+
+		expect(deps.launchRuns.getById(pending.id)).toEqual(failed);
+		const replacement = deps.launchRuns.getByIdempotencyKey(key);
+		expect(replacement?.id).not.toBe(pending.id);
+		expect(replacement?.status).toBe("completed");
+		expect(replacement?.steps.find((step) => step.id === "create_process")?.status).toBe(
+			"completed",
+		);
+		expect(deps.processes.listAll()).toHaveLength(1);
+		expect(deps.futureExecutions.getById(execution.id)).toBeNull();
+	});
+
 	it("attests scheduled launches to the caller actor", async () => {
 		const { deps, service } = createServiceHarness();
 

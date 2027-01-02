@@ -156,7 +156,7 @@ export interface LaunchPipeline {
 		/** @internal */
 		launchRunId: string;
 		/** @internal */
-		existing: boolean;
+		existing: LaunchRun | null;
 	};
 	update(id: string, fn: (run: LaunchRun) => LaunchRun): LaunchRun;
 	run<T, F>(launchRunId: string, adapter: LaunchSource<T, F>): Promise<LaunchResult<F>>;
@@ -323,12 +323,36 @@ export function createLaunchPipeline(deps: {
 
 	return {
 		open(input) {
-			const idempotencyKey = input.idempotencyKey || null;
-			const existing = idempotencyKey ? deps.launchRuns.getByIdempotencyKey(idempotencyKey) : null;
-			if (existing) return { launchRunId: existing.id, existing: true };
-			const run = deps.launchRuns.create({ ...input, idempotencyKey, steps: initialLaunchSteps() });
+			const sameOwner = (run: LaunchRun) =>
+				run.origin === input.origin && run.launcherId === input.launcherId;
+			let idempotencyKey = input.idempotencyKey || null;
+			let existing = idempotencyKey ? deps.launchRuns.getByIdempotencyKey(idempotencyKey) : null;
+			// Client keys share the namespace with scheduled occurrences. Keep their history
+			// and replay intact, and give the due occurrence its own stable key.
+			let collision = 0;
+			while (input.origin === "scheduled" && existing && !sameOwner(existing)) {
+				collision++;
+				idempotencyKey = `${input.idempotencyKey}:scheduled:${collision}`;
+				existing = deps.launchRuns.getByIdempotencyKey(idempotencyKey);
+			}
+			let run: LaunchRun;
+			if (existing && idempotencyKey) {
+				const retryable =
+					(input.origin === "watcher" || input.origin === "scheduled") &&
+					sameOwner(existing) &&
+					!existing.instanceId &&
+					(existing.status === "failed" || existing.status === "cancelled");
+				if (!retryable) return { launchRunId: existing.id, existing };
+				run = deps.launchRuns.replaceFailedAttempt(existing, {
+					...input,
+					idempotencyKey,
+					steps: initialLaunchSteps(),
+				});
+			} else {
+				run = deps.launchRuns.create({ ...input, idempotencyKey, steps: initialLaunchSteps() });
+			}
 			broadcast(run);
-			return { launchRunId: run.id, existing: false };
+			return { launchRunId: run.id, existing: null };
 		},
 
 		update: mutate,

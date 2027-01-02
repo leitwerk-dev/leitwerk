@@ -134,7 +134,10 @@ describe("LaunchPipeline", () => {
 			unexpectedFailure,
 		});
 
-		expect(second).toEqual({ launchRunId: first.launchRunId, existing: true });
+		expect(second).toMatchObject({
+			launchRunId: first.launchRunId,
+			existing: { id: first.launchRunId, status: "preparing" },
+		});
 		expect(calls).toEqual(["resolve", "check", "prepare", "commit"]);
 		expect(result).toMatchObject({ kind: "executed", outcome: { ok: true } });
 		expect(repos.launchRuns.getById(first.launchRunId)).toMatchObject({

@@ -176,6 +176,8 @@ Every launch attempt creates a durable `LaunchRun` for checklist projection with
 
 An immediate launch with a nonempty `Idempotency-Key` reuses the run already stored under that key. SQLite enforces uniqueness across runs. Requests with an omitted or empty header start independent attempts.
 
+A due occurrence reuses its own committed launch, including one whose worker failed to start. An active attempt stays in progress. For scheduled and watcher launches, the server can retry a failed or cancelled attempt that never created a process. It archives the old key and opens the new checklist in one transaction. If an unrelated launch already owns a scheduled key, the scheduler uses a separate key and preserves the original replay.
+
 The launcher gallery requests current readiness. Browse results, saved schedules and process details use static labels. The selected launcher runs its own readiness check against the current input.
 
 The draft endpoint resolves the form once for both field errors and a model preview. An incomplete draft can still have a preview. If model resolution fails, the response can contain `preview: null`. For a schedule edit, `?futureExecutionId=` applies the draft to the saved launch and preserves unchanged skill pins. Older clients can still request validation and model previews separately.
