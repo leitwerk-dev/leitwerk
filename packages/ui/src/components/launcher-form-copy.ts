@@ -73,6 +73,10 @@ export function humanizeLauncherValidationMessage(
 		return "Required.";
 	}
 
+	if (field?.kind === "number" && error.code === "invalid_number") {
+		return `${getNoticeFieldLabel(field)} must be a number`;
+	}
+
 	if (field?.id === "repoLocator" && error.code === "invalid_repo_locator") {
 		return "Use a local path or remote Git URL.";
 	}
